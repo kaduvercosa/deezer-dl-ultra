@@ -1,0 +1,6 @@
+ultra-core>=0.9.1,<0.10
+httpx
+mutagen
+colorama>=0.4.6
+prompt_toolkit
+tqdm

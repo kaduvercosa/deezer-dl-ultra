@@ -1,0 +1,103 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deezer-dl-ultra"
+dynamic = ["version"]
+description = "Terminal para o Deezer sobre o ultra-core: catálogo público, conta OAuth e prévia oficial. Funciona no a-Shell (iOS/iPadOS)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+keywords = ["deezer", "music", "downloader", "preview", "a-shell"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+]
+
+# Núcleo Python puro: instala no a-Shell sem compilar nada.
+# Stream completo protegido não é descriptografado; download real
+# é a prévia oficial de 30s (--preview).
+dependencies = [
+    # Núcleo compartilhado com qobuz/tidal (pool, letras, tags, biblioteca,
+    # UI e config); faixa estreita porque a API ainda é 0.x.
+    "ultra-core>=0.9.1,<0.10",
+    "httpx",
+    "mutagen",
+    "colorama>=0.4.6",
+    "prompt_toolkit",
+    "tqdm",
+]
+
+[project.optional-dependencies]
+speed = ["rapidfuzz", "brotli"]
+analyze = ["numpy"]
+keyring = ["keyring"]
+duplicates = ["pyacoustid"]
+all = ["deezer-dl-ultra[speed,keyring,analyze,duplicates]", "platformdirs"]
+dev = ["pytest>=8", "pytest-cov>=5", "pytest-randomly>=3.15"]
+dev-full = ["deezer-dl-ultra[dev]", "ruff>=0.6", "mypy", "vulture>=2.11"]
+
+[project.scripts]
+deezer-dl = "deezer_dl.cli:main"
+dzdl = "deezer_dl.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "deezer_dl.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["deezer_dl*"]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+norecursedirs = [".git", ".pytest_cache", "__pycache__", "build", "dist"]
+addopts = "-ra --strict-markers --strict-config --tb=short"
+markers = [
+    "unit: lógica pura, sem rede",
+    "network: camada HTTP com backend falso (nunca toca a rede real)",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning:httpx",
+    "ignore::DeprecationWarning:tqdm",
+    "ignore::PendingDeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "B", "I"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_ignores = true
+exclude = ["^tests/"]
+
+[[tool.mypy.overrides]]
+module = ["ultra_core.*", "numpy", "numpy.*", "acoustid", "acoustid.*"]
+ignore_missing_imports = true
+
+[tool.vulture]
+paths = ["deezer_dl"]
+min_confidence = 80
+
+[tool.coverage.run]
+source = ["deezer_dl"]
+
+[tool.coverage.report]
+precision = 2
+fail_under = 70
+show_missing = true
+exclude_also = [
+    'if __name__ == .__main__.:',
+    'if TYPE_CHECKING:',
+    '\.\.\.',
+    '@(abc\.)?abstractmethod',
+]
