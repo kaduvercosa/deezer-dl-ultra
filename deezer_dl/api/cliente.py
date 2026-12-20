@@ -1,7 +1,7 @@
 """Cliente da API pública oficial do Deezer (api.deezer.com).
 
 Catálogo, busca, charts e gêneros sem login; dados da conta
-(favoritos, playlists, histórico) com o ``access_token`` do OAuth
+(favoritos e playlists) com o ``access_token`` do OAuth
 oficial. Nenhum endpoint privado, cookie de navegador ou token de
 API interna é usado. Erro da API vira erro claro em pt-BR, sem
 ecoar token.

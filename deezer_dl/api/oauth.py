@@ -16,7 +16,9 @@ import httpx
 
 from deezer_dl.nucleo.exceptions import AuthError
 
-PERMISSOES = "basic_access,offline_access,manage_library,listening_history"
+# Só leitura: a CLI lê favoritos/playlists e nunca escreve na conta,
+# então nada de manage_library/delete_library no token guardado.
+PERMISSOES = "basic_access,offline_access"
 
 
 def url_autorizacao(app_id: str, redirect_uri: str, perms: str = PERMISSOES) -> str:

@@ -30,9 +30,25 @@ de alterações a cada mudança; README só quando visível ao usuário.
   endpoint/campo: API pública e OAuth documentados; resto degrada.
 - Merge só com tudo correto (CI verde, review resolvido); release só
   com decisão do Eduardo e notas do changelog automático.
+- Homônimos: destino reservado por faixa antes do lote (sufixo
+  `[ID]` no desempate) e `DEEZER_ID` lido do quadro nativo (TXXX no
+  MP3); existente de outro ID nunca é pulado nem retagado.
+- Sentinela guarda contexto, `#preview`, posição e nome de cada
+  faixa do lote; `retry` retoma na pasta da sentinela, com o modo e
+  os nomes originais, e o M3U é regenerado da ordem completa.
+- Login: segredo nunca com eco (sem leitura oculta, recusa);
+  OAuth só leitura (`basic_access,offline_access`); sessão grava
+  também no Windows (sem `os.fchmod`).
+- Assistente grava a próxima etapa a cada passo e retoma dela na
+  abertura interativa; `--reset` recomeça da etapa 1.
 
 ## Registro de alterações
 
 - 2026-12-20: programa criado completo (0.1.0, sem publicar):
   catálogo público, OAuth guiado, prévia oficial, modos locais,
   docs pt-BR, CI com JUnit/qualidade bloqueante.
+- 2026-12-20: PR #1, 10 apontamentos do devin-ai corrigidos com
+  regressão: homônimos em paralelo/sequencial, retry no destino
+  original com preview/posição e M3U completo, retag sem trocar a
+  qualidade real, fila com link inválido por item, login no Windows
+  e sem eco, OAuth só leitura, assistente retomável.

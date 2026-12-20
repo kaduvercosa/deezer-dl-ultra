@@ -11,8 +11,8 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 
 - **Catálogo e busca sem login** pela API pública oficial do Deezer
   (`api.deezer.com`): busca, faixa, álbum, artista, playlist, chart.
-- **Conta com OAuth oficial** (`dzdl login`, guiado): favoritos,
-  playlists privadas e histórico, com aplicativo próprio criado em
+- **Conta com OAuth oficial** (`dzdl login`, guiado): favoritos e
+  playlists privadas, com aplicativo próprio criado em
   developers.deezer.com. Passo a passo em `docs/LOGIN.md`.
 - **Prévia oficial de 30s** com `--preview`: baixa o MP3 de prévia que
   a API pública entrega, com tags, capa, pool e qualidade real

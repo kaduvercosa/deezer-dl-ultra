@@ -51,6 +51,14 @@ class PlanoLote:
     pasta: str
     qualidades: dict[str, str] = field(default_factory=dict)
     erros: dict[str, str] = field(default_factory=dict)
+    # Destino reservado por índice da faixa (homônimos em paralelo não
+    # disputam o mesmo caminho; retry retoma o nome original).
+    destinos: dict[int, str] = field(default_factory=dict)
+    # Ordem completa da playlist (nomes de arquivo) para o M3U não
+    # encolher quando o retry só recupera um subconjunto.
+    m3u_ordem: list[str] = field(default_factory=list)
+    contexto: str = ""
+    preview: bool | None = None
 
 
 def _limpar_nome(nome: str) -> str:
@@ -116,14 +124,48 @@ def verificar_espaco(settings: Settings) -> str:
 
 
 def id_da_tag(caminho: str) -> str:
+    """DEEZER_ID gravado no arquivo, lendo o quadro nativo.
+
+    No MP3 o ID mora num TXXX, que o EasyID3 não expõe; sem a leitura
+    nativa, MP3 homônimo de outra faixa era aceito como existente e o
+    retag cruzava os metadados.
+    """
     try:
+        if caminho.lower().endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            for quadro in ID3(caminho).getall("TXXX"):
+                if str(getattr(quadro, "desc", "")).upper() == "DEEZER_ID" and quadro.text:
+                    return str(quadro.text[0])
+            return ""
         from mutagen import File as MutagenFile
 
         audio = MutagenFile(caminho, easy=True)
         if audio is not None and audio.tags:
-            for chave in ("deezer_id", "DEEZER_ID"):
-                valores = audio.tags.get(chave)
-                if valores:
+            for chave, valores in audio.tags.items():
+                if str(chave).upper() == "DEEZER_ID" and valores:
+                    return str(valores[0])
+    except Exception:
+        pass
+    return ""
+
+
+def qualidade_da_tag(caminho: str) -> str:
+    """Qualidade real gravada no COMMENT, para existente sem download."""
+    try:
+        if caminho.lower().endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            for quadro in ID3(caminho).getall("COMM"):
+                if quadro.text:
+                    return str(quadro.text[0])
+            return ""
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho, easy=True)
+        if audio is not None and audio.tags:
+            for chave, valores in audio.tags.items():
+                if str(chave).lower() in ("comment", "description") and valores:
                     return str(valores[0])
     except Exception:
         pass
@@ -142,7 +184,9 @@ def _existente(pasta: str, nome: str, faixa_id: str = "") -> str:
 
 
 def _qualidade_plano(settings: Settings) -> str:
-    return QUALIDADE_PREVIEW if settings.preview else QUALITY_NAMES[settings.quality]
+    # Qualidade real conhecida antes de baixar só a da prévia; o tier
+    # pedido nunca é apresentado como qualidade entregue.
+    return QUALIDADE_PREVIEW if settings.preview else ""
 
 
 def planejar_album(settings: Settings, cliente: Any, faixas: list[Faixa]) -> PlanoLote:
@@ -162,6 +206,48 @@ def planejar_playlist(settings: Settings, cliente: Any, nome: str, faixas: list[
     return plano
 
 
+def _destino_livre(pasta: str, nome: str, faixa_id: str, usados: set[str]) -> str:
+    """Caminho reservado: existente da mesma faixa, ou nome sem colisão."""
+    existente = _existente(pasta, nome, faixa_id)
+    if existente and existente not in usados:
+        return existente
+    candidato = os.path.join(pasta, nome + ".mp3")
+    if candidato not in usados and not (
+        os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id)
+    ):
+        # Existente sem ID só é reaproveitado se ninguém do lote o pegou.
+        if not os.path.isfile(candidato) or candidato not in usados:
+            if not os.path.isfile(candidato):
+                return candidato
+            if id_da_tag(candidato) == faixa_id:
+                return candidato
+    for sufixo in (f" [{faixa_id}]", f" [{faixa_id}] (2)", f" [{faixa_id}] (3)"):
+        candidato = os.path.join(pasta, nome + sufixo + ".mp3")
+        if candidato in usados:
+            continue
+        if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
+            continue
+        return candidato
+    return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}.mp3")
+
+
+def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
+    """Reserva um destino por faixa antes de despachar o lote.
+
+    Sem reserva, duas faixas homônimas em paralelo encontram o destino
+    vazio e a última gravação substitui a primeira. Destino já posto
+    no plano (retry) é respeitado e entra no conjunto de usados.
+    """
+    usados = set(plano.destinos.values())
+    for indice, faixa in enumerate(plano.faixas):
+        if indice in plano.destinos:
+            continue
+        destino = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados)
+        plano.destinos[indice] = destino
+        usados.add(destino)
+    return plano.destinos
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -169,24 +255,32 @@ def baixar_faixa(
     pasta: str,
     *,
     capa: bytes | None = None,
+    destino_reservado: str = "",
 ) -> ResultadoItem:
-    nome = nome_arquivo(settings, faixa)
-    destino = os.path.join(pasta, nome + ".mp3")
-    if os.path.isfile(destino):
-        tag = id_da_tag(destino)
-        if tag and tag != faixa.id:
-            nome = f"{nome} [{faixa.id}]"
-            destino = os.path.join(pasta, nome + ".mp3")
-    existente = _existente(pasta, nome, faixa.id)
-    if existente:
-        return ResultadoItem(
-            faixa=faixa,
-            caminho=existente,
-            pulada=True,
-            qualidade_real=QUALIDADE_PREVIEW if settings.preview else "",
-            tier=QUALITY_NAMES[settings.quality],
-            codec="MP3",
-        )
+    if destino_reservado:
+        destino = destino_reservado
+        pasta = os.path.dirname(destino) or pasta
+        if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
+            return ResultadoItem(
+                faixa=faixa,
+                caminho=destino,
+                pulada=True,
+                qualidade_real=qualidade_da_tag(destino) or (QUALIDADE_PREVIEW if settings.preview else ""),
+                tier=QUALITY_NAMES[settings.quality],
+                codec="MP3",
+            )
+    else:
+        nome = nome_arquivo(settings, faixa)
+        destino = _destino_livre(pasta, nome, faixa.id, set())
+        if os.path.isfile(destino):
+            return ResultadoItem(
+                faixa=faixa,
+                caminho=destino,
+                pulada=True,
+                qualidade_real=qualidade_da_tag(destino) or (QUALIDADE_PREVIEW if settings.preview else ""),
+                tier=QUALITY_NAMES[settings.quality],
+                codec="MP3",
+            )
     if not settings.preview:
         raise StreamProtegidoError(
             f"{faixa.titulo or faixa.id}: stream completo do Deezer é "
@@ -222,6 +316,26 @@ def baixar_faixa(
     )
 
 
+def _ler_sentinela(caminho: str) -> dict[str, Any]:
+    dados: dict[str, Any] = {"contexto": "", "preview": None, "ordem": [], "ids": []}
+    if not os.path.isfile(caminho):
+        return dados
+    with open(caminho, encoding="utf-8", errors="replace") as fh:
+        for linha in fh:
+            linha = linha.strip()
+            if linha.startswith("#contexto:"):
+                dados["contexto"] = linha[len("#contexto:") :]
+            elif linha.startswith("#preview:"):
+                dados["preview"] = linha[len("#preview:") :] == "1"
+            elif linha.startswith("#faixa:"):
+                partes = linha[len("#faixa:") :].split("|", 2)
+                if len(partes) == 3 and partes[0]:
+                    dados["ordem"].append(partes)
+            elif linha and not linha.startswith("#"):
+                dados["ids"].append(linha)
+    return dados
+
+
 def gravar_capa_e_sentinela(
     settings: Settings,
     plano: PlanoLote,
@@ -230,6 +344,7 @@ def gravar_capa_e_sentinela(
     *,
     sentinela: bool = True,
     contexto: str = "",
+    preview: bool | None = None,
 ) -> None:
     if not resultados:
         return
@@ -245,25 +360,39 @@ def gravar_capa_e_sentinela(
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
-            anteriores: list[str] = []
-            contexto_anterior = ""
-            if os.path.isfile(caminho):
-                with open(caminho, encoding="utf-8", errors="replace") as fh:
-                    for linha in fh:
-                        linha = linha.strip()
-                        if linha.startswith("#contexto:"):
-                            contexto_anterior = linha[len("#contexto:") :]
-                        elif linha:
-                            anteriores.append(linha)
+            anterior = _ler_sentinela(caminho)
             resolvidos = {r.faixa.id for r in resultados if not r.erro}
-            faltantes = [a for a in anteriores if a not in resolvidos]
+            faltantes = [a for a in anterior["ids"] if a not in resolvidos]
             for resultado in resultados:
                 if resultado.erro and resultado.faixa.id not in faltantes:
                     faltantes.append(resultado.faixa.id)
-            contexto_final = contexto or contexto_anterior
+            contexto_final = contexto or plano.contexto or anterior["contexto"]
+            preview_final = preview
+            if preview_final is None:
+                preview_final = plano.preview if plano.preview is not None else anterior["preview"]
+            if preview_final is None:
+                preview_final = settings.preview
+            # Ordem completa do lote (posição + nome reservado) para o
+            # retry retomar no destino original e o M3U não encolher.
+            ordem: list[list[str]] = [list(p) for p in anterior["ordem"]]
+            conhecidos = {p[0] for p in ordem}
+            for indice, faixa in enumerate(plano.faixas):
+                destino = plano.destinos.get(indice, "")
+                nome = os.path.basename(destino) if destino else nome_arquivo(settings, faixa) + ".mp3"
+                if faixa.id in conhecidos:
+                    ordem = [
+                        [faixa.id, str(faixa.numero or ""), nome] if p[0] == faixa.id else p for p in ordem
+                    ]
+                else:
+                    ordem.append([faixa.id, str(faixa.numero or ""), nome])
+                    conhecidos.add(faixa.id)
             if faltantes:
                 os.makedirs(plano.pasta, exist_ok=True)
-                linhas = [f"#contexto:{contexto_final}"] if contexto_final else []
+                linhas = []
+                if contexto_final:
+                    linhas.append(f"#contexto:{contexto_final}")
+                linhas.append(f"#preview:{1 if preview_final else 0}")
+                linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}" for p in ordem]
                 linhas += faltantes
                 with open(caminho, "w", encoding="utf-8") as fh:
                     fh.write("\n".join(linhas) + "\n")
@@ -282,11 +411,13 @@ async def baixar_plano(
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
 ) -> list[ResultadoItem]:
-    async def worker(_indice: int, faixa: Faixa) -> ResultadoItem:
+    reservar_destinos(settings, plano)
+
+    async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
         if dry_run:
             resultado = ResultadoItem(
                 faixa=faixa,
-                caminho=os.path.join(plano.pasta, nome_arquivo(settings, faixa) + ".mp3"),
+                caminho=plano.destinos[indice],
                 pulada=True,
                 qualidade_real=plano.qualidades.get(faixa.id, ""),
                 tier=QUALITY_NAMES[settings.quality],
@@ -295,7 +426,13 @@ async def baixar_plano(
         else:
             try:
                 resultado = await asyncio.to_thread(
-                    baixar_faixa, settings, cliente, faixa, plano.pasta, capa=capa
+                    baixar_faixa,
+                    settings,
+                    cliente,
+                    faixa,
+                    plano.pasta,
+                    capa=capa,
+                    destino_reservado=plano.destinos[indice],
                 )
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
@@ -319,8 +456,19 @@ async def baixar_lote(
     *,
     dry_run: bool = False,
 ) -> list[ResultadoItem]:
-    async def worker(_indice: int, faixa: Faixa) -> ResultadoItem:
-        destino = os.path.join(pasta_album(settings, faixa), nome_arquivo(settings, faixa) + ".mp3")
+    # Reserva por pasta: homônimos do lote não disputam o mesmo destino.
+    usados: dict[str, set[str]] = {}
+    destinos: list[str] = []
+    for faixa in faixas:
+        pasta = pasta_album(settings, faixa)
+        destino = _destino_livre(
+            pasta, nome_arquivo(settings, faixa), faixa.id, usados.setdefault(pasta, set())
+        )
+        usados[pasta].add(destino)
+        destinos.append(destino)
+
+    async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
+        destino = destinos[indice]
         if dry_run or os.path.isfile(destino):
             return ResultadoItem(faixa=faixa, caminho=destino, pulada=True)
         try:

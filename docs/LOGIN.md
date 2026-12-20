@@ -2,7 +2,7 @@
 
 **Catálogo, busca, metadados e prévia oficial não pedem login.**
 Login serve só para dados da conta: favoritos (`sync-favorites`),
-playlists privadas e histórico.
+playlists privadas.
 
 ## OAuth oficial (principal)
 
@@ -27,7 +27,8 @@ aplicativo (grátis) e o programa usa as credenciais dele.
    `access_token` em `credentials.json` (0600), em
    `Documents/.deezer-dl-ultra` no iOS/a-Shell.
 
-Permissões pedidas: `basic_access,offline_access,manage_library,listening_history`.
+Permissões pedidas: `basic_access,offline_access` (só leitura;
+nenhuma permissão de escrita na biblioteca).
 
 ## Alternativa: token já obtido
 

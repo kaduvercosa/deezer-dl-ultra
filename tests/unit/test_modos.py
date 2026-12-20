@@ -259,13 +259,12 @@ def test_biblioteca_direto(biblioteca, tmp_path):
     assert plano is not None
 
 
-def test_login_instrucoes_e_visivel(biblioteca, monkeypatch):
+def test_login_instrucoes_sem_eco(biblioteca, monkeypatch):
     import deezer_dl.cli.login as login_mod
 
     assert any("developers.deezer.com" in linha for linha in login_mod.instrucoes_oauth())
-    linhas = iter(["abc123", ""])
-    monkeypatch.setattr("sys.stdin", type("S", (), {"readline": lambda self: next(linhas, "") + "\n"})())
-    assert "abc123" in login_mod._ler_visivel("prompt")
+    # Segredo nunca é aceito com eco: sem leitura oculta, recusa.
+    assert not hasattr(login_mod, "_ler_visivel")
 
 
 def test_cli_logout_perfil_config(biblioteca, capsys):

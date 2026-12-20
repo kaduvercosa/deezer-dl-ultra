@@ -84,78 +84,103 @@ def executar(
     *,
     perguntar: Perguntar = _perguntar,
     oculto: Callable[[str], str] | None = None,
+    reiniciar: bool = False,
 ) -> int:
+    """Executa ou retoma o assistente da etapa guardada.
+
+    ``assistente_incompleto`` guarda a próxima etapa antes de cada
+    uma e a configuração é gravada ao fim de cada etapa: interromper
+    (Ctrl+C/EOF) não perde o feito nem faz a próxima abertura pular
+    para a home com a configuração pela metade.
+    """
     oculto = oculto or login_mod.oculto_padrao
     settings = settings_mod.carregar(pasta)
     interativo_real = perguntar is _perguntar
+    inicio = 1 if reiniciar else (settings.assistente_incompleto or 1)
+    inicio = min(max(inicio, 1), 6)
     ap = apresentacao(settings.accent_color)
-    print(
-        "\n".join(
-            ap.painel(
-                "deezer-dl-ultra — primeira configuração",
-                linhas=[f"{i}. {etapa}" for i, etapa in enumerate(ETAPAS, 1)]
-                + ["Enter aceita o valor mostrado. Ctrl+C sai sem perder o feito."],
-            )
-        )
-    )
+    linhas = [f"{i}. {etapa}" for i, etapa in enumerate(ETAPAS, 1)]
+    linhas.append("Enter aceita o valor mostrado. Ctrl+C sai sem perder o feito.")
+    if inicio > 1:
+        linhas.append(f"Retomando da etapa {inicio} de 6 ({ETAPAS[inicio - 1]}).")
+    print("\n".join(ap.painel("deezer-dl-ultra — primeira configuração", linhas=linhas)))
+
+    def marcar(etapa: int) -> None:
+        settings.assistente_incompleto = etapa
+        settings_mod.salvar(settings, pasta)
+
     try:
         # 1. Cor primeiro, gravada na hora e valendo nas telas seguintes.
-        _etapa(1, "Cor de destaque", settings.accent_color)
-        if interativo_real:
-            settings.accent_color = escolher_accent(
-                ler=lambda prompt: input(prompt),
-                escrever=print,
-            )
-        else:
-            settings.accent_color = perguntar("Cor de destaque (R;G;B)", settings.accent_color)
-        settings_mod.salvar(settings, pasta)
+        if inicio <= 1:
+            marcar(1)
+            _etapa(1, "Cor de destaque", settings.accent_color)
+            if interativo_real:
+                settings.accent_color = escolher_accent(
+                    ler=lambda prompt: input(prompt),
+                    escrever=print,
+                )
+            else:
+                settings.accent_color = perguntar("Cor de destaque (R;G;B)", settings.accent_color)
+            marcar(2)
 
         # 2. Login guiado (mesmo fluxo do `dzdl login`), pulável.
-        _etapa(2, "Login", settings.accent_color)
-        if interativo_real:
-            _guardou, app_id = login_mod.executar_login(
-                pasta,
-                accent=settings.accent_color,
-                app_id_atual=settings.app_id,
-                permitir_pular=True,
-                perguntar=lambda prompt: input(prompt),
-                oculto=oculto,
-            )
-            if app_id:
-                settings.app_id = app_id
-        else:
-            perguntar("Login (vazio para pular; OAuth no interativo)", "")
-        settings_mod.salvar(settings, pasta)
+        if inicio <= 2:
+            marcar(2)
+            _etapa(2, "Login", settings.accent_color)
+            if interativo_real:
+                _guardou, app_id = login_mod.executar_login(
+                    pasta,
+                    accent=settings.accent_color,
+                    app_id_atual=settings.app_id,
+                    permitir_pular=True,
+                    perguntar=lambda prompt: input(prompt),
+                    oculto=oculto,
+                )
+                if app_id:
+                    settings.app_id = app_id
+            else:
+                perguntar("Login (vazio para pular; OAuth no interativo)", "")
+            marcar(3)
 
         # 3. Pasta validada e criada na hora.
-        _etapa(3, "Pasta", settings.accent_color)
-        settings.directory = settings_mod.normalizar_pasta_download(
-            perguntar("Pasta de download", settings.directory), "directory"
-        )
-        os.makedirs(settings.directory, exist_ok=True)
-        print(f"Pasta pronta: {settings.directory}")
+        if inicio <= 3:
+            marcar(3)
+            _etapa(3, "Pasta", settings.accent_color)
+            settings.directory = settings_mod.normalizar_pasta_download(
+                perguntar("Pasta de download", settings.directory), "directory"
+            )
+            os.makedirs(settings.directory, exist_ok=True)
+            print(f"Pasta pronta: {settings.directory}")
+            marcar(4)
 
         # 4. Qualidade pedida (tier; a real é por faixa).
-        _etapa(4, "Qualidade", settings.accent_color)
-        for codigo in sorted(QUALITY_NAMES):
-            print(f"  {codigo}. {QUALITY_NAMES[codigo]}: {QUALITY_LABELS[codigo]}")
-        print("  A qualidade mostrada é sempre a real de cada faixa.")
-        while True:
-            bruto = perguntar("Qualidade pedida", str(settings.quality)).strip()
-            if bruto.isdigit() and int(bruto) in QUALITY_NAMES:
-                settings.quality = int(bruto)
-                break
-            print("[!] escolha 0 (MP3 128), 1 (MP3 320) ou 2 (FLAC)")
+        if inicio <= 4:
+            marcar(4)
+            _etapa(4, "Qualidade", settings.accent_color)
+            for codigo in sorted(QUALITY_NAMES):
+                print(f"  {codigo}. {QUALITY_NAMES[codigo]}: {QUALITY_LABELS[codigo]}")
+            print("  A qualidade mostrada é sempre a real de cada faixa.")
+            while True:
+                bruto = perguntar("Qualidade pedida", str(settings.quality)).strip()
+                if bruto.isdigit() and int(bruto) in QUALITY_NAMES:
+                    settings.quality = int(bruto)
+                    break
+                print("[!] escolha 0 (MP3 128), 1 (MP3 320) ou 2 (FLAC)")
+            marcar(5)
 
         # 5. Nomes com atual + exemplo.
-        _etapa(5, "Nomes", settings.accent_color)
-        settings.folder_format = perguntar("Nome da pasta", settings.folder_format)
-        print(f"Exemplo: {_exemplo_pasta(settings.folder_format)}")
-        settings.track_format = perguntar("Nome da faixa", settings.track_format)
-        print(f"Exemplo: {_exemplo_faixa(settings.track_format)}")
-        settings.playlist_folder = perguntar("Nome da pasta de playlist", settings.playlist_folder)
+        if inicio <= 5:
+            marcar(5)
+            _etapa(5, "Nomes", settings.accent_color)
+            settings.folder_format = perguntar("Nome da pasta", settings.folder_format)
+            print(f"Exemplo: {_exemplo_pasta(settings.folder_format)}")
+            settings.track_format = perguntar("Nome da faixa", settings.track_format)
+            print(f"Exemplo: {_exemplo_faixa(settings.track_format)}")
+            settings.playlist_folder = perguntar("Nome da pasta de playlist", settings.playlist_folder)
+            marcar(6)
 
         # 6. Preferências.
+        marcar(6)
         _etapa(6, "Preferências", settings.accent_color)
         settings.lyrics = _sim_nao(perguntar, "Buscar letras? [s/n]", settings.lyrics)
         if settings.lyrics:
@@ -179,8 +204,9 @@ def executar(
                 break
             print("[!] escolha um número de 1 a 16")
         settings.validate()
+        marcar(6)
     except (KeyboardInterrupt, EOFError):
-        print("\nConfiguração interrompida; cor e login já feitos ficaram gravados.")
+        print("\nConfiguração interrompida; o feito ficou gravado e a próxima abertura retoma daqui.")
         return 130
     except (ConfigError, ValueError) as exc:
         print(f"[!] {exc}")
@@ -211,7 +237,7 @@ def executar(
     except (KeyboardInterrupt, EOFError):
         return 130
     if confirma in ("n", "nao", "não", "no"):
-        print("Não gravado (cor e login já feitos continuam valendo).")
+        print("Não confirmado; as etapas feitas ficaram gravadas e a próxima abertura retoma.")
         return 130
     settings.assistente_incompleto = 0
     settings_mod.salvar(settings, pasta)

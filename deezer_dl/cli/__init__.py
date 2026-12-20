@@ -20,6 +20,7 @@ import time
 from deezer_dl import __version__
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
+from deezer_dl.api.models import Faixa
 from deezer_dl.api.referencia import Referencia, eh_id, parse_referencia
 from deezer_dl.biblioteca.local import (
     artistas,
@@ -292,6 +293,8 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--artistas", action="store_true")
         if nome == "duplicates":
             sp.add_argument("--por-isrc", action="store_true")
+        if nome == "retry":
+            sp.add_argument("--preview", action="store_true", help="baixar a prévia oficial de 30s")
 
     doctor = sub.add_parser("doctor", aliases=["check"], help="diagnóstico do ambiente")
     doctor.add_argument("--json", action="store_true")
@@ -494,6 +497,7 @@ def _executar_plano(
     subtitulo: str,
     capa_url: str = "",
     playlist: bool = False,
+    contexto: str = "",
 ) -> int:
     ap = apresentacao(settings.accent_color)
     dry_run = bool(getattr(args, "dry_run", False))
@@ -530,7 +534,8 @@ def _executar_plano(
             resultados,
             capa,
             sentinela=not getattr(args, "no_sentinel", False),
-            contexto=f"playlist:{subtitulo}" if playlist else "",
+            contexto=contexto or plano.contexto or (f"playlist:{subtitulo}" if playlist else ""),
+            preview=settings.preview,
         )
         if playlist and not getattr(args, "no_m3u", False):
             _gravar_m3u(plano, resultados)
@@ -540,21 +545,29 @@ def _executar_plano(
 
 
 def _gravar_m3u(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
-    linhas = ["#EXTM3U"]
-    for resultado in resultados:
-        if resultado.caminho and not resultado.erro:
-            linhas.append(os.path.basename(resultado.caminho))
-    if len(linhas) > 1:
-        try:
-            os.makedirs(plano.pasta, exist_ok=True)
-            with open(
-                os.path.join(plano.pasta, "playlist.m3u"),
-                "w",
-                encoding="utf-8",
-            ) as fh:
-                fh.write("\n".join(linhas) + "\n")
-        except OSError:
-            pass
+    if plano.m3u_ordem:
+        # Retry: regenera da ordem completa da playlist, nunca só do
+        # subconjunto recuperado (as já baixadas continuam no M3U).
+        nomes = [nome for nome in plano.m3u_ordem if os.path.isfile(os.path.join(plano.pasta, nome))]
+        for resultado in resultados:
+            if resultado.caminho and not resultado.erro:
+                nome = os.path.basename(resultado.caminho)
+                if nome not in nomes:
+                    nomes.append(nome)
+    else:
+        nomes = [os.path.basename(r.caminho) for r in resultados if r.caminho and not r.erro]
+    if not nomes:
+        return
+    try:
+        os.makedirs(plano.pasta, exist_ok=True)
+        with open(
+            os.path.join(plano.pasta, "playlist.m3u"),
+            "w",
+            encoding="utf-8",
+        ) as fh:
+            fh.write("\n".join(["#EXTM3U", *nomes]) + "\n")
+    except OSError:
+        pass
 
 
 def _eventos_e_hooks(
@@ -630,6 +643,7 @@ def _baixar_ref(
             subtitulo=playlist.titulo,
             capa_url=playlist.capa_url,
             playlist=True,
+            contexto=f"playlist:{playlist.titulo}",
         )
     if ref.tipo == "track" or ref.track_id:
         faixa = cliente.faixa(ref.track_id or ref.id)
@@ -642,6 +656,7 @@ def _baixar_ref(
             titulo="Faixa",
             subtitulo=f"{faixa.artista} — {faixa.titulo}",
             capa_url=faixa.capa_url,
+            contexto=f"track:{faixa.id}",
         )
     if ref.tipo == "album":
         album = cliente.album(ref.id)
@@ -656,6 +671,7 @@ def _baixar_ref(
             titulo="Álbum",
             subtitulo=f"{album.artista} — {album.titulo}",
             capa_url=album.capa_url,
+            contexto=f"album:{album.id}",
         )
     # ID pelado: tenta faixa, álbum, playlist e artista, nessa ordem.
     ultimo: Exception | None = None
@@ -694,48 +710,68 @@ def _cmd_dl(
 ) -> int:
     settings = _settings(args)
     _aplicar_flags(args, settings)
-    alvos = _expandir_alvos(alvos if alvos is not None else args.alvos)
+    brutos = alvos if alvos is not None else args.alvos
     ap = apresentacao(settings.accent_color)
     dry_run = bool(getattr(args, "dry_run", False))
     cliente = _cliente(args, settings)
     codigo = 0
-    for alvo in alvos:
-        ref = parse_referencia(alvo)
-        print(
-            "\n".join(
-                ap.painel(
-                    {"album": "ÁLBUM", "track": "FAIXA", "playlist": "PLAYLIST", "artist": "ARTISTA"}.get(
-                        ref.tipo, "AMAZON MUSIC"
-                    ),
-                    pares=[
-                        ("ID", ref.id),
-                        (
-                            "Qualidade pedida",
-                            f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                        ),
-                        ("Destino", settings.directory),
-                        ("Modo", f"Paralelo ({settings.max_workers} workers)"),
-                    ],
+    for bruto in brutos:
+        # Falha de um alvo (link inválido, lista @ ausente) é do item,
+        # nunca do lote: a fila registra e os seguintes continuam.
+        try:
+            expandidos = _expandir_alvos([bruto])
+        except (DeezerUltraError, OSError) as exc:
+            print(f"[!] {bruto}: {exc}", file=sys.stderr)
+            if codigos_por_alvo is not None:
+                codigos_por_alvo[bruto] = 1
+            codigo |= 1
+            continue
+        codigo_bruto = 0
+        for alvo in expandidos:
+            try:
+                ref = parse_referencia(alvo)
+            except DeezerUltraError as exc:
+                print(f"[!] {alvo}: {exc}", file=sys.stderr)
+                codigo_bruto |= 1
+                continue
+            print(
+                "\n".join(
+                    ap.painel(
+                        {
+                            "album": "ÁLBUM",
+                            "track": "FAIXA",
+                            "playlist": "PLAYLIST",
+                            "artist": "ARTISTA",
+                        }.get(ref.tipo, "DEEZER"),
+                        pares=[
+                            ("ID", ref.id),
+                            (
+                                "Qualidade pedida",
+                                f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                            ),
+                            ("Destino", settings.directory),
+                            ("Modo", f"Paralelo ({settings.max_workers} workers)"),
+                        ],
+                    )
                 )
             )
-        )
-        aviso = verificar_espaco(settings)
-        if aviso:
-            print(f"Espaço livre: {aviso}")
-        if dry_run:
-            print(f"[dry-run] {ref.tipo or 'id'} {ref.id}: nada será baixado nem gravado")
-        codigo_alvo = 0
-        try:
-            if getattr(args, "tag_only", False):
-                codigo_alvo = _retag_ref(args, settings, cliente, ref)
-            else:
-                codigo_alvo = _baixar_ref(args, settings, cliente, ref)
-        except DeezerUltraError as exc:
-            print(f"[!] {exc}", file=sys.stderr)
-            codigo_alvo = 1
+            aviso = verificar_espaco(settings)
+            if aviso:
+                print(f"Espaço livre: {aviso}")
+            if dry_run:
+                print(f"[dry-run] {ref.tipo or 'id'} {ref.id}: nada será baixado nem gravado")
+            try:
+                if getattr(args, "tag_only", False):
+                    codigo_alvo = _retag_ref(args, settings, cliente, ref)
+                else:
+                    codigo_alvo = _baixar_ref(args, settings, cliente, ref)
+            except DeezerUltraError as exc:
+                print(f"[!] {exc}", file=sys.stderr)
+                codigo_alvo = 1
+            codigo_bruto |= codigo_alvo
         if codigos_por_alvo is not None:
-            codigos_por_alvo[alvo] = codigo_alvo
-        codigo |= codigo_alvo
+            codigos_por_alvo[bruto] = codigo_bruto
+        codigo |= codigo_bruto
     return codigo
 
 
@@ -781,7 +817,7 @@ def _retag_ref(
                     caminho,
                     faixa,
                     multi=settings.multi_value_tags,
-                    qualidade_real=plano.qualidades.get(faixa.id, ""),
+                    qualidade_real="",  # sem download: COMMENT real preservado
                     dry_run=bool(getattr(args, "dry_run", False)),
                 ):
                     alterados += 1
@@ -836,26 +872,52 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
 
 
 def _cmd_retry(args: argparse.Namespace) -> int:
-    """Retoma os .missing.txt respeitando o contexto (playlist/álbum)."""
+    """Retoma os .missing.txt na pasta da sentinela, do jeito original.
+
+    Destino é a pasta onde a sentinela mora (não o padrão atual do
+    perfil), o modo --preview gravado na sentinela vale de novo, a
+    posição/nome de cada faixa é o do lote original e o M3U é
+    regenerado da ordem completa. Sentinela antiga, sem metadados,
+    retoma na mesma pasta com o preview do perfil/flag.
+    """
+    import dataclasses
+
     settings = _settings(args)
+    _aplicar_flags(args, settings)
     raiz = os.path.expanduser(getattr(args, "pasta", "") or settings.directory)
-    grupos: list[tuple[str, list[str]]] = []  # (contexto, ids)
+    grupos: list[dict[str, object]] = []
     if os.path.isdir(raiz):
         for pasta, _sub, arquivos in os.walk(raiz):
             for nome in sorted(arquivos):
                 if not nome.endswith(".missing.txt"):
                     continue
                 contexto = ""
+                preview: bool | None = None
+                ordem: list[tuple[str, str, str]] = []
                 ids: list[str] = []
                 with open(os.path.join(pasta, nome), encoding="utf-8", errors="replace") as fh:
                     for linha in fh:
                         linha = linha.strip()
                         if linha.startswith("#contexto:"):
                             contexto = linha[len("#contexto:") :]
+                        elif linha.startswith("#preview:"):
+                            preview = linha[len("#preview:") :] == "1"
+                        elif linha.startswith("#faixa:"):
+                            partes = linha[len("#faixa:") :].split("|", 2)
+                            if len(partes) == 3 and partes[0]:
+                                ordem.append((partes[0], partes[1], partes[2]))
                         elif eh_id(linha):
                             ids.append(linha)
                 if ids:
-                    grupos.append((contexto, ids))
+                    grupos.append(
+                        {
+                            "pasta": pasta,
+                            "contexto": contexto,
+                            "preview": preview,
+                            "ordem": ordem,
+                            "ids": ids,
+                        }
+                    )
     if not grupos:
         args.comando = "retry"
         return _cmd_local(args)
@@ -864,22 +926,63 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             setattr(args, atributo, False)
     cliente = _cliente(args, settings)
     codigo = 0
-    for contexto, ids in grupos:
-        if contexto.startswith("playlist:"):
-            nome_playlist = contexto[len("playlist:") :]
-            faixas = [cliente.faixa(id) for id in ids]
-            plano = planejar_playlist(settings, cliente, nome_playlist, faixas)
-            codigo |= _executar_plano(
-                args,
-                settings,
-                cliente,
-                plano,
-                titulo="Retry",
-                subtitulo=nome_playlist,
-                playlist=True,
-            )
-        else:
-            codigo |= _cmd_dl(args, ids)
+    for grupo in grupos:
+        pasta = str(grupo["pasta"])
+        contexto = str(grupo["contexto"])
+        ordem_bruta = grupo["ordem"]
+        ordem_grupo: list[tuple[str, str, str]] = list(ordem_bruta) if isinstance(ordem_bruta, list) else []
+        ids_brutos = grupo["ids"]
+        ids_grupo: list[str] = list(ids_brutos) if isinstance(ids_brutos, list) else []
+        por_id = {fid: (numero, nome) for fid, numero, nome in ordem_grupo}
+        settings_grupo = settings
+        if grupo["preview"] is not None:
+            settings_grupo = dataclasses.replace(settings, preview=bool(grupo["preview"]))
+        faixas: list[Faixa] = []
+        destinos: dict[int, str] = {}
+        for fid in ids_grupo:
+            try:
+                faixa = cliente.faixa(fid)
+            except DeezerUltraError as exc:
+                print(f"[!] retry {fid}: {exc}", file=sys.stderr)
+                codigo |= 1
+                continue
+            numero, nome = por_id.get(fid, ("", ""))
+            if numero.isdigit():
+                faixa.numero = int(numero)
+            if ordem_grupo:
+                faixa.total_faixas = len(ordem_grupo)
+            if nome:
+                destinos[len(faixas)] = os.path.join(pasta, nome)
+            faixas.append(faixa)
+        if not faixas:
+            continue
+        m3u_ordem = [nome for _fid, _numero, nome in ordem_grupo]
+        if not m3u_ordem:
+            m3u_existente = os.path.join(pasta, "playlist.m3u")
+            if os.path.isfile(m3u_existente):
+                with open(m3u_existente, encoding="utf-8", errors="replace") as fh:
+                    m3u_ordem = [linha.strip() for linha in fh if linha.strip() and not linha.startswith("#")]
+        eh_playlist = contexto.startswith("playlist:") or bool(m3u_ordem)
+        plano = PlanoLote(
+            faixas=faixas,
+            pasta=pasta,
+            qualidades={f.id: "MP3 prévia 30s" if settings_grupo.preview else "" for f in faixas},
+            destinos=destinos,
+            m3u_ordem=m3u_ordem,
+            contexto=contexto,
+            preview=settings_grupo.preview,
+        )
+        subtitulo = contexto.split(":", 1)[1] if ":" in contexto else pasta
+        codigo |= _executar_plano(
+            args,
+            settings_grupo,
+            cliente,
+            plano,
+            titulo="Retry",
+            subtitulo=subtitulo,
+            playlist=eh_playlist,
+            contexto=contexto,
+        )
     return codigo
 
 
@@ -1203,6 +1306,7 @@ def _cmd_favoritos(args: argparse.Namespace) -> int:
         titulo="Favoritos",
         subtitulo="faixas favoritas da conta",
         playlist=True,
+        contexto="playlist:Favoritos",
     )
 
 
@@ -1550,7 +1654,7 @@ def main(argv: list[str] | None = None) -> int:
     args.comando = comando or None
     try:
         if args.reset:
-            return assistente.executar(_pasta_perfil(args))
+            return assistente.executar(_pasta_perfil(args), reiniciar=True)
         if args.show_config:
             args.acao, args.chave, args.valor, args.json = "show", "", "", False
             return _cmd_config(args)
@@ -1567,7 +1671,8 @@ def main(argv: list[str] | None = None) -> int:
             comando = "watch"
         if not args.comando:
             config_existe = os.path.isfile(settings_mod.caminho_config(_pasta_perfil(args)))
-            if not config_existe and sys.stdin.isatty() and sys.stdout.isatty():
+            incompleto = bool(config_existe and _settings(args).assistente_incompleto)
+            if (not config_existe or incompleto) and sys.stdin.isatty() and sys.stdout.isatty():
                 return assistente.executar(_pasta_perfil(args))
             settings = _settings(args)
             print(

@@ -1,0 +1,308 @@
+"""Regressões dos 10 apontamentos do devin-ai no PR #1 (offline)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from deezer_dl.api import auth, oauth
+from deezer_dl.api.models import Faixa
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.downloader import baixar_faixa, baixar_plano, id_da_tag, planejar_playlist
+
+MP3 = (b"\xff\xfb\x90\x00" + b"\x00" * 413) * 4
+
+
+class ClientePreview:
+    def __init__(self, falhar: set[str] | None = None):
+        self.falhar = falhar or set()
+
+    def baixar_preview(self, faixa):
+        if faixa.id in self.falhar:
+            raise RuntimeError("prévia indisponível")
+        return MP3
+
+
+def _faixa(fid: str, titulo: str = "Intro", numero: int = 1) -> Faixa:
+    return Faixa(
+        id=fid,
+        titulo=titulo,
+        artista="Artista",
+        artista_album="Artista",
+        album="Álbum",
+        numero=numero,
+        total_faixas=2,
+        ano="2026",
+        preview_url="https://cdn.example/p.mp3",
+    )
+
+
+def _settings(tmp_path, **kw) -> Settings:
+    base = {"directory": str(tmp_path / "downloads"), "preview": True, "track_format": "{title}"}
+    base.update(kw)
+    return Settings(**base)
+
+
+def test_1_paralelo_homonimos_nao_sobrescreve(tmp_path):
+    s = _settings(tmp_path, max_workers=2)
+    faixas = [_faixa("111", numero=1), _faixa("222", numero=2)]
+    plano = planejar_playlist(s, None, "Minha", faixas)
+    resultados = asyncio.run(baixar_plano(s, ClientePreview(), plano))
+    assert [r.erro for r in resultados] == ["", ""]
+    caminhos = [r.caminho for r in resultados]
+    assert len(set(caminhos)) == 2
+    assert [id_da_tag(c) for c in caminhos] == ["111", "222"]
+
+
+def test_2_id_mp3_lido_e_homonimo_sequencial_preserva(tmp_path):
+    s = _settings(tmp_path)
+    pasta = str(tmp_path / "p")
+    primeiro = baixar_faixa(s, ClientePreview(), _faixa("111"), pasta)
+    assert id_da_tag(primeiro.caminho) == "111"
+    segundo = baixar_faixa(s, ClientePreview(), _faixa("222", numero=2), pasta)
+    assert not segundo.pulada
+    assert segundo.caminho != primeiro.caminho
+    assert id_da_tag(primeiro.caminho) == "111"
+    assert id_da_tag(segundo.caminho) == "222"
+    # Retag do segundo não cruza para o primeiro.
+    de_novo = baixar_faixa(s, ClientePreview(), _faixa("222", numero=2), pasta)
+    assert de_novo.pulada and de_novo.caminho == segundo.caminho
+
+
+def _playlist_json():
+    def faixa(fid, titulo, posicao_album):
+        return {
+            "id": int(fid),
+            "title": titulo,
+            "track_position": posicao_album,
+            "preview": "https://cdn.example/p.mp3",
+            "artist": {"id": 1, "name": "Artista"},
+            "album": {"id": 9, "title": "Álbum"},
+        }
+
+    return faixa
+
+
+def test_3_4_retry_destino_original_preview_posicao_e_m3u(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from tests.unit.test_deezer import cliente
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    faixa = _playlist_json()
+    # Posições de álbum invertidas em relação à playlist (2, 1).
+    f1, f2 = faixa("111", "Um", 2), faixa("222", "Dois", 1)
+    rotas = {
+        "/playlist/9": {"id": 9, "title": "Minha", "tracks": {"data": [f1, f2], "total": 2}},
+        "/playlist/9/tracks": {"data": [f1, f2], "total": 2},
+        "/track/111": f1,
+        "/track/222": f2,
+        "/p.mp3": MP3,
+    }
+    real = cliente(rotas)
+    estado = {"falhar_222": True}
+
+    class Falso:
+        def __getattr__(self, nome):
+            return getattr(real, nome)
+
+        def baixar_preview(self, faixa_obj):
+            if estado["falhar_222"] and faixa_obj.id == "222":
+                raise RuntimeError("prévia indisponível")
+            return MP3
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
+    padrao = tmp_path / "padrao"
+    custom = tmp_path / "musica-custom"
+    assert cli.main(["config", "set", "directory", str(padrao)]) == 0
+    # --preview só na linha de comando; destino customizado com -d.
+    assert (
+        cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview", "-d", str(custom)]) == 1
+    )
+    pasta_playlist = custom / "Minha"
+    assert (pasta_playlist / ".missing.txt").is_file()
+    m3u_antes = (pasta_playlist / "playlist.m3u").read_text().splitlines()
+    assert len([linha for linha in m3u_antes if linha.endswith(".mp3")]) == 1
+
+    estado["falhar_222"] = False
+    assert cli.main(["retry", str(custom)]) == 0
+    # Recuperada na pasta original, com nome pela posição da playlist (02).
+    recuperada = pasta_playlist / "02. Dois.mp3"
+    assert recuperada.is_file(), sorted(p.name for p in pasta_playlist.iterdir())
+    assert id_da_tag(str(recuperada)) == "222"
+    assert not (pasta_playlist / ".missing.txt").exists()
+    # M3U completo, na ordem da playlist, sem perder a primeira.
+    linhas = [
+        linha
+        for linha in (pasta_playlist / "playlist.m3u").read_text().splitlines()
+        if linha.endswith(".mp3")
+    ]
+    assert linhas == ["01. Um.mp3", "02. Dois.mp3"]
+    # Nada foi parar no diretório padrão do perfil.
+    assert not list(padrao.rglob("*.mp3")) if padrao.exists() else True
+
+
+def test_5_retag_nao_marca_preview_como_flac(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from tests.unit.test_deezer import cliente
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    faixa = _playlist_json()
+    f1 = faixa("111", "Um", 1)
+    rotas = {
+        "/playlist/9": {"id": 9, "title": "Minha", "tracks": {"data": [f1], "total": 1}},
+        "/playlist/9/tracks": {"data": [f1], "total": 1},
+        "/p.mp3": MP3,
+    }
+    real = cliente(rotas)
+
+    class Falso:
+        def __getattr__(self, nome):
+            return getattr(real, nome)
+
+        def baixar_preview(self, faixa_obj):
+            return MP3
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
+    destino = tmp_path / "saida"
+    assert cli.main(["config", "set", "directory", str(destino)]) == 0
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview"]) == 0
+    arquivo = destino / "Minha" / "01. Um.mp3"
+    assert arquivo.is_file()
+    # Retag sem --preview, tier padrão FLAC: COMMENT real preservado.
+    assert cli.main(["dl", "https://www.deezer.com/playlist/9", "--tag-only"]) == 0
+    from mutagen.id3 import ID3
+
+    comentarios = [str(f) for f in ID3(str(arquivo)).getall("COMM")]
+    assert comentarios == ["MP3 prévia 30s"]
+
+
+def test_6_fila_link_invalido_nao_bloqueia(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from tests.unit.test_deezer import FAIXA_JSON, cliente
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    rotas = {
+        "/album/302127": {
+            "id": 302127,
+            "title": "Discovery",
+            "artist": {"name": "Daft Punk"},
+            "release_date": "2001-03-12",
+            "nb_tracks": 1,
+            "tracks": {"data": [FAIXA_JSON]},
+        },
+        "/album/302127/tracks": {"data": [FAIXA_JSON], "total": 1},
+        "/p.mp3": MP3,
+    }
+    real = cliente(rotas)
+
+    class Falso:
+        def __getattr__(self, nome):
+            return getattr(real, nome)
+
+        def baixar_preview(self, faixa_obj):
+            return MP3
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
+    destino = tmp_path / "saida"
+    assert cli.main(["config", "set", "directory", str(destino)]) == 0
+    assert cli.main(["fila", "adicionar", "https://example.com/quebrado"]) == 0
+    assert cli.main(["fila", "adicionar", "https://www.deezer.com/album/302127"]) == 0
+    assert cli.main(["fila", "baixar", "--preview"]) == 1  # um falhou, outro baixou
+    assert list(destino.rglob("*.mp3"))
+    fila = json.loads((tmp_path / "cfg" / "fila.json").read_text())
+    estados = {i["link"]: i["estado"] for i in fila}
+    assert estados["https://example.com/quebrado"] == "falhou"
+    assert estados["https://www.deezer.com/album/302127"] == "baixado"
+
+
+def test_7_salvar_sessao_sem_fchmod(tmp_path, monkeypatch):
+    monkeypatch.delattr(os, "fchmod", raising=False)
+    auth.salvar_sessao(auth.Sessao(access_token="tok", nome="Eduardo"), str(tmp_path))
+    assert auth.ler_sessao(str(tmp_path)).access_token == "tok"
+
+
+def test_8_assistente_interrompido_retoma(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from deezer_dl.cli import assistente
+    from deezer_dl.configuracao import settings as settings_mod
+
+    pasta = str(tmp_path / "cfg")
+    respostas = iter(["255;0;0"])
+
+    def perguntar(rotulo, atual=""):
+        try:
+            return next(respostas)
+        except StopIteration:
+            raise KeyboardInterrupt from None
+
+    assert assistente.executar(pasta, perguntar=perguntar) == 130
+    gravado = settings_mod.carregar(pasta)
+    assert gravado.assistente_incompleto >= 2  # próxima etapa: login
+
+    # Abertura interativa sem comando retoma o assistente.
+    chamado = {}
+    monkeypatch.setattr(
+        cli.assistente, "executar", lambda pasta=None: chamado.setdefault("pasta", pasta) or 0
+    )
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", pasta)
+    assert cli.main([]) == 0
+    assert "pasta" in chamado  # retomou (pasta via ambiente = None)
+
+
+def test_8b_assistente_retoma_da_etapa_guardada(tmp_path):
+    from deezer_dl.cli import assistente
+    from deezer_dl.configuracao import settings as settings_mod
+
+    pasta = str(tmp_path / "cfg")
+    s = settings_mod.carregar(pasta)
+    s.assistente_incompleto = 3  # pasta é a próxima
+    settings_mod.salvar(s, pasta)
+    perguntas: list[str] = []
+    respostas = iter(
+        [str(tmp_path / "downloads"), "2", "{album_artist} - {album}", "{track_number}. {title}", "Playlists"]
+    )
+
+    def perguntar(rotulo, atual=""):
+        perguntas.append(rotulo)
+        if rotulo.startswith(
+            ("Buscar", "Gravar arquivo", "Preferir", "Baixar prévia", "Buscar capa", "Tags")
+        ):
+            return "n"
+        if rotulo.startswith("Downloads paralelos"):
+            return "5"
+        if rotulo.startswith("Gravar esta"):
+            return "s"
+        return next(respostas)
+
+    assert assistente.executar(pasta, perguntar=perguntar) == 0
+    assert not any("Cor de destaque" in p for p in perguntas)
+    assert settings_mod.carregar(pasta).assistente_incompleto == 0
+
+
+def test_9_login_sem_leitura_oculta_recusa_sem_eco(tmp_path, monkeypatch):
+    import deezer_dl.cli.login as login_mod
+    from deezer_dl.nucleo.exceptions import AuthError
+
+    # Sem candidatos de tty e getpass sem eco: recusa, nunca lê visível.
+    monkeypatch.setattr(login_mod, "_candidatos_tty", lambda: [])
+    import getpass as getpass_mod
+
+    def sem_eco(prompt=""):
+        raise getpass_mod.GetPassWarning("sem eco")
+
+    monkeypatch.setattr(login_mod.getpass, "getpass", sem_eco)
+    assert not hasattr(login_mod, "_ler_visivel")
+    with pytest.raises(AuthError):
+        login_mod.oculto_padrao("token:\n- ")
+
+
+def test_10_oauth_sem_permissao_de_escrita():
+    assert "manage_library" not in oauth.PERMISSOES
+    assert "delete_library" not in oauth.PERMISSOES
+    url = oauth.url_autorizacao("123", "https://localhost/callback")
+    assert "manage_library" not in url

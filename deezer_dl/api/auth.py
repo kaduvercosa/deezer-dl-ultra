@@ -1,7 +1,7 @@
 """Sessão Deezer guardada localmente (OAuth oficial).
 
 Catálogo público não pede login. Login só libera dados da conta
-(favoritos, playlists privadas, histórico) via ``access_token`` do
+(favoritos e playlists privadas) via ``access_token`` do
 OAuth oficial de desenvolvedor. O token mora em ``credentials.json``
 0600, nunca no config.ini, nunca exibido. Nenhum cookie de navegador
 nem token de API privada é usado.
@@ -67,7 +67,11 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
     }
     fd, temporario = tempfile.mkstemp(dir=os.path.dirname(destino), prefix=".credenciais-", suffix=".tmp")
     try:
-        os.fchmod(fd, 0o600)
+        # os.fchmod não existe no Windows: lá a proteção é a do
+        # diretório do usuário; no POSIX o arquivo nasce 0600.
+        fchmod = getattr(os, "fchmod", None)
+        if fchmod is not None:
+            fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(dados, fh, ensure_ascii=False, indent=2)
         os.replace(temporario, destino)

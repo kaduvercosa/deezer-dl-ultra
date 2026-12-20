@@ -261,90 +261,18 @@ def _ler_oculto_tty(fd: int, prompt: str) -> str:
     return "".join(caracteres)
 
 
-def _mostrar_na_tela(texto: str) -> None:
-    """Aviso/prompt da colagem visível onde a pessoa realmente vê.
-
-    Com o stderr redirecionado, avisar só nele escondia o aviso de
-    quem cola com eco ativo -- credencial exposta sem saber. Se o
-    stderr não é terminal, o aviso vai para o stdout, onde o resto
-    da interface já aparece.
-    """
-    try:
-        if os.isatty(sys.stderr.fileno()):
-            _mostrar(texto)
-            return
-    except (AttributeError, OSError, ValueError):
-        pass
-    try:
-        print(texto, end="", flush=True)
-    except (OSError, ValueError):
-        _mostrar(texto)
-
-
-def _ler_visivel(prompt: str) -> str:
-    """Último recurso: colagem visível, avisada antes na tela.
-
-    Só quando nenhum caminho oculto existe (sem candidato em modo
-    cru e o getpass sem conseguir desligar o eco ou quebrando no
-    descritor). Recusar aqui deixava o login impossível no aparelho
-    real; degradar avisando é melhor que travar -- a pessoa decide
-    colar sabendo que aparece, e apaga a tela depois. A colagem pode
-    ter quebra de linha no meio (código da URL após
-    a quebra): lê linhas até uma linha vazia concluir, para nunca
-    guardar fragmento truncado no lugar da sessão anterior. Linha
-    vazia logo na primeira devolve vazio (pular no assistente) e
-    EOF com conteúdo conclui; EOF sem nada continua EOF, para o
-    Ctrl+D não virar colagem vazia silenciosa.
-    """
-    _mostrar_na_tela(
-        "[!] Este terminal não aceitou a leitura oculta: a colagem vai\n"
-        "    aparecer na tela. Cole, aperte Enter duas vezes (linha\n"
-        "    vazia conclui) e apague a tela depois (a alternativa sem\n"
-        "    colar é: dzdl login --token).\n"
-    )
-    _mostrar_na_tela(prompt)
-    linhas: list[str] = []
-    tamanho = 0
-    while True:
-        try:
-            linha = sys.stdin.readline()
-        except (AttributeError, OSError, ValueError) as exc:
-            raise AuthError(
-                "este terminal não aceitou nem a leitura visível da "
-                "colagem, então nada foi guardado. Use a alternativa: "
-                "dzdl login --token"
-            ) from exc
-        if not linha:  # EOF
-            if not linhas:
-                raise EOFError
-            break
-        linha = linha.rstrip("\r\n")
-        if not linha:
-            break  # linha vazia conclui (ou pula, se for a primeira)
-        tamanho += len(linha) + 1
-        if tamanho > _LIMITE_COLAGEM:
-            raise AuthError(
-                "a colagem passou do tamanho esperado e foi "
-                "descartada sem guardar nada. Cole só a URL "
-                "completa da página final do login"
-            )
-        linhas.append(linha)
-    return "\n".join(linhas)
-
-
 def oculto_padrao(prompt: str) -> str:
-    """Colagem oculta de verdade; sem caminho oculto, degrada avisando.
+    """Colagem oculta de verdade; sem caminho oculto, recusa.
 
-    Segredo (URL com código, cookie) não pode aparecer na tela. Com
-    terminal POSIX, lê em modo cru (``_ler_oculto_tty``), que aceita
-    a colagem longa do a-Shell, tentando cada descritor candidato:
-    um que recuse termios (o ``/dev/tty`` do a-Shell dá EBADF) não
-    derruba o login -- o próximo candidato assume. Sem terminal ou
-    sem ``termios`` (Windows), cai para o ``getpass``: ele avisa com
-    ``GetPassWarning`` quando não consegue desligar o eco -- aqui
-    isso, e OSError cru do terminal também, degradam para a leitura
-    visível avisada (``_ler_visivel``) em vez de recusar a colagem
-    e deixar o login impossível.
+    Segredo (código da URL, secret, token) nunca é aceito com eco:
+    quem acompanha ou grava a sessão veria a credencial. Com terminal
+    POSIX, lê em modo cru (``_ler_oculto_tty``), que aceita a colagem
+    longa do a-Shell, tentando cada descritor candidato: um que
+    recuse termios (o ``/dev/tty`` do a-Shell dá EBADF) não derruba o
+    login -- o próximo candidato assume. Sem terminal ou sem
+    ``termios`` (Windows), cai para o ``getpass``; se ele não
+    conseguir desligar o eco, o login é recusado com erro claro e
+    nada é guardado, em vez de degradar para leitura visível.
     """
     try:
         import termios  # noqa: F401
@@ -366,14 +294,19 @@ def oculto_padrao(prompt: str) -> str:
         warnings.simplefilter("error", getpass.GetPassWarning)
         try:
             return getpass.getpass(prompt)
-        except (getpass.GetPassWarning, OSError):
-            return _ler_visivel(prompt)
+        except (getpass.GetPassWarning, OSError) as exc:
+            raise AuthError(
+                "este terminal não aceitou a leitura oculta, então "
+                "nada foi guardado: segredo não é aceito com eco na "
+                "tela. Rode o login num terminal interativo (no "
+                "a-Shell, direto na aba do terminal)"
+            ) from exc
 
 
 def instrucoes_oauth() -> list[str]:
     return [
         "Catálogo, busca e prévia não pedem login. Login é só para",
-        "favoritos, playlists privadas e histórico da sua conta.",
+        "favoritos, playlists privadas da sua conta.",
         "",
         "1. Crie um aplicativo em https://developers.deezer.com/myapps",
         "   (nome livre; redirect_uri pode ser https://localhost/callback,",
