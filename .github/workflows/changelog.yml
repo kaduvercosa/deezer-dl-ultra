@@ -1,0 +1,14 @@
+name: Changelog
+# Notas de release sempre geradas pelo changelog automático do GitHub
+# (regra do dono, 2026-12-20); este workflow só valida o CHANGELOG.md.
+on:
+  pull_request:
+    paths: ["CHANGELOG.md"]
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: test -s CHANGELOG.md
