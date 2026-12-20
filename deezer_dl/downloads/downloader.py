@@ -419,7 +419,26 @@ def gravar_capa_e_sentinela(
                 ]
                 for indice, faixa in enumerate(plano.faixas)
             ]
-            mesmo_contexto = not anterior["contexto"] or anterior["contexto"] == contexto_final
+
+            # Identidade da coleção: contexto exato, ou playlist pelo
+            # ID (título pode mudar sem mudar a pasta). Sentinela
+            # antiga só com título migra na primeira sync completa
+            # de playlist na mesma pasta.
+            def _identidade(ctx: str) -> str:
+                partes = ctx.split(":", 2)
+                if len(partes) == 3 and partes[0] == "playlist" and partes[1].isdigit():
+                    return f"playlist:{partes[1]}"
+                return ctx
+
+            mesmo_contexto = (
+                not anterior["contexto"]
+                or _identidade(anterior["contexto"]) == _identidade(contexto_final)
+                or (
+                    anterior["contexto"].startswith("playlist:")
+                    and contexto_final.startswith("playlist:")
+                    and not _identidade(anterior["contexto"]).split(":")[-1].isdigit()
+                )
+            )
             if plano.ordem_completa and mesmo_contexto:
                 # Sync do lote inteiro: ordem atual substitui a antiga
                 # e quem saiu da playlist não volta pelo retry/M3U.
@@ -445,8 +464,8 @@ def gravar_capa_e_sentinela(
                 linhas.append(f"#preview:{1 if preview_final else 0}")
                 linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}|{p[3]}" for p in ordem]
                 linhas += faltantes
-                with open(caminho, "w", encoding="utf-8") as fh:
-                    fh.write("\n".join(linhas) + "\n")
+                with open(caminho, "w", encoding="utf-8") as arquivo:
+                    arquivo.write("\n".join(linhas) + "\n")
             elif os.path.isfile(caminho):
                 os.remove(caminho)
         except OSError:

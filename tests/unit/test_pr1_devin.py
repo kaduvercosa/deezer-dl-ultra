@@ -447,3 +447,35 @@ def test_16_faixas_avulsas_mesma_pasta_preservam_pendencias(tmp_path):
         )
     texto = open(os.path.join(plano.pasta, ".missing.txt")).read()
     assert "\n111\n" in texto and "\n222\n" in texto
+
+
+def test_17_playlist_renomeada_mesma_pasta_remove_pendencia(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    s = _settings(tmp_path)
+    pasta = tmp_path / "Rock／Pop"
+    plano = PlanoLote(
+        faixas=[_faixa("111", "Um", 1), _faixa("222", "Dois", 2)],
+        pasta=str(pasta),
+        ordem_completa=True,
+    )
+    gravar_capa_e_sentinela(
+        s,
+        plano,
+        [ResultadoItem(faixa=f, erro="x") for f in plano.faixas],
+        None,
+        contexto="playlist:9:Rock/Pop",
+        preview=False,
+    )
+    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta), ordem_completa=True)
+    gravar_capa_e_sentinela(
+        s,
+        plano2,
+        [ResultadoItem(faixa=plano2.faixas[0], erro="x")],
+        None,
+        contexto="playlist:9:Rock:Pop",
+        preview=True,
+    )
+    texto = (pasta / ".missing.txt").read_text()
+    assert "#faixa:111" not in texto and "\n111\n" not in texto
+    assert "#faixa:222" in texto

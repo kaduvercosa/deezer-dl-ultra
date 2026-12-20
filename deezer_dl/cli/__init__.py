@@ -643,7 +643,7 @@ def _baixar_ref(
             subtitulo=playlist.titulo,
             capa_url=playlist.capa_url,
             playlist=True,
-            contexto=f"playlist:{playlist.titulo}",
+            contexto=f"playlist:{playlist.id}:{playlist.titulo}",
         )
     if ref.tipo == "track" or ref.track_id:
         faixa = cliente.faixa(ref.track_id or ref.id)
@@ -982,7 +982,8 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             preview=settings_grupo.preview,
             ordem_completa=False,
         )
-        subtitulo = contexto.split(":", 1)[1] if ":" in contexto else pasta
+        partes_contexto = contexto.split(":", 2)
+        subtitulo = partes_contexto[-1] if len(partes_contexto) > 1 else pasta
         codigo |= _executar_plano(
             args,
             settings_grupo,
@@ -1317,7 +1318,7 @@ def _cmd_favoritos(args: argparse.Namespace) -> int:
         titulo="Favoritos",
         subtitulo="faixas favoritas da conta",
         playlist=True,
-        contexto="playlist:Favoritos",
+        contexto="playlist:favoritos:Favoritos",
     )
 
 
