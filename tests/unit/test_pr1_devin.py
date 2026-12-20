@@ -464,7 +464,7 @@ def test_17_playlist_renomeada_mesma_pasta_remove_pendencia(tmp_path):
         plano,
         [ResultadoItem(faixa=f, erro="x") for f in plano.faixas],
         None,
-        contexto="playlist:9:Rock/Pop",
+        contexto="playlist-id:9:Rock/Pop",
         preview=False,
     )
     plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta), ordem_completa=True)
@@ -473,9 +473,63 @@ def test_17_playlist_renomeada_mesma_pasta_remove_pendencia(tmp_path):
         plano2,
         [ResultadoItem(faixa=plano2.faixas[0], erro="x")],
         None,
-        contexto="playlist:9:Rock:Pop",
+        contexto="playlist-id:9:Rock:Pop",
         preview=True,
     )
     texto = (pasta / ".missing.txt").read_text()
     assert "#faixa:111" not in texto and "\n111\n" not in texto
     assert "#faixa:222" in texto
+
+
+def test_18_favoritos_nao_perde_pendencia_para_outra_playlist(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    s = _settings(tmp_path)
+    pasta = tmp_path / "Favoritos"
+    plano = PlanoLote(faixas=[_faixa("111", "Um", 1)], pasta=str(pasta), ordem_completa=True)
+    gravar_capa_e_sentinela(
+        s,
+        plano,
+        [ResultadoItem(faixa=plano.faixas[0], erro="x")],
+        None,
+        contexto="playlist-id:favoritos:Favoritos",
+    )
+    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta), ordem_completa=True)
+    gravar_capa_e_sentinela(
+        s,
+        plano2,
+        [ResultadoItem(faixa=plano2.faixas[0], erro="x")],
+        None,
+        contexto="playlist-id:77:Favoritos.",
+    )
+    texto = (pasta / ".missing.txt").read_text()
+    assert "\n111\n" in texto and "\n222\n" in texto
+
+
+def test_19_sentinela_legada_titulo_numerico_migra(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    s = _settings(tmp_path)
+    pasta = tmp_path / "2024"
+    plano = PlanoLote(
+        faixas=[_faixa("111", "Um", 1), _faixa("222", "Dois", 2)],
+        pasta=str(pasta),
+        ordem_completa=True,
+    )
+    gravar_capa_e_sentinela(
+        s,
+        plano,
+        [ResultadoItem(faixa=f, erro="x") for f in plano.faixas],
+        None,
+        contexto="playlist:2024",
+    )
+    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta), ordem_completa=True)
+    gravar_capa_e_sentinela(
+        s,
+        plano2,
+        [ResultadoItem(faixa=plano2.faixas[0], erro="x")],
+        None,
+        contexto="playlist-id:9:2024",
+    )
+    texto = (pasta / ".missing.txt").read_text()
+    assert "#faixa:111" not in texto and "\n111\n" not in texto

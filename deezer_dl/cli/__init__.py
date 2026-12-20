@@ -643,7 +643,7 @@ def _baixar_ref(
             subtitulo=playlist.titulo,
             capa_url=playlist.capa_url,
             playlist=True,
-            contexto=f"playlist:{playlist.id}:{playlist.titulo}",
+            contexto=f"playlist-id:{playlist.id}:{playlist.titulo}",
         )
     if ref.tipo == "track" or ref.track_id:
         faixa = cliente.faixa(ref.track_id or ref.id)
@@ -969,7 +969,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             if os.path.isfile(m3u_existente):
                 with open(m3u_existente, encoding="utf-8", errors="replace") as fh:
                     m3u_ordem = [linha.strip() for linha in fh if linha.strip() and not linha.startswith("#")]
-        eh_playlist = contexto.startswith("playlist:") or (
+        eh_playlist = contexto.startswith(("playlist:", "playlist-id:")) or (
             not contexto and os.path.isfile(os.path.join(pasta, "playlist.m3u"))
         )
         plano = PlanoLote(
@@ -982,8 +982,12 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             preview=settings_grupo.preview,
             ordem_completa=False,
         )
-        partes_contexto = contexto.split(":", 2)
-        subtitulo = partes_contexto[-1] if len(partes_contexto) > 1 else pasta
+        if contexto.startswith("playlist-id:"):
+            subtitulo = contexto.split(":", 2)[2] if contexto.count(":") >= 2 else pasta
+        elif ":" in contexto:
+            subtitulo = contexto.split(":", 1)[1]
+        else:
+            subtitulo = pasta
         codigo |= _executar_plano(
             args,
             settings_grupo,
@@ -1318,7 +1322,7 @@ def _cmd_favoritos(args: argparse.Namespace) -> int:
         titulo="Favoritos",
         subtitulo="faixas favoritas da conta",
         playlist=True,
-        contexto="playlist:favoritos:Favoritos",
+        contexto="playlist-id:favoritos:Favoritos",
     )
 
 

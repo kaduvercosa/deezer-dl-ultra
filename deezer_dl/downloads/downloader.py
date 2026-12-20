@@ -420,23 +420,31 @@ def gravar_capa_e_sentinela(
                 for indice, faixa in enumerate(plano.faixas)
             ]
 
-            # Identidade da coleção: contexto exato, ou playlist pelo
-            # ID (título pode mudar sem mudar a pasta). Sentinela
-            # antiga só com título migra na primeira sync completa
-            # de playlist na mesma pasta.
+            # Identidade inequívoca da coleção: playlist-id:<id>:<título>
+            # (favoritos = playlist-id:favoritos:...). Sentinela antiga
+            # playlist:<título> só migra quando o título completo é o
+            # mesmo -- pasta igual não prova identidade, e título
+            # numérico não é ID.
             def _identidade(ctx: str) -> str:
                 partes = ctx.split(":", 2)
-                if len(partes) == 3 and partes[0] == "playlist" and partes[1].isdigit():
-                    return f"playlist:{partes[1]}"
+                if len(partes) == 3 and partes[0] == "playlist-id":
+                    return f"playlist-id:{partes[1]}"
                 return ctx
+
+            def _titulo_playlist(ctx: str) -> str:
+                if ctx.startswith("playlist-id:"):
+                    return ctx.split(":", 2)[2] if ctx.count(":") >= 2 else ""
+                if ctx.startswith("playlist:"):
+                    return ctx[len("playlist:") :]
+                return ""
 
             mesmo_contexto = (
                 not anterior["contexto"]
                 or _identidade(anterior["contexto"]) == _identidade(contexto_final)
                 or (
                     anterior["contexto"].startswith("playlist:")
-                    and contexto_final.startswith("playlist:")
-                    and not _identidade(anterior["contexto"]).split(":")[-1].isdigit()
+                    and contexto_final.startswith("playlist-id:")
+                    and _titulo_playlist(anterior["contexto"]) == _titulo_playlist(contexto_final)
                 )
             )
             if plano.ordem_completa and mesmo_contexto:
