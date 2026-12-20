@@ -306,3 +306,128 @@ def test_10_oauth_sem_permissao_de_escrita():
     assert "delete_library" not in oauth.PERMISSOES
     url = oauth.url_autorizacao("123", "https://localhost/callback")
     assert "manage_library" not in url
+
+
+def test_11_retry_nao_sobrescreve_caminho_salvo_de_outra_faixa(tmp_path):
+    s = _settings(tmp_path)
+    pasta = tmp_path / "p"
+    pasta.mkdir()
+    ocupante = baixar_faixa(s, ClientePreview(), _faixa("222"), str(pasta))
+    from deezer_dl.downloads.downloader import PlanoLote
+
+    plano = PlanoLote(
+        faixas=[_faixa("111")],
+        pasta=str(pasta),
+        destinos={0: ocupante.caminho},
+        m3u_ordem=[os.path.basename(ocupante.caminho)],
+    )
+    resultados = asyncio.run(baixar_plano(s, ClientePreview(), plano))
+    assert resultados[0].caminho != ocupante.caminho
+    assert id_da_tag(ocupante.caminho) == "222"
+    assert id_da_tag(resultados[0].caminho) == "111"
+    assert plano.m3u_ordem == [os.path.basename(resultados[0].caminho)]
+
+
+def test_12_homonimos_so_caixa_diferente(tmp_path):
+    s = _settings(tmp_path, max_workers=1)
+    faixas = [_faixa("111", "Intro", 1), _faixa("222", "INTRO", 2)]
+    plano = planejar_playlist(s, None, "Minha", faixas)
+    resultados = asyncio.run(baixar_plano(s, ClientePreview(), plano))
+    nomes = [os.path.basename(r.caminho).casefold() for r in resultados]
+    assert len(set(nomes)) == 2
+    assert [id_da_tag(r.caminho) for r in resultados] == ["111", "222"]
+
+
+def test_13_retry_preview_explicito_vence_sentinela(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from tests.unit.test_deezer import cliente
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    faixa = _playlist_json()
+    f1 = faixa("111", "Um", 1)
+    rotas = {"/track/111": f1, "/p.mp3": MP3}
+    real = cliente(rotas)
+
+    class Falso:
+        def __getattr__(self, nome):
+            return getattr(real, nome)
+
+        def baixar_preview(self, faixa_obj):
+            return MP3
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
+    pasta = tmp_path / "album"
+    pasta.mkdir()
+    (pasta / ".missing.txt").write_text("#contexto:track:111\n#preview:0\n#faixa:111|1|01. Um.mp3\n111\n")
+    assert cli.main(["retry", str(pasta), "--preview"]) == 0
+    assert (pasta / "01. Um.mp3").is_file()
+
+
+def test_14_sentinela_ordem_completa_remove_saidas(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    s = _settings(tmp_path)
+    pasta = tmp_path / "pl"
+    plano = PlanoLote(faixas=[_faixa("111", "Um", 1), _faixa("222", "Dois", 2)], pasta=str(pasta))
+    gravar_capa_e_sentinela(
+        s,
+        plano,
+        [ResultadoItem(faixa=plano.faixas[0]), ResultadoItem(faixa=plano.faixas[1], erro="x")],
+        None,
+        contexto="playlist:Minha",
+        preview=True,
+    )
+    # Playlist ressincronizada sem a 111, 222 ainda pendente.
+    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta))
+    gravar_capa_e_sentinela(
+        s,
+        plano2,
+        [ResultadoItem(faixa=plano2.faixas[0], erro="x")],
+        None,
+        contexto="playlist:Minha",
+        preview=True,
+    )
+    texto = (pasta / ".missing.txt").read_text()
+    assert "#faixa:111" not in texto
+    assert "#faixa:222" in texto
+
+
+def test_15_retry_faixa_avulsa_sem_total_inventado_e_sem_m3u_com_capa(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from tests.unit.test_deezer import cliente
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    f1 = {
+        "id": 111,
+        "title": "Sete",
+        "track_position": 7,
+        "preview": "https://cdn.example/p.mp3",
+        "artist": {"id": 1, "name": "Artista"},
+        "album": {"id": 9, "title": "Álbum", "cover_xl": "https://cdn.example/xl.jpg"},
+    }
+    rotas = {"/track/111": f1, "/p.mp3": MP3, "/xl.jpg": b"\xff\xd8\xff\xe0" + b"\x00" * 50}
+    real = cliente(rotas)
+
+    class Falso:
+        def __getattr__(self, nome):
+            return getattr(real, nome)
+
+        def baixar_preview(self, faixa_obj):
+            return MP3
+
+        def baixar_capa(self, url):
+            return b"\xff\xd8\xff\xe0" + b"\x00" * 50
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
+    pasta = tmp_path / "album"
+    pasta.mkdir()
+    (pasta / ".missing.txt").write_text("#contexto:track:111\n#preview:1\n#faixa:111|7|07. Sete.mp3\n111\n")
+    assert cli.main(["retry", str(pasta)]) == 0
+    arquivo = pasta / "07. Sete.mp3"
+    assert arquivo.is_file()
+    assert not (pasta / "playlist.m3u").exists()
+    from mutagen.id3 import ID3
+
+    id3 = ID3(str(arquivo))
+    assert str(id3.getall("TRCK")[0]) == "7"
+    assert id3.getall("APIC")

@@ -18,6 +18,7 @@ import asyncio
 import os
 import shutil
 import tempfile
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -59,6 +60,9 @@ class PlanoLote:
     m3u_ordem: list[str] = field(default_factory=list)
     contexto: str = ""
     preview: bool | None = None
+    # Plano de lote completo (sync/download) substitui a ordem da
+    # sentinela; subconjunto (retry) preserva a ordem persistida.
+    ordem_completa: bool = True
 
 
 def _limpar_nome(nome: str) -> str:
@@ -206,24 +210,33 @@ def planejar_playlist(settings: Settings, cliente: Any, nome: str, faixas: list[
     return plano
 
 
+def _chave_caminho(caminho: str) -> str:
+    """Chave de colisão: caixa e normalização Unicode não distinguem.
+
+    Em disco sem distinção de caixa (Windows, macOS padrão), Intro.mp3
+    e intro.mp3 são o mesmo arquivo; reservar como distintos fazia a
+    segunda gravação sobrescrever a primeira.
+    """
+    return unicodedata.normalize("NFC", caminho).casefold()
+
+
 def _destino_livre(pasta: str, nome: str, faixa_id: str, usados: set[str]) -> str:
-    """Caminho reservado: existente da mesma faixa, ou nome sem colisão."""
+    """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
+
+    ``usados`` guarda chaves de ``_chave_caminho`` já reservadas no lote.
+    """
     existente = _existente(pasta, nome, faixa_id)
-    if existente and existente not in usados:
+    if existente and _chave_caminho(existente) not in usados:
         return existente
     candidato = os.path.join(pasta, nome + ".mp3")
-    if candidato not in usados and not (
-        os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id)
-    ):
-        # Existente sem ID só é reaproveitado se ninguém do lote o pegou.
-        if not os.path.isfile(candidato) or candidato not in usados:
-            if not os.path.isfile(candidato):
-                return candidato
-            if id_da_tag(candidato) == faixa_id:
-                return candidato
+    if _chave_caminho(candidato) not in usados:
+        if not os.path.isfile(candidato):
+            return candidato
+        if id_da_tag(candidato) == faixa_id:
+            return candidato
     for sufixo in (f" [{faixa_id}]", f" [{faixa_id}] (2)", f" [{faixa_id}] (3)"):
         candidato = os.path.join(pasta, nome + sufixo + ".mp3")
-        if candidato in usados:
+        if _chave_caminho(candidato) in usados:
             continue
         if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
             continue
@@ -236,15 +249,28 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
 
     Sem reserva, duas faixas homônimas em paralelo encontram o destino
     vazio e a última gravação substitui a primeira. Destino já posto
-    no plano (retry) é respeitado e entra no conjunto de usados.
+    no plano (retry) é revalidado: se outra faixa ocupou o caminho
+    salvo, reserva nome livre e atualiza a ordem do M3U.
     """
-    usados = set(plano.destinos.values())
+    usados: set[str] = set()
     for indice, faixa in enumerate(plano.faixas):
-        if indice in plano.destinos:
+        destino = plano.destinos.get(indice, "")
+        if destino:
+            ocupado_outra = os.path.isfile(destino) and id_da_tag(destino) not in ("", faixa.id)
+            if not ocupado_outra and _chave_caminho(destino) not in usados:
+                usados.add(_chave_caminho(destino))
+                continue
+            novo = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados)
+            antigo_nome = os.path.basename(destino)
+            plano.m3u_ordem = [
+                os.path.basename(novo) if nome == antigo_nome else nome for nome in plano.m3u_ordem
+            ]
+            plano.destinos[indice] = novo
+            usados.add(_chave_caminho(novo))
             continue
         destino = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados)
         plano.destinos[indice] = destino
-        usados.add(destino)
+        usados.add(_chave_caminho(destino))
     return plano.destinos
 
 
@@ -260,6 +286,10 @@ def baixar_faixa(
     if destino_reservado:
         destino = destino_reservado
         pasta = os.path.dirname(destino) or pasta
+        if os.path.isfile(destino) and id_da_tag(destino) not in ("", faixa.id):
+            # Caminho salvo ocupado por outra faixa: nome livre novo,
+            # nunca substituir o arquivo dela.
+            destino = _destino_livre(pasta, nome_arquivo(settings, faixa), faixa.id, set())
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             return ResultadoItem(
                 faixa=faixa,
@@ -328,8 +358,10 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
             elif linha.startswith("#preview:"):
                 dados["preview"] = linha[len("#preview:") :] == "1"
             elif linha.startswith("#faixa:"):
-                partes = linha[len("#faixa:") :].split("|", 2)
+                partes = linha[len("#faixa:") :].split("|", 3)
                 if len(partes) == 3 and partes[0]:
+                    partes = [partes[0], partes[1], "", partes[2]]
+                if len(partes) == 4 and partes[0]:
                     dados["ordem"].append(partes)
             elif linha and not linha.startswith("#"):
                 dados["ids"].append(linha)
@@ -374,25 +406,41 @@ def gravar_capa_e_sentinela(
                 preview_final = settings.preview
             # Ordem completa do lote (posição + nome reservado) para o
             # retry retomar no destino original e o M3U não encolher.
-            ordem: list[list[str]] = [list(p) for p in anterior["ordem"]]
-            conhecidos = {p[0] for p in ordem}
-            for indice, faixa in enumerate(plano.faixas):
-                destino = plano.destinos.get(indice, "")
-                nome = os.path.basename(destino) if destino else nome_arquivo(settings, faixa) + ".mp3"
-                if faixa.id in conhecidos:
-                    ordem = [
-                        [faixa.id, str(faixa.numero or ""), nome] if p[0] == faixa.id else p for p in ordem
-                    ]
-                else:
-                    ordem.append([faixa.id, str(faixa.numero or ""), nome])
-                    conhecidos.add(faixa.id)
+            atuais = [
+                [
+                    faixa.id,
+                    str(faixa.numero or ""),
+                    str(faixa.total_faixas or ""),
+                    os.path.basename(plano.destinos[indice])
+                    if plano.destinos.get(indice)
+                    else nome_arquivo(settings, faixa) + ".mp3",
+                ]
+                for indice, faixa in enumerate(plano.faixas)
+            ]
+            if plano.ordem_completa:
+                # Sync do lote inteiro: ordem atual substitui a antiga
+                # e quem saiu da playlist não volta pelo retry/M3U.
+                ordem = atuais
+                ids_atuais = {p[0] for p in atuais}
+                faltantes = [a for a in faltantes if a in ids_atuais]
+            else:
+                ordem = [list(p) for p in anterior["ordem"]]
+                # Sentinela antiga sem total: normaliza para 4 campos.
+                ordem = [p if len(p) == 4 else [p[0], p[1], "", p[2]] for p in ordem]
+                conhecidos = {p[0] for p in ordem}
+                for entrada in atuais:
+                    if entrada[0] in conhecidos:
+                        ordem = [entrada if p[0] == entrada[0] else p for p in ordem]
+                    else:
+                        ordem.append(entrada)
+                        conhecidos.add(entrada[0])
             if faltantes:
                 os.makedirs(plano.pasta, exist_ok=True)
                 linhas = []
                 if contexto_final:
                     linhas.append(f"#contexto:{contexto_final}")
                 linhas.append(f"#preview:{1 if preview_final else 0}")
-                linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}" for p in ordem]
+                linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}|{p[3]}" for p in ordem]
                 linhas += faltantes
                 with open(caminho, "w", encoding="utf-8") as fh:
                     fh.write("\n".join(linhas) + "\n")
@@ -464,7 +512,7 @@ async def baixar_lote(
         destino = _destino_livre(
             pasta, nome_arquivo(settings, faixa), faixa.id, usados.setdefault(pasta, set())
         )
-        usados[pasta].add(destino)
+        usados[pasta].add(_chave_caminho(destino))
         destinos.append(destino)
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:

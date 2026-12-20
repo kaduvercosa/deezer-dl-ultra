@@ -893,7 +893,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                     continue
                 contexto = ""
                 preview: bool | None = None
-                ordem: list[tuple[str, str, str]] = []
+                ordem: list[tuple[str, str, str, str]] = []
                 ids: list[str] = []
                 with open(os.path.join(pasta, nome), encoding="utf-8", errors="replace") as fh:
                     for linha in fh:
@@ -903,9 +903,11 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                         elif linha.startswith("#preview:"):
                             preview = linha[len("#preview:") :] == "1"
                         elif linha.startswith("#faixa:"):
-                            partes = linha[len("#faixa:") :].split("|", 2)
+                            partes = linha[len("#faixa:") :].split("|", 3)
                             if len(partes) == 3 and partes[0]:
-                                ordem.append((partes[0], partes[1], partes[2]))
+                                partes = [partes[0], partes[1], "", partes[2]]
+                            if len(partes) == 4 and partes[0]:
+                                ordem.append((partes[0], partes[1], partes[2], partes[3]))
                         elif eh_id(linha):
                             ids.append(linha)
                 if ids:
@@ -930,12 +932,14 @@ def _cmd_retry(args: argparse.Namespace) -> int:
         pasta = str(grupo["pasta"])
         contexto = str(grupo["contexto"])
         ordem_bruta = grupo["ordem"]
-        ordem_grupo: list[tuple[str, str, str]] = list(ordem_bruta) if isinstance(ordem_bruta, list) else []
+        ordem_grupo: list[tuple[str, str, str, str]] = (
+            list(ordem_bruta) if isinstance(ordem_bruta, list) else []
+        )
         ids_brutos = grupo["ids"]
         ids_grupo: list[str] = list(ids_brutos) if isinstance(ids_brutos, list) else []
-        por_id = {fid: (numero, nome) for fid, numero, nome in ordem_grupo}
+        por_id = {fid: (numero, total, nome) for fid, numero, total, nome in ordem_grupo}
         settings_grupo = settings
-        if grupo["preview"] is not None:
+        if grupo["preview"] is not None and not getattr(args, "preview", False):
             settings_grupo = dataclasses.replace(settings, preview=bool(grupo["preview"]))
         faixas: list[Faixa] = []
         destinos: dict[int, str] = {}
@@ -946,23 +950,27 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 print(f"[!] retry {fid}: {exc}", file=sys.stderr)
                 codigo |= 1
                 continue
-            numero, nome = por_id.get(fid, ("", ""))
+            numero, total, nome = por_id.get(fid, ("", "", ""))
             if numero.isdigit():
                 faixa.numero = int(numero)
-            if ordem_grupo:
-                faixa.total_faixas = len(ordem_grupo)
+            if total.isdigit():
+                # Total original do lote; sem ele, o da API (pode ser
+                # desconhecido) -- nunca o tamanho do subconjunto.
+                faixa.total_faixas = int(total)
             if nome:
                 destinos[len(faixas)] = os.path.join(pasta, nome)
             faixas.append(faixa)
         if not faixas:
             continue
-        m3u_ordem = [nome for _fid, _numero, nome in ordem_grupo]
+        m3u_ordem = [nome for _fid, _numero, _total, nome in ordem_grupo]
         if not m3u_ordem:
             m3u_existente = os.path.join(pasta, "playlist.m3u")
             if os.path.isfile(m3u_existente):
                 with open(m3u_existente, encoding="utf-8", errors="replace") as fh:
                     m3u_ordem = [linha.strip() for linha in fh if linha.strip() and not linha.startswith("#")]
-        eh_playlist = contexto.startswith("playlist:") or bool(m3u_ordem)
+        eh_playlist = contexto.startswith("playlist:") or (
+            not contexto and os.path.isfile(os.path.join(pasta, "playlist.m3u"))
+        )
         plano = PlanoLote(
             faixas=faixas,
             pasta=pasta,
@@ -971,6 +979,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             m3u_ordem=m3u_ordem,
             contexto=contexto,
             preview=settings_grupo.preview,
+            ordem_completa=False,
         )
         subtitulo = contexto.split(":", 1)[1] if ":" in contexto else pasta
         codigo |= _executar_plano(
@@ -982,6 +991,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             subtitulo=subtitulo,
             playlist=eh_playlist,
             contexto=contexto,
+            capa_url="" if eh_playlist else (faixas[0].capa_url if faixas else ""),
         )
     return codigo
 
