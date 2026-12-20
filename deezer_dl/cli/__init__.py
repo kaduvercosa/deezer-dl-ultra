@@ -663,6 +663,7 @@ def _baixar_ref(
         if not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
         plano = planejar_album(settings, cliente, album.faixas)
+        plano.ordem_completa = True  # álbum inteiro substitui a ordem
         return _executar_plano(
             args,
             settings,

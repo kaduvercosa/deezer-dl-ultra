@@ -368,7 +368,9 @@ def test_14_sentinela_ordem_completa_remove_saidas(tmp_path):
 
     s = _settings(tmp_path)
     pasta = tmp_path / "pl"
-    plano = PlanoLote(faixas=[_faixa("111", "Um", 1), _faixa("222", "Dois", 2)], pasta=str(pasta))
+    plano = PlanoLote(
+        faixas=[_faixa("111", "Um", 1), _faixa("222", "Dois", 2)], pasta=str(pasta), ordem_completa=True
+    )
     gravar_capa_e_sentinela(
         s,
         plano,
@@ -378,7 +380,7 @@ def test_14_sentinela_ordem_completa_remove_saidas(tmp_path):
         preview=True,
     )
     # Playlist ressincronizada sem a 111, 222 ainda pendente.
-    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta))
+    plano2 = PlanoLote(faixas=[_faixa("222", "Dois", 1)], pasta=str(pasta), ordem_completa=True)
     gravar_capa_e_sentinela(
         s,
         plano2,
@@ -431,3 +433,17 @@ def test_15_retry_faixa_avulsa_sem_total_inventado_e_sem_m3u_com_capa(tmp_path, 
     id3 = ID3(str(arquivo))
     assert str(id3.getall("TRCK")[0]) == "7"
     assert id3.getall("APIC")
+
+
+def test_16_faixas_avulsas_mesma_pasta_preservam_pendencias(tmp_path):
+    from deezer_dl.downloads.downloader import ResultadoItem, gravar_capa_e_sentinela, planejar_album
+
+    s = _settings(tmp_path, preview=False)
+    for fid in ("111", "222"):
+        faixa = _faixa(fid, numero=int(fid[0]))
+        plano = planejar_album(s, None, [faixa])
+        gravar_capa_e_sentinela(
+            s, plano, [ResultadoItem(faixa=faixa, erro="protegido")], None, contexto=f"track:{fid}"
+        )
+    texto = open(os.path.join(plano.pasta, ".missing.txt")).read()
+    assert "\n111\n" in texto and "\n222\n" in texto

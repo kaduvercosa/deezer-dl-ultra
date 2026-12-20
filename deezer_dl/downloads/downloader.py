@@ -60,9 +60,10 @@ class PlanoLote:
     m3u_ordem: list[str] = field(default_factory=list)
     contexto: str = ""
     preview: bool | None = None
-    # Plano de lote completo (sync/download) substitui a ordem da
-    # sentinela; subconjunto (retry) preserva a ordem persistida.
-    ordem_completa: bool = True
+    # Só coleção completa (playlist sincronizada, álbum inteiro)
+    # substitui a ordem da sentinela; faixa avulsa e retry são
+    # subconjuntos e preservam pendências das outras faixas.
+    ordem_completa: bool = False
 
 
 def _limpar_nome(nome: str) -> str:
@@ -207,6 +208,7 @@ def planejar_album(settings: Settings, cliente: Any, faixas: list[Faixa]) -> Pla
 def planejar_playlist(settings: Settings, cliente: Any, nome: str, faixas: list[Faixa]) -> PlanoLote:
     plano = planejar_album(settings, cliente, faixas)
     plano.pasta = pasta_playlist(settings, nome)
+    plano.ordem_completa = True
     return plano
 
 
@@ -417,7 +419,8 @@ def gravar_capa_e_sentinela(
                 ]
                 for indice, faixa in enumerate(plano.faixas)
             ]
-            if plano.ordem_completa:
+            mesmo_contexto = not anterior["contexto"] or anterior["contexto"] == contexto_final
+            if plano.ordem_completa and mesmo_contexto:
                 # Sync do lote inteiro: ordem atual substitui a antiga
                 # e quem saiu da playlist não volta pelo retry/M3U.
                 ordem = atuais
