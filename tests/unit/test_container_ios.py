@@ -1,0 +1,127 @@
+"""Autocorreção de caminho de container iOS antigo no config.
+
+Reinstalar o a-Shell troca o UUID do container; o config restaurado
+fica com ``.../Containers/Data/Application/<UUID velho>/Documents/...``.
+Na leitura, esse valor é regravado uma vez como ``~/Documents/...``
+(mesmo sufixo) e o aviso some. Destino externo realmente
+indisponível é preservado, sem regravar.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+import pytest
+
+from deezer_dl.configuracao import paths
+from deezer_dl.configuracao import settings as settings_mod
+
+ANTIGO = "/var/mobile/Containers/Data/Application/UUID-ANTIGO/Documents"
+EXTERNO = "/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/Deezer Downloads"
+
+
+@pytest.fixture()
+def ios(tmp_path, monkeypatch):
+    """HOME dentro de um container novo, com Documents existente."""
+    casa = tmp_path / "Containers" / "Data" / "Application" / "UUID-NOVO"
+    (casa / "Documents" / "Deezer Downloads").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(casa))
+    monkeypatch.setattr(sys, "platform", "ios")
+    monkeypatch.delenv("DEEZER_DL_ULTRA_DOCUMENTS", raising=False)
+    monkeypatch.delenv("DEEZER_DL_ULTRA_CONFIG_DIR", raising=False)
+    assert paths.eh_ios()
+    return casa
+
+
+def _gravar_config(pasta, texto):
+    pasta.mkdir(parents=True, exist_ok=True)
+    caminho = pasta / "config.ini"
+    caminho.write_text(texto, encoding="utf-8")
+    return caminho
+
+
+def test_caminho_portatil_container_antigo_so_sufixo_documents(ios):
+    corrigir = paths.caminho_portatil_container_antigo
+    assert corrigir(f"{ANTIGO}/Deezer Downloads") == "~/Documents/Deezer Downloads"
+    assert corrigir(f"{ANTIGO}/Musica/Sub Pasta") == "~/Documents/Musica/Sub Pasta"
+    assert corrigir(ANTIGO) == "~/Documents"
+    assert corrigir(f"/private{ANTIGO}/Deezer Downloads") == "~/Documents/Deezer Downloads"
+    # Container atual já vale; portátil/relativo não é caminho gravado velho.
+    assert corrigir(str(ios / "Documents" / "Deezer Downloads")) is None
+    assert corrigir("~/Documents/Deezer Downloads") is None
+    assert corrigir("Deezer Downloads") is None
+    assert corrigir("$PWD/Deezer Downloads") is None
+    # Externo indisponível e container sem sufixo Documents: preservados.
+    assert corrigir(EXTERNO) is None
+    assert corrigir("/Volumes/Externo/Deezer Downloads") is None
+    assert corrigir("/var/mobile/Containers/Data/Application/UUID-ANTIGO/Library/X") is None
+    assert corrigir("") is None
+
+
+def test_carregar_regrava_uma_vez_directory_e_video(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        "[deezer-dl-ultra]\n"
+        "# comentário preservado\n"
+        f"directory = {ANTIGO}/Deezer Downloads\n"
+        f"video_directory = {ANTIGO}/Deezer Videos\n",
+    )
+    settings = settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "directory = ~/Documents/Deezer Downloads" in texto
+    assert "video_directory = ~/Documents/Deezer Videos" in texto
+    assert "# comentário preservado" in texto
+    assert ANTIGO not in texto
+    assert settings.directory == str(ios / "Documents" / "Deezer Downloads")
+    # Uma vez só: a leitura seguinte não regrava nada.
+    os.utime(caminho, (1_000_000, 1_000_000))
+    settings_mod.carregar(str(pasta))
+    assert caminho.read_text(encoding="utf-8") == texto
+    assert caminho.stat().st_mtime == 1_000_000
+
+
+def test_externo_indisponivel_preservado_sem_regravar(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    original = f"[deezer-dl-ultra]\ndirectory = {EXTERNO}\nvideo_directory = /Volumes/Externo/Videos\n"
+    caminho = _gravar_config(pasta, original)
+    os.utime(caminho, (1_000_000, 1_000_000))
+    settings = settings_mod.carregar(str(pasta))
+    assert caminho.read_text(encoding="utf-8") == original
+    assert caminho.stat().st_mtime == 1_000_000
+    assert settings.directory == EXTERNO  # escolha externa intacta
+
+
+def test_container_atual_nao_regrava(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    original = f"[deezer-dl-ultra]\ndirectory = {ios}/Documents/Deezer Downloads\n"
+    caminho = _gravar_config(pasta, original)
+    os.utime(caminho, (1_000_000, 1_000_000))
+    settings_mod.carregar(str(pasta))
+    assert caminho.read_text(encoding="utf-8") == original
+    assert caminho.stat().st_mtime == 1_000_000
+
+
+def test_fora_do_ios_nao_regrava(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "linux")
+    pasta = tmp_path / "cfg"
+    original = f"[deezer-dl-ultra]\ndirectory = {ANTIGO}/Deezer Downloads\n"
+    caminho = _gravar_config(pasta, original)
+    settings = settings_mod.carregar(str(pasta))
+    assert caminho.read_text(encoding="utf-8") == original
+    assert settings.directory == f"{ANTIGO}/Deezer Downloads"
+
+
+def test_doctor_sem_aviso_apos_autocorrecao(ios, capsys):
+    pasta = ios / "Documents" / ".deezer-dl-ultra"
+    caminho = _gravar_config(pasta, f"[deezer-dl-ultra]\ndirectory = {ANTIGO}/Deezer Downloads\n")
+    from deezer_dl.cli import main
+
+    assert main(["doctor", "--json"]) == 0
+    itens = {i["nome"]: i for i in json.loads(capsys.readouterr().out)["itens"]}
+    assert itens["Pasta de download"]["nivel"] == "ok"
+    assert "ainda não existe" not in itens["Pasta de download"]["detalhe"]
+    assert "directory = ~/Documents/Deezer Downloads" in caminho.read_text(encoding="utf-8")

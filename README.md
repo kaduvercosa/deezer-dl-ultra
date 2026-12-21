@@ -23,6 +23,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   perfis, hooks, `config`, `doctor`, `completion`, `update`.
 - iPhone/a-Shell: config e credenciais em
   `Documents/.deezer-dl-ultra`, pasta padrão `Deezer Downloads`.
+  Se o a-Shell for reinstalado e o container trocar de UUID, pasta
+  gravada do container antigo com sufixo `Documents/...` é
+  autocorrigida na leitura: regravada uma vez como
+  `~/Documents/...` no config e o aviso some. Destino externo
+  (iCloud/Arquivos) indisponível é preservado, sem regravar.
 
 ## O limite, dito claro
 

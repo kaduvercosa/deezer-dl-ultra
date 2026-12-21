@@ -9,10 +9,15 @@ A normalização de pasta no iOS/a-Shell é a mesma correção dos irmãos
 (2026-12-15): ``~/...``, relativo e absoluto dentro do container sem
 ``/Documents`` resolvem para dentro de ``~/Documents``; pasta externa
 (iCloud/Arquivos) fica intacta; vazio/raiz é recusado nomeando a chave.
+Pasta gravada de container antigo (UUID trocado) com sufixo
+``Documents/...`` é autocorrigida na leitura: regravada uma vez como
+``~/Documents/...`` no config; destino externo indisponível é
+preservado sem regravar.
 """
 
 from __future__ import annotations
 
+import configparser
 import os
 from dataclasses import dataclass, field
 
@@ -192,6 +197,39 @@ def caminho_config(pasta: str | None = None) -> str:
     return paths.caminho_config(pasta)
 
 
+# Pastas gravadas no config que a autocorreção de container antigo
+# alcança. ``video_directory`` não é chave do deezer (sem vídeo), mas
+# se existir no arquivo (config copiado de um irmão) é corrigida
+# igual, sem virar setting.
+CHAVES_PASTA = ("directory", "video_directory")
+
+
+def _autocorrigir_container_antigo(cfg: configparser.ConfigParser, secao: str, caminho: str) -> None:
+    """Regrava uma vez pasta de container iOS antigo como ``~/Documents/...``.
+
+    Só o sufixo ``Documents/...`` de outro container é corrigido
+    (``paths.caminho_portatil_container_antigo``); destino externo
+    indisponível fica preservado, sem regravar. A gravação preserva
+    comentários/ordem (``definir`` do núcleo) e acontece uma vez: na
+    leitura seguinte o valor já é ``~/Documents/...`` e nada muda.
+    Falha ao gravar (config somente-leitura) nunca bloqueia o
+    comando: em memória a normalização já remapeia p/ o container
+    atual, e a próxima leitura tenta de novo.
+    """
+    for chave in CHAVES_PASTA:
+        if not cfg.has_option(secao, chave):
+            continue
+        bruto = cfg.get(secao, chave)
+        corrigido = paths.caminho_portatil_container_antigo(bruto)
+        if not corrigido or corrigido == bruto.strip():
+            continue
+        try:
+            cfg_core.definir(caminho, SECAO, chave, corrigido, criar=True, extras=CHAVES_EXTRAS)
+        except (cfg_core.ErroConfig, OSError):
+            continue
+        cfg.set(secao, chave, corrigido)
+
+
 def carregar(pasta: str | None = None) -> Settings:
     caminho = caminho_config(pasta)
     valores: dict[str, object] = {}
@@ -199,6 +237,12 @@ def carregar(pasta: str | None = None) -> Settings:
         try:
             cfg = cfg_core.ler_config(caminho)
             secao = cfg_core.secao_padrao(cfg, SECAO)
+            # Container iOS antigo (UUID trocado na reinstalação do
+            # a-Shell): pasta gravada com sufixo Documents/... é
+            # regravada uma vez como ~/Documents/... e o aviso de
+            # destino indisponível some; externo indisponível é
+            # preservado sem regravar.
+            _autocorrigir_container_antigo(cfg, secao, caminho)
             # accent_color resolvido ANTES da tabela do núcleo: o
             # ultra-core 0.9.1 só aceita R;G;B e levantava ErroConfig
             # para "red"/inválido, bloqueando até o login e o próprio
@@ -287,8 +331,6 @@ def aviso_accent(pasta: str | None = None) -> str | None:
     aviso na partida), mas é lá que a pessoa descobre o porquê da cor
     diferente da escrita no config.ini. Nome válido não é aviso.
     """
-    import configparser
-
     caminho = caminho_config(pasta)
     if not os.path.isfile(caminho):
         return None
@@ -309,6 +351,8 @@ def completar(pasta: str | None = None) -> list[str]:
         salvar(carregar(pasta), pasta)
         return []
     try:
+        cfg = cfg_core.ler_config(caminho)
+        _autocorrigir_container_antigo(cfg, cfg_core.secao_padrao(cfg, SECAO), caminho)
         return cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
