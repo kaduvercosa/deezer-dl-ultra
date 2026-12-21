@@ -125,3 +125,60 @@ def test_doctor_sem_aviso_apos_autocorrecao(ios, capsys):
     assert itens["Pasta de download"]["nivel"] == "ok"
     assert "ainda não existe" not in itens["Pasta de download"]["detalhe"]
     assert "directory = ~/Documents/Deezer Downloads" in caminho.read_text(encoding="utf-8")
+
+
+def test_opcoes_irmas_recuadas_preservadas(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        "[deezer-dl-ultra]\n"
+        f"    directory = {ANTIGO}/Deezer Downloads\n"
+        "    quality = 0\n"
+        "    preview = true\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "directory = ~/Documents/Deezer Downloads" in texto
+    assert "quality = 0" in texto and "preview = true" in texto
+    relido = settings_mod.carregar(str(pasta))
+    assert relido.quality == 0 and relido.preview is True
+
+
+def test_default_herdado_corrigido_na_origem(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        f"[DEFAULT]\ndirectory = {ANTIGO}/Deezer Downloads\n[deezer-dl-ultra]\npreview = true\n",
+    )
+    settings = settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert texto.count("directory") == 1  # sem cópia local por cima da herança
+    assert "[DEFAULT]\ndirectory = ~/Documents/Deezer Downloads" in texto
+    assert settings.directory == str(ios / "Documents" / "Deezer Downloads")
+
+
+def test_explicito_sobrescreve_default_sem_tocar_nele(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        f"[DEFAULT]\ndirectory = {ANTIGO}/Outra Pasta\n"
+        f"[deezer-dl-ultra]\ndirectory = {ANTIGO}/Deezer Downloads\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert f"[DEFAULT]\ndirectory = {ANTIGO}/Outra Pasta" in texto
+    assert "[deezer-dl-ultra]\ndirectory = ~/Documents/Deezer Downloads" in texto
+
+
+def test_dry_run_nao_regrava_config(ios, capsys):
+    pasta = ios / "Documents" / ".deezer-dl-ultra"
+    original = f"[deezer-dl-ultra]\ndirectory = {ANTIGO}/Deezer Downloads\n"
+    caminho = _gravar_config(pasta, original)
+    from deezer_dl.cli import main
+
+    assert main(["stats", "--dry-run"]) == 0
+    capsys.readouterr()
+    assert caminho.read_text(encoding="utf-8") == original
+    # Sem simulação, a leitura seguinte autocorrige normalmente.
+    settings_mod.carregar()
+    assert "directory = ~/Documents/Deezer Downloads" in caminho.read_text(encoding="utf-8")

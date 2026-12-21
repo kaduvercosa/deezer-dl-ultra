@@ -204,33 +204,105 @@ def caminho_config(pasta: str | None = None) -> str:
 CHAVES_PASTA = ("directory", "video_directory")
 
 
-def _autocorrigir_container_antigo(cfg: configparser.ConfigParser, secao: str, caminho: str) -> None:
+def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple[str, str] | None:
+    """Troca ``chave`` na seção que a declara, preservando o resto.
+
+    A ocorrência válida é a da seção do programa; sem ela, a de
+    ``[DEFAULT]`` (herdada) -- nunca cria cópia local por cima da
+    herança. Opções irmãs com o mesmo recuo são preservadas: só
+    continuação de verdade (recuo maior que o da chave) sai junto
+    com o valor antigo. Comentários, ordem e linhas em branco
+    ficam. Devolve ``(novo_texto, seção_declarante)`` ou ``None``
+    quando a chave não é declarada em nenhuma das duas.
+    """
+    import re
+
+    padrao_secao = re.compile(r"^\s*\[(?P<nome>[^\]]+)\]\s*$")
+    padrao_chave = re.compile(r"^(?P<recuo>[ \t]*)(?P<chave>[^\s=:#;][^=:]*?)(?P<sep>\s*[=:])(?P<valor>.*)$")
+    linhas = texto.splitlines()
+    ocorrencias: dict[str, int] = {}
+    atual = ""
+    for i, linha in enumerate(linhas):
+        casamento = padrao_secao.match(linha)
+        if casamento:
+            atual = casamento.group("nome").strip()
+            continue
+        casamento = padrao_chave.match(linha)
+        if casamento and casamento.group("chave").strip().lower() == chave:
+            if atual.lower() in (secao.lower(), "default"):
+                ocorrencias.setdefault(atual, i)
+    declarante = next(
+        (nome for nome in ocorrencias if nome.lower() == secao.lower()),
+        next((nome for nome in ocorrencias if nome.lower() == "default"), None),
+    )
+    if declarante is None:
+        return None
+    i = ocorrencias[declarante]
+    casamento = padrao_chave.match(linhas[i])
+    assert casamento is not None
+    recuo = len(casamento.group("recuo").expandtabs(8))
+    fim = i + 1
+    while fim < len(linhas):
+        seguinte = linhas[fim]
+        if not seguinte.strip() or seguinte.lstrip()[:1] in ("#", ";"):
+            break
+        recuo_seguinte = len(seguinte) - len(seguinte.lstrip(" \t"))
+        if len(seguinte[:recuo_seguinte].expandtabs(8)) <= recuo:
+            break  # opção irmã (mesmo recuo ou menos): preservada
+        fim += 1
+    linhas[i:fim] = [f"{casamento.group('recuo')}{casamento.group('chave')}{casamento.group('sep')} {valor}"]
+    novo = "\n".join(linhas) + ("\n" if texto.endswith("\n") else "")
+    return novo, declarante
+
+
+def _autocorrigir_container_antigo(
+    cfg: configparser.ConfigParser, secao: str, caminho: str, *, persistir: bool = True
+) -> None:
     """Regrava uma vez pasta de container iOS antigo como ``~/Documents/...``.
 
     Só o sufixo ``Documents/...`` de outro container é corrigido
     (``paths.caminho_portatil_container_antigo``); destino externo
     indisponível fica preservado, sem regravar. A gravação preserva
-    comentários/ordem (``definir`` do núcleo) e acontece uma vez: na
-    leitura seguinte o valor já é ``~/Documents/...`` e nada muda.
-    Falha ao gravar (config somente-leitura) nunca bloqueia o
-    comando: em memória a normalização já remapeia p/ o container
-    atual, e a próxima leitura tenta de novo.
+    comentários/ordem e acontece uma vez: na leitura seguinte o
+    valor já é ``~/Documents/...`` e nada muda. Com
+    ``persistir=False`` (``--dry-run``: simulação não grava nada) a
+    correção vale só em memória. Falha ao gravar (config
+    somente-leitura) nunca bloqueia o comando: em memória a
+    normalização já remapeia p/ o container atual, e a próxima
+    leitura tenta de novo.
     """
+    correcoes: list[tuple[str, str]] = []
     for chave in CHAVES_PASTA:
         if not cfg.has_option(secao, chave):
             continue
         bruto = cfg.get(secao, chave)
         corrigido = paths.caminho_portatil_container_antigo(bruto)
-        if not corrigido or corrigido == bruto.strip():
-            continue
+        if corrigido and corrigido != bruto.strip():
+            correcoes.append((chave, corrigido))
+    if not correcoes:
+        return
+    texto = None
+    if persistir:
         try:
-            cfg_core.definir(caminho, SECAO, chave, corrigido, criar=True, extras=CHAVES_EXTRAS)
-        except (cfg_core.ErroConfig, OSError):
-            continue
-        cfg.set(secao, chave, corrigido)
+            with open(caminho, encoding="utf-8") as arquivo:
+                texto = arquivo.read()
+        except OSError:
+            texto = None
+    for chave, corrigido in correcoes:
+        declarante = secao
+        if texto is not None:
+            regravado = _regravar_chave_ini(texto, secao, chave, corrigido)
+            if regravado is not None:
+                texto, declarante = regravado
+        cfg.set("DEFAULT" if declarante.lower() == "default" else declarante, chave, corrigido)
+    if texto is not None:
+        try:
+            cfg_core.gravar_texto(caminho, texto)
+        except OSError:
+            pass  # só em memória desta vez; próxima leitura tenta de novo
 
 
-def carregar(pasta: str | None = None) -> Settings:
+def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
     caminho = caminho_config(pasta)
     valores: dict[str, object] = {}
     if os.path.isfile(caminho):
@@ -242,7 +314,7 @@ def carregar(pasta: str | None = None) -> Settings:
             # regravada uma vez como ~/Documents/... e o aviso de
             # destino indisponível some; externo indisponível é
             # preservado sem regravar.
-            _autocorrigir_container_antigo(cfg, secao, caminho)
+            _autocorrigir_container_antigo(cfg, secao, caminho, persistir=persistir)
             # accent_color resolvido ANTES da tabela do núcleo: o
             # ultra-core 0.9.1 só aceita R;G;B e levantava ErroConfig
             # para "red"/inválido, bloqueando até o login e o próprio

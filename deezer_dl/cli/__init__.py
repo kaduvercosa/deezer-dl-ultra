@@ -359,7 +359,9 @@ def _pasta_perfil(args: argparse.Namespace) -> str | None:
 
 
 def _settings(args: argparse.Namespace) -> settings_mod.Settings:
-    return settings_mod.carregar(_pasta_perfil(args))
+    # --dry-run simula sem gravar nada: nem a autocorreção de
+    # container iOS antigo regrava o config (vale só em memória).
+    return settings_mod.carregar(_pasta_perfil(args), persistir=not getattr(args, "dry_run", False))
 
 
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
