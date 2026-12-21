@@ -194,3 +194,16 @@ def test_cabecalho_com_comentario_corrige_secao_local(ios, tmp_path):
     texto = caminho.read_text(encoding="utf-8")
     assert "[DEFAULT]\ndirectory = /Volumes/Music" in texto
     assert "[deezer-dl-ultra] # iOS\ndirectory = ~/Documents/Music" in texto
+
+
+def test_cabecalho_com_colchete_no_comentario_e_outra_secao(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        "[deezer-dl-ultra] # [iOS]\ndirectory = /Volumes/Music\n"
+        f"[deezer-dl-ultra]\ndirectory = {ANTIGO}/Music\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "[deezer-dl-ultra] # [iOS]\ndirectory = /Volumes/Music" in texto
+    assert "[deezer-dl-ultra]\ndirectory = ~/Documents/Music" in texto

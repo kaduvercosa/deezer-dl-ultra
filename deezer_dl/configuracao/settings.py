@@ -217,9 +217,10 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     """
     import re
 
-    # Mesmo cabeçalho do ConfigParser: comentário após o colchete vale,
-    # nome é exato (caixa/espaços distinguem seção; só [DEFAULT] herda).
-    padrao_secao = re.compile(r"^\s*\[(?P<nome>[^\]]+)\]\s*(?:[#;].*)?$")
+    # Mesmo cabeçalho do ConfigParser (SECTCRE, ganancioso até o
+    # último "]"): comentário após o colchete vale, nome é exato
+    # (caixa/espaços distinguem seção; só [DEFAULT] herda).
+    padrao_secao = re.compile(r"^\s*\[(?P<nome>.+)\]")
     padrao_chave = re.compile(r"^(?P<recuo>[ \t]*)(?P<chave>[^\s=:#;][^=:]*?)(?P<sep>\s*[=:])(?P<valor>.*)$")
     linhas = texto.splitlines()
     ocorrencias: dict[str, int] = {}
