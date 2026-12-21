@@ -15,6 +15,12 @@
   degradação por faixa com erro claro e sentinela/retry coerentes.
 - Caminhos no iOS/a-Shell em `Documents/.deezer-dl-ultra`; pasta
   padrão `Deezer Downloads`.
+- Autocorreção de container iOS antigo: pasta gravada
+  (`directory`/`video_directory`) com UUID de container anterior e
+  sufixo `Documents/...` é regravada uma vez como
+  `~/Documents/...` na leitura do config e o aviso de destino
+  indisponível some; destino externo realmente indisponível é
+  preservado, sem regravar.
 - Correções do review do PR #1: faixas homônimas não se sobrescrevem
   nem são confundidas pelo ID; `retry` retoma na pasta original com
   o modo e a posição do lote e sem encolher o M3U; retag preserva a

@@ -23,7 +23,12 @@ de alterações a cada mudança; README só quando visível ao usuário.
   origem em `DEEZER_ID`.
 - iOS/a-Shell: config/credenciais em `Documents/.deezer-dl-ultra`,
   pasta padrão `Deezer Downloads`, normalização de `~/...`, relativo,
-  `$PWD` e container sem `/Documents` igual aos irmãos.
+  `$PWD` e container sem `/Documents` igual aos irmãos. Pasta gravada
+  de container antigo (UUID trocado) com sufixo `Documents/...` é
+  autocorrigida na leitura do config (`directory` e
+  `video_directory`, se existir): regravada uma vez como
+  `~/Documents/...`; destino externo indisponível preservado sem
+  regravar; falha ao gravar nunca bloqueia comando.
 - Ponte local de `accent_color` nomeado até o ultra-core publicar a
   correção; depois remover.
 - Código/comentários/mensagens/testes/commits em pt-BR. Não inventar
@@ -47,6 +52,11 @@ de alterações a cada mudança; README só quando visível ao usuário.
 - 2026-12-20: programa criado completo (0.1.0, sem publicar):
   catálogo público, OAuth guiado, prévia oficial, modos locais,
   docs pt-BR, CI com JUnit/qualidade bloqueante.
+- 2026-12-20: autocorreção de container iOS antigo igual aos
+  irmãos: `directory`/`video_directory` gravados com UUID velho e
+  sufixo `Documents/...` regravados uma vez como `~/Documents/...`
+  na leitura do config (aviso some); externo indisponível
+  preservado sem regravar. Sem publicar.
 - 2026-12-20: PR #1, 10 apontamentos do devin-ai corrigidos com
   regressão: homônimos em paralelo/sequencial, retry no destino
   original com preview/posição e M3U completo, retag sem trocar a

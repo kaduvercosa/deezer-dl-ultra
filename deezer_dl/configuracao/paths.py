@@ -57,6 +57,45 @@ def default_download_folder() -> str:
     return os.path.join(base, "Deezer Downloads")
 
 
+def caminho_portatil_container_antigo(caminho: str) -> str | None:
+    """Valor portátil p/ caminho gravado de container iOS antigo.
+
+    Reinstalar/atualizar o a-Shell troca o UUID do container
+    (``.../Containers/Data/Application/<UUID>/Documents/...``) e o
+    ``config.ini`` restaurado fica com o UUID velho: o caminho gravado
+    não existe mais, embora a pasta seja a mesma em ``~/Documents``.
+    Quando o sufixo é ``Documents/...`` de outro container, devolve
+    ``~/Documents/...`` com o mesmo sufixo, para o config ser
+    regravado uma vez e o aviso de destino indisponível sumir.
+
+    Devolve ``None`` (nada a corrigir, valor preservado como está)
+    para: container atual, ``~/...``/relativo/``$PWD``, caminho de
+    container sem o sufixo ``Documents`` e destino externo
+    (iCloud/Arquivos, volume) mesmo indisponível -- externo não é
+    remapeado nem regravado por cima da escolha da pessoa.
+    """
+    if not eh_ios():
+        return None
+    bruto = (caminho or "").strip()
+    if not os.path.isabs(bruto):
+        return None
+    normalizado = os.path.normpath(bruto)
+    documentos = os.path.join(os.path.normpath(os.path.expanduser("~")), "Documents")
+    if normalizado == documentos or normalizado.startswith(documentos + os.sep):
+        return None  # container atual: já vale como está
+    marcador = "/Containers/Data/Application/"
+    if marcador not in normalizado:
+        return None  # externo (iCloud/Arquivos/volume): preservado
+    # Última ocorrência: vale também p/ container aninhado (testes
+    # simulando um container dentro de outro caminho).
+    resto = normalizado.rsplit(marcador, 1)[1]
+    partes = resto.split(os.sep)
+    if len(partes) < 2 or partes[1] != "Documents":
+        return None  # container sem sufixo Documents/...: preservado
+    sufixo = partes[2:]
+    return "~/Documents" + ("/" + "/".join(sufixo) if sufixo else "")
+
+
 def normalizar_caminho_ios(caminho: str) -> str:
     """``~/...``, relativo e absoluto no container sem ``/Documents``
     resolvem para dentro de ``~/Documents``; pasta externa
