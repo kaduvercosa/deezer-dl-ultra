@@ -217,7 +217,9 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     """
     import re
 
-    padrao_secao = re.compile(r"^\s*\[(?P<nome>[^\]]+)\]\s*$")
+    # Mesmo cabeçalho do ConfigParser: comentário após o colchete vale,
+    # nome é exato (caixa/espaços distinguem seção; só [DEFAULT] herda).
+    padrao_secao = re.compile(r"^\s*\[(?P<nome>[^\]]+)\]\s*(?:[#;].*)?$")
     padrao_chave = re.compile(r"^(?P<recuo>[ \t]*)(?P<chave>[^\s=:#;][^=:]*?)(?P<sep>\s*[=:])(?P<valor>.*)$")
     linhas = texto.splitlines()
     ocorrencias: dict[str, int] = {}
@@ -225,16 +227,13 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     for i, linha in enumerate(linhas):
         casamento = padrao_secao.match(linha)
         if casamento:
-            atual = casamento.group("nome").strip()
+            atual = casamento.group("nome")
             continue
         casamento = padrao_chave.match(linha)
         if casamento and casamento.group("chave").strip().lower() == chave:
-            if atual.lower() in (secao.lower(), "default"):
+            if atual in (secao, "DEFAULT"):
                 ocorrencias.setdefault(atual, i)
-    declarante = next(
-        (nome for nome in ocorrencias if nome.lower() == secao.lower()),
-        next((nome for nome in ocorrencias if nome.lower() == "default"), None),
-    )
+    declarante = secao if secao in ocorrencias else ("DEFAULT" if "DEFAULT" in ocorrencias else None)
     if declarante is None:
         return None
     i = ocorrencias[declarante]
@@ -294,7 +293,7 @@ def _autocorrigir_container_antigo(
             regravado = _regravar_chave_ini(texto, secao, chave, corrigido)
             if regravado is not None:
                 texto, declarante = regravado
-        cfg.set("DEFAULT" if declarante.lower() == "default" else declarante, chave, corrigido)
+        cfg.set(declarante, chave, corrigido)
     if texto is not None:
         try:
             cfg_core.gravar_texto(caminho, texto)

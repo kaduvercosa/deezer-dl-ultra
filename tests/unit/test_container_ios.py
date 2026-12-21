@@ -182,3 +182,15 @@ def test_dry_run_nao_regrava_config(ios, capsys):
     # Sem simulação, a leitura seguinte autocorrige normalmente.
     settings_mod.carregar()
     assert "directory = ~/Documents/Deezer Downloads" in caminho.read_text(encoding="utf-8")
+
+
+def test_cabecalho_com_comentario_corrige_secao_local(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        f"[DEFAULT]\ndirectory = /Volumes/Music\n[deezer-dl-ultra] # iOS\ndirectory = {ANTIGO}/Music\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "[DEFAULT]\ndirectory = /Volumes/Music" in texto
+    assert "[deezer-dl-ultra] # iOS\ndirectory = ~/Documents/Music" in texto
