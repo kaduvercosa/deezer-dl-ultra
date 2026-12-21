@@ -225,14 +225,22 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     linhas = texto.splitlines()
     ocorrencias: dict[str, int] = {}
     atual = ""
+    recuo_opcao: int | None = None
     for i, linha in enumerate(linhas):
+        if not linha.strip() or linha.lstrip()[:1] in ("#", ";"):
+            continue  # branco/comentário não encerra continuação
+        recuo_linha = len(linha[: len(linha) - len(linha.lstrip(" \t"))].expandtabs(8))
+        if recuo_opcao is not None and recuo_linha > recuo_opcao:
+            continue  # continuação do valor anterior, mesmo com "[...]"
         casamento = padrao_secao.match(linha)
         if casamento:
             atual = casamento.group("nome")
+            recuo_opcao = None
             continue
         casamento = padrao_chave.match(linha)
-        if casamento and casamento.group("chave").strip().lower() == chave:
-            if atual in (secao, "DEFAULT"):
+        if casamento:
+            recuo_opcao = recuo_linha
+            if casamento.group("chave").strip().lower() == chave and atual in (secao, "DEFAULT"):
                 ocorrencias.setdefault(atual, i)
     declarante = secao if secao in ocorrencias else ("DEFAULT" if "DEFAULT" in ocorrencias else None)
     if declarante is None:
@@ -241,16 +249,19 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     casamento = padrao_chave.match(linhas[i])
     assert casamento is not None
     recuo = len(casamento.group("recuo").expandtabs(8))
-    fim = i + 1
-    while fim < len(linhas):
-        seguinte = linhas[fim]
+    # Continuações do valor antigo saem (mesmo após branco/comentário,
+    # como no ConfigParser); branco/comentário e opção irmã ficam.
+    remover: set[int] = set()
+    for j in range(i + 1, len(linhas)):
+        seguinte = linhas[j]
         if not seguinte.strip() or seguinte.lstrip()[:1] in ("#", ";"):
-            break
+            continue
         recuo_seguinte = len(seguinte) - len(seguinte.lstrip(" \t"))
         if len(seguinte[:recuo_seguinte].expandtabs(8)) <= recuo:
             break  # opção irmã (mesmo recuo ou menos): preservada
-        fim += 1
-    linhas[i:fim] = [f"{casamento.group('recuo')}{casamento.group('chave')}{casamento.group('sep')} {valor}"]
+        remover.add(j)
+    linhas = [linha for j, linha in enumerate(linhas) if j not in remover]
+    linhas[i] = f"{casamento.group('recuo')}{casamento.group('chave')}{casamento.group('sep')} {valor}"
     novo = "\n".join(linhas) + ("\n" if texto.endswith("\n") else "")
     return novo, declarante
 
