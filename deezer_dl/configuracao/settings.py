@@ -229,7 +229,8 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     for i, linha in enumerate(linhas):
         if not linha.strip() or linha.lstrip()[:1] in ("#", ";"):
             continue  # branco/comentário não encerra continuação
-        recuo_linha = len(linha[: len(linha) - len(linha.lstrip(" \t"))].expandtabs(8))
+        # Recuo como no ConfigParser: tabulação conta 1 caractere.
+        recuo_linha = len(linha) - len(linha.lstrip(" \t"))
         if recuo_opcao is not None and recuo_linha > recuo_opcao:
             continue  # continuação do valor anterior, mesmo com "[...]"
         casamento = padrao_secao.match(linha)
@@ -248,7 +249,7 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     i = ocorrencias[declarante]
     casamento = padrao_chave.match(linhas[i])
     assert casamento is not None
-    recuo = len(casamento.group("recuo").expandtabs(8))
+    recuo = len(casamento.group("recuo"))
     # Continuações do valor antigo saem (mesmo após branco/comentário,
     # como no ConfigParser); branco/comentário e opção irmã ficam.
     remover: set[int] = set()
@@ -257,7 +258,7 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
         if not seguinte.strip() or seguinte.lstrip()[:1] in ("#", ";"):
             continue
         recuo_seguinte = len(seguinte) - len(seguinte.lstrip(" \t"))
-        if len(seguinte[:recuo_seguinte].expandtabs(8)) <= recuo:
+        if recuo_seguinte <= recuo:
             break  # opção irmã (mesmo recuo ou menos): preservada
         remover.add(j)
     linhas = [linha for j, linha in enumerate(linhas) if j not in remover]

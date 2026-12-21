@@ -225,3 +225,31 @@ def test_continuacao_com_colchete_nao_e_cabecalho(ios, tmp_path):
     assert '    [ -d "$HOME/Archive" ] && echo ok' in texto
     assert "directory = ~/Documents/Music" in texto
     assert ANTIGO not in texto
+
+
+def test_tabulacao_conta_um_no_recuo(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        f"[deezer-dl-ultra]\n    directory = {ANTIGO}/Deezer Downloads\n\n\tquality = 0\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "directory = ~/Documents/Deezer Downloads" in texto
+    assert "\tquality = 0" in texto
+    assert settings_mod.carregar(str(pasta)).quality == 0
+
+
+def test_directory_com_tabulacao_e_local(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        "[DEFAULT]\ndirectory = /Volumes/Music\n"
+        "[deezer-dl-ultra]\n"
+        "    preview = true\n"
+        f"\tdirectory = {ANTIGO}/Music\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "[DEFAULT]\ndirectory = /Volumes/Music" in texto
+    assert "\tdirectory = ~/Documents/Music" in texto
