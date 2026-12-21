@@ -221,7 +221,7 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     # último "]"): comentário após o colchete vale, nome é exato
     # (caixa/espaços distinguem seção; só [DEFAULT] herda).
     padrao_secao = re.compile(r"^\s*\[(?P<nome>.+)\]")
-    padrao_chave = re.compile(r"^(?P<recuo>[ \t]*)(?P<chave>[^\s=:#;][^=:]*?)(?P<sep>\s*[=:])(?P<valor>.*)$")
+    padrao_chave = re.compile(r"^(?P<recuo>\s*)(?P<chave>[^\s=:#;][^=:]*?)(?P<sep>\s*[=:])(?P<valor>.*)$")
     linhas = texto.splitlines()
     ocorrencias: dict[str, int] = {}
     atual = ""
@@ -229,8 +229,9 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
     for i, linha in enumerate(linhas):
         if not linha.strip() or linha.lstrip()[:1] in ("#", ";"):
             continue  # branco/comentário não encerra continuação
-        # Recuo como no ConfigParser: tabulação conta 1 caractere.
-        recuo_linha = len(linha) - len(linha.lstrip(" \t"))
+        # Recuo como no ConfigParser: todo espaço em branco (tabulação,
+        # não separável...) conta 1 caractere.
+        recuo_linha = len(linha) - len(linha.lstrip())
         if recuo_opcao is not None and recuo_linha > recuo_opcao:
             continue  # continuação do valor anterior, mesmo com "[...]"
         casamento = padrao_secao.match(linha)
@@ -257,7 +258,7 @@ def _regravar_chave_ini(texto: str, secao: str, chave: str, valor: str) -> tuple
         seguinte = linhas[j]
         if not seguinte.strip() or seguinte.lstrip()[:1] in ("#", ";"):
             continue
-        recuo_seguinte = len(seguinte) - len(seguinte.lstrip(" \t"))
+        recuo_seguinte = len(seguinte) - len(seguinte.lstrip())
         if recuo_seguinte <= recuo:
             break  # opção irmã (mesmo recuo ou menos): preservada
         remover.add(j)

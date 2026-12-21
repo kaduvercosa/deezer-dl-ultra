@@ -253,3 +253,19 @@ def test_directory_com_tabulacao_e_local(ios, tmp_path):
     texto = caminho.read_text(encoding="utf-8")
     assert "[DEFAULT]\ndirectory = /Volumes/Music" in texto
     assert "\tdirectory = ~/Documents/Music" in texto
+
+
+def test_recuo_unicode_e_continuacao(ios, tmp_path):
+    pasta = tmp_path / "cfg"
+    caminho = _gravar_config(
+        pasta,
+        "[DEFAULT]\ndirectory = /Volumes/Archive\n"
+        "[deezer-dl-ultra]\n"
+        "  on_complete = echo concluído\n"
+        "\t  [DEFAULT]\n"
+        f"  directory = {ANTIGO}/Music\n",
+    )
+    settings_mod.carregar(str(pasta))
+    texto = caminho.read_text(encoding="utf-8")
+    assert "[DEFAULT]\ndirectory = /Volumes/Archive" in texto
+    assert "  directory = ~/Documents/Music" in texto
