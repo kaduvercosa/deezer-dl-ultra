@@ -89,3 +89,36 @@ def test_doctor_canario_sem_faixa_pede_referencia(tmp_path, monkeypatch, capsys)
     dados = json.loads(capsys.readouterr().out)
     assert dados["canario_qualidade"]["ok"] is False
     assert "URL ou ID da faixa" in dados["canario_qualidade"]["motivo"]
+
+
+def test_canario_audio_ilegivel_falha():
+    class ClienteLixo(_ClienteFake):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return b"nao-e-audio" * 10, "MP3 320 kbps", ".mp3", "MP3"
+
+    relatorio = canario.executar_canario(ClienteLixo(), _estado(True, False), "123")
+    assert relatorio["ok"] is False
+    assert relatorio["reconhecido"] is False
+    assert "não foi reconhecido" in str(relatorio["motivo"])
+
+
+def test_canario_falha_download_vira_relatorio():
+    from deezer_dl.nucleo.exceptions import DeezerUltraError
+
+    class ClienteSemStream(_ClienteFake):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            raise DeezerUltraError("o Deezer não liberou stream para a faixa 123 em MP3_320")
+
+    relatorio = canario.executar_canario(ClienteSemStream(), _estado(True, False), "123")
+    assert relatorio["ok"] is False
+    assert "não liberou stream" in str(relatorio["motivo"])
+    linhas = "\n".join(canario.linhas_relatorio(relatorio))
+    assert "resultado: falhou" in linhas
+
+
+def test_canario_referencia_album_vira_relatorio():
+    relatorio = canario.executar_canario(
+        _ClienteFake(), _estado(True, False), "https://www.deezer.com/album/123"
+    )
+    assert relatorio["ok"] is False
+    assert "URL/ID de uma faixa" in str(relatorio["motivo"])

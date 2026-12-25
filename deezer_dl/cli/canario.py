@@ -60,7 +60,9 @@ def sondar_bytes(dados: bytes, extensao: str) -> dict[str, object]:
             os.remove(caminho)
     if info is None or not info.conhecida:
         resultado["sondado"] = "não reconhecido como áudio conhecido"
+        resultado["reconhecido"] = False
         return resultado
+    resultado["reconhecido"] = True
     resultado["sondado"] = info.rotulo_curto
     resultado["formato_sondado"] = info.formato
     resultado["bitrate_kbps"] = info.bitrate_kbps
@@ -94,19 +96,30 @@ def executar_canario(
         relatorio["aviso"] = (
             "sem HQ/lossless provado nesta conta: canário limitado a MP3 128 kbps, sem tentar formato maior"
         )
-    ref = resolver_referencia(referencia, proxy=proxy)
-    if ref.tipo not in ("", "track"):
-        raise DeezerUltraError("canário de qualidade pede URL/ID de uma faixa (track)")
-    faixa = cliente.faixa(ref.id)
-    relatorio["faixa"] = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
-    conteudo, rotulo_entregue, extensao, codec = cliente.baixar_stream_completo(
-        faixa, qualidade=qualidade, allow_fallback=True
-    )
+    try:
+        ref = resolver_referencia(referencia, proxy=proxy)
+        if ref.tipo not in ("", "track"):
+            raise DeezerUltraError("canário de qualidade pede URL/ID de uma faixa (track)")
+        faixa = cliente.faixa(ref.id)
+        relatorio["faixa"] = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+        conteudo, rotulo_entregue, extensao, codec = cliente.baixar_stream_completo(
+            faixa, qualidade=qualidade, allow_fallback=True
+        )
+    except DeezerUltraError as exc:
+        # Falha esperada vira relatório sanitizado (doctor --json
+        # emite o mesmo envelope), nunca só erro em stderr.
+        relatorio["ok"] = False
+        relatorio["motivo"] = str(exc)
+        return relatorio
     relatorio["formato_entregue"] = rotulo_entregue
     relatorio.update(sondar_bytes(conteudo, extensao))
     aviso = aviso_fallback(qualidade, str(relatorio.get("sondado") or rotulo_entregue), codec)
     if aviso:
         relatorio["aviso"] = aviso
+    if not relatorio.get("reconhecido"):
+        relatorio["ok"] = False
+        relatorio["motivo"] = "arquivo entregue não foi reconhecido como áudio na sondagem"
+        return relatorio
     relatorio["ok"] = True
     return relatorio
 
@@ -121,7 +134,7 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         f"offer_name={relatorio.get('offer_name') or '(vazio)'}",
         f"plano={relatorio.get('plano') or '(não confirmado)'}",
     ]
-    if relatorio.get("motivo"):
+    if relatorio.get("motivo") and not relatorio.get("formato_tentado"):
         linhas.append(f"resultado: não rodou -- {relatorio['motivo']}")
         return linhas
     linhas.append(f"faixa: {relatorio.get('faixa')}")
@@ -132,4 +145,6 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         f"(assinatura {relatorio.get('assinatura')}, {relatorio.get('bytes')} bytes)"
     )
     linhas.append(f"aviso: {relatorio.get('aviso') or 'sem fallback'}")
+    if relatorio.get("motivo"):
+        linhas.append(f"resultado: falhou -- {relatorio['motivo']}")
     return linhas
