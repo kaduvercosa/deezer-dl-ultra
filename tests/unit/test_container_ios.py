@@ -28,6 +28,7 @@ def ios(tmp_path, monkeypatch):
     casa = tmp_path / "Containers" / "Data" / "Application" / "UUID-NOVO"
     (casa / "Documents" / "Deezer Downloads").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(casa))
+    monkeypatch.setenv("USERPROFILE", str(casa))  # expanduser no Windows
     monkeypatch.setattr(sys, "platform", "ios")
     monkeypatch.delenv("DEEZER_DL_ULTRA_DOCUMENTS", raising=False)
     monkeypatch.delenv("DEEZER_DL_ULTRA_CONFIG_DIR", raising=False)
@@ -91,7 +92,10 @@ def test_externo_indisponivel_preservado_sem_regravar(ios, tmp_path):
     settings = settings_mod.carregar(str(pasta))
     assert caminho.read_text(encoding="utf-8") == original
     assert caminho.stat().st_mtime == 1_000_000
-    assert settings.directory == EXTERNO  # escolha externa intacta
+    # Escolha externa intacta (só normalizada pelo SO).
+    assert settings.directory.replace(os.sep, "/").endswith(
+        "Mobile Documents/com~apple~CloudDocs/Deezer Downloads"
+    )
 
 
 def test_container_atual_nao_regrava(ios, tmp_path):
@@ -112,7 +116,8 @@ def test_fora_do_ios_nao_regrava(tmp_path, monkeypatch):
     caminho = _gravar_config(pasta, original)
     settings = settings_mod.carregar(str(pasta))
     assert caminho.read_text(encoding="utf-8") == original
-    assert settings.directory == f"{ANTIGO}/Deezer Downloads"
+    # Fora do iOS o caminho fica como gravado (só normalizado pelo SO).
+    assert settings.directory.replace(os.sep, "/").endswith("UUID-ANTIGO/Documents/Deezer Downloads")
 
 
 def test_doctor_sem_aviso_apos_autocorrecao(ios, capsys):

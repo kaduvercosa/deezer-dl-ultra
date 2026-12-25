@@ -7,7 +7,9 @@ candidato só entra se apontar para arquivo regular acessível.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -67,14 +69,24 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
     if audio is None or audio.tags is None:
         return {}
     saida: dict[str, list[str]] = {}
-    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3): relê sem easy.
+    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3) e o EasyMP4
+    # esconde o átomo livre (LYRICS_TTML do M4A): relê sem easy.
     try:
         bruto = File(caminho, easy=False)
         if bruto is not None and bruto.tags:
             for chave in bruto.tags.keys():
-                if str(chave).upper().startswith("TXXX:"):
+                texto_chave = str(chave)
+                if texto_chave.upper().startswith("TXXX:"):
                     quadro = bruto.tags[chave]
-                    saida[str(chave)[5:].lower()] = [str(v) for v in quadro.text]
+                    saida[texto_chave[5:].lower()] = [str(v) for v in quadro.text]
+                elif texto_chave.startswith("----:"):
+                    nome = texto_chave.rsplit(":", 1)[-1].lower()
+                    valores = bruto.tags[chave]
+                    if not isinstance(valores, list):
+                        valores = [valores]
+                    saida[nome] = [
+                        v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v) for v in valores
+                    ]
     except Exception:
         pass
     for chave, valores in audio.tags.items():
@@ -205,18 +217,33 @@ def _mover(origem: str, destino: str) -> None:
     shutil.move(origem, destino)
 
 
+RELACIONADOS_FAIXA = (".lrc", ".ttml")
+RELACIONADOS_ALBUM = (
+    "cover.jpg",
+    "cover.png",
+    "folder.jpg",
+    "playlist.m3u",
+    ".missing.txt",
+)
+
+
 def organizar(
     raiz: str,
     *,
     dry_run: bool = False,
     folder_format: str = "",
     track_format: str = "",
+    journal: str = "",
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem sobrescrever.
 
-    O ``.lrc`` ao lado acompanha a faixa. Destinos aceitos são reservados
-    no planejamento, então a simulação prevê as mesmas colisões da
-    execução real.
+    Relacionados da faixa (``.lrc``/``.ttml``) acompanham; relacionados
+    do álbum (capa solta, M3U, sentinela, Tracklist/relatório) vão
+    junto quando todos os áudios da pasta de origem saem para o mesmo
+    destino; pasta que acaba vazia é removida (desconhecido/lixo de SO
+    fica e é avisado). Destinos reservados no planejamento: a
+    simulação (diff) prevê as mesmas colisões da execução real. Com
+    ``journal``, grava o diário p/ ``desfazer_organizar`` (undo).
     """
     movidos: list[tuple[str, str]] = []
     erros: list[str] = []
@@ -232,6 +259,14 @@ def organizar(
         numero = _primeira(tags, "tracknumber").split("/")[0].strip()
         numero_fmt = f"{int(numero):02d}" if numero.isdigit() else numero
         ano = _primeira(tags, "date", "year")[:4]
+        # Mesma etiqueta do download (downloader.planejar_album): só
+        # a prévia ganha [MP3 prévia] na pasta, reconhecida pela
+        # qualidade real no COMMENT; álbum completo fica sem
+        # etiqueta e o [] do formato sai (review devin).
+        from deezer_dl.tags.escrita import ler_comentario, qualidade_do_comentario
+
+        qualidade = qualidade_do_comentario(ler_comentario(caminho))
+        etiqueta = "MP3 prévia" if "prévia" in qualidade.lower() else ""
         valores = {
             "album_artist": artista,
             "artist": _nome_seguro(_primeira(tags, "artist")) or artista,
@@ -242,8 +277,8 @@ def organizar(
             "track_number": numero_fmt,
             "disc_number": _primeira(tags, "discnumber").split("/")[0] or "01",
             "year": ano,
-            "quality_tag": "",
-            "quality": "",
+            "quality_tag": etiqueta,
+            "quality": etiqueta,
             "playlist_name": album,
         }
         try:
@@ -256,6 +291,10 @@ def organizar(
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue
+        if not etiqueta:
+            # Igual a downloader.pasta_album: marcador vazio não fica.
+            pasta_rel = pasta_rel.replace("[]", "").replace("[ ]", "").strip()
+            nome = nome.replace("[]", "").replace("[ ]", "").strip()
         # Limpa cada parte e descarta as que esvaziam (".", "..", "..."):
         # nenhuma parte vazia pode virar barra inicial que escape da raiz
         # no os.path.join. Raiz da biblioteca só quando o formato pede
@@ -274,10 +313,11 @@ def organizar(
         destino = os.path.join(raiz, pasta_rel, nome_seguro + os.path.splitext(caminho)[1].lower())
         if os.path.abspath(destino) == os.path.abspath(caminho):
             continue
-        lrc_origem = os.path.splitext(caminho)[0] + ".lrc"
         pares = [(caminho, destino)]
-        if os.path.isfile(lrc_origem):
-            pares.append((lrc_origem, os.path.splitext(destino)[0] + ".lrc"))
+        for extensao_rel in RELACIONADOS_FAIXA:
+            rel_origem = os.path.splitext(caminho)[0] + extensao_rel
+            if os.path.isfile(rel_origem):
+                pares.append((rel_origem, os.path.splitext(destino)[0] + extensao_rel))
         colisao = next(
             (d for _o, d in pares if os.path.exists(d) or os.path.abspath(d) in reservados),
             "",
@@ -290,6 +330,203 @@ def organizar(
             movidos.append((origem, alvo))
             if not dry_run:
                 _mover(origem, alvo)
+    # Relacionados do álbum: só quando nenhum áudio fica na pasta de
+    # origem e todos foram para a mesma pasta de destino.
+    audios_movidos = [(o, d) for o, d in movidos if o.lower().endswith(EXTENSOES)]
+    origens: dict[str, set[str]] = defaultdict(set)
+    for origem, destino in audios_movidos:
+        origens[os.path.dirname(origem)].add(os.path.dirname(destino))
+    for pasta_origem, destinos in sorted(origens.items()):
+        if len(destinos) != 1:
+            continue
+        pasta_destino = next(iter(destinos))
+        if os.path.abspath(pasta_origem) == os.path.abspath(pasta_destino):
+            continue
+        movidas = {os.path.abspath(o) for o, _d in audios_movidos} if dry_run else set()
+        restantes = [c for c in listar_audio(pasta_origem) if os.path.abspath(c) not in movidas]
+        if restantes:
+            continue
+        try:
+            nomes = sorted(os.listdir(pasta_origem))
+        except OSError:
+            nomes = []
+        for nome in nomes:
+            if (
+                nome in RELACIONADOS_ALBUM
+                or nome.endswith((" - Tracklist.txt", ".report.json"))
+                or nome == "report.html"
+            ):
+                origem_rel = os.path.join(pasta_origem, nome)
+                destino_rel = os.path.join(pasta_destino, nome)
+                if os.path.isfile(origem_rel) and not os.path.exists(destino_rel):
+                    if os.path.abspath(destino_rel) in reservados:
+                        continue
+                    reservados.add(os.path.abspath(destino_rel))
+                    movidos.append((origem_rel, destino_rel))
+                    if not dry_run:
+                        _mover(origem_rel, destino_rel)
+    # M3U acompanha o mapa de movimentos: entrada que apontava p/
+    # faixa movida é reescrita em relação à pasta final do M3U
+    # (movido junto ou deixado na origem quando os álbuns se
+    # dividem), senão a playlist quebra (review devin). O conteúdo
+    # original vai ao diário p/ o undo restaurar os caminhos.
+    m3u_original: dict[str, dict[str, str]] = {}
+    if not dry_run and audios_movidos:
+        mapa = {os.path.abspath(o): d for o, d in audios_movidos}
+        candidatos_m3u: dict[str, str] = {}  # caminho final -> pasta original
+        for origem_m3u, destino_m3u in movidos:
+            if origem_m3u.lower().endswith(".m3u"):
+                candidatos_m3u[destino_m3u] = os.path.dirname(origem_m3u)
+        for pasta_origem in origens:
+            try:
+                for nome in sorted(os.listdir(pasta_origem)):
+                    if nome.lower().endswith(".m3u"):
+                        candidatos_m3u.setdefault(os.path.join(pasta_origem, nome), pasta_origem)
+            except OSError:
+                continue
+        for caminho_m3u, pasta_original in sorted(candidatos_m3u.items()):
+            if not os.path.isfile(caminho_m3u):
+                continue
+            try:
+                with open(caminho_m3u, "rb") as fh:
+                    bytes_original = fh.read()
+            except OSError:
+                continue
+            # Codificação legada (Windows-1252) sem perdas: lê e
+            # regrava na mesma; bytes originais vão ao diário.
+            try:
+                conteudo = bytes_original.decode("utf-8")
+                codificacao = "utf-8"
+            except UnicodeDecodeError:
+                conteudo = bytes_original.decode("cp1252")
+                codificacao = "cp1252"
+            linhas: list[str] = []
+            mudou_m3u = False
+            for linha in conteudo.splitlines():
+                entrada = linha.strip()
+                if entrada and not entrada.startswith("#"):
+                    alvo = entrada if os.path.isabs(entrada) else os.path.join(pasta_original, entrada)
+                    destino_audio = mapa.get(os.path.abspath(alvo))
+                    if destino_audio:
+                        # Barra normal sempre: M3U portável entre
+                        # sistemas (Windows aceita, Linux/iOS também).
+                        nova = os.path.relpath(destino_audio, os.path.dirname(caminho_m3u)).replace(
+                            os.sep, "/"
+                        )
+                        if nova != entrada:
+                            linha = nova
+                            mudou_m3u = True
+                linhas.append(linha)
+            if mudou_m3u:
+                original = os.path.join(pasta_original, os.path.basename(caminho_m3u))
+                novo_conteudo = ("\n".join(linhas) + "\n").encode(codificacao)
+                m3u_original[original] = {
+                    "conteudo_b64": base64.b64encode(bytes_original).decode("ascii"),
+                    "sha256_gravado": hashlib.sha256(novo_conteudo).hexdigest(),
+                }
+                try:
+                    with open(caminho_m3u, "wb") as fh:
+                        fh.write(novo_conteudo)
+                except OSError as exc:
+                    erros.append(f"{caminho_m3u}: não deu para atualizar o M3U: {exc}")
+    if not dry_run:
+        # Pasta que acabou vazia sai; com desconhecido/lixo de SO fica
+        # e avisa (nunca apagar o que não conhecemos).
+        for pasta_origem in sorted(origens, key=len, reverse=True):
+            atual = pasta_origem
+            while os.path.abspath(atual) != os.path.abspath(raiz) and os.path.isdir(atual):
+                try:
+                    sobras = [
+                        n for n in os.listdir(atual) if n not in (".DS_Store", "Thumbs.db", "desktop.ini")
+                    ]
+                    if sobras:
+                        erros.append(f"{atual}: pasta não removida (restou: {', '.join(sorted(sobras)[:5])})")
+                        break
+                    for lixo in os.listdir(atual):
+                        os.remove(os.path.join(atual, lixo))
+                    os.rmdir(atual)
+                except OSError:
+                    break
+                atual = os.path.dirname(atual)
+        if journal and movidos:
+            os.makedirs(os.path.dirname(os.path.abspath(journal)), exist_ok=True)
+            registro: dict[str, object] = {"raiz": os.path.abspath(raiz), "movidos": movidos}
+            if m3u_original:
+                registro["m3u_original"] = m3u_original
+            with open(journal, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+    return movidos, erros
+
+
+def desfazer_organizar(
+    journal: str, *, dry_run: bool = False, raiz: str = ""
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Undo do organize pelo diário: devolve cada arquivo, sem sobrescrever."""
+    movidos: list[tuple[str, str]] = []
+    erros: list[str] = []
+    if not os.path.isfile(journal):
+        return movidos, [f"diário não encontrado: {journal}"]
+    lotes: list[tuple[list[tuple[str, str]], dict[str, object]]] = []
+    with open(journal, encoding="utf-8") as fh:
+        for linha in fh:
+            try:
+                dados = json.loads(linha)
+            except ValueError:
+                continue
+            if raiz and dados.get("raiz") and os.path.abspath(str(dados["raiz"])) != os.path.abspath(raiz):
+                continue  # lote de outra biblioteca: undo não mexe
+            m3u = dados.get("m3u_original") or {}
+            lotes.append(
+                (
+                    [(str(o), str(d)) for o, d in dados.get("movidos", [])],
+                    {str(k): v for k, v in m3u.items()} if isinstance(m3u, dict) else {},
+                )
+            )
+    for lote, m3u_original in reversed(lotes):
+        devolvidos: set[str] = set()
+        for origem, destino in reversed(lote):
+            if not os.path.isfile(destino):
+                erros.append(f"{destino}: não está mais lá (undo pulado)")
+                continue
+            if os.path.exists(origem):
+                erros.append(f"{origem}: já existe algo no destino do undo (nada sobrescrito)")
+                continue
+            movidos.append((destino, origem))
+            devolvidos.add(os.path.abspath(origem))
+            if not dry_run:
+                _mover(destino, origem)
+        # Conteúdo original do M3U volta junto, mas nunca por cima
+        # de edição posterior nem de arquivo que o undo não devolveu
+        # (review devin): hash do gravado confere a identidade.
+        if not dry_run:
+            movidos_lote = {os.path.abspath(o) for o, _d in lote}
+            for caminho_m3u, registro in m3u_original.items():
+                if os.path.abspath(caminho_m3u) in movidos_lote and (
+                    os.path.abspath(caminho_m3u) not in devolvidos
+                ):
+                    erros.append(f"{caminho_m3u}: M3U não devolvido, conteúdo preservado")
+                    continue
+                if not os.path.isfile(caminho_m3u):
+                    continue
+                if isinstance(registro, dict):
+                    try:
+                        bytes_original = base64.b64decode(str(registro.get("conteudo_b64") or ""))
+                    except ValueError:
+                        continue
+                    esperado = str(registro.get("sha256_gravado") or "")
+                else:  # diário antigo: texto puro, sem hash
+                    bytes_original = str(registro).encode("utf-8")
+                    esperado = ""
+                try:
+                    with open(caminho_m3u, "rb") as fh:
+                        atual = fh.read()
+                    if esperado and hashlib.sha256(atual).hexdigest() != esperado:
+                        erros.append(f"{caminho_m3u}: M3U editado depois do organize, conteúdo preservado")
+                        continue
+                    with open(caminho_m3u, "wb") as fh:
+                        fh.write(bytes_original)
+                except OSError as exc:
+                    erros.append(f"{caminho_m3u}: não deu para restaurar o M3U: {exc}")
     return movidos, erros
 
 
@@ -377,3 +614,117 @@ def gravar_lrc_embutido(caminho: str) -> bool:
     with open(destino, "w", encoding="utf-8") as fh:
         fh.write(letra + "\n")
     return True
+
+
+def retag_agrupado(
+    raiz: str, *, dry_run: bool = False, multi: bool = False, limite: int | None = None
+) -> tuple[int, list[str], dict[str, int]]:
+    """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
+
+    - Exibição/relatório agrupados por ``Artista — Álbum``;
+    - gênero unifica o álbum: o gênero não-vazio mais comum do grupo
+      substitui os divergentes (respeitando ``multi``: com multi-tags
+      divide em valores, sem ele fica o texto unido);
+    - COMMENT força a ordem canônica das 8 categorias mesmo quando
+      só reordena (exceção aprovada do retroativo ``tags``), notas do
+      usuário preservadas na categoria 08;
+    - nunca apaga valor existente com vazio; segunda passada sem
+      mudança não regrava (diff real).
+    Devolve ``(alterados, erros, {grupo: alterados})``.
+    """
+    from ultra_core.comentario import forcar_ordem_canonica_comentario
+
+    arquivos = listar_audio(raiz)
+    if limite is not None:
+        arquivos = arquivos[: max(0, limite)]
+    grupos: dict[str, list[str]] = defaultdict(list)
+    identidade_album: dict[str, bool] = {}
+    tags_por_arquivo: dict[str, dict[str, list[str]]] = {}
+    for caminho in arquivos:
+        tags = _tags(caminho)
+        tags_por_arquivo[caminho] = tags
+        artista = _primeira(tags, "albumartist", "artist")
+        album = _primeira(tags, "album")
+        grupo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        grupos[grupo].append(caminho)
+        # Rótulo de exibição não é identidade: sem artista ou sem
+        # álbum de verdade, faixas sem relação não votam gênero
+        # umas nas outras (review devin).
+        identidade_album[grupo] = bool(artista and album)
+    alterados = 0
+    erros: list[str] = []
+    por_grupo: dict[str, int] = {}
+    for grupo, caminhos in sorted(grupos.items()):
+
+        def _generos(caminho: str) -> tuple[str, ...]:
+            valores = tags_por_arquivo[caminho].get("genre", [])
+            partes = [p.strip() for v in valores for p in str(v).split(";") if p.strip()]
+            return tuple(dict.fromkeys(partes))
+
+        votos = (
+            Counter(_generos(c) for c in caminhos if _generos(c))
+            if identidade_album.get(grupo)
+            else Counter()
+        )
+        genero_lista = list(votos.most_common(1)[0][0]) if votos else []
+        genero_album = "; ".join(genero_lista)
+        for caminho in caminhos:
+            mudou = False
+            try:
+                if caminho.lower().endswith(".flac"):
+                    from mutagen.flac import FLAC
+
+                    audio = FLAC(caminho)
+                    for chave in list(audio.keys()):
+                        valores = list(audio[chave])
+                        limpos = [v.strip() for v in valores if v and v.strip()]
+                        if multi and chave.upper() in _CAMPOS_MULTI:
+                            limpos = [p.strip() for v in limpos for p in v.split(";") if p.strip()]
+                        if chave.upper() == "COMMENT" and limpos:
+                            # Só o 1º valor é o gerenciado; os demais ficam.
+                            limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
+                        if limpos != valores:
+                            mudou = True
+                            if limpos:
+                                audio[chave] = limpos
+                            else:
+                                del audio[chave]
+                    if genero_album:
+                        valores_genero = genero_lista if multi else [genero_album]
+                        if list(audio.get("GENRE", [])) != valores_genero:
+                            audio["GENRE"] = valores_genero
+                            mudou = True
+                    if mudou and not dry_run:
+                        audio.save()
+                elif caminho.lower().endswith(".mp3"):
+                    from mutagen.id3 import TCON
+                    from mutagen.mp3 import MP3
+
+                    audio_mp3 = MP3(caminho)
+                    if audio_mp3.tags is not None:
+                        for quadro in audio_mp3.tags.getall("COMM"):
+                            if quadro.text:
+                                canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
+                                if canonico != str(quadro.text[0]):
+                                    # Só este quadro muda; os outros ficam.
+                                    quadro.text = [canonico]
+                                    mudou = True
+                                break
+                        if genero_album:
+                            valores_genero = genero_lista if multi else [genero_album]
+                            atual = (
+                                list(audio_mp3.tags.get("TCON").text) if audio_mp3.tags.get("TCON") else []
+                            )
+                            if atual != valores_genero:
+                                audio_mp3.tags.delall("TCON")
+                                audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
+                                mudou = True
+                        if mudou and not dry_run:
+                            audio_mp3.save()
+            except Exception as exc:  # arquivo ilegível não derruba o lote
+                erros.append(f"{caminho}: {exc}")
+                continue
+            if mudou:
+                alterados += 1
+                por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+    return alterados, erros, por_grupo

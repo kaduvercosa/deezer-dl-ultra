@@ -184,9 +184,34 @@ def executar(
         _etapa(6, "Preferências", settings.accent_color)
         settings.lyrics = _sim_nao(perguntar, "Buscar letras? [s/n]", settings.lyrics)
         if settings.lyrics:
-            settings.save_lrc = _sim_nao(perguntar, "Gravar arquivo .lrc? [s/n]", settings.save_lrc)
-            settings.synced_lyrics = _sim_nao(
-                perguntar, "Preferir letra sincronizada? [s/n]", settings.synced_lyrics
+            while True:
+                formato = (
+                    perguntar("Formato da letra (lrc/ttml/ambos)", settings.lyrics_format).strip().lower()
+                )
+                if formato in ("lrc", "ttml", "ambos"):
+                    settings.lyrics_format = formato
+                    break
+                print("[!] escolha lrc, ttml ou ambos")
+            while True:
+                local = (
+                    perguntar("Local da letra (embutida/arquivo/ambos)", settings.lyrics_location)
+                    .strip()
+                    .lower()
+                )
+                if local in ("embutida", "arquivo", "ambos"):
+                    settings.lyrics_location = local
+                    break
+                print("[!] escolha embutida, arquivo ou ambos")
+            settings.save_lrc = settings.lyrics_location in ("arquivo", "ambos")
+            settings.lyrics_word_sync = _sim_nao(
+                perguntar, "Sincronização por palavra (word-sync)? [s/n]", settings.lyrics_word_sync
+            )
+            print(
+                "Tradução automática: sem tradução humana, as linhas da letra "
+                "são enviadas ao Google Tradutor web não oficial."
+            )
+            settings.lyrics_auto_translation = _sim_nao(
+                perguntar, "Tradução automática opt-in? [s/n]", settings.lyrics_auto_translation
             )
         settings.preview = _sim_nao(
             perguntar, "Baixar prévia oficial de 30s por padrão? [s/n]", settings.preview
@@ -226,7 +251,10 @@ def executar(
                     ),
                     ("Prévia oficial", "sim" if settings.preview else "não (stream completo é protegido)"),
                     ("Paralelos", str(settings.max_workers)),
-                    ("Letras", "sim" if settings.lyrics else "não"),
+                    (
+                        "Letras",
+                        f"{settings.lyrics_format}/{settings.lyrics_location}" if settings.lyrics else "não",
+                    ),
                     ("Multi-tags", "sim" if settings.multi_value_tags else "não"),
                 ],
             )

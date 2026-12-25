@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 
 import pytest
@@ -176,7 +175,9 @@ def test_5_retag_nao_marca_preview_como_flac(tmp_path, monkeypatch):
     from mutagen.id3 import ID3
 
     comentarios = [str(f) for f in ID3(str(arquivo)).getall("COMM")]
-    assert comentarios == ["MP3 prévia 30s"]
+    # COMMENT nas 8 categorias: qualidade real no slot 02.1, sem FLAC.
+    assert "Qualidade: MP3 prévia 30s" in comentarios[0]
+    assert "FLAC" not in comentarios[0]
 
 
 def test_6_fila_link_invalido_nao_bloqueia(tmp_path, monkeypatch):
@@ -208,14 +209,12 @@ def test_6_fila_link_invalido_nao_bloqueia(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
     destino = tmp_path / "saida"
     assert cli.main(["config", "set", "directory", str(destino)]) == 0
-    assert cli.main(["fila", "adicionar", "https://example.com/quebrado"]) == 0
+    # Fila única: link inválido é recusado na entrada sem bloquear o válido.
+    assert cli.main(["fila", "adicionar", "https://example.com/quebrado"]) == 1
     assert cli.main(["fila", "adicionar", "https://www.deezer.com/album/302127"]) == 0
-    assert cli.main(["fila", "baixar", "--preview"]) == 1  # um falhou, outro baixou
+    assert cli.main(["fila", "baixar", "--preview"]) == 0
     assert list(destino.rglob("*.mp3"))
-    fila = json.loads((tmp_path / "cfg" / "fila.json").read_text())
-    estados = {i["link"]: i["estado"] for i in fila}
-    assert estados["https://example.com/quebrado"] == "falhou"
-    assert estados["https://www.deezer.com/album/302127"] == "baixado"
+    assert cli._itens_fila() == []  # baixado sai da fila única
 
 
 def test_7_salvar_sessao_sem_fchmod(tmp_path, monkeypatch):

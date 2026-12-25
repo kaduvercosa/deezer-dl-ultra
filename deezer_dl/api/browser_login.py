@@ -69,7 +69,7 @@ def playwright_disponivel() -> bool:
 
 def browser_cookie3_disponivel() -> bool:
     try:
-        import browser_cookie3  # noqa: F401  # type: ignore[import-not-found]
+        import browser_cookie3  # noqa: F401
 
         return True
     except ImportError:
@@ -226,13 +226,11 @@ def capturar_arl_navegador_instalado(
 
 
 def _pagina_login(csrf: str, *, erro: str = "", sucesso_conta: str = "") -> bytes:
-    bloco_erro = (
-        f'<div class="msg err">{html.escape(erro)}</div>' if erro else ""
-    )
+    bloco_erro = f'<div class="msg err">{html.escape(erro)}</div>' if erro else ""
     if sucesso_conta:
         conteudo = (
             f'<div class="msg ok">Login validado e salvo localmente para '
-            f'<strong>{html.escape(sucesso_conta)}</strong>.</div>'
+            f"<strong>{html.escape(sucesso_conta)}</strong>.</div>"
             '<p class="hint">Você já pode fechar esta aba e voltar ao terminal.</p>'
         )
     else:
@@ -340,7 +338,9 @@ def executar_login_web(
             campos = parse_qs(corpo)
             token_enviado = (campos.get("csrf") or [""])[0]
             if not secrets.compare_digest(token_enviado, csrf):
-                self._responder(403, _pagina_login(csrf, erro="Token de segurança inválido; recarregue a página."))
+                self._responder(
+                    403, _pagina_login(csrf, erro="Token de segurança inválido; recarregue a página.")
+                )
                 return
             candidato = (campos.get("arl") or [""])[0].strip()
             if not candidato or any(ch.isspace() for ch in candidato):

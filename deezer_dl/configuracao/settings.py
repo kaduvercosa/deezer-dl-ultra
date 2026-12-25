@@ -67,7 +67,6 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("multiple_disc_one_dir", "bool", "false"),
     ChaveConfig("continuous_track_numbers", "bool", "false"),
     ChaveConfig("artists_with_comma", "bool", "false"),
-    ChaveConfig("max_workers", "int", "5", minimo=1, maximo=32),
     ChaveConfig("assistente_incompleto", "int", "0", minimo=0, maximo=6, completavel=False),
 )
 
@@ -111,7 +110,7 @@ class Settings:
     track_format: str = DEFAULT_TRACK_FORMAT
     playlist_folder: str = DEFAULT_PLAYLIST_FOLDER_FORMAT
     multiple_disc_track_format: str = "{disc_number}.{track_number} - {track_title_base}"
-    max_workers: int = 5
+    max_workers: int = 3
     check_storage: bool = True
     multi_value_tags: bool = False
     og_cover: bool = True
@@ -126,6 +125,11 @@ class Settings:
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False
     lyrics_translation_lang: str = "pt"
+    lyrics_auto_translation: bool = False
+    lyrics_format: str = "lrc"
+    lyrics_location: str = "embutida"
+    lyrics_ttml: bool = False
+    ffmpeg_location: str = ""
     interactive_layout: str = "auto"
     interactive_sort_date: bool = False
     progress_bar: bool = True
@@ -186,8 +190,14 @@ class Settings:
         self.directory = normalizar_pasta_download(self.directory, "directory")
         if self.quality not in QUALITY_MAP:
             raise ConfigError(f"quality inválida: {self.quality} (use 0, 1 ou 2)")
-        if not 1 <= int(self.max_workers) <= 32:
-            raise ConfigError(f"max_workers inválido: {self.max_workers} (use 1-32)")
+        if not 1 <= int(self.max_workers) <= 16:
+            raise ConfigError(f"max_workers inválido: {self.max_workers} (use 1-16)")
+        if self.lyrics_format not in ("lrc", "ttml", "ambos"):
+            raise ConfigError(f"lyrics_format inválido: {self.lyrics_format!r} (use lrc, ttml ou ambos)")
+        if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
+            raise ConfigError(
+                f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
+            )
 
 
 _CAMPOS = {f.name for f in Settings.__dataclass_fields__.values()}
@@ -328,8 +338,10 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
             # destino indisponível some; externo indisponível é
             # preservado sem regravar.
             _autocorrigir_container_antigo(cfg, secao, caminho, persistir=persistir)
-            # accent_color resolvido ANTES da tabela do núcleo: o
-            # ultra-core 0.9.1 só aceita R;G;B e levantava ErroConfig
+            # accent_color resolvido ANTES da tabela do núcleo:
+            # nome válido vira RGB e inválido cai no padrão com aviso,
+            # sem bloquear comando nenhum (nem o login/config set).
+            # (Histórico: o ultra-core 0.9.1 levantava ErroConfig
             # para "red"/inválido, bloqueando até o login e o próprio
             # `config set` que corrigiria. Nome válido vira o RGB da
             # cor; inválido, a cor padrão com aviso -- só em memória,
@@ -340,6 +352,18 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
                     "accent_color",
                     resolver_accent(cfg.get(secao, "accent_color")),
                 )
+            # max_workers legado: a versão anterior do deezer aceitava
+            # até 32 e a tabela comum valida até 16; valor salvo em
+            # 17-32 normaliza p/ 16 em memória antes da validação,
+            # senão até o `config set` que corrigiria falhava (review
+            # devin). O arquivo não é reescrito aqui.
+            if cfg.has_option(secao, "max_workers"):
+                try:
+                    trabalhadores = int(cfg.get(secao, "max_workers").strip())
+                except ValueError:
+                    trabalhadores = 0
+                if 17 <= trabalhadores <= 32:
+                    cfg.set(secao, "max_workers", "16")
             valores = cfg_core.ler_valores(
                 cfg,
                 secao,

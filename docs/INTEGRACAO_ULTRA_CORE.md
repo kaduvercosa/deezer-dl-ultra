@@ -12,21 +12,24 @@
 
 ## Ainda pendente
 
-- Contrato de sessão externa `ULTRA_DL_FILA_SESSAO` e resumo JSON do Atalho.
-  Até essa migração, o orquestrador bloqueia explicitamente links Deezer na
-  fila compartilhada/Atalho, para não produzir um falso sucesso.
-- Unificação do catálogo local, sincronização e retry da fila entre as três
-  plataformas.
-- Revisão dos módulos específicos do Deezer contra as interfaces atuais do
-  Ultra-Core e cobertura adicional de regressão.
+- Reconhecimento do deezer no roteador do `udl` do ultra-core
+  publicado (0.10.6 ainda sem deezer): até lá o deezer grava/lê os
+  itens dele no mesmo diretório/formato da fila única, com nome
+  `Artista — Título`, Atalho de 32 caracteres ordenado (1 tela/s) e
+  resumo total em texto puro; itens dos irmãos ficam intactos com
+  aviso. Contrato de sessão externa `ULTRA_DL_FILA_SESSAO`/resumo
+  JSON do Atalho entra com esse reconhecimento.
+- Validar na conta real e no iPhone/a-Shell (ver
+  `docs/maintenance/todo.md`).
 
-## Limite do mecanismo de mídia
+## Mecanismo de mídia (main do Eduardo)
 
-O projeto usa somente a prévia oficial disponibilizada pela API pública.
-O stream completo protegido não é descriptografado nem contornado. O código
-Rust de referência foi consultado para compreender a separação entre API,
-modelos, transporte e orquestração; a rotina de derivação de chaves e
-quebra da proteção do stream não foi portada.
+Downloads completos com login ARL, gateway, browser login e
+descriptografia são atualizações do Eduardo na main (ver
+`README.md` e `docs/LOGIN.md`); a paridade com os irmãos não toca
+nem melhora esse mecanismo. Sem ARL, o download é a prévia oficial
+de 30s com `--preview`; sem ARL e sem `--preview`, erro claro por
+faixa com sentinela/`retry` coerentes.
 
 ## Criptografia local do Ultra-Core
 

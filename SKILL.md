@@ -5,22 +5,29 @@ de alterações a cada mudança; README só quando visível ao usuário.
 
 ## Desenho
 
-- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.9.1,<0.10`:
+- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.10.6,<0.11`:
   mesma organização/complexidade, comandos `dzdl`/`deezer-dl`, visual
   em painéis com `accent_color` (só comandos e rótulos antes de `:`
   coloridos), assistente em 6 etapas, config unificada, pool com
   backpressure, tags/letras/biblioteca locais.
 - Catálogo/busca pela API pública oficial (`api.deezer.com`), sem
-  login. Conta só por OAuth oficial de desenvolvedor (aplicativo
-  próprio em developers.deezer.com; secret nunca gravado) ou
-  `--token`; favoritos/playlists privadas por `/user/me/...`.
-- **Stream completo é protegido: nunca implementar descriptografia
-  nem contorno.** Download real = prévia oficial de 30s com
-  `--preview` (setting `preview`); sem ela, erro claro por faixa,
-  sentinela `.missing.txt`, `retry` coerente, dry-run sem gravar.
-- Qualidade real em tudo: prévia é `MP3 prévia 30s`; tier pedido
-  (0/1/2) chamado de tier. Tags nunca apagam valor com vazio;
+  login. Conta com login ARL do Eduardo na main (`--browser`
+  Playwright, `--from-browser`, `--web` porta 11113, `--arl`
+  oculto) ou OAuth oficial de desenvolvedor (aplicativo próprio;
+  secret nunca gravado) / `--token`; favoritos/playlists privadas.
+- **ARL/gateway/browser login/descriptografia são do Eduardo
+  (main a6e941b): paridade/rebase preserva sem tocar nem melhorar
+  esse mecanismo sem pedido explícito dele** (formatação mecânica
+  do Ruff é a única exceção, sem mudar lógica). Com ARL, download
+  completo conforme o plano; sem ARL, prévia oficial de 30s com
+  `--preview`; sem os dois, erro claro por faixa, sentinela
+  `.missing.txt`, `retry` coerente, dry-run sem gravar nada (nem
+  migração da fila antiga).
+- Qualidade real sondada em tudo: completa é FLAC/MP3 do arquivo,
+  prévia é `MP3 prévia 30s · N kbps`; tier pedido (0/1/2) chamado
+  de tier, nunca prometido. Tags nunca apagam valor com vazio;
   origem em `DEEZER_ID`.
+- Caminhos: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
 - iOS/a-Shell: config/credenciais em `Documents/.deezer-dl-ultra`,
   pasta padrão `Deezer Downloads`, normalização de `~/...`, relativo,
   `$PWD` e container sem `/Documents` igual aos irmãos. Pasta gravada
@@ -29,8 +36,13 @@ de alterações a cada mudança; README só quando visível ao usuário.
   `video_directory`, se existir): regravada uma vez como
   `~/Documents/...`; destino externo indisponível preservado sem
   regravar; falha ao gravar nunca bloqueia comando.
-- Ponte local de `accent_color` nomeado até o ultra-core publicar a
-  correção; depois remover.
+- Ponte local de `accent_color` nomeado mantém aviso/doctor; o
+  núcleo 0.10.6 já aceita nome de cor.
+- Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
+  (formato/local/word-sync), demora, fila única (fallback no mesmo
+  diretório enquanto o core publicado não reconhece deezer no udl),
+  Atalho 32 ordenado, capa por álbum/Apple, qualidade sondada,
+  organize/tags agrupados com journal/undo. Sem publicar.
 - Código/comentários/mensagens/testes/commits em pt-BR. Não inventar
   endpoint/campo: API pública e OAuth documentados; resto degrada.
 - Merge só com tudo correto (CI verde, review resolvido); release só
@@ -41,9 +53,13 @@ de alterações a cada mudança; README só quando visível ao usuário.
 - Sentinela guarda contexto, `#preview`, posição e nome de cada
   faixa do lote; `retry` retoma na pasta da sentinela, com o modo e
   os nomes originais, e o M3U é regenerado da ordem completa.
-- Login: segredo nunca com eco (sem leitura oculta, recusa);
-  OAuth só leitura (`basic_access,offline_access`); sessão grava
-  também no Windows (sem `os.fchmod`).
+- Login: segredo nunca com eco nem em chat/log/argumento; ARL é
+  credencial de sessão sensível (ver `docs/LOGIN.md`); OAuth só
+  leitura (`basic_access,offline_access`); sessão grava também no
+  Windows (sem `os.fchmod`).
+- Extras que compilam (`speed`: rapidfuzz/brotli) com marker
+  `sys_platform != 'ios'` igual aos irmãos; CI Python 3.10–3.15,
+  macOS só semanal/manual, Codecov no Ubuntu 3.12.
 - Assistente grava a próxima etapa a cada passo e retoma dela na
   abertura interativa; `--reset` recomeça da etapa 1.
 
@@ -62,3 +78,12 @@ de alterações a cada mudança; README só quando visível ao usuário.
   original com preview/posição e M3U completo, retag sem trocar a
   qualidade real, fila com link inválido por item, login no Windows
   e sem eco, OAuth só leitura, assistente retomável.
+- 2026-12-25: paridade deezer ao nível dos irmãos (ver acima), sem publicar/tag.
+- 2026-12-25: rebase do PR #3 sobre a main a6e941b do Eduardo
+  (links curtos, CSRF do gateway, espaço livre no painel,
+  qualidade real; ARL/gateway/browser/descriptografia preservados
+  sem tocar), 8 apontamentos devin resolvidos com regressão
+  (perfil da fila, USLT, baixado na migração, undo com pasta,
+  saídas de letra faltantes, dry-run sem gravar, origem M4A/Opus,
+  relacionados do organize), docs/pins/requirements sincronizados
+  e marker iOS nos extras speed. Sem publicar.

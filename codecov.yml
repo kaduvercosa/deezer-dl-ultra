@@ -1,0 +1,44 @@
+# Codecov do deezer-dl-ultra (mesmo desenho dos irmãos; meta sobe com
+# testes de verdade, nunca baixando p/ fechar check).
+coverage:
+  precision: 2
+  round: down
+  range: "70...100"
+  status:
+    project:
+      default:
+        enabled: true
+        target: 70%
+        threshold: 0%
+        if_ci_failed: error
+        informational: false
+        only_pulls: false
+    patch:
+      default:
+        enabled: true
+        target: 60%
+        threshold: 0%
+        if_ci_failed: error
+        informational: false
+        only_pulls: false
+comment:
+  layout: "header, diff, flags, components, footer"
+  behavior: default
+  require_changes: false
+  require_base: false
+  require_head: true
+  hide_project_coverage: false
+github_checks:
+  annotations: true
+codecov:
+  branch: main
+  require_ci_to_pass: true
+  notify:
+    wait_for_ci: true
+    after_n_builds: 1
+  max_report_age: off
+  slug: "kaduvercosa/deezer-dl-ultra"
+ignore:
+  - "**/__pycache__/**"
+  - "tests/**"
+  - "tools/**"

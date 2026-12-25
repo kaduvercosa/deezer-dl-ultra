@@ -208,7 +208,8 @@ def test_auth_guardar_sem_expor(tmp_path):
     assert auth.tem_login(str(tmp_path))
     estado = auth.estado_login(str(tmp_path))
     assert estado["logado"] and "tok-secreto" not in json.dumps(estado)
-    assert oct(os.stat(tmp_path / "credentials.json").st_mode)[-3:] == "600"
+    if os.name == "posix":  # Windows: proteção é a ACL da pasta
+        assert oct(os.stat(tmp_path / "credentials.json").st_mode)[-3:] == "600"
     auth.logout(str(tmp_path))
     assert not auth.tem_login(str(tmp_path))
 
@@ -244,7 +245,7 @@ def test_preview_baixa_tageia_e_pula_existente(tmp_path):
     s = _settings(tmp_path, preview=True)
     resultado = baixar_faixa(s, c, _faixa(), str(tmp_path))
     assert resultado.caminho.endswith(".mp3") and os.path.isfile(resultado.caminho)
-    assert resultado.qualidade_real == "MP3 prévia 30s"
+    assert resultado.qualidade_real.startswith("MP3 prévia 30s")  # probe real (kbps)
     de_novo = baixar_faixa(s, c, _faixa(), str(tmp_path))
     assert de_novo.pulada
 

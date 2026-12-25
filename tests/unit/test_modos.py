@@ -209,7 +209,7 @@ def test_cliente_resto_e_accent_paths(biblioteca, monkeypatch, tmp_path):
 
     monkeypatch.setenv("DEEZER_DL_ULTRA_DOCUMENTS", str(tmp_path))
     assert paths.normalizar_caminho_ios("~/Deezer Downloads").endswith("Deezer Downloads")
-    assert paths.normalizar_caminho_ios("$PWD/x").endswith("/x")
+    assert paths.normalizar_caminho_ios("$PWD/x").endswith(os.sep + "x")
 
 
 def test_cli_lucky_sync_e_track(biblioteca, monkeypatch):
