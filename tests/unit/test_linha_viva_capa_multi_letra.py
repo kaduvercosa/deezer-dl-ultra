@@ -119,3 +119,49 @@ def test_boot_configura_linha_viva(monkeypatch) -> None:
     _configurar_demora_da_cli(["dl", "--atalho"])
     assert chamadas["tty"] is False
     assert chamadas["atalho"] is True
+
+
+def test_flags_letra_download() -> None:
+    import argparse
+
+    from deezer_dl.cli import _aplicar_flags
+
+    settings = Settings()
+    args = argparse.Namespace(
+        lyrics_format="ambos",
+        lyrics_location="ambos",
+        lyrics_word_sync=True,
+        lyrics_auto_translation=True,
+        lyrics_provider=["lrclib", "musixmatch"],
+    )
+    _aplicar_flags(args, settings)
+    assert settings.lyrics_format == "ambos"
+    assert settings.lyrics_location == "ambos"
+    assert settings.save_lrc is True
+    assert settings.lyrics_word_sync is True
+    assert settings.lyrics_auto_translation is True
+    assert settings.lyrics_providers == "lrclib,musixmatch"
+    _aplicar_flags(argparse.Namespace(no_lrc_files=True), settings)
+    assert settings.lyrics_location == "embutida"
+
+
+def test_completar_letra_fallback_nativo(tmp_path, monkeypatch) -> None:
+    from deezer_dl.letras import servico
+
+    caminho = str(tmp_path / "faixa.mp3")
+    open(caminho, "wb").write(b"fake")
+    monkeypatch.setattr(
+        servico, "buscar_e_gravar", lambda *a, **k: {"success": False, "source": None}
+    )
+
+    class Cliente:
+        def buscar_letra(self, faixa_id):
+            return "[00:01.00]Hello", True
+
+    settings = Settings(lyrics_format="lrc", lyrics_location="arquivo")
+    resultado = servico.completar_letra(settings, _faixa(), caminho, cliente=Cliente())
+    assert resultado["success"] is True
+    assert resultado["source"] == "Deezer"
+    # Segunda passada: completa, não rebusca.
+    resultado2 = servico.completar_letra(settings, _faixa(), caminho, cliente=Cliente())
+    assert resultado2.get("ja_completa") is True
