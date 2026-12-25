@@ -1,0 +1,199 @@
+"""Teto Hi-Res, veredito da qualidade real, headers e DRM.
+
+``quality=3`` é um **teto configurável** (até FLAC 24-bit/192 kHz),
+não um formato novo da API: o pedido continua sendo o formato
+conhecido ``FLAC`` e só o arquivo entregue, sondado, diz se veio
+acima de CD (16-bit/44,1 kHz). Nada aqui descriptografa, contorna
+DRM ou inventa campo/formato do Deezer.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+
+from ultra_core.qualidade import QualidadeReal, agregar_qualidades
+
+QUALIDADE_HIRES = 3
+BITS_TETO_HIRES = 24
+TAXA_TETO_HIRES_HZ = 192_000
+BITS_CD = 16
+TAXA_CD_HZ = 44_100
+
+# Só headers de transporte/conteúdo sem credencial entram em
+# relatório. Cookie, Authorization, Location assinada, Set-Cookie e
+# qualquer header fora da lista são descartados, nunca mascarados
+# parcialmente (máscara ainda vaza comprimento/prefixo).
+_HEADERS_SEGUROS = (
+    "accept-ranges",
+    "content-length",
+    "content-range",
+    "content-type",
+    "last-modified",
+    "server",
+)
+_VALOR_PERIGOSO = re.compile(
+    r"(https?://|bearer\s|cookie|token|arl|license|signature|sig=|expires=)",
+    re.IGNORECASE,
+)
+
+# Marcadores estruturais de DRM (detecção apenas; sem bypass).
+# UUID do Widevine no box ``pssh`` e boxes de proteção MP4.
+_WIDEVINE_UUID = bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed")
+_BOXES_DRM = (b"pssh", b"sinf", b"schm", b"tenc", b"enca", b"encv")
+_TRECHO_DRM = 1024 * 1024
+
+
+def sanitizar_headers(headers: Mapping[str, object] | None) -> dict[str, str]:
+    """Headers seguros p/ relatório: allowlist, sem URL/credencial."""
+    if not headers:
+        return {}
+    por_nome = {str(nome).strip().lower(): valor for nome, valor in headers.items()}
+    saida: dict[str, str] = {}
+    for nome in _HEADERS_SEGUROS:
+        bruto = por_nome.get(nome)
+        if bruto is None:
+            continue
+        valor = "".join(c for c in str(bruto) if c.isprintable()).strip()[:160]
+        if valor and not _VALOR_PERIGOSO.search(valor):
+            saida[nome] = valor
+    return saida
+
+
+def detectar_drm(
+    dados: bytes,
+    headers: Mapping[str, object] | None = None,
+) -> list[str]:
+    """Marcadores de DRM no contêiner/headers, sem tentar abrir nada.
+
+    Boxes MP4 só contam em contêiner ``ftyp`` (áudio FLAC/MP3 com a
+    sequência solta nos dados não vira falso DRM); o UUID Widevine e
+    um ``Content-Type`` declarando DRM contam em qualquer entrega.
+    """
+    marcadores: list[str] = []
+    seguros = sanitizar_headers(headers)
+    tipo = seguros.get("content-type", "").lower()
+    if "drm" in tipo or "widevine" in tipo or "playready" in tipo or "fairplay" in tipo:
+        marcadores.append("content-type DRM")
+    trecho = dados[:_TRECHO_DRM]
+    if _WIDEVINE_UUID in trecho:
+        marcadores.append("Widevine (pssh)")
+    if len(dados) > 8 and dados[4:8] == b"ftyp":
+        for box in _BOXES_DRM:
+            if box in trecho and box.decode() not in " ".join(marcadores):
+                marcadores.append(f"box {box.decode()}")
+    return marcadores
+
+
+def _khz(taxa_hz: int) -> str:
+    return f"{taxa_hz / 1000:g}".replace(".", ",")
+
+
+def acima_de_cd(bits: int | None, taxa_hz: int | None) -> bool | None:
+    """``True`` acima de 16/44,1; ``False`` provado até CD; senão None."""
+    if bits is None or taxa_hz is None:
+        return None
+    return bits > BITS_CD or taxa_hz > TAXA_CD_HZ
+
+
+def veredito_hires(
+    formato: str | None,
+    bits: int | None,
+    taxa_hz: int | None,
+) -> tuple[str, str, bool | None]:
+    """``(código, texto, acima_de_cd)`` só pelo arquivo sondado."""
+    acima = acima_de_cd(bits, taxa_hz)
+    if (formato or "").upper() != "FLAC" or acima is None or bits is None or taxa_hz is None:
+        return (
+            "indeterminado",
+            "Hi-Res não provado: bits/taxa FLAC não sondados do arquivo entregue",
+            None,
+        )
+    if acima:
+        return (
+            "hires_confirmado",
+            f"Hi-Res confirmado no arquivo entregue: FLAC {bits}bit/"
+            f"{_khz(taxa_hz)}kHz, acima de 16bit/44,1kHz",
+            True,
+        )
+    return (
+        "cd_ou_abaixo",
+        f"sem Hi-Res nesta entrega: FLAC {bits}bit/{_khz(taxa_hz)}kHz, não passa de 16bit/44,1kHz",
+        False,
+    )
+
+
+def _qualidade_de_rotulo(rotulo: str, codec: str = "") -> QualidadeReal:
+    texto = f"{codec} {rotulo}".strip()
+    maiusculo = texto.upper()
+    formato = "FLAC" if "FLAC" in maiusculo else "MP3" if "MP3" in maiusculo else ""
+    bits = taxa_hz = bitrate = None
+    casamento = re.search(r"(\d+)\s*bit\s*/\s*([\d.,]+)\s*kHz", texto, re.IGNORECASE)
+    if casamento:
+        bits = int(casamento.group(1))
+        taxa_hz = round(float(casamento.group(2).replace(",", ".")) * 1000)
+    else:
+        casamento_pasta = re.search(r"\b(\d+)\s*/\s*([\d.,]+)\b", texto)
+        if formato == "FLAC" and casamento_pasta:
+            bits = int(casamento_pasta.group(1))
+            taxa_hz = round(float(casamento_pasta.group(2).replace(",", ".")) * 1000)
+    casamento_kbps = re.search(r"(\d+)\s*kbps", texto, re.IGNORECASE)
+    if casamento_kbps:
+        bitrate = int(casamento_kbps.group(1))
+    return QualidadeReal(
+        formato=formato or None,
+        bits=bits,
+        taxa_hz=taxa_hz,
+        bitrate_kbps=bitrate,
+    )
+
+
+def posto_qualidade(rotulo: str, codec: str = "") -> int | None:
+    """Posto do entregue: 3 Hi-Res provado, 2 FLAC, 1 MP3 320, 0 MP3 128."""
+    qualidade = _qualidade_de_rotulo(rotulo, codec)
+    if qualidade.formato == "FLAC":
+        return QUALIDADE_HIRES if acima_de_cd(qualidade.bits, qualidade.taxa_hz) else 2
+    if qualidade.bitrate_kbps is not None:
+        return 1 if qualidade.bitrate_kbps >= 320 else 0
+    if "320" in rotulo:
+        return 1
+    if "128" in rotulo:
+        return 0
+    return None
+
+
+_ROTULOS_PEDIDOS = {
+    0: "MP3 128 kbps",
+    1: "MP3 320 kbps",
+    2: "FLAC",
+    3: "FLAC Hi-Res (teto 24bit/192kHz)",
+}
+
+
+def aviso_fallback(qualidade_pedida: int, qualidade_real: str, codec: str = "") -> str:
+    """Aviso quando o entregue ficou abaixo do pedido/teto (nunca mudo)."""
+    posto = posto_qualidade(qualidade_real, codec)
+    if posto is None or posto >= qualidade_pedida:
+        return ""
+    pedida = _ROTULOS_PEDIDOS.get(qualidade_pedida, str(qualidade_pedida))
+    return (
+        f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
+        "(o Deezer não liberou o formato pedido para esta faixa/conta)"
+    )
+
+
+def etiqueta_pasta(qualidades: Iterable[QualidadeReal | None]) -> str:
+    """Etiqueta real da pasta (``FLAC 24/192``), vazia se desconhecida.
+
+    Qualidade desconhecida em qualquer faixa bloqueia a etiqueta:
+    pasta não promete pelas outras o que uma não provou.
+    """
+    agregado = agregar_qualidades(qualidades)
+    if agregado.tem_desconhecida:
+        return ""
+    return agregado.quality_tag
+
+
+def etiqueta_pasta_de_rotulo(rotulo: str, codec: str = "") -> str:
+    """Etiqueta de um rótulo real (ex.: COMMENT), ou ``""``."""
+    return etiqueta_pasta([_qualidade_de_rotulo(rotulo, codec)])

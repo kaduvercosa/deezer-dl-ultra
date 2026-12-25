@@ -24,8 +24,12 @@ de alterações a cada mudança; README só quando visível ao usuário.
   `.missing.txt`, `retry` coerente, dry-run sem gravar nada (nem
   migração da fila antiga).
 - Qualidade real sondada em tudo: completa é FLAC/MP3 do arquivo,
-  prévia é `MP3 prévia 30s · N kbps`; tier pedido (0/1/2) chamado
-  de tier, nunca prometido. Tags nunca apagam valor com vazio;
+  prévia é `MP3 prévia 30s · N kbps`; tier/teto pedido (0/1/2/3)
+  nunca prometido: 3 é teto Hi-Res até 24/192 pedindo o mesmo
+  FLAC conhecido da API (sem formato/campo inventado), veredito e
+  pasta `[FLAC 24／192]` só pelo arquivo sondado, fallback avisa,
+  DRM detectado para sem contorno, headers do canário só por
+  allowlist sanitizada. Tags nunca apagam valor com vazio;
   origem em `DEEZER_ID`.
 - Caminhos: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
 - iOS/a-Shell: config/credenciais em `Documents/.deezer-dl-ultra`,
@@ -38,12 +42,22 @@ de alterações a cada mudança; README só quando visível ao usuário.
   regravar; falha ao gravar nunca bloqueia comando.
 - Ponte local de `accent_color` nomeado mantém aviso/doctor; o
   núcleo 0.10.6 já aceita nome de cor.
+- Paridade fatia 1 (2026-12-25, sem publicar): ReplayGain calculado
+  (`tags --calcular-replaygain`, ultra_core.replaygain, só
+  ausente/zerado), `--no-*-tag` removendo existente, `--verify-download`
+  decode FFmpeg (sem FFmpeg mantém+aviso), blacklist `-b`,
+  `--ui/--layout/--log-level` antes/depois do comando, automação
+  (`deezer_dl/automacao.py`: on-complete/error por lançamento,
+  on-finish/webhook/ntfy/rescan uma vez na sessão; segredos fora da
+  tabela, nunca exibidos) e `--resume/--incremental` em tags/lyrics
+  (`biblioteca/progresso.py`). Flags `--on-*` antes mortas agora valem.
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),
   Atalho 32 ordenado, capa por álbum/Apple, qualidade sondada,
   organize/tags agrupados com journal/undo. Sem publicar.
-- Entitlement tri-state: HQ/lossless só afirmados quando a resposta
+- Entitlement tri-state: HQ/lossless/Hi-Res (`can_stream_hires`)
+  só afirmados quando a resposta
   prova (campos planos e `*_sound_quality` aninhados de
   `USER.OPTIONS`); ausente/OAuth/sessão antiga = "não confirmado",
   nunca padrão/128 por default. Fallback de qualidade avisa.
@@ -76,6 +90,14 @@ de alterações a cada mudança; README só quando visível ao usuário.
   + `--every`, watch de letras na pasta, library ações, scan
   disco x catálogo). Fronteira: descriptografia/ARL/gateway/stream
   completo/resume `.part` intocados.
+- CI fatia 3 (2026-12-25, só local/sem push): 13 workflows com
+  modelo byte a byte em `docs/ci-colavel/` + teste de contrato
+  (`test_ci_colavel.py`); novos python-novo 3.15t/3.16-dev e arm64
+  semanais/manuais, docker/build em PR, dependabot-auto-merge só
+  minor/patch após portões verdes, qualidade sem schedule, Ruff
+  unificado + `.pre-commit-config.yaml` rev/piso 0.17.8. Wiki-fonte
+  é `docs/wiki/` (publicar-wiki publica dela); não criar
+  `docs/wiki-fonte/` duplicada.
 - Assistente grava a próxima etapa a cada passo e retoma dela na
   abertura interativa; `--reset` recomeça da etapa 1.
 
@@ -104,3 +126,8 @@ de alterações a cada mudança; README só quando visível ao usuário.
   saídas de letra faltantes, dry-run sem gravar, origem M4A/Opus,
   relacionados do organize), docs/pins/requirements sincronizados
   e marker iOS nos extras speed. Sem publicar.
+- 2026-12-25: fatia 3 da paridade (CI/docs): workflows
+  python-novo/arm64/docker/build/dependabot-auto-merge,
+  pre-commit, ci-colavel byte a byte (13), wiki expandida.
+  Só arquivos locais; sem push/PR/merge/publicar e sem run no
+  GitHub dos workflows novos.

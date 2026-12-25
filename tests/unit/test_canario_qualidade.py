@@ -25,10 +25,11 @@ class _ClienteFake:
         return MP3_SAMPLE, self.rotulo, ".mp3", "MP3"
 
 
-def _estado(hq, lossless, country="BR"):
+def _estado(hq, lossless, country="BR", hires=None):
     return {
         "can_stream_hq": hq,
         "can_stream_lossless": lossless,
+        "can_stream_hires": hires,
         "country": country,
         "offer_name": "Deezer Premium",
         "plano": auth.rotulo_plano(hq, lossless),
@@ -36,7 +37,11 @@ def _estado(hq, lossless, country="BR"):
 
 
 def test_maior_formato_so_com_prova():
-    assert canario.maior_formato_provado(_estado(True, True)) == (2, "FLAC")
+    # Lossless provado tenta o teto Hi-Res sobre o mesmo FLAC
+    # conhecido; Hi-Res negado por prova limita ao FLAC comum.
+    assert canario.maior_formato_provado(_estado(True, True))[0] == 3
+    assert canario.maior_formato_provado(_estado(True, True, hires=False)) == (2, "FLAC")
+    assert canario.maior_formato_provado(_estado(True, True, hires=True))[0] == 3
     assert canario.maior_formato_provado(_estado(True, False)) == (1, "MP3 320 kbps")
     assert canario.maior_formato_provado(_estado(False, False)) == (0, "MP3 128 kbps")
     assert canario.maior_formato_provado(_estado(None, None)) is None

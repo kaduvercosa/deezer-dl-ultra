@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Paridade fatia 1 com qobuz/tidal: ReplayGain calculado local
+  (`tags --calcular-replaygain [--replaygain-tolerante]`, FFmpeg/EBU
+  R128 via ultra-core, só GAIN/PEAK ausentes/zerados), toggles
+  `--no-*-tag` (não grava e remove a existente), `--verify-download`
+  (decode com FFmpeg; sem FFmpeg mantém com aviso), blacklist
+  (`-b/--blacklist`, padrão `blacklist.txt`), `--ui/--layout/
+  --log-level` antes ou depois do comando, automação completa
+  (`--on-complete/--on-error` por lançamento, `--on-finish` uma vez
+  na sessão, `--webhook`, `--ntfy`, `--rescan`
+  navidrome/subsonic/plex/jellyfin; segredos por ambiente/config à
+  mão, nunca exibidos) e `--resume/--incremental` nos retroativos
+  `tags`/`lyrics`. Flags `--on-*` que eram aceitas e ignoradas
+  agora valem por cima do config.ini.
 - Fatia 2 de paridade (busca/pipeline/retroativos, sem publicar):
   busca interativa real sobre `ultra_core.ui.seletor` (seleção
   única/múltipla, drill-down artista→álbuns→faixas e
@@ -44,6 +57,28 @@
   seletor textual rejeita número inválido em vez de selecionar o
   foco; `scan` normaliza caminhos e só aponta sumido dentro da raiz
   examinada e fora do disco (`--limit`/subpasta não acusam presente).
+- Hi-Res 24/192 como teto configurável (`quality = 3` /
+  `--quality 3`): pede o mesmo formato conhecido `FLAC` da API,
+  sem inventar formato/campo; entitlement `can_stream_hires`
+  tri-state (não confirmado nunca vira falso), canário do
+  `doctor --canario-qualidade` com veredito do arquivo sondado
+  acima ou não de 16-bit/44,1 kHz, headers só sanitizados por
+  allowlist, DRM detectado relatado/parado sem contorno, pasta do
+  álbum com a qualidade real (`[FLAC 24／192]`, misto idem) e
+  fallback avisado. Descriptografia/ARL/gateway intocados.
+  Sem publicar.
+- Fatia 3 da paridade (CI/docs, sem publicar): workflows novos
+  `tests-python-novo.yml` (3.15t normal + 3.16-dev experimental, só
+  semanal/manual), `arm64-semanal.yml` (ubuntu-24.04-arm, semanal/
+  manual), `docker.yml` (build da imagem sem publicar), `build.yml`
+  (wheel + sdist) e `dependabot-auto-merge.yml` (só minor/patch e só
+  após todos os portões verdes); `qualidade.yml` sem schedule
+  semanal; macOS continua só semanal/manual no cross-platform;
+  Ruff unificado num arquivo só com hooks locais em
+  `.pre-commit-config.yaml` (rev/piso `ruff>=0.17.8` alinhados);
+  modelos de todos os 13 workflows em `docs/ci-colavel/` byte a byte
+  com teste de contrato; páginas da wiki-fonte (`docs/wiki/`)
+  expandidas. Workflows novos ainda não colados/rodados no GitHub.
 
 - Linha viva de demora no terminal (flush, aparece e some; Atalho/
   JSON/pipe sem transitória), capa com prioridade Apple HQ,

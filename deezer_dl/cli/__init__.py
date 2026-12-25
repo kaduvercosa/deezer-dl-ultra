@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import csv
 import json
+import logging
 import os
 import platform
 import sys
@@ -21,6 +22,8 @@ from collections.abc import Callable
 from typing import Any
 
 from deezer_dl import __version__
+from deezer_dl import automacao as automacao_mod
+from deezer_dl import selecao as selecao_mod
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa
@@ -131,6 +134,64 @@ class _Parser(argparse.ArgumentParser):
         raise SystemExit(2)
 
 
+_AJUDA_NO_TAG: list[tuple[str, str]] = [
+    ("no_album_artist_tag", "não adiciona a tag do artista do álbum"),
+    ("no_album_title_tag", "não adiciona a tag de título do álbum"),
+    ("no_track_artist_tag", "não adiciona a tag do artista da faixa"),
+    ("no_track_title_tag", "não adiciona a tag de título da faixa"),
+    ("no_release_date_tag", "não adiciona a tag da data de lançamento"),
+    ("no_media_type_tag", "não adiciona a tag do tipo de mídia (media type)"),
+    ("no_genre_tag", "não adiciona a tag do gênero"),
+    ("no_replaygain_tag", "não adiciona tags de ReplayGain nos arquivos de áudio"),
+    ("no_album_url_tag", "não adiciona a tag de URL do álbum do Deezer"),
+    ("no_track_number_tag", "não adiciona o número da faixa"),
+    ("no_track_total_tag", "não adiciona o total de faixas"),
+    ("no_disc_number_tag", "não adiciona o número do disco"),
+    ("no_disc_total_tag", "não adiciona o total de discos"),
+    ("no_composer_tag", "não adiciona a tag do compositor"),
+    ("no_conductor_tag", "não adiciona a tag do regente (música clássica)"),
+    ("no_ensemble_tag", "não adiciona a tag do conjunto/orquestra/coro (música clássica)"),
+    ("no_work_tag", "não adiciona a tag da obra (música clássica)"),
+    ("no_credits_tag", "não adiciona as tags de créditos (produtor, mixagem, letrista...)"),
+    ("no_release_type_tag", "não adiciona a tag RELEASETYPE (album, single, ep...)"),
+    ("no_link_tags", "não grava links em tags próprias, só no COMMENT"),
+    ("no_explicit_tag", "não adiciona a tag de conteúdo explícito"),
+    ("no_copyright_tag", "não adiciona a tag de copyright"),
+    ("no_label_tag", "não adiciona a tag da gravadora/selo"),
+    ("no_upc_tag", "não adiciona a tag do UPC/código de barras"),
+    ("no_isrc_tag", "não adiciona a tag do ISRC"),
+]
+
+
+def _flags_globais(p: argparse.ArgumentParser, *, suprimir: bool = False) -> None:
+    """--ui/--layout/--log-level, válidas antes e depois do comando."""
+    padrao = argparse.SUPPRESS if suprimir else None
+    p.add_argument(
+        "--ui",
+        choices=["auto", "compact", "comfortable", "cartao", "compacto", "tabela"],
+        default=padrao,
+        help=(
+            "densidade visual: auto detecta a largura; compact usa cartões para "
+            "celular/iPad; comfortable privilegia detalhes "
+            "(cartao|compacto|tabela, valores antigos, viram --layout)"
+        ),
+    )
+    p.add_argument(
+        "--layout",
+        "--interactive-layout",
+        dest="interactive_layout",
+        choices=["auto", "cartao", "compacto", "tabela"],
+        default=padrao,
+        help="layout do seletor interativo (interactive_layout no config.ini)",
+    )
+    p.add_argument(
+        "--log-level",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"],
+        default=padrao,
+        help="controle fino do logger (sobrepõe -v/--quiet)",
+    )
+
+
 def _flags_download(p: argparse.ArgumentParser) -> None:
     p.add_argument("-d", "--directory", default="", help="pasta de download")
     p.add_argument(
@@ -138,8 +199,9 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
         "--quality",
         type=int,
         default=None,
-        choices=[0, 1, 2],
-        help="qualidade pedida (tier): 0=MP3 128, 1=MP3 320, 2=FLAC; a real é sondada do arquivo",
+        choices=[0, 1, 2, 3],
+        help="qualidade pedida (tier/teto): 0=MP3 128, 1=MP3 320, 2=FLAC, "
+        "3=teto Hi-Res FLAC até 24/192 (mesmo FLAC da API; a real é sondada)",
     )
     p.add_argument("--dry-run", action="store_true", help="simula sem baixar nem gravar")
     p.add_argument("--multi-tags", action="store_true")
@@ -182,9 +244,31 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
     p.add_argument("--delay", type=float, default=None, help="pausa em segundos antes de cada faixa")
     p.add_argument("--proxy", default="")
     p.add_argument("--events", default="", help="arquivo NDJSON de eventos")
-    p.add_argument("--on-complete", default="")
-    p.add_argument("--on-error", default="")
-    p.add_argument("--on-finish", default="")
+    p.add_argument("--on-complete", default="", help="comando ao concluir cada lançamento (DEEZER_DL_*)")
+    p.add_argument("--on-error", default="", help="comando quando um lançamento termina incompleto")
+    p.add_argument("--on-finish", default="", help="comando uma vez, no fim da sessão")
+    p.add_argument("--webhook", default="", metavar="URL", help="POST JSON dos eventos para esta URL")
+    p.add_argument("--ntfy", default="", metavar="TOPICO_OU_URL", help="notifica no ntfy ao fim da sessão")
+    p.add_argument(
+        "--rescan",
+        default="",
+        metavar="SERVIDORES",
+        help="reescaneia a biblioteca se baixou arquivo novo: navidrome, subsonic, plex, jellyfin",
+    )
+    p.add_argument(
+        "-b",
+        "--blacklist",
+        default="",
+        metavar="ARQUIVO",
+        help="arquivo com palavras-chave para ignorar (blacklist)",
+    )
+    p.add_argument(
+        "--verify-download",
+        action="store_true",
+        help="decodifica cada faixa com ffmpeg após baixar (detecta corrupção real)",
+    )
+    for _toggle, _ajuda in _AJUDA_NO_TAG:
+        p.add_argument("--" + _toggle.replace("_", "-"), action="store_true", help=_ajuda)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -202,6 +286,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--no-color", action="store_true", help="sem cor (equivale a NO_COLOR)")
+    _flags_globais(p)
     p.add_argument("--sync-db", nargs="?", const="", default=None, metavar="PASTA")
     p.add_argument("--find-duplicates", nargs="?", const="", default=None, metavar="PASTA")
     p.add_argument("--watch", nargs="?", const="", default=None, metavar="PASTA")
@@ -236,14 +321,8 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="não pergunta a qualidade: usa -q/config (interactive_skip_quality)",
     )
-    busca.add_argument(
-        "--layout",
-        "--interactive-layout",
-        dest="interactive_layout",
-        choices=["auto", "tabela", "cartao", "compacto"],
-        default="",
-        help="layout do seletor (interactive_layout no config)",
-    )
+    # --layout/--interactive-layout vem de _flags_globais (antes ou
+    # depois do comando, fatia 1); duplicar aqui quebra o argparse.
     busca.add_argument("--multiplo", "--multi", action="store_true", help="seleção múltipla com espaço")
     busca.add_argument("--enfileirar", action="store_true", help="selecionados vão para a fila única")
     busca.add_argument("--listar", "--sem-interativo", action="store_true", help="só lista, sem seletor")
@@ -362,6 +441,18 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--covers-only", action="store_true")
             sp.add_argument("--both", action="store_true")
             sp.add_argument("--force-covers", action="store_true")
+            sp.add_argument(
+                "--calcular-replaygain",
+                action="store_true",
+                help="calcula com FFmpeg local GAIN/PEAK ausentes ou zerados (EBU R128, -18 LUFS)",
+            )
+            sp.add_argument(
+                "--replaygain-tolerante",
+                action="store_true",
+                help="com --calcular-replaygain, repete uma vez ignorando frames danificados",
+            )
+            for _toggle, _ajuda in _AJUDA_NO_TAG:
+                sp.add_argument("--" + _toggle.replace("_", "-"), action="store_true", help=_ajuda)
         if nome == "lyrics":
             sp.add_argument("--force", action="store_true")
             sp.add_argument("--provedor", "--lyrics-provider", action="append", default=[])
@@ -370,6 +461,18 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--local", choices=["embutida", "arquivo", "ambos"], default="")
             sp.add_argument("--word-sync", action="store_true")
             sp.add_argument("--traducao-automatica", action="store_true")
+        if nome in ("tags", "lyrics"):
+            grupo_resume = sp.add_mutually_exclusive_group()
+            grupo_resume.add_argument(
+                "--resume",
+                action="store_true",
+                help="continua execução interrompida: pula os arquivos já terminados",
+            )
+            grupo_resume.add_argument(
+                "--incremental",
+                action="store_true",
+                help="só processa arquivos novos ou alterados desde a última execução",
+            )
         if nome == "cleanup":
             sp.add_argument("--apagar", action="store_true", help="remove de verdade")
             sp.add_argument("--idade", type=float, default=None, metavar="HORAS")
@@ -497,6 +600,11 @@ def _parser() -> argparse.ArgumentParser:
     adicionar.add_argument("links", nargs="+")
     adicionar.add_argument("--simular", action="store_true")
     sub.add_parser("atalho", help="atalho iOS/a-Shell")
+    # Aliases apontam p/ o mesmo parser: deduplica por identidade.
+    for _sub in {id(s): s for s in sub.choices.values()}.values():
+        _flags_globais(_sub, suprimir=True)
+    for _sub in {id(s): s for s in fila_sub.choices.values()}.values():
+        _flags_globais(_sub, suprimir=True)
     return p
 
 
@@ -520,6 +628,27 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
         proxy=settings.proxy,
         limite_taxa_bytes=settings_mod.limite_taxa_bytes(settings.limit_rate),
     )
+
+
+def _apresentacao(settings: settings_mod.Settings):
+    """Painel no accent + densidade/layout resolvidos das flags/config."""
+    return apresentacao(
+        settings.accent_color,
+        ui_density=getattr(settings, "ui_density", "auto"),
+        layout=getattr(settings, "interactive_layout", "auto"),
+    )
+
+
+def _resolver_ui_layout(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
+    """--ui é densidade; valor antigo de layout vira --layout (irmãos)."""
+    ui_valor = getattr(args, "ui", None) or "auto"
+    layout_flag = getattr(args, "interactive_layout", None)
+    if ui_valor in ("cartao", "compacto", "tabela"):
+        layout_flag = layout_flag or ui_valor
+        ui_valor = "auto"
+    settings.ui_density = ui_valor
+    if layout_flag:
+        settings.interactive_layout = layout_flag
 
 
 def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
@@ -596,6 +725,21 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.no_database = True
     if getattr(args, "og_cover", False):
         settings.og_cover = True
+    # Flags que antes eram aceitas e ignoradas (mortas): agora valem
+    # por cima do config.ini, igual aos irmãos.
+    if getattr(args, "events", ""):
+        settings.events_file = args.events
+    for _chave in ("on_complete", "on_error", "on_finish"):
+        if getattr(args, _chave, ""):
+            setattr(settings, _chave, getattr(args, _chave))
+    if getattr(args, "verify_download", False):
+        settings.verify_after_download = True
+    if getattr(args, "blacklist", ""):
+        settings.blacklist = args.blacklist
+    for _toggle, _ajuda in _AJUDA_NO_TAG:
+        if getattr(args, _toggle, False):
+            setattr(settings, _toggle, True)
+    _resolver_ui_layout(args, settings)
     settings.validate()
 
 
@@ -697,7 +841,7 @@ def _executar_plano(
     playlist: bool = False,
     contexto: str = "",
 ) -> int:
-    ap = apresentacao(settings.accent_color)
+    ap = _apresentacao(settings)
     dry_run = bool(getattr(args, "dry_run", False))
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
@@ -791,7 +935,7 @@ def _executar_plano(
         )
         if playlist and not getattr(args, "no_m3u", False) and not settings.no_m3u:
             _gravar_m3u(plano, resultados, settings)
-        _eventos_e_hooks(args, settings, plano, resultados)
+        _eventos_e_hooks(args, settings, plano, resultados, titulo=titulo, subtitulo=subtitulo)
     if atalho:
         atalho_mod.registrar(resultados)
     else:
@@ -830,14 +974,60 @@ def _gravar_m3u(
         pass
 
 
+# Sessão de automação da execução (hooks/webhook/ntfy/rescan):
+# criada no primeiro lançamento e fechada uma vez no fim do comando
+# (main), para --on-finish/ntfy/rescan rodarem uma vez só, mesmo com
+# vários alvos/álbuns. Dry-run nunca cria nem dispara.
+_SESSAO_AUTOMACAO: automacao_mod.Sessao | None = None
+_SESSAO_OK = True
+
+
+def _avisar_hook(mensagem: str, *, info: bool = False) -> None:
+    # No Atalho o resultado é só o resumo em texto puro: aviso de
+    # hook não vaza para a tela de 32 nem para o resumo.
+    if atalho_mod.ativo():
+        return
+    print(mensagem if info else f"[!] {mensagem}", file=sys.stderr if not info else sys.stdout)
+
+
+def _sessao_automacao(
+    args: argparse.Namespace, settings: settings_mod.Settings
+) -> automacao_mod.Sessao | None:
+    global _SESSAO_AUTOMACAO
+    if _SESSAO_AUTOMACAO is not None:
+        return _SESSAO_AUTOMACAO
+    cfg, avisos = automacao_mod.carregar(
+        settings, args, segredos_ini=settings_mod.ler_segredos_automacao(_pasta_perfil(args))
+    )
+    for aviso in avisos:
+        _avisar_hook(aviso)
+    if not cfg.algo_ligado():
+        return None
+    _SESSAO_AUTOMACAO = automacao_mod.Sessao(cfg, avisar=_avisar_hook)
+    return _SESSAO_AUTOMACAO
+
+
+def _fechar_sessao_automacao(ok: bool = True) -> None:
+    global _SESSAO_AUTOMACAO, _SESSAO_OK
+    sessao, _SESSAO_AUTOMACAO = _SESSAO_AUTOMACAO, None
+    ok_final, _SESSAO_OK = _SESSAO_OK, True
+    if sessao is not None:
+        sessao.finalizar(ok and ok_final)
+
+
 def _eventos_e_hooks(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     plano: PlanoLote,
     resultados: list[ResultadoItem],
+    *,
+    titulo: str = "",
+    subtitulo: str = "",
 ) -> None:
+    """Eventos NDJSON + hooks do lançamento (sessão fecha no main)."""
+    global _SESSAO_OK
     arquivo_eventos = getattr(args, "events", "") or settings.events_file
-    if arquivo_eventos:
+    if arquivo_eventos and arquivo_eventos != "-":
         try:
             with open(os.path.expanduser(arquivo_eventos), "a", encoding="utf-8") as fh:
                 for resultado in resultados:
@@ -858,24 +1048,73 @@ def _eventos_e_hooks(
                     )
         except OSError:
             pass
-    import subprocess
+    elif arquivo_eventos == "-" and not atalho_mod.ativo():
+        # "-" = stderr (irmãos); no Atalho vazaria p/ o resultado.
+        for resultado in resultados:
+            print(
+                json.dumps(
+                    {"id": resultado.faixa.id, "titulo": resultado.faixa.titulo, "erro": resultado.erro},
+                    ensure_ascii=False,
+                ),
+                file=sys.stderr,
+            )
+    sessao = _sessao_automacao(args, settings)
+    if sessao is None:
+        return
+    falhas = sum(1 for r in resultados if r.erro)
+    novas = sum(1 for r in resultados if r.caminho and not r.pulada and not r.erro)
+    puladas = sum(1 for r in resultados if r.pulada and not r.erro)
+    concluidas = len(resultados) - falhas
+    if falhas:
+        _SESSAO_OK = False
+    primeira = plano.faixas[0] if plano.faixas else None
+    qualidades = sorted({r.qualidade_real for r in resultados if r.qualidade_real and not r.erro})
+    sessao.registrar_lancamento(
+        {
+            "evento": "lancamento_concluido",
+            "titulo": subtitulo or titulo,
+            "artista": (primeira.artista_album or primeira.artista) if primeira else "",
+            "pasta": plano.pasta,
+            "id": (primeira.album_id or primeira.id) if primeira else "",
+            "tipo": titulo.lower() if titulo else "",
+            "completo": falhas == 0,
+            "ok": falhas == 0,
+            "qualidade_real": " · ".join(qualidades),
+            "faixas_novas": novas,
+            "resumo": {
+                "total": len(resultados),
+                "concluidas": concluidas,
+                "falhas": falhas,
+                "puladas": puladas,
+            },
+        }
+    )
 
-    falhas = any(r.erro for r in resultados)
-    for comando in (
-        settings.on_error if falhas else settings.on_complete,
-        settings.on_finish,
-    ):
-        if comando:
-            try:
-                subprocess.run(
-                    comando,
-                    shell=True,
-                    timeout=settings.hook_timeout,
-                    env={**os.environ, "DZDL_PASTA": plano.pasta},
-                    check=False,
-                )
-            except (OSError, subprocess.SubprocessError):
-                pass
+
+def _palavras_blacklist(args: argparse.Namespace, settings: settings_mod.Settings) -> list[str]:
+    """Blacklist da flag/config; arquivo explícito ausente avisa uma vez."""
+    explicita = getattr(args, "blacklist", "")
+    caminho = explicita or settings.blacklist
+    palavras = selecao_mod.carregar_blacklist(caminho)
+    if explicita and not os.path.isfile(os.path.expanduser(explicita)):
+        _avisar_hook(f"Blacklist não encontrada: {explicita} (seguindo sem filtro)")
+    elif palavras and not getattr(args, "_blacklist_avisada", False):
+        args._blacklist_avisada = True
+        if not atalho_mod.ativo():
+            print(f"Blacklist: {len(palavras)} palavra(s) de {caminho}")
+    return palavras
+
+
+def _filtrar_blacklist(
+    args: argparse.Namespace, settings: settings_mod.Settings, faixas: list[Faixa]
+) -> list[Faixa]:
+    """Tira faixas/álbuns na blacklist (pulada não entra na sentinela)."""
+    palavras = _palavras_blacklist(args, settings)
+    mantidas, puladas = selecao_mod.filtrar_faixas(faixas, palavras)
+    if puladas and not atalho_mod.ativo():
+        for faixa, palavra in puladas:
+            print(f"Pulado (blacklist '{palavra}'): {faixa.artista} — {faixa.titulo}".strip(" —"))
+    return mantidas
 
 
 def _paralelo_limite(itens: list, funcao, trabalhadores: int) -> list:
@@ -981,7 +1220,11 @@ def _baixar_ref(
             for album_id in albuns:
                 codigo |= _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=album_id))
             return codigo
-        plano = planejar_playlist(settings, cliente, playlist.titulo, playlist.faixas)
+        faixas = _filtrar_blacklist(args, settings, playlist.faixas)
+        if not faixas:
+            print(f"playlist {playlist.titulo}: todas as faixas na blacklist; nada a baixar")
+            return 0
+        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
         return _executar_plano(
             args,
             settings,
@@ -995,6 +1238,8 @@ def _baixar_ref(
         )
     if ref.tipo == "track" or ref.track_id:
         faixa = _buscar_catalogo(args, cliente, "track", ref.track_id or ref.id)
+        if not _filtrar_blacklist(args, settings, [faixa]):
+            return 0
         plano = planejar_album(settings, cliente, [faixa])
         return _executar_plano(
             args,
@@ -1010,7 +1255,11 @@ def _baixar_ref(
         album = _buscar_catalogo(args, cliente, "album", ref.id)
         if not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
-        plano = planejar_album(settings, cliente, album.faixas)
+        faixas_album = _filtrar_blacklist(args, settings, album.faixas)
+        if not faixas_album:
+            print(f"álbum {album.titulo}: todas as faixas na blacklist; nada a baixar")
+            return 0
+        plano = planejar_album(settings, cliente, faixas_album)
         plano.ordem_completa = True  # álbum inteiro substitui a ordem
         return _executar_plano(
             args,
@@ -1043,6 +1292,17 @@ def _baixar_artista(
     if not nome:
         raise DeezerUltraError(f"artista {ref.id}: catálogo não devolveu o nome")
     albuns = cliente.artista_albuns(ref.id, 100)
+    palavras = _palavras_blacklist(args, settings)
+    if palavras:
+        mantidos = []
+        for resultado in albuns:
+            palavra = selecao_mod.na_blacklist(resultado.titulo, palavras)
+            if palavra:
+                if not atalho_mod.ativo():
+                    print(f"Pulado (blacklist '{palavra}'): {resultado.titulo}")
+            else:
+                mantidos.append(resultado)
+        albuns = mantidos
     if not albuns:
         raise DeezerUltraError(f"nenhum álbum de {nome} encontrado na busca")
     print(f"Artista: {nome} -- {len(albuns)} álbum(ns)")
@@ -1093,7 +1353,7 @@ def _cmd_dl(
                 alvos_perfil.append((str(item["link"]), str(item["perfil"] or ""), item))
     settings = _settings(args)
     _aplicar_flags(args, settings)
-    ap = apresentacao(settings.accent_color)
+    ap = _apresentacao(settings)
     cliente = _cliente(args, settings)
     perfil_atual = getattr(args, "perfil", "") or ""
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
@@ -1122,7 +1382,7 @@ def _cmd_dl(
             args_perfil.perfil = perfil
             settings = _settings(args_perfil)
             _aplicar_flags(args, settings)
-            ap = apresentacao(settings.accent_color)
+            ap = _apresentacao(settings)
             cliente = _cliente(args_perfil, settings)
             perfil_atual = perfil
         # Falha de um alvo (link inválido, lista @ ausente) é do item,
@@ -1232,6 +1492,7 @@ def _retag_ref(
                     multi=settings.multi_value_tags,
                     qualidade_real="",  # sem download: COMMENT real preservado
                     dry_run=bool(getattr(args, "dry_run", False)),
+                    omitir=tags_escrita.toggles_ligados(settings),
                 ):
                     alterados += 1
                 break
@@ -1305,6 +1566,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
         print(f"search: nada encontrado para {termo!r} ({args.tipo})")
         return 1
     layout = getattr(args, "interactive_layout", "") or settings.interactive_layout
+    if layout == "auto" and settings.ui_density == "compact":
+        layout = "compacto"  # --ui compact: seletor compacto (fatia 1)
     interativo = bool(getattr(args, "interativo", False)) or (
         busca_mod.eh_interativo() and not getattr(args, "listar", False)
     )
@@ -1546,6 +1809,8 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 codigo |= 1
                 continue
             faixa = buscada
+            if not _filtrar_blacklist(args, settings, [faixa]):
+                continue  # blacklist: não baixa; continua pendente na sentinela
             numero, total, nome = por_id.get(fid, ("", "", ""))
             if numero.isdigit():
                 faixa.numero = int(numero)
@@ -1676,7 +1941,7 @@ def _cmd_auth(args: argparse.Namespace) -> int:
             estado = {**estado, "validacao": nota_validacao}
         print(json.dumps(estado, ensure_ascii=False, indent=2))
         return 0 if estado.get("logado") else 1
-    ap = apresentacao(settings.accent_color)
+    ap = _apresentacao(settings)
     if not estado.get("logado"):
         print(
             "\n".join(
@@ -1745,6 +2010,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
     if args.acao == "get":
         if not args.chave:
             raise DeezerUltraError("uso: dzdl config get <chave>")
+        from ultra_core import configuracao as _cfg_core
+
+        if args.chave in _cfg_core.CHAVES_SENSIVEIS:
+            print("<redacted>" if settings_mod.ler_segredos_automacao(pasta).get(args.chave) else "")
+            return 0
         if not hasattr(settings, args.chave):
             raise DeezerUltraError(f"chave desconhecida: {args.chave}")
         print(getattr(settings, args.chave))
@@ -1755,11 +2025,17 @@ def _cmd_config(args: argparse.Namespace) -> int:
         novo = settings_mod.definir(args.chave, args.valor, pasta)
         print(f"{args.chave}: {getattr(novo, args.chave)}")
         return 0
-    dados = {nome: getattr(settings, nome) for nome in sorted(vars(settings))}
+    dados = {
+        nome: getattr(settings, nome)
+        for nome in sorted(vars(settings))
+        if nome != "app_id" or not getattr(settings, nome)
+    }
+    if getattr(settings, "app_id", ""):
+        dados["app_id"] = "<redacted>"
     if args.json:
         print(json.dumps(dados, ensure_ascii=False, indent=2, default=str))
     else:
-        ap = apresentacao(settings.accent_color)
+        ap = _apresentacao(settings)
         print(
             "\n".join(
                 ap.painel(
@@ -2459,9 +2735,9 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
     settings = _settings(args)
     _aplicar_flags(args, settings)
     cliente = _cliente(args, settings)
-    faixas = cliente.favoritos_faixas()
+    faixas = _filtrar_blacklist(args, settings, cliente.favoritos_faixas())
     if not faixas:
-        print("sync-favorites: nenhum favorito na conta")
+        print("sync-favorites: nenhum favorito na conta (ou todos na blacklist)")
         return 0
     selecionadas = _diff_sync(args, settings, "favoritos", faixas, "sync-favorites")
     if not selecionadas:
@@ -2690,18 +2966,39 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
 
 
 def _cmd_hooks(args: argparse.Namespace) -> int:
-    """Eventos/hooks configurados, sem executar nada (paridade irmãos)."""
+    """Eventos/hooks configurados, sem executar nada (paridade irmãos).
+
+    Segredo nunca aparece: webhook/ntfy mostram só ligado/desligado
+    (o tópico/URL pode carregar token).
+    """
     settings = _settings(args)
-    ap = apresentacao(settings.accent_color)
+    _resolver_ui_layout(args, settings)
+    cfg, avisos = automacao_mod.carregar(
+        settings, args, segredos_ini=settings_mod.ler_segredos_automacao(_pasta_perfil(args))
+    )
+    ap = _apresentacao(settings)
     pares = [
-        ("events_file", settings.events_file or "(desligado)"),
-        ("on_complete", settings.on_complete or "(desligado)"),
-        ("on_error", settings.on_error or "(desligado)"),
-        ("on_finish", settings.on_finish or "(desligado)"),
-        ("hook_timeout", f"{settings.hook_timeout}s"),
+        ("events_file", cfg.eventos_arquivo or "(desligado)"),
+        ("on_complete", cfg.on_complete or "(desligado)"),
+        ("on_error", cfg.on_error or "(desligado)"),
+        ("on_finish", cfg.on_finish or "(desligado)"),
+        ("hook_timeout", f"{cfg.timeout_comando:g}s"),
+        ("hook_http_timeout", f"{cfg.timeout_http:g}s"),
+        ("webhook", "ligado (URL não exibida)" if cfg.webhook_url else "(desligado)"),
+        ("webhook_events", ", ".join(cfg.webhook_eventos)),
+        ("ntfy", "ligado (tópico não exibido)" if cfg.ntfy else "(desligado)"),
+        ("ntfy_events", ", ".join(cfg.ntfy_eventos)),
+        ("rescan", ", ".join(cfg.rescan) if cfg.rescan else "(desligado)"),
+        ("subsonic_url", cfg.subsonic_url or "(desligado)"),
+        ("plex_url", cfg.plex_url or "(desligado)"),
+        ("jellyfin_url", cfg.jellyfin_url or "(desligado)"),
+        ("blacklist", settings.blacklist),
     ]
-    print("\n".join(ap.painel("Hooks", pares=pares)))
-    print("Configurar: dzdl config set on_complete <comando> (idem on_error/on_finish/events_file)")
+    print("\n".join(ap.painel("Hooks", pares=pares, linhas=avisos)))
+    print(
+        "Configurar: dzdl config set on_complete <comando> (idem on_error/on_finish/"
+        "events_file/rescan); segredos por DEEZER_DL_WEBHOOK_URL, DEEZER_DL_NTFY etc."
+    )
     return 0
 
 
@@ -2999,14 +3296,36 @@ def _capas_retroativas(
     return gravadas, erros
 
 
+def _progresso_retroativo(args: argparse.Namespace, pasta: str, modo: str, arquivos: list[str], *, dry: bool):
+    """Abre o progresso do retroativo e filtra resume/incremental.
+
+    Devolve ``(progresso, a_processar, pulados)``. Dry-run lê o
+    estado (para mostrar o que pularia) mas nunca grava progresso.
+    Sem --resume/--incremental, a execução completa zera a lista ao
+    começar e marca cada arquivo: é a base do próximo resume.
+    """
+    from deezer_dl.biblioteca.progresso import Progresso
+
+    base = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
+    progresso = Progresso.abrir(base, pasta, modo)
+    retomar = bool(getattr(args, "resume", False) or getattr(args, "incremental", False))
+    if retomar:
+        progresso.ligar_pulo()
+    a_processar, pulados = progresso.filtrar(arquivos)
+    if not dry:
+        progresso.comecar(manter_feitos=retomar)
+    return progresso, a_processar, pulados
+
+
 def _cmd_local(args: argparse.Namespace) -> int:
     settings = _settings(args)
+    _resolver_ui_layout(args, settings)
     pasta = _pasta_local(args, settings)
     dry = bool(getattr(args, "dry_run", False))
     quer_json = bool(getattr(args, "json", False))
     limite_local = getattr(args, "limit", None)
     trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
-    ap = apresentacao(settings.accent_color)
+    ap = _apresentacao(settings)
     if args.comando == "library":
         acao = getattr(args, "acao_library", "resumo")
         resumo_bib: dict[str, Any] = biblioteca_resumo(pasta, workers=trabalhadores, limite=limite_local)
@@ -3217,10 +3536,44 @@ def _cmd_local(args: argparse.Namespace) -> int:
             multi = True
         if getattr(args, "no_multi_tags", False):
             multi = False
+        for _toggle, _ajuda in _AJUDA_NO_TAG:
+            if getattr(args, _toggle, False):
+                setattr(settings, _toggle, True)
+        from deezer_dl.tags import escrita as _tags_escrita
+
+        omitir = _tags_escrita.toggles_ligados(settings)
+        calcular_rg = bool(getattr(args, "calcular_replaygain", False))
+        if getattr(args, "replaygain_tolerante", False) and not calcular_rg:
+            print("[!] --replaygain-tolerante exige --calcular-replaygain; opção ignorada.", file=sys.stderr)
+        if calcular_rg and settings.no_replaygain_tag:
+            print(
+                "[!] --calcular-replaygain com no_replaygain_tag ligado: nada será calculado.",
+                file=sys.stderr,
+            )
+            calcular_rg = False
+        # Progresso resume/incremental só quando retag ou ReplayGain
+        # rodam: --covers-only sozinho não zera o estado do retag.
+        arquivos_tags = listar_audio(pasta)
+        progresso = None
+        pulados = 0
+        if calcular_rg or not getattr(args, "covers_only", False):
+            modo_progresso = "tags+replaygain" if calcular_rg else "tags"
+            progresso, arquivos_tags, pulados = _progresso_retroativo(
+                args, pasta, modo_progresso, arquivos_tags, dry=dry
+            )
+        processados: list[str] = []
+
+        def _ao_processar(caminho: str, erro: bool) -> None:
+            if not erro:
+                processados.append(caminho)
+
         alterados = 0
         erros_tags: list[str] = []
         por_grupo: dict[str, int] = {}
         if not getattr(args, "covers_only", False):
+            # --limit corta só as gravações (cálculo no álbum inteiro,
+            # review devin PR #7); arquivos_tags já veio filtrado
+            # pelo resume/incremental da fatia 1.
             alterados, erros_tags, por_grupo = retag_agrupado(
                 pasta,
                 dry_run=dry,
@@ -3230,6 +3583,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 continuo=bool(
                     getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers
                 ),
+                arquivos=arquivos_tags,
+                omitir=omitir,
+                ao_processar=_ao_processar,
             )
         capas_gravadas = 0
         if quer_capas:
@@ -3246,6 +3602,31 @@ def _cmd_local(args: argparse.Namespace) -> int:
         sugestoes: list[tuple[str, str]] = []
         if getattr(args, "suggest_names", False):
             sugestoes = nomes_sugeridos(pasta, limite=limite_local, workers=trabalhadores)
+        detalhes_rg: list[str] = []
+        alterados_rg = 0
+        if calcular_rg:
+            from deezer_dl.tags import replaygain as _rg
+
+            arquivos_rg = arquivos_tags
+            if limite_local is not None:
+                arquivos_rg = arquivos_rg[: max(0, limite_local)]
+            alterados_rg, erros_rg, detalhes_rg = _rg.completar_pasta(
+                pasta,
+                dry_run=dry,
+                tolerante=bool(getattr(args, "replaygain_tolerante", False)),
+                ffmpeg_location=settings.ffmpeg_location,
+                arquivos=arquivos_rg,
+            )
+            erros_tags = [*erros_tags, *erros_rg]
+            if not dry:
+                com_erro = {erro.split(": ", 1)[0] for erro in erros_rg}
+                for caminho in arquivos_rg:
+                    if caminho not in com_erro and caminho not in processados:
+                        processados.append(caminho)
+        if progresso is not None and not dry:
+            for caminho in processados:
+                progresso.marcar(caminho)
+            progresso.terminar()
         relatorio = {
             "pasta": pasta,
             "alterados": alterados,
@@ -3256,6 +3637,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             "offline": bool(getattr(args, "offline", False)),
             "grupos": por_grupo,
             "sugestoes": [{"caminho": c, "sugerido": n} for c, n in sugestoes],
+            "pulados_resume": pulados,
+            "replaygain_alterados": alterados_rg,
+            "replaygain_detalhes": detalhes_rg,
         }
         if getattr(args, "report", ""):
             texto = json.dumps(relatorio, ensure_ascii=False, indent=2)
@@ -3272,6 +3656,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if sugestoes:
                 linhas_grupo.append("Nomes sugeridos (nada renomeado):")
                 linhas_grupo += [f"  {c} -> {n}" for c, n in sugestoes]
+            if pulados:
+                linhas_grupo.append(f"Pulados (--resume/--incremental): {pulados} arquivo(s) já feitos")
+            linhas_grupo.extend(detalhes_rg)
             print(
                 "\n".join(
                     ap.painel(
@@ -3379,6 +3766,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         arquivos = listar_audio(pasta)
         if getattr(args, "limit", None):
             arquivos = arquivos[: args.limit]
+        progresso_letra, arquivos, pulados_letra = _progresso_retroativo(
+            args, pasta, "lyrics", arquivos, dry=dry
+        )
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
         resultados_letra = _paralelo_limite(
             arquivos,
@@ -3398,6 +3788,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
         for _c, estado, fonte in resultados_letra:
             if estado == "gravada" and fonte:
                 provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
+        if not dry:
+            # Resume: marca gravada e já completa; sem-letra/sem-tags
+            # continua pendente p/ próxima execução (fatia 1).
+            for caminho, estado, _f in resultados_letra:
+                if estado in ("gravada", "existente"):
+                    progresso_letra.marcar(caminho)
+            progresso_letra.terminar()
         print(
             "\n".join(
                 ap.painel(
@@ -3405,6 +3802,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     pares=[
                         ("Gravados", f"{gravados} letra(s)" + (" (dry-run: nada gravado)" if dry else "")),
                         ("Sem letra", str(len(sem_letra))),
+                        ("Pulados (resume)", str(pulados_letra)),
                         ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
                         ("Pasta", pasta),
                     ],
@@ -3478,9 +3876,12 @@ def _main_interno(argv: list[str] | None = None) -> int:
             if (not config_existe or incompleto) and sys.stdin.isatty() and sys.stdout.isatty():
                 return assistente.executar(_pasta_perfil(args))
             settings = _settings(args)
+            _resolver_ui_layout(args, settings)
             print(
                 home_texto(
                     settings.accent_color,
+                    ui_density=settings.ui_density,
+                    layout=settings.interactive_layout,
                     logado=auth.tem_login(_pasta_perfil(args)),
                     pasta=settings.directory,
                     qualidade=f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
@@ -3602,12 +4003,40 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
         pass  # aviso de demora nunca derruba o comando
 
 
+def _configurar_logging(argv: list[str]) -> None:
+    """--log-level manda; senão -v=DEBUG, --quiet=WARNING, padrão INFO.
+
+    Log vai para o stderr e nunca polui o resultado do Atalho
+    (lá o nível sobe para WARNING, salvo --log-level explícito).
+    """
+    nivel = None
+    for i, item in enumerate(argv):
+        if item == "--log-level" and i + 1 < len(argv):
+            nivel = argv[i + 1].upper()
+        elif item.startswith("--log-level="):
+            nivel = item.split("=", 1)[1].upper()
+    if nivel not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        if "-v" in argv or "--verbose" in argv:
+            nivel = "DEBUG"
+        elif "--quiet" in argv or "--atalho" in argv or "--atalho-json" in argv:
+            nivel = "WARNING"
+        else:
+            nivel = "INFO"
+    logging.basicConfig(level=getattr(logging, nivel), format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("deezer_dl").setLevel(getattr(logging, nivel))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
     bruto = list(sys.argv[1:] if argv is None else argv)
     _configurar_demora_da_cli(bruto)
+    _configurar_logging(bruto)
     atalho = "--atalho" in bruto or "--atalho-json" in bruto
-    codigo = _main_interno(bruto)
+    try:
+        codigo = _main_interno(bruto)
+    finally:
+        # --on-finish/ntfy/rescan: uma vez só, no fim da sessão.
+        _fechar_sessao_automacao(True)
     if atalho:
         atalho_mod.EMISSOR.fechar()
         print(atalho_mod.resumo_texto())

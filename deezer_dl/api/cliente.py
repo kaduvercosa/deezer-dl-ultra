@@ -20,6 +20,7 @@ from ultra_core.http_cliente import make_sync_client
 from deezer_dl.api.gateway import ClienteGateway, faixa_de_gw
 from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
 from deezer_dl.downloads import criptografia
+from deezer_dl.downloads.qualidade import detectar_drm, sanitizar_headers
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 BASE = "https://api.deezer.com"
@@ -41,6 +42,10 @@ def _inteiro(valor: object) -> int | None:
         return int(str(valor)) if valor not in (None, "") else None
     except ValueError:
         return None
+
+
+def _bool_ou_none(valor: object) -> bool | None:
+    return valor if isinstance(valor, bool) else None
 
 
 def _ano(data: str) -> int | None:
@@ -207,6 +212,9 @@ class ClienteDeezer:
         # --limit-rate honrado nos bytes que este cliente baixa
         # (prévia/capa); o stream completo é fronteira e não muda aqui.
         self.limite_taxa_bytes = max(0, int(limite_taxa_bytes or 0))
+        # Headers do último stream, já sanitizados (allowlist sem
+        # credencial/URL assinada) p/ o canário do doctor.
+        self.ultimos_headers_stream: dict[str, str] = {}
 
     def _cliente_http(self, timeout: float = 30) -> httpx.Client:
         with self._http_trava:
@@ -266,6 +274,8 @@ class ClienteDeezer:
             "name": usuario.name,
             "can_stream_hq": usuario.can_stream_hq,
             "can_stream_lossless": usuario.can_stream_lossless,
+            # Sem campo inventado: só lê se o gateway um dia expuser.
+            "can_stream_hires": _bool_ou_none(getattr(usuario, "can_stream_hires", None)),
             "country": usuario.country,
             "offer_name": usuario.offer_name,
             "loved_tracks_id": usuario.loved_tracks_id,
@@ -455,6 +465,7 @@ class ClienteDeezer:
             "country": info.country,
             "can_stream_hq": info.can_stream_hq,
             "can_stream_lossless": info.can_stream_lossless,
+            "can_stream_hires": _bool_ou_none(getattr(info, "can_stream_hires", None)),
             "offer_name": info.offer_name,
         }
 
@@ -608,6 +619,7 @@ class ClienteDeezer:
             ) as cliente:
                 with cliente.stream("GET", url) as resposta:
                     resposta.raise_for_status()
+                    self.ultimos_headers_stream = sanitizar_headers(dict(resposta.headers))
                     declarado = resposta.headers.get("content-length")
                     if declarado:
                         try:
@@ -644,5 +656,14 @@ class ClienteDeezer:
         else:
             audio = bytes(bruto)
         audio = criptografia.remover_padding_inicial(audio)
+        # DRM novo/estranho: detecta e para, sem bypass nem gravar
+        # lixo como se fosse áudio (descriptografia atual intocada).
+        marcadores_drm = detectar_drm(audio, self.ultimos_headers_stream)
+        if marcadores_drm:
+            raise DeezerUltraError(
+                "stream entregue com DRM detectado ("
+                + ", ".join(marcadores_drm)
+                + "); nada foi gravado e nenhum contorno é tentado"
+            )
         codec = "FLAC" if extensao == ".flac" else "MP3"
         return audio, rotulo, extensao, codec

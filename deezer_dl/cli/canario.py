@@ -1,11 +1,14 @@
 """Canário opt-in de qualidade do ``doctor`` (conta real, local).
 
-Tenta só o maior formato que o entitlement **provado** libera
-(lossless -> FLAC, HQ -> MP3 320, padrão provado -> MP3 128 sem
-tentar maior, desconhecido -> não baixa nada), sonda o arquivo
-realmente entregue (assinatura + codec/bitrate/bits/taxa via
-mutagen do ultra-core, sem depender de ffprobe) e devolve saída
-sanitizada: nenhum ARL/cookie/token/URL assinada aparece.
+Tenta só o maior formato que o entitlement **provado** libera:
+lossless provado pede o teto Hi-Res (``quality=3``) sobre o mesmo
+formato conhecido ``FLAC`` da API -- sem inventar formato/campo --
+para o veredito sair do arquivo sondado (acima ou não de
+16-bit/44,1 kHz); Hi-Res provado ``False`` limita ao FLAC comum.
+HQ -> MP3 320, padrão provado -> MP3 128 sem tentar maior,
+desconhecido -> não baixa nada. Saída sanitizada: nenhum
+ARL/cookie/token/URL assinada aparece; headers só pela allowlist
+e DRM detectado é relatado sem nenhum contorno.
 """
 
 from __future__ import annotations
@@ -16,15 +19,25 @@ from typing import Any
 
 from deezer_dl.api.referencia import resolver_referencia
 from deezer_dl.downloads.downloader import aviso_fallback
+from deezer_dl.downloads.qualidade import detectar_drm, sanitizar_headers, veredito_hires
 from deezer_dl.nucleo.exceptions import DeezerUltraError
 
-_FORMATOS = {0: "MP3 128 kbps", 1: "MP3 320 kbps", 2: "FLAC"}
+_FORMATOS = {
+    0: "MP3 128 kbps",
+    1: "MP3 320 kbps",
+    2: "FLAC",
+    3: "FLAC (teto Hi-Res 24bit/192kHz; formato API conhecido: FLAC)",
+}
 
 
 def maior_formato_provado(estado: dict[str, object]) -> tuple[int, str] | None:
     """Maior formato que o entitlement provado libera, ou ``None``."""
     if estado.get("can_stream_lossless") is True:
-        return 2, _FORMATOS[2]
+        # Hi-Res negado por prova limita ao FLAC; provado ou não
+        # confirmado tenta o teto sobre o mesmo FLAC conhecido.
+        if estado.get("can_stream_hires") is False:
+            return 2, _FORMATOS[2]
+        return 3, _FORMATOS[3]
     if estado.get("can_stream_hq") is True:
         return 1, _FORMATOS[1]
     if estado.get("can_stream_hq") is False and estado.get("can_stream_lossless") is False:
@@ -78,6 +91,7 @@ def executar_canario(
     relatorio: dict[str, object] = {
         "can_stream_hq": estado.get("can_stream_hq"),
         "can_stream_lossless": estado.get("can_stream_lossless"),
+        "can_stream_hires": estado.get("can_stream_hires"),
         "country": estado.get("country") or "",
         "offer_name": estado.get("offer_name") or "",
         "plano": estado.get("plano") or "",
@@ -112,10 +126,31 @@ def executar_canario(
         relatorio["motivo"] = str(exc)
         return relatorio
     relatorio["formato_entregue"] = rotulo_entregue
+    relatorio["formato_api_conhecido"] = "FLAC" if qualidade >= 2 else rotulo_entregue
+    headers = sanitizar_headers(getattr(cliente, "ultimos_headers_stream", None))
+    relatorio["headers_sanitizados"] = headers
+    marcadores_drm = detectar_drm(conteudo, headers)
+    relatorio["drm_marcadores"] = marcadores_drm
     relatorio.update(sondar_bytes(conteudo, extensao))
+    bits_sondados = relatorio.get("bits")
+    taxa_sondada = relatorio.get("taxa_hz")
+    codigo, texto, acima = veredito_hires(
+        str(relatorio.get("formato_sondado") or codec or ""),
+        bits_sondados if isinstance(bits_sondados, int) else None,
+        taxa_sondada if isinstance(taxa_sondada, int) else None,
+    )
+    relatorio["hires_veredito"] = codigo
+    relatorio["hires_texto"] = texto
+    relatorio["acima_de_cd"] = acima
     aviso = aviso_fallback(qualidade, str(relatorio.get("sondado") or rotulo_entregue), codec)
     if aviso:
         relatorio["aviso"] = aviso
+    if marcadores_drm:
+        relatorio["ok"] = False
+        relatorio["motivo"] = (
+            "DRM detectado na entrega (" + ", ".join(marcadores_drm) + "); nenhum contorno é tentado"
+        )
+        return relatorio
     if not relatorio.get("reconhecido"):
         relatorio["ok"] = False
         relatorio["motivo"] = "arquivo entregue não foi reconhecido como áudio na sondagem"
@@ -130,6 +165,7 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         "Canário de qualidade (saída sanitizada, sem credencial):",
         f"can_stream_hq={relatorio.get('can_stream_hq')}",
         f"can_stream_lossless={relatorio.get('can_stream_lossless')}",
+        f"can_stream_hires={relatorio.get('can_stream_hires')}",
         f"country={relatorio.get('country') or '(vazio)'}",
         f"offer_name={relatorio.get('offer_name') or '(vazio)'}",
         f"plano={relatorio.get('plano') or '(não confirmado)'}",
@@ -144,6 +180,18 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         f"sondado do arquivo: {relatorio.get('sondado')} "
         f"(assinatura {relatorio.get('assinatura')}, {relatorio.get('bytes')} bytes)"
     )
+    if relatorio.get("hires_texto"):
+        linhas.append(f"veredito Hi-Res: {relatorio['hires_texto']}")
+    headers = relatorio.get("headers_sanitizados")
+    if isinstance(headers, dict) and headers:
+        linhas.append("headers sanitizados: " + ", ".join(f"{k}={v}" for k, v in sorted(headers.items())))
+    marcadores = relatorio.get("drm_marcadores")
+    texto_drm = (
+        ", ".join(str(m) for m in marcadores)
+        if isinstance(marcadores, list) and marcadores
+        else "nenhum marcador detectado"
+    )
+    linhas.append("DRM: " + texto_drm)
     linhas.append(f"aviso: {relatorio.get('aviso') or 'sem fallback'}")
     if relatorio.get("motivo"):
         linhas.append(f"resultado: falhou -- {relatorio['motivo']}")

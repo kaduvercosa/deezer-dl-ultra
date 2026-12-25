@@ -3,15 +3,52 @@
 `dzdl config reset` roda o assistente em 6 etapas (cor, login
 pulável, pasta, qualidade, nomes, preferências — incluindo formato
 e local da letra, word-sync e tradução automática opt-in com aviso
-de envio ao Google). `dzdl config show|get|set|completar` edita sem
-apagar comentários; credencial nunca mora no `config.ini`.
+de envio ao Google) e retoma da etapa gravada se interrompido.
+`dzdl config show|get|set|completar|path` edita sem apagar
+comentários; credencial nunca mora no `config.ini` (fica em
+`credentials.json`, `0600`, via `dzdl login` — ver [[Login]]).
+Perfis: `dzdl perfil`/`perfis`, `--perfil <nome>` em qualquer
+comando.
 
-Chaves novas do núcleo: `lyrics_format` (lrc/ttml/ambos),
-`lyrics_location` (embutida/arquivo/ambos), `lyrics_word_sync`,
-`lyrics_auto_translation`, `ffmpeg_location`, `og_cover` (capa
-Apple HQ), `musicbrainz`, `no_credits`. Extras Deezer: `preview`,
-`app_id`, `multi_value_tags`, `interactive_layout`,
-`interactive_skip_quality`, `adaptive_workers`, `pipeline`,
-`limit_rate`, `delay`. `segment_workers`/`download_parts`
-foram removidos (chave antiga é ignorada). Exemplo em
-`docs/config.example.ini`.
+Exemplo comentado completo em `docs/config.example.ini` no
+repositório. Chaves principais:
+
+- **Pasta e qualidade**: `directory`, `quality` (tier/teto pedido:
+  0=MP3 128, 1=MP3 320, 2=FLAC, 3=teto Hi-Res FLAC até 24/192 sobre
+  o FLAC conhecido — a real é sempre por faixa, ver
+  [[Qualidade-e-prévia]]), `allow_quality_fallback`, `preview`,
+  `app_id` (OAuth).
+- **Visual**: `accent_color` (nome básico ou `R;G;B;`; inválida cai
+  na cor padrão com aviso, nunca bloqueia comando),
+  `interactive_layout`, `interactive_skip_quality`,
+  `interactive_sort_date`, `progress_bar`, `progress_json`.
+  `--ui` (densidade) é só flag da execução, não mora no config.
+- **Nomes**: `folder_format`, `track_format`, `playlist_folder`,
+  `multiple_disc_track_format`, `multiple_disc_prefix`,
+  `continuous_track_numbers`, `artists_with_comma`.
+- **Desempenho**: `max_workers`, `adaptive_workers`, `pipeline`,
+  `check_storage`, `retries`, `delay`, `requests_per_minute`,
+  `limit_rate`. `segment_workers`/`download_parts` foram removidos
+  (chave antiga é ignorada).
+- **Letras e capas**: `lyrics`, `synced_lyrics`, `save_lrc`,
+  `lyrics_format` (lrc/ttml/ambos), `lyrics_location`
+  (embutida/arquivo/ambos), `lyrics_word_sync`,
+  `lyrics_auto_translation`, `lyrics_translation_lang`,
+  `lyrics_providers`, `only_synced_lyrics`, `og_cover` (capa Apple
+  HQ), `embed_art`, `save_cover_file`, `embedded_art_size`,
+  `saved_art_size`. Ver [[Letras]].
+- **Tags**: `multi_value_tags`, `musicbrainz`, `no_credits` e os
+  toggles `no_*_tag` (ex.: `no_genre_tag`, `no_replaygain_tag`,
+  `no_isrc_tag`: ligado não grava e remove a tag existente).
+- **Rede e hooks**: `proxy`, `ffmpeg_location`, `events_file`,
+  `on_complete`, `on_error`, `on_finish`, `hook_timeout`,
+  `hook_http_timeout`, `webhook_events`, `ntfy_events`, `rescan`,
+  `subsonic_url`/`subsonic_user`, `plex_url`/`plex_section`,
+  `jellyfin_url`, `blacklist` (segredos de webhook/ntfy/servidores
+  não entram no config gerado nem são exibidos).
+- **Biblioteca**: `no_database`, `write_sentinel`, `albums_only`,
+  `no_m3u`, `playlist_as_albums`, `smart_discography`,
+  `verify_after_download`, `disable_keyring`, `default_limit`.
+
+Valor existente nunca é apagado com vazio: só substituído por valor
+novo.

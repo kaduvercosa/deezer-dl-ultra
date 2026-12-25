@@ -350,14 +350,21 @@ def organizar(
         numero = _primeira(tags, "tracknumber").split("/")[0].strip()
         numero_fmt = f"{int(numero):02d}" if numero.isdigit() else numero
         ano = _primeira(tags, "date", "year")[:4]
-        # Mesma etiqueta do download (downloader.planejar_album): só
-        # a prévia ganha [MP3 prévia] na pasta, reconhecida pela
-        # qualidade real no COMMENT; álbum completo fica sem
-        # etiqueta e o [] do formato sai (review devin).
+        # Mesma etiqueta do download (downloader.planejar_album):
+        # prévia ganha [MP3 prévia] e Hi-Res provado no COMMENT
+        # ganha a etiqueta real ([FLAC 24/192]); resto completo
+        # fica sem etiqueta e o [] do formato sai (review devin).
+        # COMMENT vem do cache lido em paralelo (fatia 2).
+        from deezer_dl.downloads.qualidade import etiqueta_pasta_de_rotulo, posto_qualidade
         from deezer_dl.tags.escrita import qualidade_do_comentario
 
         qualidade = qualidade_do_comentario(_comentario_cache.get(caminho, ""))
-        etiqueta = "MP3 prévia" if "prévia" in qualidade.lower() else ""
+        if "prévia" in qualidade.lower():
+            etiqueta = "MP3 prévia"
+        elif posto_qualidade(qualidade) == 3:
+            etiqueta = etiqueta_pasta_de_rotulo(qualidade)
+        else:
+            etiqueta = ""
         valores = {
             "album_artist": artista,
             "artist": _nome_seguro(_primeira(tags, "artist")) or artista,
@@ -877,6 +884,9 @@ def retag_agrupado(
     limite: int | None = None,
     workers: int = 1,
     continuo: bool = False,
+    arquivos: list[str] | None = None,
+    omitir: tuple[str, ...] = (),
+    ao_processar: object = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
 
@@ -893,10 +903,16 @@ def retag_agrupado(
       gravava ``1/3`` num álbum de dez (review devin PR #7);
     - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
       reais; nunca apaga valor com vazio; segunda passada sem
-      mudança não regrava (diff real).
+      mudança não regrava (diff real);
+    - ``arquivos`` limita o universo (resume/incremental já
+      filtrado), ``omitir`` são os toggles ``no_*_tag`` (não grava
+      o gênero votado e remove a tag existente) e ``ao_processar``
+      avisa cada arquivo concluído (``erro=True`` no que falhou;
+      sucesso em dry-run não avisa, progresso não grava).
     Devolve ``(alterados, erros, {grupo: alterados})``.
     """
-    arquivos = listar_audio(raiz)
+    if arquivos is None:
+        arquivos = listar_audio(raiz)
     selecionados = set(_limitar(arquivos, limite))
     tags_lidas = _paralelo(arquivos, _tags, workers)
     tags_por_arquivo = dict(zip(arquivos, tags_lidas, strict=True))
@@ -944,7 +960,7 @@ def retag_agrupado(
             if identidade_album.get(grupo)
             else Counter()
         )
-        genero_lista = list(votos.most_common(1)[0][0]) if votos else []
+        genero_lista = list(votos.most_common(1)[0][0]) if votos and "no_genre_tag" not in omitir else []
 
         def _ordem(caminho: str) -> tuple[int, int, str]:
             tags = tags_por_arquivo[caminho]
@@ -970,7 +986,9 @@ def retag_agrupado(
                 )
             )
 
-    def executar(tarefa: tuple[str, str, list[str], int | None, int | None]) -> tuple[str, bool, str]:
+    def executar(
+        tarefa: tuple[str, str, list[str], int | None, int | None],
+    ) -> tuple[str, str, bool, str]:
         grupo, caminho, genero_lista, numero, total = tarefa
         try:
             mudou = _normalizar_arquivo(
@@ -981,17 +999,27 @@ def retag_agrupado(
                 numero_continuo=numero,
                 total_continuo=total,
             )
-            return grupo, mudou, ""
+            if omitir:
+                from deezer_dl.tags import escrita as _escrita
+
+                removidas = list(_escrita.chaves_removidas(omitir))
+                if removidas and _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas):
+                    mudou = True
+            return grupo, caminho, mudou, ""
         except Exception as exc:  # arquivo ilegível não derruba o lote
-            return grupo, False, f"{caminho}: {exc}"
+            return grupo, caminho, False, f"{caminho}: {exc}"
 
     resultados = _paralelo(tarefas, executar, workers)
     alterados = 0
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
-    for rotulo_resultado, mudou, erro in resultados:
+    for rotulo_resultado, caminho_resultado, mudou, erro in resultados:
         if erro:
             erros.append(erro)
+            if ao_processar is not None:
+                ao_processar(caminho_resultado, True)  # type: ignore[operator]
+        elif ao_processar is not None and not dry_run:
+            ao_processar(caminho_resultado, False)  # type: ignore[operator]
         if mudou:
             alterados += 1
             por_grupo[rotulo_resultado] = por_grupo.get(rotulo_resultado, 0) + 1

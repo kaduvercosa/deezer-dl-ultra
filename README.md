@@ -42,6 +42,13 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   núcleo (LRC/TTML, formato e local independentes, word-sync) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.
+- **Paridade com os irmãos**: ReplayGain calculado
+  (`tags --calcular-replaygain`, FFmpeg/EBU R128, só campos
+  ausentes/zerados), `--no-*-tag`, `--verify-download` (decode com
+  FFmpeg), blacklist (`-b arquivo`, padrão `blacklist.txt`),
+  `--ui/--layout/--log-level`, hooks/webhook/ntfy/rescan
+  (Navidrome/Subsonic, Plex, Jellyfin) e `--resume/--incremental`
+  nos retroativos. Detalhes em `docs/COMANDOS.md`.
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
   álbum em paralelo sobrepostas ao download, letra em estágio
   próprio (`--no-pipeline` volta ao worker), planejamento de
@@ -100,7 +107,37 @@ dzdl doctor
 
 ## Qualidade
 
-Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC`, `MP3 320 kbps`,
-`MP3 128 kbps` ou `MP3 prévia 30s · N kbps`). O programa consulta apenas a Media API com o
-`license_token` da própria conta (sem forjar URLs legadas para contornar o plano).
-Tags nunca apagam valor existente com vazio.
+Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC 24bit/192kHz`,
+`FLAC 16bit/44,1kHz`, `MP3 320 kbps`, `MP3 128 kbps` ou `MP3 prévia 30s · N kbps`).
+`quality = 3` (ou `--quality 3`) é teto Hi-Res até 24-bit/192 kHz: pede o mesmo
+formato conhecido `FLAC` da API, sem inventar formato/campo; só o arquivo sondado
+prova se veio acima de 16-bit/44,1 kHz, fallback avisa e a pasta do álbum usa a
+qualidade real (ex.: `[FLAC 24／192]`, barra de largura total porque `/` é
+separador de caminho; misto sai `[FLAC 24／192 · 16／44.1]`). Entitlement Hi-Res é
+tri-state (`can_stream_hires`: provado/não confirmado, nunca falso por default).
+O programa consulta apenas a Media API com o `license_token` da própria conta
+(sem forjar URLs legadas para contornar o plano); DRM detectado na entrega para
+com erro claro, sem contorno. Tags nunca apagam valor existente com vazio.
+
+Veredito Hi-Res na sua conta, com a credencial real já guardada localmente
+(uma linha, sem segredo no comando nem na saída sanitizada; a-Shell idem):
+
+```sh
+dzdl doctor --canario-qualidade "<URL ou ID da faixa>"
+```
+## Desenvolvimento
+
+```sh
+pip install -e ".[dev-full]"   # pytest, "ruff>=0.17.8", mypy, vulture
+pre-commit install             # hooks do Ruff (.pre-commit-config.yaml)
+```
+
+CI igual aos irmãos: testes Ubuntu Python 3.10–3.15 (cobertura só na
+perna 3.12), Windows 3.10/3.13 em push/PR e macOS só no semanal/manual,
+Ruff unificado (lint + formato; correção só no disparo manual),
+mypy/Vulture, build do pacote e da imagem Docker, canário diário da
+API pública, Python novo (3.15t/3.16-dev) e arm64 semanais/manuais e
+merge automático só de minor/patch do Dependabot após todos os
+portões verdes. Modelos coláveis de todos os workflows em
+`docs/ci-colavel/` (byte a byte com `.github/workflows/`); páginas da
+wiki-fonte em `docs/wiki/`.

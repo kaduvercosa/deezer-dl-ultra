@@ -76,5 +76,9 @@ O plano exibido é o que a API provou na sessão: HQ/lossless vêm dos
 campos de `USER.OPTIONS` (planos e `*_sound_quality` aninhados) e o
 país de `license_country`. Sessão antiga, login OAuth ou campo
 ausente mostram "não confirmado" -- nunca "Padrão (MP3 128)" por
-default. Com ARL, `dzdl auth`/`doctor` reconfirmam na API quando o
+default. Hi-Res segue tri-state próprio (`can_stream_hires`):
+sem campo provado na resposta fica "não confirmado" (`null`),
+nunca falso; o veredito real sai do canário
+`dzdl doctor --canario-qualidade "<URL ou ID da faixa>"`, que sonda
+o arquivo entregue. Com ARL, `dzdl auth`/`doctor` reconfirmam na API quando o
 guardado está padrão/desconhecido ou sem país e atualizam a sessão.

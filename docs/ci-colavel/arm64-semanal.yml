@@ -1,0 +1,48 @@
+name: CI arm64 (semanal)
+
+# Workflow ATIVO em .github/workflows/arm64-semanal.yml; o modelo
+# em docs/ci-colavel/arm64-semanal.yml é idêntico byte a byte
+# (teste de sincronia reprova divergência).
+#
+# Cobertura arm64 (Termux/a-Shell são arm64): roda 1x/semana e no
+# botão manual, sem pesar no CI de cada PR. Instalação leve, só o
+# que a suíte roda (pacote + pytest + cryptography do backend
+# Blowfish, mesma linha do cross-platform); sem [all]/[dev], sem
+# ffmpeg e sem PYTHONUTF8 forçado (máscara esconderia defeito
+# cp1252 do Windows).
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests-arm64:
+    name: Testes (pytest) - ubuntu-24.04-arm / py3.13
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: "pip"
+          cache-dependency-path: pyproject.toml
+      - name: Instala o pacote e as dependências de teste
+        run: python -m pip install -e "." "pytest>=8" "pytest-randomly>=3.15" cryptography
+      - name: Roda a suíte de testes
+        run: python -m pytest -q -ra --tb=short --junitxml=test-results.xml
+      - name: Sobe o relatório JUnit XML como artefato
+        if: ${{ !cancelled() && hashFiles('test-results.xml') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-ubuntu-24.04-arm-py3.13
+          path: test-results.xml
+          if-no-files-found: ignore
+          retention-days: 7

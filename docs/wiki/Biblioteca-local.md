@@ -1,12 +1,28 @@
 # Biblioteca local
 
-`tags` agrupa por álbum, unifica o gênero do álbum conforme
-`multi_value_tags` e força a ordem canônica das 8 categorias do
-COMMENT (notas do usuário na 08). `organize` leva relacionados
-(`.lrc`/`.ttml` da faixa; capa/M3U/sentinela/Tracklist do álbum),
-remove pasta que acaba vazia, avisa desconhecido que fica e grava
-diário p/ `organize --undo`. `inspect` mostra qualidade real
-sondada; `doctor` sonda o FFmpeg (`ffmpeg_location`).
+Modos que trabalham sobre os arquivos já baixados, sem rede de
+download:
+
+- `tags [pasta]` — retag agrupado por álbum: unifica o gênero do
+  álbum conforme `multi_value_tags` (ligado: uma tag por
+  artista/gênero/compositor; desligado: todos numa tag separados
+  por vírgula) e força a ordem canônica das 8 categorias do COMMENT
+  (notas do usuário na 08), mesmo quando só reordena. Relatório ao
+  final; valor existente nunca é apagado com vazio.
+- `organize [pasta]` — reorganiza pastas/nomes pelas tags, levando
+  os relacionados (`.lrc`/`.ttml` da faixa; capa/M3U/sentinela/
+  Tracklist do álbum), remove pasta que acaba vazia, avisa
+  desconhecido que fica e grava diário para `organize --undo`
+  (com a pasta/perfil/diário usados).
+- `lyrics [pasta]` — letras retroativas (ver [[Letras]]).
+- `duplicates` — duplicatas por conteúdo ou `--por-isrc`;
+  `cleanup` — limpeza (simula; `--apagar` remove).
+- `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags),
+  `stats`, `scan` (disco x catálogo)/`sync-db` — catálogo/índice local.
+- `inspect <arquivo|pasta>` — qualidade real sondada do arquivo.
+- `artists` — artistas da biblioteca.
+- `doctor` — diagnóstico: login, config, ultra-core, FFmpeg
+  (`ffmpeg_location`), pasta e API.
 
 `tags` cobre FLAC/MP3/M4A/Opus/Ogg, com `--offline`,
 `--suggest-names`, `--continuous-track-numbers` e capas
@@ -19,3 +35,17 @@ aceita ações (`listar`, `resumo`, `artistas`, `albuns`,
 `sync-favorites`/`sync-playlist` têm diff (`--download-new`,
 `--download-missing`, `--every MIN`) e `watch [pasta]` observa a
 pasta completando letras de áudios novos/alterados.
+`tags --calcular-replaygain` mede o áudio com FFmpeg/EBU R128
+(-18 LUFS, via ultra-core) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK`
+ausentes ou zerados; valor válido é preservado e sem FFmpeg nada é
+gravado. `tags`/`lyrics` aceitam `--resume` (continua execução
+interrompida) e `--incremental` (só novo/alterado); o progresso mora
+na pasta de config do perfil e dry-run nunca o grava. No download:
+blacklist (`-b`), `--verify-download`, `--no-*-tag` e automação
+(`--on-complete/--on-error/--on-finish`, `--webhook`, `--ntfy`,
+`--rescan`) iguais aos irmãos; `dzdl hooks` mostra o estado sem
+expor segredo.
+
+Homônimos: destino é reservado por faixa antes do lote (sufixo
+`[ID]` no desempate) e a origem é lida do `DEEZER_ID` nativo;
+existente de outro ID nunca é pulado nem retagado.

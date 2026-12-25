@@ -19,16 +19,43 @@ from ultra_core.ui.cor import Accent, detectar_cor
 from deezer_dl.configuracao.accent import resolver_accent
 
 
-def terminal(accent_color: str = "") -> TerminalUI:
+def terminal(
+    accent_color: str = "",
+    *,
+    ui_density: str = "auto",
+    layout: str = "auto",
+    quiet: bool = False,
+    verbose: bool = False,
+) -> TerminalUI:
     cor = detectar_cor(os.environ, sys.argv)
     # Nome de cor básico ("red"/"vermelho") é resolvido para o RGB da
     # cor e inválido cai na cor padrão com aviso -- nunca degrada em
     # silêncio nem bloqueia a abertura (configuracao/accent.py).
-    return TerminalUI(accent=Accent.de_texto(resolver_accent(accent_color), cor=cor))
+    # --ui (densidade) e --layout (seletor) vão ao TerminalUI do
+    # núcleo, igual aos irmãos; valor inválido já foi recusado antes.
+    return TerminalUI(
+        accent=Accent.de_texto(resolver_accent(accent_color), cor=cor),
+        quiet=quiet,
+        verbose=verbose,
+        ui_mode=None if ui_density == "auto" else ui_density,
+        layout_interativo=layout if layout in ("auto", "cartao", "compacto", "tabela") else "auto",
+    )
 
 
-def apresentacao(accent_color: str = "", *, largura: int | None = None) -> Apresentacao:
-    return Apresentacao(terminal(accent_color), largura=largura)
+def apresentacao(
+    accent_color: str = "",
+    *,
+    largura: int | None = None,
+    ui_density: str = "auto",
+    layout: str = "auto",
+) -> Apresentacao:
+    # Densidade compacta encolhe o painel (celular/iPad); comfortable
+    # privilegia detalhe no teto de 72. Largura explícita manda.
+    if largura is None and ui_density == "compact":
+        largura = 48
+    elif largura is None and ui_density == "comfortable":
+        largura = 72
+    return Apresentacao(terminal(accent_color, ui_density=ui_density, layout=layout), largura=largura)
 
 
 def emitir(accent_color: str, *blocos: Any) -> None:

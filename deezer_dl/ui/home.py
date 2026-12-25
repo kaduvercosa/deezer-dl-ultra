@@ -79,8 +79,8 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Biblioteca local",
         [
-            ("tags [pasta]", "retag retroativo (offline, multi-tags, relatório)"),
-            ("lyrics [pasta]", "letras retroativas (.lrc e embutidas)"),
+            ("tags [pasta]", "retag retroativo (--calcular-replaygain, --resume, relatório)"),
+            ("lyrics [pasta]", "letras retroativas (.lrc, embutidas, --resume)"),
             ("duplicates [pasta]", "duplicatas por conteúdo ou --por-isrc"),
             ("cleanup [pasta]", "limpeza (simula; --apagar remove)"),
             ("organize [pasta]", "organizar pastas/nomes pelas tags"),
@@ -97,7 +97,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
             ("completion bash|zsh|fish", "completar comandos no shell"),
             ("update --check", "verificar se há versão nova"),
             ("atalho", "atalho do iOS/a-Shell (dl --atalho, telas de 32)"),
-            ("hooks", "eventos/hooks configurados"),
+            ("hooks", "eventos/hooks/webhook/ntfy/rescan configurados"),
         ],
     ),
 ]
@@ -112,8 +112,10 @@ def home_texto(
     pasta: str = "",
     qualidade: str = "",
     largura: int | None = None,
+    ui_density: str = "auto",
+    layout: str = "auto",
 ) -> str:
-    ap = apresentacao(accent, largura=largura)
+    ap = apresentacao(accent, largura=largura, ui_density=ui_density, layout=layout)
     cols = largura or 72
     term = terminal(accent)
     logo = logo_texto(min(cols, 110))

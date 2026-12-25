@@ -40,6 +40,12 @@ from ultra_core.qualidade import sondar_qualidade
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.constants import QUALITY_NAMES
 from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.qualidade import (
+    QUALIDADE_HIRES,
+    aviso_fallback,
+    detectar_drm,
+    etiqueta_pasta,
+)
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.tags import escrita as tags_escrita
 
@@ -363,7 +369,7 @@ def _chave_caminho(caminho: str) -> str:
 def _extensao_padrao(settings: Settings) -> str:
     if settings.preview:
         return ".mp3"
-    return ".flac" if settings.quality == 2 else ".mp3"
+    return ".flac" if settings.quality >= 2 else ".mp3"
 
 
 def _destino_livre(
@@ -458,32 +464,6 @@ def _formatar_qualidade_real(caminho: str, fallback: str) -> str:
     return rotulo
 
 
-_ROTULOS_PEDIDOS = {0: "MP3 128 kbps", 1: "MP3 320 kbps", 2: "FLAC"}
-
-
-def _posto_qualidade(rotulo: str, codec: str = "") -> int | None:
-    texto = f"{codec} {rotulo}".upper()
-    if "FLAC" in texto:
-        return 2
-    if "320" in texto:
-        return 1
-    if "128" in texto:
-        return 0
-    return None
-
-
-def aviso_fallback(qualidade_pedida: int, qualidade_real: str, codec: str = "") -> str:
-    """Aviso quando o entregue ficou abaixo do pedido (nunca silencioso)."""
-    posto = _posto_qualidade(qualidade_real, codec)
-    if posto is None or posto >= qualidade_pedida:
-        return ""
-    pedida = _ROTULOS_PEDIDOS.get(qualidade_pedida, str(qualidade_pedida))
-    return (
-        f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
-        "(o Deezer não liberou o formato pedido para esta faixa/conta)"
-    )
-
-
 def _completar_letra(
     settings: Settings,
     cliente: Any,
@@ -514,6 +494,7 @@ def _completar_letra(
                 capa_origem=capa_origem if capa and settings.embed_art else "",
                 apple_faixa=apple_faixa,
                 apple_album=apple_album,
+                omitir=tags_escrita.toggles_ligados(settings),
             )
     except Exception:
         pass  # letra é extra: nunca derruba o download
@@ -587,6 +568,15 @@ def baixar_faixa(
                 qualidade_real=qualidade_existente,
                 tier=QUALITY_NAMES[settings.quality],
                 codec=ext_real,
+                aviso=(
+                    ""
+                    if settings.preview
+                    else aviso_fallback(
+                        settings.quality,
+                        _formatar_qualidade_real(destino, qualidade_da_tag(destino)),
+                        ext_real,
+                    )
+                ),
             )
     else:
         nome = nome_arquivo(settings, faixa)
@@ -602,6 +592,15 @@ def baixar_faixa(
                 qualidade_real=qualidade_existente,
                 tier=QUALITY_NAMES[settings.quality],
                 codec=ext_real,
+                aviso=(
+                    ""
+                    if settings.preview
+                    else aviso_fallback(
+                        settings.quality,
+                        _formatar_qualidade_real(destino, qualidade_da_tag(destino)),
+                        ext_real,
+                    )
+                ),
             )
 
     if settings.preview:
@@ -635,6 +634,11 @@ def baixar_faixa(
                 qualidade_real=_formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
                 tier=QUALITY_NAMES[settings.quality],
                 codec=codec,
+                aviso=aviso_fallback(
+                    settings.quality,
+                    _formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
+                    codec,
+                ),
             )
         letra = ""
     else:
@@ -644,6 +648,14 @@ def baixar_faixa(
             "ou use --preview para a prévia oficial de 30s"
         )
 
+    if not settings.preview:
+        marcadores_drm = detectar_drm(conteudo, getattr(cliente, "ultimos_headers_stream", None))
+        if marcadores_drm:
+            raise DownloadError(
+                f"{faixa.titulo or faixa.id}: DRM detectado na entrega ("
+                + ", ".join(marcadores_drm)
+                + "); nada foi gravado e nenhum contorno é tentado"
+            )
     os.makedirs(pasta, exist_ok=True)
     fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=extensao)
     try:
@@ -654,11 +666,13 @@ def baixar_faixa(
         else:
             qualidade_real = _formatar_qualidade_real(temporario, qualidade_real)
         if settings.verify_after_download:
-            sonda = sondar_qualidade(temporario)
-            if sonda is None or not sonda.conhecida:
+            from deezer_dl.downloads.verificacao import verificar_audio
+
+            ok, motivo = verificar_audio(temporario, ffmpeg_location=settings.ffmpeg_location)
+            if not ok:
                 raise DownloadError(
                     f"{faixa.titulo or faixa.id}: verificação pós-download falhou "
-                    "(arquivo não reconhecido como áudio; nada foi gravado no destino)"
+                    f"({motivo}; nada foi gravado no destino)"
                 )
         if capa_pendente is not None and capa is None:
             try:
@@ -675,6 +689,7 @@ def baixar_faixa(
             capa_origem=capa_origem if capa and settings.embed_art else "",
             apple_faixa=apple_faixa,
             apple_album=apple_album,
+            omitir=tags_escrita.toggles_ligados(settings),
         )
         os.replace(temporario, destino)
         temporario = ""
@@ -849,6 +864,72 @@ def gravar_capa_e_sentinela(
             pass
 
 
+def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
+    """Pasta do álbum/faixa com a qualidade **real** no teto Hi-Res.
+
+    Só com ``quality=3`` (os outros tiers mantêm o nome atual):
+    sonda cada arquivo entregue/existente e renomeia para
+    ``... [FLAC 24/192]`` (uniforme) ou a etiqueta mista do núcleo
+    (``[FLAC 24/192 · 16/44.1]``). Desconhecida em qualquer faixa,
+    playlist, prévia ou template sem ``{quality_tag}``: não renomeia
+    -- pasta nunca promete o teto. Destino já existente recebe os
+    arquivos sem sobrescrever homônimo (conflito fica na origem).
+    """
+    if (
+        settings.quality != QUALIDADE_HIRES
+        or settings.preview
+        or plano.ordem_completa
+        or not plano.faixas
+        or "{quality_tag}" not in settings.folder_format
+        or not os.path.isdir(plano.pasta)
+    ):
+        return
+    entregues = [r for r in resultados if not r.erro and r.caminho and os.path.isfile(r.caminho)]
+    if not entregues:
+        return
+    etiqueta = etiqueta_pasta(sondar_qualidade(r.caminho) for r in entregues)
+    if not etiqueta:
+        return
+    destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
+    origem = plano.pasta
+    if os.path.abspath(destino_pasta) == os.path.abspath(origem):
+        return
+    try:
+        if not os.path.exists(destino_pasta):
+            os.rename(origem, destino_pasta)
+        else:
+            for raiz, _pastas, arquivos in os.walk(origem):
+                for nome in arquivos:
+                    de = os.path.join(raiz, nome)
+                    para = os.path.join(destino_pasta, os.path.relpath(de, origem))
+                    if os.path.exists(para):
+                        continue  # nunca sobrescreve homônimo
+                    os.makedirs(os.path.dirname(para), exist_ok=True)
+                    shutil.move(de, para)
+            for raiz, _pastas, _arquivos in os.walk(origem, topdown=False):
+                try:
+                    os.rmdir(raiz)
+                except OSError:
+                    pass  # conflito/desconhecido fica e é visível
+    except OSError:
+        return  # renomear é organização: falha não perde download
+
+    def _novo(caminho: str) -> str:
+        if not caminho:
+            return caminho
+        relativo = os.path.relpath(caminho, origem)
+        if relativo.startswith(".." + os.sep) or relativo == "..":
+            return caminho
+        candidato = os.path.join(destino_pasta, relativo)
+        return candidato if os.path.isfile(candidato) else caminho
+
+    for resultado in resultados:
+        resultado.caminho = _novo(resultado.caminho)
+    plano.destinos = {i: _novo(c) for i, c in plano.destinos.items()}
+    if not os.path.isdir(origem):
+        plano.pasta = destino_pasta
+
+
 async def baixar_plano(
     settings: Settings,
     cliente: Any,
@@ -988,6 +1069,8 @@ async def baixar_plano(
 
         if alvos:
             await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
+    if not dry_run:
+        _pasta_qualidade_real(settings, plano, saida)
     return saida
 
 

@@ -50,7 +50,7 @@ all = ["deezer-dl-ultra[crypto,browser,cookies,speed,keyring,analyze,duplicates]
 # cryptography entra no dev porque os testes do download completo
 # (main) exercitam o backend; sem ela o CI quebrava na coleta.
 dev = ["pytest>=8", "pytest-cov>=5", "pytest-randomly>=3.15", "cryptography"]
-dev-full = ["deezer-dl-ultra[dev]", "ruff>=0.6", "mypy", "vulture>=2.11"]
+dev-full = ["deezer-dl-ultra[dev]", "ruff>=0.17.8", "mypy", "vulture>=2.11"]
 
 [project.scripts]
 deezer-dl = "deezer_dl.cli:main"

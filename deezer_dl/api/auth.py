@@ -30,6 +30,10 @@ class Sessao:
     # resposta). None nunca vira "Padrão (MP3 128)" na exibição.
     can_stream_hq: bool | None = None
     can_stream_lossless: bool | None = None
+    # Hi-Res também tri-state e sem campo inventado: só vira
+    # True/False se uma resposta futura provar; hoje o gateway não
+    # expõe o campo, então fica None (não confirmado), nunca False.
+    can_stream_hires: bool | None = None
     country: str = ""
     offer_name: str = ""
 
@@ -38,8 +42,14 @@ def bool_guardado(valor: object) -> bool | None:
     return valor if isinstance(valor, bool) else None
 
 
-def rotulo_plano(can_stream_hq: bool | None, can_stream_lossless: bool | None) -> str:
+def rotulo_plano(
+    can_stream_hq: bool | None,
+    can_stream_lossless: bool | None,
+    can_stream_hires: bool | None = None,
+) -> str:
     """Plano exibido: só afirma tier que a API provou."""
+    if can_stream_hires:
+        return "Hi-Res (FLAC até 24bit/192kHz; entregue sondado)"
     if can_stream_lossless:
         return "Lossless (FLAC)"
     if can_stream_hq:
@@ -87,6 +97,9 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         guardado_em=int(dados.get("guardado_em") or 0),
         can_stream_hq=_entitlement(dados.get("can_stream_hq")),
         can_stream_lossless=_entitlement(dados.get("can_stream_lossless")),
+        # Campo novo: ausente/ilegível é None; bool gravado por esta
+        # versão é prova (não passa pela regra do arquivo antigo).
+        can_stream_hires=bool_guardado(dados.get("can_stream_hires")),
         country=str(dados.get("country") or ""),
         offer_name=str(dados.get("offer_name") or ""),
     )
@@ -106,6 +119,7 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
         "guardado_em": sessao.guardado_em,
         "can_stream_hq": sessao.can_stream_hq,
         "can_stream_lossless": sessao.can_stream_lossless,
+        "can_stream_hires": sessao.can_stream_hires,
         # Marcador do tri-state: false gravado daqui em diante é
         # negação provada; sem ele (arquivo antigo), false é default.
         "entitlement_confirmado": sessao.can_stream_hq is not None and sessao.can_stream_lossless is not None,
@@ -160,9 +174,15 @@ def estado_login(pasta: str | None = None) -> dict[str, object]:
         "origem": _rotulo_origem(sessao),
         "can_stream_hq": sessao.can_stream_hq if logado else None,
         "can_stream_lossless": sessao.can_stream_lossless if logado else None,
+        "can_stream_hires": sessao.can_stream_hires if logado else None,
         "country": sessao.country if logado else "",
         "offer_name": sessao.offer_name if logado else "",
-        "plano": rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless) if logado else "",
+        "plano": (
+            rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless, sessao.can_stream_hires)
+            if logado
+            else ""
+        ),
+        "hires_confirmado": bool(logado and sessao.can_stream_hires is not None),
         "entitlement_confirmado": bool(
             logado and sessao.can_stream_hq is not None and sessao.can_stream_lossless is not None
         ),
@@ -171,7 +191,7 @@ def estado_login(pasta: str | None = None) -> dict[str, object]:
 
 def atualizar_entitlement(sessao: Sessao, dados: dict[str, object]) -> Sessao:
     """Funde entitlement recém-confirmado sem apagar valor com vazio."""
-    for campo in ("can_stream_hq", "can_stream_lossless"):
+    for campo in ("can_stream_hq", "can_stream_lossless", "can_stream_hires"):
         valor = dados.get(campo)
         if isinstance(valor, bool):
             setattr(sessao, campo, valor)
