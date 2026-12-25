@@ -35,6 +35,15 @@ class Faixa:
     copyright: str = ""
     preview_url: str = ""  # prévia oficial de 30s da API pública
     bpm: float | None = None
+    # Metadados opcionais do gateway autenticado (ARL) para download completo
+    track_token: str = ""
+    md5_origin: str = ""
+    media_version: str = ""
+    filesize_flac: int = 0
+    filesize_mp3_320: int = 0
+    filesize_mp3_128: int = 0
+    gain: float | None = None
+    lyrics_id: str = ""
     upc: str = ""
     link: str = ""
     album_link: str = ""

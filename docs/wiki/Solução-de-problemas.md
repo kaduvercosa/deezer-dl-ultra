@@ -1,8 +1,9 @@
 # Solução de problemas
 
 - `dzdl doctor`: login, config, ultra-core, FFmpeg, pasta, API.
-- Sem login o catálogo público funciona; favoritos pedem
-  `dzdl login` (OAuth oficial, aplicativo próprio).
+- Sem login o catálogo público e a prévia funcionam; download
+  completo e favoritos pedem `dzdl login` (ARL pelo navegador/
+  terminal ou OAuth oficial).
 - HTTP 404/410 da API: item não encontrado ou API pública
   indisponível/desligada (fim anunciado p/ 2027).
 - Demora nunca fica muda: espera longa avisa operação, serviço,

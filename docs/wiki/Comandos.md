@@ -5,4 +5,4 @@ Ver `docs/COMANDOS.md` no repositório (fonte única). Resumo:
 `import/export-playlist`, `fila`, `adicionar`, `retry`, `tags`,
 `lyrics`, `duplicates`, `cleanup`, `organize` (`--undo`), `library`,
 `stats`, `scan`, `inspect`, `artists`, `config`, `doctor`, `login`,
-`auth`, `logout`, `perfil/perfis`, `completion`, `update`, `atalho`.
+`auth`, `logout`, `perfil/perfis`, `completion`, `update`, `hooks`, `atalho`.

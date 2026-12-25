@@ -5,7 +5,8 @@ home. `dzdl <comando> --help` detalha cada um. Aliases iguais aos
 irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 
 ## Conta
-- `login` — OAuth oficial guiado (favoritos/privadas); `--token`, `--status`
+- `login` — sessão ARL (`--browser`, `--from-browser`, `--web`,
+  `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
 - `auth` / `user` / `me` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
 - `config` — show/set/reset/path; `config reset` é o assistente
@@ -13,9 +14,12 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 - `perfil` / `perfis` — perfis de configuração
 
 ## Baixar e buscar
-- `dl <url|id>` — faixa/álbum/playlist/artista; `--preview` baixa a
-  prévia oficial de 30s; sem ela, stream completo degrada com erro
-  claro por faixa. `--dry-run` simula sem gravar.
+- `dl <url|id>` — faixa/álbum/playlist/artista (link curto
+  `link.deezer.com`/`deezer.page.link`/`dzr.page.link` resolvido);
+  com login ARL baixa a faixa completa conforme o plano da conta;
+  `--preview` baixa a prévia oficial de 30s sem login; sem ARL e
+  sem `--preview`, erro claro por faixa. `--dry-run` simula sem
+  gravar (nem a migração da fila antiga roda).
 - `search <termo>` — catálogo público (`-t track|album|artist|playlist`, `-n`)
 - `lucky <termo>` — primeiro resultado da busca
 - `sync-playlist <url>` — sincronizar playlist
@@ -32,7 +36,7 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
   `inspect <arquivo|pasta>`
 
 ## Sistema
-- `completion`, `update`
+- `completion`, `update`, `hooks`
 
 ## Ajuda completa (`dzdl --help`)
 
@@ -42,7 +46,8 @@ usage: dzdl [-h] [--version] [--perfil PERFIL] [-r] [-v] [--quiet]
             [--watch [PASTA]] [-sc]
             comando ...
 
-Terminal para o Deezer: catálogo público, conta OAuth e prévia oficial.
+Terminal para o Deezer: catálogo público, conta ARL/OAuth, downloads
+completos e prévia oficial.
 
 positional arguments:
   comando
@@ -72,7 +77,7 @@ positional arguments:
     stats               estatísticas da biblioteca
     sync-db             sincronizar o índice local
     doctor (check)      diagnóstico do ambiente
-    login               entrar com OAuth oficial (passo a passo guiado)
+    login               entrar com ARL sem app_id (ou OAuth oficial)
     auth (user, account, me, info)
                         estado do login guardado
     logout              apagar a sessão guardada neste aparelho

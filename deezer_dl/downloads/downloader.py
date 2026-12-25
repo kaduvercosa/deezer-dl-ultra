@@ -5,11 +5,11 @@ Mesmo contrato dos irmãos: workers fixos + fila limitada
 lote, dry-run sem gravar nem disparar hook, existente pulado sem
 regravar, sentinela .missing.txt e resumo com qualidade real.
 
-Plataforma: o stream completo do Deezer é protegido e este programa
-não o descriptografa. Sem ``--preview``, cada faixa degrada com erro
-claro por item (e entra na sentinela); com ``--preview``, baixa a
-prévia oficial de 30s da API pública, tageia e mostra a qualidade
-real dela. Nada de arquivo quebrado nem sucesso simulado.
+Plataforma: com login ARL e backend Blowfish instalado, baixa o stream
+completo autorizado pelo plano da conta (FLAC, MP3 320 kbps ou MP3 128 kbps)
+com a extensão e a qualidade reais entregues. Com ``--preview``, baixa a
+prévia oficial de 30s da API pública. Sem ARL nem ``--preview``, degrada
+por faixa com erro claro (``StreamProtegidoError``).
 """
 
 from __future__ import annotations
@@ -242,7 +242,20 @@ def _chave_caminho(caminho: str) -> str:
     return unicodedata.normalize("NFC", caminho).casefold()
 
 
-def _destino_livre(pasta: str, nome: str, faixa_id: str, usados: set[str]) -> str:
+def _extensao_padrao(settings: Settings) -> str:
+    if settings.preview:
+        return ".mp3"
+    return ".flac" if settings.quality == 2 else ".mp3"
+
+
+def _destino_livre(
+    pasta: str,
+    nome: str,
+    faixa_id: str,
+    usados: set[str],
+    *,
+    extensao: str = ".mp3",
+) -> str:
     """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
 
     ``usados`` guarda chaves de ``_chave_caminho`` já reservadas no lote.
@@ -250,20 +263,20 @@ def _destino_livre(pasta: str, nome: str, faixa_id: str, usados: set[str]) -> st
     existente = _existente(pasta, nome, faixa_id)
     if existente and _chave_caminho(existente) not in usados:
         return existente
-    candidato = os.path.join(pasta, nome + ".mp3")
+    candidato = os.path.join(pasta, nome + extensao)
     if _chave_caminho(candidato) not in usados:
         if not os.path.isfile(candidato):
             return candidato
         if id_da_tag(candidato) == faixa_id:
             return candidato
     for sufixo in (f" [{faixa_id}]", f" [{faixa_id}] (2)", f" [{faixa_id}] (3)"):
-        candidato = os.path.join(pasta, nome + sufixo + ".mp3")
+        candidato = os.path.join(pasta, nome + sufixo + extensao)
         if _chave_caminho(candidato) in usados:
             continue
         if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
             continue
         return candidato
-    return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}.mp3")
+    return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}{extensao}")
 
 
 def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
@@ -275,6 +288,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     salvo, reserva nome livre e atualiza a ordem do M3U.
     """
     usados: set[str] = set()
+    ext = _extensao_padrao(settings)
     for indice, faixa in enumerate(plano.faixas):
         destino = plano.destinos.get(indice, "")
         if destino:
@@ -282,7 +296,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             if not ocupado_outra and _chave_caminho(destino) not in usados:
                 usados.add(_chave_caminho(destino))
                 continue
-            novo = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados)
+            novo = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext)
             antigo_nome = os.path.basename(destino)
             plano.m3u_ordem = [
                 os.path.basename(novo) if nome == antigo_nome else nome for nome in plano.m3u_ordem
@@ -290,10 +304,40 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             plano.destinos[indice] = novo
             usados.add(_chave_caminho(novo))
             continue
-        destino = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados)
+        pasta_faixa = plano.pasta
+        if (faixa.total_discos or 1) > 1 and not settings.multiple_disc_one_dir:
+            # Álbum multidisco: subpasta por disco (prefixo do config),
+            # igual aos irmãos; multiple_disc_one_dir junta tudo.
+            prefixo = settings.multiple_disc_prefix.format(disc_number=faixa.disco or 1)
+            pasta_faixa = os.path.join(plano.pasta, _limpar_nome(prefixo))
+        destino = _destino_livre(pasta_faixa, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext)
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
     return plano.destinos
+
+
+def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Settings, faixa: Faixa) -> str:
+    base, atual = os.path.splitext(destino)
+    if atual.lower() == extensao.lower():
+        return destino
+    candidato = base + extensao
+    if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa.id):
+        return _destino_livre(pasta, nome_arquivo(settings, faixa), faixa.id, set(), extensao=extensao)
+    return candidato
+
+
+def _formatar_qualidade_real(caminho: str, fallback: str) -> str:
+    """Enriquece ``fallback`` com bits/taxa ou bitrate reais lidos do arquivo."""
+    info = sondar_qualidade(caminho)
+    if info is None or not info.conhecida:
+        return fallback
+    rotulo = info.rotulo_curto
+    if not rotulo or rotulo == "qualidade desconhecida":
+        return fallback
+    formato = info.formato or ""
+    if formato and not rotulo.upper().startswith(formato.upper()):
+        return f"{formato} {rotulo}"
+    return rotulo
 
 
 def baixar_faixa(
@@ -309,61 +353,111 @@ def baixar_faixa(
     apple_album: str = "",
     etapa: Callable[[str], None] | None = None,
 ) -> ResultadoItem:
+    ext_padrao = _extensao_padrao(settings)
     if destino_reservado:
         destino = destino_reservado
         pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) not in ("", faixa.id):
-            # Caminho salvo ocupado por outra faixa: nome livre novo,
-            # nunca substituir o arquivo dela.
-            destino = _destino_livre(pasta, nome_arquivo(settings, faixa), faixa.id, set())
+            destino = _destino_livre(
+                pasta, nome_arquivo(settings, faixa), faixa.id, set(), extensao=ext_padrao
+            )
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
+            ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
                 pulada=True,
-                qualidade_real=qualidade_da_tag(destino) or (QUALIDADE_PREVIEW if settings.preview else ""),
+                qualidade_real=(
+                    QUALIDADE_PREVIEW
+                    if settings.preview
+                    else _formatar_qualidade_real(destino, qualidade_da_tag(destino))
+                ),
                 tier=QUALITY_NAMES[settings.quality],
-                codec="MP3",
+                codec=ext_real,
             )
     else:
         nome = nome_arquivo(settings, faixa)
-        destino = _destino_livre(pasta, nome, faixa.id, set())
+        destino = _destino_livre(pasta, nome, faixa.id, set(), extensao=ext_padrao)
         if os.path.isfile(destino):
+            ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
                 pulada=True,
-                qualidade_real=qualidade_da_tag(destino) or (QUALIDADE_PREVIEW if settings.preview else ""),
+                qualidade_real=(
+                    QUALIDADE_PREVIEW
+                    if settings.preview
+                    else _formatar_qualidade_real(destino, qualidade_da_tag(destino))
+                ),
                 tier=QUALITY_NAMES[settings.quality],
-                codec="MP3",
+                codec=ext_real,
             )
-    if not settings.preview:
-        raise StreamProtegidoError(
-            f"{faixa.titulo or faixa.id}: stream completo do Deezer é "
-            "protegido e este programa não o descriptografa; use "
-            "--preview para a prévia oficial de 30s"
+
+    if settings.preview:
+        with vigiar(
+            "baixando prévia oficial",
+            servico="Deezer",
+            item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
+        ):
+            conteudo = cliente.baixar_preview(faixa)
+        if not conteudo:
+            raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
+        qualidade_real = QUALIDADE_PREVIEW
+        extensao = ".mp3"
+        codec = "MP3"
+        letra = ""
+    elif getattr(cliente, "tem_arl", False):
+        conteudo, qualidade_real, extensao, codec = cliente.baixar_stream_completo(
+            faixa,
+            qualidade=settings.quality,
+            allow_fallback=settings.allow_quality_fallback,
         )
-    with vigiar(
-        "baixando prévia oficial",
-        servico="Deezer",
-        item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
-    ):
-        conteudo = cliente.baixar_preview(faixa)
-    if not conteudo:
-        raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
+        if not conteudo:
+            raise DownloadError(f"{faixa.titulo or faixa.id}: stream vazio")
+        destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
+        if os.path.isfile(destino) and id_da_tag(destino) == faixa.id:
+            return ResultadoItem(
+                faixa=faixa,
+                caminho=destino,
+                pulada=True,
+                qualidade_real=_formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
+                tier=QUALITY_NAMES[settings.quality],
+                codec=codec,
+            )
+        letra = ""
+        if getattr(settings, "lyrics", False) and hasattr(cliente, "buscar_letra"):
+            texto_letra, _sync = cliente.buscar_letra(faixa.id)
+            letra = texto_letra
+    else:
+        raise StreamProtegidoError(
+            f"{faixa.titulo or faixa.id}: stream completo do Deezer é protegido; "
+            "faça login com ARL (`dzdl login` ou `dzdl login --browser`) para baixar a faixa completa, "
+            "ou use --preview para a prévia oficial de 30s"
+        )
+
     os.makedirs(pasta, exist_ok=True)
-    fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=".mp3")
-    qualidade_real = QUALIDADE_PREVIEW
+    fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=extensao)
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(conteudo)
-        qualidade_real = sondar_preview(temporario)
+        if settings.preview:
+            qualidade_real = sondar_preview(temporario)
+        else:
+            qualidade_real = _formatar_qualidade_real(temporario, qualidade_real)
+        if settings.verify_after_download:
+            sonda = sondar_qualidade(temporario)
+            if sonda is None or not sonda.conhecida:
+                raise DownloadError(
+                    f"{faixa.titulo or faixa.id}: verificação pós-download falhou "
+                    "(arquivo não reconhecido como áudio; nada foi gravado no destino)"
+                )
         tags_escrita.gravar(
             temporario,
             faixa,
             multi=settings.multi_value_tags,
             qualidade_real=qualidade_real,
             capa=capa if settings.embed_art else None,
+            letra=letra,
             capa_origem=capa_origem if capa and settings.embed_art else "",
             apple_faixa=apple_faixa,
             apple_album=apple_album,
@@ -375,7 +469,7 @@ def baixar_faixa(
             os.remove(temporario)
     # Letra pelo motor do núcleo (provedores substituíveis, ISRC/UPC):
     # falha não derruba; sucesso entra no slot 07 do COMMENT.
-    if settings.lyrics:
+    if settings.lyrics and not letra:
         from deezer_dl.letras.servico import buscar_e_gravar, origem_letra
 
         resultado_letra = buscar_e_gravar(settings, faixa, destino, etapa=etapa)
@@ -387,6 +481,7 @@ def baixar_faixa(
                     faixa,
                     multi=settings.multi_value_tags,
                     qualidade_real=qualidade_real,
+                    letra=letra,
                     letra_origem=origem,
                     capa_origem=capa_origem if capa and settings.embed_art else "",
                     apple_faixa=apple_faixa,
@@ -399,7 +494,7 @@ def baixar_faixa(
         caminho=destino,
         qualidade_real=qualidade_real,
         tier=QUALITY_NAMES[settings.quality],
-        codec="MP3",
+        codec=codec,
     )
 
 
@@ -470,7 +565,7 @@ def gravar_capa_e_sentinela(
                     str(faixa.total_faixas or ""),
                     os.path.basename(plano.destinos[indice])
                     if plano.destinos.get(indice)
-                    else nome_arquivo(settings, faixa) + ".mp3",
+                    else nome_arquivo(settings, faixa) + _extensao_padrao(settings),
                 ]
                 for indice, faixa in enumerate(plano.faixas)
             ]

@@ -1,45 +1,73 @@
-# Login no deezer-dl-ultra
+# Login no Deezer-DL-Ultra
 
-**Catálogo, busca, metadados e prévia oficial não pedem login.**
-Login serve só para dados da conta: favoritos (`sync-favorites`),
-playlists privadas.
+O catálogo público, busca, metadados e prévias oficiais (`--preview`) funcionam sem login.
+Para downloads completos (conforme o plano da sua conta via `media.deezer.com/v1/get_url`)
+e recursos de conta (favoritos, playlists privadas, letras), use uma sessão ARL.
 
-## OAuth oficial (principal)
+> **Por que não há callback automático `localhost` como no Qobuz/Tidal?**
+> O Deezer não redireciona para `http://localhost` com o cookie `arl`, e a política de
+> mesma origem dos navegadores (Same-Origin Policy) impede que uma página local leia
+> cookies de `deezer.com`. Por isso oferecemos três caminhos de navegador além da colagem
+> oculta no terminal.
 
-O Deezer usa OAuth de desenvolvedor: cada pessoa cria o próprio
-aplicativo (grátis) e o programa usa as credenciais dele.
+## Opções de login ARL
 
-1. Abra https://developers.deezer.com/myapps e crie um aplicativo.
-   Nome livre. Em **Redirect URL**, ponha
-   `https://localhost/callback` (ou outro endereço seu — precisa ser
-   o mesmo que você informar no programa).
-2. Rode `dzdl login`. O programa mostra as instruções e pede o
-   **app_id** e o **redirect_uri** do aplicativo.
-3. Ele mostra a URL de autorização. Abra no navegador, entre na sua
-   conta Deezer e aprove. A senha fica só no navegador.
-4. O navegador volta para o redirect_uri com `?code=...` na barra de
-   endereço (página pode nem abrir — é normal). Copie a **URL
-   completa** ou só o código e cole no terminal. A colagem fica
-   oculta (pontinhos), inclusive no a-Shell.
-5. Informe o **secret** do aplicativo, também oculto. Ele é usado só
-   na troca do código por `access_token` e **nunca é gravado**.
-6. O programa valida o token em `/user/me` e guarda só o
-   `access_token` em `credentials.json` (0600), em
-   `Documents/.deezer-dl-ultra` no iOS/a-Shell.
+### 1. Navegador controlado (Playwright) — captura automática
 
-Permissões pedidas: `basic_access,offline_access` (só leitura;
-nenhuma permissão de escrita na biblioteca).
+```sh
+pip install "deezer-dl-ultra[browser]"
+playwright install chromium
+dzdl login --browser
+```
 
-## Alternativa: token já obtido
+Abre uma janela real do Chromium (ou `--browser firefox` / `--browser webkit`) em
+`https://www.deezer.com/login`. Você faz login normalmente (e-mail, Google, Apple, 2FA);
+assim que o cookie `arl` válido aparece, o programa captura, valida via `deezer.getUserData`,
+fecha a janela e salva em `credentials.json` (permissão POSIX `0600`).
 
-`dzdl login --token` cola um `access_token` que você já tenha (oculto),
-valida em `/user/me` e guarda do mesmo jeito.
+### 2. Ler cookie de um navegador já logado
+
+```sh
+pip install "deezer-dl-ultra[cookies]"
+dzdl login --from-browser           # detecta automaticamente
+dzdl login --from-browser firefox   # ou chrome, edge, brave, opera, vivaldi, safari
+```
+
+### 3. Página local guiada (sem Playwright, porta `11113`)
+
+```sh
+dzdl login --web
+```
+
+Sobe `http://127.0.0.1:11113/` (ao lado de Qobuz `11111` e Tidal `11112`), com botão para
+abrir `deezer.com/login`, passo a passo curto e campo mascarado (`type="password"` + nonce
+CSRF). Valida o ARL antes de gravar. Use `--no-browser` para só imprimir a URL local ou
+`--port <num>` para trocar a porta.
+
+### 4. Colagem oculta no terminal (compatível com iPhone/a-Shell)
+
+```sh
+dzdl login
+# ou
+dzdl login --arl
+```
+
+Lê o ARL em modo cru sem eco no terminal e salva em `credentials.json` (`0600`).
 
 ## Segurança
 
-- Nunca cole senha, cookie de navegador, secret ou token em chat,
-  nota sincronizada ou captura de tela.
-- `dzdl auth` mostra o estado sem expor o token. `dzdl logout` apaga
-  a sessão guardada neste aparelho.
-- Sem login, `sync-favorites` e playlists privadas degradam com erro
-  claro pedindo `dzdl login`; nada é simulado.
+**ARL é uma credencial de sessão altamente sensível, equivalente a uma chave de acesso à conta.**
+Não a envie em chats, não a coloque em logs e nunca a passe como argumento de linha de comando.
+Se suspeitar de exposição, encerre as sessões da conta no Deezer e faça novo login.
+
+## Alternativa OAuth oficial
+
+Use `dzdl login --oauth` para o fluxo de desenvolvedor com `app_id`, `secret` e `redirect_uri`,
+ou `dzdl login --token` para colar um `access_token` OAuth já obtido.
+
+## Ver estado e sair
+
+```sh
+dzdl auth    # mostra conta, método de origem e plano (Lossless/HQ/Padrão), sem expor ARL
+dzdl logout  # remove a sessão guardada localmente
+```

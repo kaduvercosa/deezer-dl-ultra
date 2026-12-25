@@ -122,7 +122,7 @@ def test_login_oauth_guiado(biblioteca, monkeypatch):
     respostas = iter(["123", ""])
     ocultos = iter(["https://localhost/callback?code=abc", "segredo"])
     guardou, app_id = login_mod.executar_login(
-        pasta, perguntar=lambda prompt: next(respostas), oculto=lambda prompt: next(ocultos)
+        pasta, metodo="oauth", perguntar=lambda prompt: next(respostas), oculto=lambda prompt: next(ocultos)
     )
     assert guardou and app_id == "123"
     assert auth.ler_sessao(pasta).access_token == "tok-final"
