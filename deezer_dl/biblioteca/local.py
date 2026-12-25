@@ -399,7 +399,11 @@ def organizar(
                     alvo = entrada if os.path.isabs(entrada) else os.path.join(pasta_original, entrada)
                     destino_audio = mapa.get(os.path.abspath(alvo))
                     if destino_audio:
-                        nova = os.path.relpath(destino_audio, os.path.dirname(caminho_m3u))
+                        # Barra normal sempre: M3U portável entre
+                        # sistemas (Windows aceita, Linux/iOS também).
+                        nova = os.path.relpath(destino_audio, os.path.dirname(caminho_m3u)).replace(
+                            os.sep, "/"
+                        )
                         if nova != entrada:
                             linha = nova
                             mudou_m3u = True
