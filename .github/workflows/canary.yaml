@@ -1,0 +1,30 @@
+name: Canário -- API pública do Deezer
+
+# Sonda pública sem conta: busca + chart da API oficial. Se a Deezer
+# desligar a API pública (anunciado p/ 2027), este canário falha com
+# erro claro em vez de o programa quebrar em silêncio.
+on:
+  schedule:
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canario-api-deezer
+  cancel-in-progress: false
+
+jobs:
+  canario:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      - name: Health-check público (sem conta)
+        run: PYTHONPATH=. python tools/canary_check.py
