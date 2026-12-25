@@ -342,6 +342,11 @@ class ClienteDeezer:
         Só segue redirect de host Deezer; destino fora do Deezer é
         recusado (link curto não vira oráculo de URL qualquer).
         """
+        from urllib.parse import urlparse as _urlparse
+
+        host_inicial = (_urlparse(url).hostname or "").lower()
+        if host_inicial != "link.deezer.com":
+            raise DeezerUltraError(f"link curto fora do Deezer: {host_inicial or url}")
         _LIMITADOR.esperar()
         try:
             with (

@@ -319,11 +319,8 @@ def organizar(
         pasta_destino = next(iter(destinos))
         if os.path.abspath(pasta_origem) == os.path.abspath(pasta_destino):
             continue
-        restantes = [
-            c
-            for c in listar_audio(pasta_origem)
-            if dry_run and os.path.abspath(c) not in {os.path.abspath(o) for o, _d in audios_movidos}
-        ]
+        movidas = {os.path.abspath(o) for o, _d in audios_movidos} if dry_run else set()
+        restantes = [c for c in listar_audio(pasta_origem) if os.path.abspath(c) not in movidas]
         if restantes:
             continue
         try:
@@ -367,11 +364,15 @@ def organizar(
         if journal and movidos:
             os.makedirs(os.path.dirname(os.path.abspath(journal)), exist_ok=True)
             with open(journal, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"movidos": movidos}, ensure_ascii=False) + "\n")
+                fh.write(
+                    json.dumps({"raiz": os.path.abspath(raiz), "movidos": movidos}, ensure_ascii=False) + "\n"
+                )
     return movidos, erros
 
 
-def desfazer_organizar(journal: str, *, dry_run: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
+def desfazer_organizar(
+    journal: str, *, dry_run: bool = False, raiz: str = ""
+) -> tuple[list[tuple[str, str]], list[str]]:
     """Undo do organize pelo diário: devolve cada arquivo, sem sobrescrever."""
     movidos: list[tuple[str, str]] = []
     erros: list[str] = []
@@ -384,6 +385,8 @@ def desfazer_organizar(journal: str, *, dry_run: bool = False) -> tuple[list[tup
                 dados = json.loads(linha)
             except ValueError:
                 continue
+            if raiz and dados.get("raiz") and os.path.abspath(str(dados["raiz"])) != os.path.abspath(raiz):
+                continue  # lote de outra biblioteca: undo não mexe
             lotes.append([(str(o), str(d)) for o, d in dados.get("movidos", [])])
     for lote in reversed(lotes):
         for origem, destino in reversed(lote):
@@ -518,12 +521,15 @@ def retag_agrupado(
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
     for grupo, caminhos in sorted(grupos.items()):
-        generos = Counter(
-            _primeira(tags_por_arquivo[c], "genre")
-            for c in caminhos
-            if _primeira(tags_por_arquivo[c], "genre")
-        )
-        genero_album = generos.most_common(1)[0][0] if generos else ""
+
+        def _generos(caminho: str) -> tuple[str, ...]:
+            valores = tags_por_arquivo[caminho].get("genre", [])
+            partes = [p.strip() for v in valores for p in str(v).split(";") if p.strip()]
+            return tuple(dict.fromkeys(partes))
+
+        votos = Counter(_generos(c) for c in caminhos if _generos(c))
+        genero_lista = list(votos.most_common(1)[0][0]) if votos else []
+        genero_album = "; ".join(genero_lista)
         for caminho in caminhos:
             mudou = False
             try:
@@ -537,9 +543,8 @@ def retag_agrupado(
                         if multi and chave.upper() in _CAMPOS_MULTI:
                             limpos = [p.strip() for v in limpos for p in v.split(";") if p.strip()]
                         if chave.upper() == "COMMENT" and limpos:
-                            canonico = forcar_ordem_canonica_comentario(limpos[0])
-                            if canonico != limpos[0]:
-                                limpos = [canonico]
+                            # Só o 1º valor é o gerenciado; os demais ficam.
+                            limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
                         if limpos != valores:
                             mudou = True
                             if limpos:
@@ -547,18 +552,14 @@ def retag_agrupado(
                             else:
                                 del audio[chave]
                     if genero_album:
-                        valores_genero = (
-                            [p.strip() for p in genero_album.split(";") if p.strip()]
-                            if multi
-                            else [genero_album]
-                        )
+                        valores_genero = genero_lista if multi else [genero_album]
                         if list(audio.get("GENRE", [])) != valores_genero:
                             audio["GENRE"] = valores_genero
                             mudou = True
                     if mudou and not dry_run:
                         audio.save()
                 elif caminho.lower().endswith(".mp3"):
-                    from mutagen.id3 import COMM, TCON
+                    from mutagen.id3 import TCON
                     from mutagen.mp3 import MP3
 
                     audio_mp3 = MP3(caminho)
@@ -567,16 +568,12 @@ def retag_agrupado(
                             if quadro.text:
                                 canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
                                 if canonico != str(quadro.text[0]):
-                                    audio_mp3.tags.delall("COMM")
-                                    audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=canonico))
+                                    # Só este quadro muda; os outros ficam.
+                                    quadro.text = [canonico]
                                     mudou = True
                                 break
                         if genero_album:
-                            valores_genero = (
-                                [p.strip() for p in genero_album.split(";") if p.strip()]
-                                if multi
-                                else [genero_album]
-                            )
+                            valores_genero = genero_lista if multi else [genero_album]
                             atual = (
                                 list(audio_mp3.tags.get("TCON").text) if audio_mp3.tags.get("TCON") else []
                             )

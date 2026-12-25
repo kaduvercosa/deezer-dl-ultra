@@ -1371,7 +1371,62 @@ def _core_reconhece_deezer() -> bool:
         return False
 
 
+def _migrar_fila_antiga() -> None:
+    """Importa a fila antiga (fila.json por perfil) p/ a fila única.
+
+    Idempotente: item já presente (mesmo link+perfil) não duplica, e o
+    arquivo antigo é renomeado p/ ``fila.json.migrada`` após importar,
+    p/ a migração não rodar de novo a cada comando.
+    """
+    base = settings_mod.pasta_config_padrao()
+    candidatos: list[tuple[str, str]] = [(os.path.join(base, "fila.json"), "")]
+    pasta_perfis = os.path.join(base, "perfis")
+    if os.path.isdir(pasta_perfis):
+        for nome in sorted(os.listdir(pasta_perfis)):
+            candidatos.append((os.path.join(pasta_perfis, nome, "fila.json"), nome))
+    existentes: set[tuple[str, str]] = set()
+    fila_core = _fila_compartilhada()
+    diretorio = fila_core.diretorio_padrao()
+    if os.path.isdir(diretorio):
+        for entrada in os.listdir(diretorio):
+            if entrada.endswith((".link", ".falhou")):
+                try:
+                    with open(os.path.join(diretorio, entrada), encoding="utf-8") as fh:
+                        dados = json.load(fh)
+                    existentes.add((str(dados.get("link") or ""), str(dados.get("perfil") or "")))
+                except (OSError, ValueError, AttributeError):
+                    continue
+    for caminho, perfil in candidatos:
+        if not os.path.isfile(caminho):
+            continue
+        try:
+            with open(caminho, encoding="utf-8") as fh:
+                antigo = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        itens_antigos = antigo if isinstance(antigo, list) else antigo.get("itens", [])
+        for item in itens_antigos if isinstance(itens_antigos, list) else []:
+            if isinstance(item, str):
+                link, estado = item, "pendente"
+            elif isinstance(item, dict):
+                link = str(item.get("link") or item.get("url") or "")
+                estado = str(item.get("estado") or "pendente")
+            else:
+                continue
+            if not link or (link, perfil) in existentes:
+                continue
+            gravado = _gravar_item_deezer(link, perfil=perfil)
+            if estado == "falhou":
+                os.replace(gravado, gravado[: -len(".link")] + ".falhou")
+            existentes.add((link, perfil))
+        try:
+            os.replace(caminho, caminho + ".migrada")
+        except OSError:
+            pass
+
+
 def _itens_fila() -> list[dict[str, object]]:
+    _migrar_fila_antiga()
     fila_core = _fila_compartilhada()
     fila = fila_core.FilaCompartilhada()
     itens = []
@@ -1754,6 +1809,50 @@ def _pasta_local(args: argparse.Namespace, settings: settings_mod.Settings) -> s
     return pasta
 
 
+def _letra_ja_existe(settings, caminho: str, tags_arquivo: dict) -> bool:
+    """Destino da letra já preenchido? (arquivo e/ou embutida)."""
+    base = os.path.splitext(caminho)[0]
+    if settings.lyrics_location in ("arquivo", "ambos") and (
+        os.path.isfile(base + ".lrc") or os.path.isfile(base + ".ttml")
+    ):
+        return True
+    if settings.lyrics_location in ("embutida", "ambos"):
+        from deezer_dl.biblioteca.local import _primeira
+
+        return bool(_primeira(tags_arquivo, "lyrics"))
+    return False
+
+
+def _atualizar_origem_letra(caminho: str, origem: str) -> None:
+    """Grava só o slot LETRA do COMMENT, preservando todo o resto."""
+    from ultra_core.comentario import mesclar_comentario
+
+    from deezer_dl.tags.escrita import ler_comentario
+
+    novo = mesclar_comentario(ler_comentario(caminho), {"letra": origem})
+    if caminho.lower().endswith(".flac"):
+        from mutagen.flac import FLAC
+
+        audio = FLAC(caminho)
+        valores = list(audio.get("COMMENT", []))
+        audio["COMMENT"] = [novo, *valores[1:]]
+        audio.save()
+    elif caminho.lower().endswith(".mp3"):
+        from mutagen.id3 import COMM
+        from mutagen.mp3 import MP3
+
+        audio_mp3 = MP3(caminho)
+        if audio_mp3.tags is None:
+            audio_mp3.add_tags()
+        assert audio_mp3.tags is not None
+        quadros = audio_mp3.tags.getall("COMM")
+        if quadros:
+            quadros[0].text = [novo]
+        else:
+            audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=novo))
+        audio_mp3.save()
+
+
 def _cmd_local(args: argparse.Namespace) -> int:
     settings = _settings(args)
     pasta = _pasta_local(args, settings)
@@ -1904,7 +2003,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "organize-journal.jsonl"
         )
         if getattr(args, "undo", False):
-            movidos, erros_organize = desfazer_organizar(journal, dry_run=dry)
+            movidos, erros_organize = desfazer_organizar(journal, dry_run=dry, raiz=pasta)
             verbo = "seriam devolvidos" if dry else "devolvido(s)"
         else:
             movidos, erros_organize = organizar(
@@ -1974,6 +2073,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 continue
             if dry:
                 continue
+            if not getattr(args, "force", False) and _letra_ja_existe(settings, caminho, tags_arquivo):
+                continue  # sem --force, letra existente nunca é trocada
             resultado = buscar_e_gravar(settings, faixa_local, caminho)
             if resultado.get("success"):
                 gravados += 1
@@ -1981,10 +2082,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
                 origem = origem_letra(resultado)
                 if origem:
+                    # Só o slot 07 do COMMENT: retag completo trocaria
+                    # ALBUMARTIST etc. de coletânea (review devin).
                     try:
-                        from deezer_dl.tags import escrita as _tags_escrita
-
-                        _tags_escrita.gravar(caminho, faixa_local, letra_origem=origem)
+                        _atualizar_origem_letra(caminho, origem)
                     except Exception:
                         pass
             else:

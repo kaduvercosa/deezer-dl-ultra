@@ -289,3 +289,51 @@ def test_letra_servico_motor_falso(tmp_path):
         Settings(), _faixa(), str(tmp_path / "x.mp3"), engine=Motor(), etapa=etapas.append
     )
     assert resultado["success"] and etapas == ["letra: LRCLIB"]
+
+
+def test_devin_genero_lista_e_outras_notas(tmp_path):
+    from mutagen.id3 import COMM, ID3
+
+    raiz = tmp_path / "musica"
+    _mp3_com_tags(raiz / "a.mp3", genero="Rock")
+    audio = ID3(str(raiz / "a.mp3"))
+    audio.get("TCON").text = ["Rock", "Progressivo"]
+    audio.add(COMM(encoding=3, lang="por", desc="Revisão", text="nota separada"))
+    audio.save()
+    retag_agrupado(str(raiz), multi=True)
+    depois = ID3(str(raiz / "a.mp3"))
+    assert list(depois.get("TCON").text) == ["Rock", "Progressivo"]
+    assert any(str(q.text[0]) == "nota separada" for q in depois.getall("COMM"))
+
+
+def test_devin_link_curto_host_exato():
+    assert eh_link_curto("https://link.deezer.com/s/abc")
+    assert not eh_link_curto("https://example.com/link.deezer.com/s/abc")
+    assert not eh_link_curto("https://link.deezer.com.evil.com/s/abc")
+
+
+def test_devin_migracao_fila_antiga(tmp_path, monkeypatch):
+    import deezer_dl.cli as cli
+    from deezer_dl.configuracao import settings as settings_mod
+
+    base = tmp_path / "cfg"
+    base.mkdir()
+    (base / "fila.json").write_text(
+        json.dumps([{"link": "https://www.deezer.com/album/1", "estado": "falhou"}]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(settings_mod, "pasta_config_padrao", lambda: str(base))
+    itens = cli._itens_fila()
+    assert any(i["link"].endswith("/album/1") and i["estado"] == "falhou" for i in itens)
+    assert not (base / "fila.json").exists()  # idempotente
+    assert len(cli._itens_fila()) == len(itens)
+
+
+def test_devin_undo_so_da_raiz(tmp_path):
+    journal = tmp_path / "j.jsonl"
+    journal.write_text(
+        json.dumps({"raiz": "/outra", "movidos": [["/outra/a.mp3", "/outra/b.mp3"]]}) + "\n",
+        encoding="utf-8",
+    )
+    movidos, erros = desfazer_organizar(str(journal), raiz="/minha")
+    assert movidos == [] and erros == []

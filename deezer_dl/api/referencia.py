@@ -24,8 +24,12 @@ def eh_id(texto: str) -> bool:
 
 
 def eh_link_curto(texto: str) -> bool:
-    bruto = (texto or "").strip().lower()
-    return "link.deezer.com/" in bruto
+    # Host exato, conferido antes de qualquer requisição: texto com
+    # "link.deezer.com/" no caminho de outro domínio não é link curto.
+    bruto = (texto or "").strip()
+    if "://" not in bruto:
+        bruto = "https://" + bruto
+    return (urlparse(bruto).hostname or "").lower() == "link.deezer.com"
 
 
 def parse_referencia(texto: str) -> Referencia:
