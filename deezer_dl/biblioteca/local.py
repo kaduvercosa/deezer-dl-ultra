@@ -7,6 +7,7 @@ candidato só entra se apontar para arquivo regular acessível.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -369,7 +370,7 @@ def organizar(
     # (movido junto ou deixado na origem quando os álbuns se
     # dividem), senão a playlist quebra (review devin). O conteúdo
     # original vai ao diário p/ o undo restaurar os caminhos.
-    m3u_original: dict[str, str] = {}
+    m3u_original: dict[str, dict[str, str]] = {}
     if not dry_run and audios_movidos:
         mapa = {os.path.abspath(o): d for o, d in audios_movidos}
         candidatos_m3u: dict[str, str] = {}  # caminho final -> pasta original
@@ -387,10 +388,18 @@ def organizar(
             if not os.path.isfile(caminho_m3u):
                 continue
             try:
-                with open(caminho_m3u, encoding="utf-8", errors="replace") as fh:
-                    conteudo = fh.read()
+                with open(caminho_m3u, "rb") as fh:
+                    bytes_original = fh.read()
             except OSError:
                 continue
+            # Codificação legada (Windows-1252) sem perdas: lê e
+            # regrava na mesma; bytes originais vão ao diário.
+            try:
+                conteudo = bytes_original.decode("utf-8")
+                codificacao = "utf-8"
+            except UnicodeDecodeError:
+                conteudo = bytes_original.decode("cp1252")
+                codificacao = "cp1252"
             linhas: list[str] = []
             mudou_m3u = False
             for linha in conteudo.splitlines():
@@ -410,10 +419,14 @@ def organizar(
                 linhas.append(linha)
             if mudou_m3u:
                 original = os.path.join(pasta_original, os.path.basename(caminho_m3u))
-                m3u_original[original] = conteudo
+                novo_conteudo = ("\n".join(linhas) + "\n").encode(codificacao)
+                m3u_original[original] = {
+                    "conteudo_b64": base64.b64encode(bytes_original).decode("ascii"),
+                    "sha256_gravado": hashlib.sha256(novo_conteudo).hexdigest(),
+                }
                 try:
-                    with open(caminho_m3u, "w", encoding="utf-8") as fh:
-                        fh.write("\n".join(linhas) + "\n")
+                    with open(caminho_m3u, "wb") as fh:
+                        fh.write(novo_conteudo)
                 except OSError as exc:
                     erros.append(f"{caminho_m3u}: não deu para atualizar o M3U: {exc}")
     if not dry_run:
@@ -453,7 +466,7 @@ def desfazer_organizar(
     erros: list[str] = []
     if not os.path.isfile(journal):
         return movidos, [f"diário não encontrado: {journal}"]
-    lotes: list[tuple[list[tuple[str, str]], dict[str, str]]] = []
+    lotes: list[tuple[list[tuple[str, str]], dict[str, object]]] = []
     with open(journal, encoding="utf-8") as fh:
         for linha in fh:
             try:
@@ -466,10 +479,11 @@ def desfazer_organizar(
             lotes.append(
                 (
                     [(str(o), str(d)) for o, d in dados.get("movidos", [])],
-                    {str(k): str(v) for k, v in m3u.items()} if isinstance(m3u, dict) else {},
+                    {str(k): v for k, v in m3u.items()} if isinstance(m3u, dict) else {},
                 )
             )
     for lote, m3u_original in reversed(lotes):
+        devolvidos: set[str] = set()
         for origem, destino in reversed(lote):
             if not os.path.isfile(destino):
                 erros.append(f"{destino}: não está mais lá (undo pulado)")
@@ -478,17 +492,41 @@ def desfazer_organizar(
                 erros.append(f"{origem}: já existe algo no destino do undo (nada sobrescrito)")
                 continue
             movidos.append((destino, origem))
+            devolvidos.add(os.path.abspath(origem))
             if not dry_run:
                 _mover(destino, origem)
-        # Conteúdo original do M3U volta junto (caminhos de antes).
+        # Conteúdo original do M3U volta junto, mas nunca por cima
+        # de edição posterior nem de arquivo que o undo não devolveu
+        # (review devin): hash do gravado confere a identidade.
         if not dry_run:
-            for caminho_m3u, conteudo in m3u_original.items():
-                if os.path.isfile(caminho_m3u):
+            movidos_lote = {os.path.abspath(o) for o, _d in lote}
+            for caminho_m3u, registro in m3u_original.items():
+                if os.path.abspath(caminho_m3u) in movidos_lote and (
+                    os.path.abspath(caminho_m3u) not in devolvidos
+                ):
+                    erros.append(f"{caminho_m3u}: M3U não devolvido, conteúdo preservado")
+                    continue
+                if not os.path.isfile(caminho_m3u):
+                    continue
+                if isinstance(registro, dict):
                     try:
-                        with open(caminho_m3u, "w", encoding="utf-8") as fh:
-                            fh.write(conteudo)
-                    except OSError as exc:
-                        erros.append(f"{caminho_m3u}: não deu para restaurar o M3U: {exc}")
+                        bytes_original = base64.b64decode(str(registro.get("conteudo_b64") or ""))
+                    except ValueError:
+                        continue
+                    esperado = str(registro.get("sha256_gravado") or "")
+                else:  # diário antigo: texto puro, sem hash
+                    bytes_original = str(registro).encode("utf-8")
+                    esperado = ""
+                try:
+                    with open(caminho_m3u, "rb") as fh:
+                        atual = fh.read()
+                    if esperado and hashlib.sha256(atual).hexdigest() != esperado:
+                        erros.append(f"{caminho_m3u}: M3U editado depois do organize, conteúdo preservado")
+                        continue
+                    with open(caminho_m3u, "wb") as fh:
+                        fh.write(bytes_original)
+                except OSError as exc:
+                    erros.append(f"{caminho_m3u}: não deu para restaurar o M3U: {exc}")
     return movidos, erros
 
 

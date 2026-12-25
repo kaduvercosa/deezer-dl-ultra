@@ -834,7 +834,7 @@ def _cmd_dl(
     def _registrar_item_fila(item: dict[str, object] | None, codigo_item: int) -> None:
         # @fila registra igual a `fila baixar`; dry-run não grava e
         # item legado em memória (sem caminho) não tem onde gravar.
-        if item is None or dry_run or not item.get("caminho"):
+        if item is None or dry_run or getattr(args, "tag_only", False) or not item.get("caminho"):
             return
         if codigo_item == 0:
             try:
@@ -1759,7 +1759,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 # igual ao dl (review devin: a fila recusava o link
                 # válido); o item guarda o link como veio e o
                 # download resolve de novo.
-                ref = resolver_referencia(link)
+                ref = resolver_referencia(link, proxy=_settings(args).proxy)
             except DeezerUltraError as exc:
                 print(f"[!] {link}: {exc}", file=sys.stderr)
                 continue
@@ -1838,7 +1838,8 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             args_item.perfil = str(item["perfil"] or "")
             codigo_item = _cmd_dl(args_item, [link], codigos)
             codigo |= codigo_item
-            if not getattr(args, "dry_run", False):
+            # --tag-only não baixa: item continua pendente/falho.
+            if not getattr(args, "dry_run", False) and not getattr(args, "tag_only", False):
                 if codigo_item == 0:
                     try:
                         os.remove(str(item["caminho"]))
