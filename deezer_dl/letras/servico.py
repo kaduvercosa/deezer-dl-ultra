@@ -216,16 +216,42 @@ def completar_letra(
     faltantes = saidas_faltantes(settings, caminho)
     if not faltantes:
         return {"success": True, "source": None, "ja_completa": True}
-    resultado = buscar_e_gravar(settings, faixa, caminho, etapa=etapa)
-    if resultado.get("success") and not saidas_faltantes(settings, caminho):
+    # Só as combinações (formato, local) faltantes recebem gravação:
+    # passar a matriz completa sobrescrevia saída existente (ex.:
+    # letra embutida editada à mão) ao completar só o .lrc -- mesmo
+    # defeito do watch sem --force (review devin PR #7). Matriz
+    # inteira faltando (download novo) é uma chamada só.
+    import dataclasses
+
+    total_saidas = (2 if settings.lyrics_location == "ambos" else 1) * (
+        2 if settings.lyrics_format == "ambos" else 1
+    )
+    if len(faltantes) == total_saidas:
+        resultado = buscar_e_gravar(settings, faixa, caminho, etapa=etapa)
+    else:
+        resultado = {"success": False, "source": None}
+        for formato_falta, local_falta in faltantes:
+            parcial = dataclasses.replace(settings, lyrics_location=local_falta, lyrics_format=formato_falta)
+            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa)
+            if parcial_resultado.get("success"):
+                resultado = parcial_resultado
+    restantes = saidas_faltantes(settings, caminho)
+    if resultado.get("success") and not restantes:
         return resultado
-    if cliente is not None and hasattr(cliente, "buscar_letra"):
+    if restantes and cliente is not None and hasattr(cliente, "buscar_letra"):
         try:
             texto, sincronizada = cliente.buscar_letra(faixa.id)
         except Exception:
             texto, sincronizada = "", False
         if texto:
-            nativo = gravar_letra_nativa(settings, faixa, caminho, texto, sincronizada)
+            nativo: dict[str, Any] = {"success": False, "source": None}
+            for formato_falta, local_falta in restantes:
+                parcial = dataclasses.replace(
+                    settings, lyrics_location=local_falta, lyrics_format=formato_falta
+                )
+                parcial_nativo = gravar_letra_nativa(parcial, faixa, caminho, texto, sincronizada)
+                if parcial_nativo.get("success"):
+                    nativo = parcial_nativo
             if nativo.get("success"):
                 if etapa is not None:
                     etapa("letra: Deezer")

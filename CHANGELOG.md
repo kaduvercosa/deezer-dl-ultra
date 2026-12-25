@@ -30,6 +30,20 @@
   disco x catálogo e `inspect --resumo/--completo`.
   Descriptografia/ARL/gateway/stream completo e resume `.part`
   intocados (fronteira).
+- Correções do review devin do PR #7: sync incremental
+  (`--download-new/--download-missing`) reconcilia M3U e sentinela
+  pela coleção completa, sem perder faixa já baixada nem pendência
+  fora do lote (inclusive sync sem nada novo); `watch` e completar
+  letra sem `--force` só gravam as saídas faltantes, sem sobrescrever
+  letra embutida existente pelo fallback nativo; numeração contínua
+  do retag calcula posição/total e gênero sobre o álbum inteiro
+  (`--limit` corta só as gravações) e por edição (UPC, link do álbum
+  ou pasta de lançamento, com subpasta de disco), sem misturar
+  edições homônimas; busca `--dry-run` não grava fila nem histórico;
+  prévia já existente preserva os kbps reais no resumo e no COMMENT;
+  seletor textual rejeita número inválido em vez de selecionar o
+  foco; `scan` normaliza caminhos e só aponta sumido dentro da raiz
+  examinada e fora do disco (`--limit`/subpasta não acusam presente).
 
 - Linha viva de demora no terminal (flush, aparece e some; Atalho/
   JSON/pipe sem transitória), capa com prioridade Apple HQ,

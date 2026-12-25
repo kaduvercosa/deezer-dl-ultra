@@ -55,6 +55,7 @@ from deezer_dl.downloads.downloader import (
     baixar_plano,
     gravar_capa_e_sentinela,
     nome_arquivo,
+    nomes_m3u_colecao,
     planejar_album,
     planejar_playlist,
     verificar_espaco,
@@ -789,7 +790,7 @@ def _executar_plano(
             preview=settings.preview,
         )
         if playlist and not getattr(args, "no_m3u", False) and not settings.no_m3u:
-            _gravar_m3u(plano, resultados)
+            _gravar_m3u(plano, resultados, settings)
         _eventos_e_hooks(args, settings, plano, resultados)
     if atalho:
         atalho_mod.registrar(resultados)
@@ -798,18 +799,23 @@ def _executar_plano(
     return 1 if any(r.erro for r in resultados) else 0
 
 
-def _gravar_m3u(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
-    if plano.m3u_ordem:
+def _gravar_m3u(
+    plano: PlanoLote,
+    resultados: list[ResultadoItem],
+    settings: settings_mod.Settings | None = None,
+) -> None:
+    nomes = nomes_m3u_colecao(settings, plano, resultados)
+    if not nomes and plano.m3u_ordem:
         # Retry: regenera da ordem completa da playlist, nunca só do
         # subconjunto recuperado (as já baixadas continuam no M3U).
         nomes = [nome for nome in plano.m3u_ordem if os.path.isfile(os.path.join(plano.pasta, nome))]
         for resultado in resultados:
             if resultado.caminho and not resultado.erro:
-                nome = os.path.basename(resultado.caminho)
+                nome = os.path.relpath(resultado.caminho, plano.pasta)
                 if nome not in nomes:
                     nomes.append(nome)
-    else:
-        nomes = [os.path.basename(r.caminho) for r in resultados if r.caminho and not r.erro]
+    elif not nomes:
+        nomes = [os.path.relpath(r.caminho, plano.pasta) for r in resultados if r.caminho and not r.erro]
     if not nomes:
         return
     try:
@@ -1287,7 +1293,11 @@ def _cmd_search(args: argparse.Namespace) -> int:
         )
         if not termo:
             return 0
-    busca_mod.salvar_historico(pasta_config, termo)
+    dry_run = bool(getattr(args, "dry_run", False))
+    if not dry_run:
+        # Simulação não grava nada: nem o termo no histórico
+        # (review devin PR #7).
+        busca_mod.salvar_historico(pasta_config, termo)
     limite = max(1, int(getattr(args, "limite", 25) or 25))
     indice = max(0, int(getattr(args, "indice", 0) or 0))
     resultados = cliente.buscar(termo, args.tipo, limite, indice=indice)
@@ -1405,6 +1415,12 @@ def _cmd_search(args: argparse.Namespace) -> int:
             if acao == "enfileirar":
                 for item in selecionados:
                     link = item.link or f"https://www.deezer.com/{item.tipo}/{item.id}"
+                    if dry_run:
+                        print(
+                            f"[dry-run] fila: seria adicionado "
+                            f"[ DEEZER · {item.tipo.upper()} ] {item.rotulo()}"
+                        )
+                        continue
                     _gravar_item_deezer(link, perfil=getattr(args, "perfil", "") or "", nome=item.rotulo())
                     print(f"fila: adicionado [ DEEZER · {item.tipo.upper()} ] {item.rotulo()}")
                 return 0
@@ -2410,6 +2426,35 @@ def _repetir_every(args: argparse.Namespace, rotulo: str, executar: Callable[[],
         codigo = executar()
 
 
+def _reconciliar_colecao_sync(
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    cliente: ClienteDeezer,
+    nome: str,
+    colecao: list[Faixa],
+    contexto: str,
+) -> None:
+    """Sync sem lote: M3U/sentinela ainda reconciliam com a coleção.
+
+    Faixa que saiu da playlist/favoritos perde a pendência e sai do
+    M3U mesmo quando nada novo foi baixado; dry-run não grava nada.
+    """
+    if getattr(args, "dry_run", False):
+        return
+    plano = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao)
+    gravar_capa_e_sentinela(
+        settings,
+        plano,
+        [],
+        None,
+        sentinela=not getattr(args, "no_sentinel", False),
+        contexto=contexto,
+        preview=settings.preview,
+    )
+    if not getattr(args, "no_m3u", False) and not settings.no_m3u:
+        _gravar_m3u(plano, [], settings)
+
+
 def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
     settings = _settings(args)
     _aplicar_flags(args, settings)
@@ -2421,10 +2466,13 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
     selecionadas = _diff_sync(args, settings, "favoritos", faixas, "sync-favorites")
     if not selecionadas:
         print("sync-favorites: nada novo/faltante para baixar")
+        _reconciliar_colecao_sync(
+            args, settings, cliente, "Favoritos", faixas, "playlist-id:favoritos:Favoritos"
+        )
         if not getattr(args, "dry_run", False):
             _gravar_estado_sync(args, "favoritos", [f.id for f in faixas])
         return 0
-    plano = planejar_playlist(settings, cliente, "Favoritos", selecionadas)
+    plano = planejar_playlist(settings, cliente, "Favoritos", selecionadas, colecao_completa=faixas)
     codigo = _executar_plano(
         args,
         settings,
@@ -2455,10 +2503,20 @@ def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
     selecionadas = _diff_sync(args, settings, f"playlist:{playlist.id}", playlist.faixas, "sync-playlist")
     if not selecionadas:
         print("sync-playlist: nada novo/faltante para baixar")
+        _reconciliar_colecao_sync(
+            args,
+            settings,
+            cliente,
+            playlist.titulo,
+            playlist.faixas,
+            f"playlist-id:{playlist.id}:{playlist.titulo}",
+        )
         if not getattr(args, "dry_run", False):
             _gravar_estado_sync(args, f"playlist:{playlist.id}", [f.id for f in playlist.faixas])
         return 0
-    plano = planejar_playlist(settings, cliente, playlist.titulo, selecionadas)
+    plano = planejar_playlist(
+        settings, cliente, playlist.titulo, selecionadas, colecao_completa=playlist.faixas
+    )
     codigo = _executar_plano(
         args,
         settings,
@@ -2839,15 +2897,32 @@ def _processar_letra_arquivo(
             parcial_resultado = buscar_e_gravar(parcial, faixa_local, caminho)
             if parcial_resultado.get("success"):
                 resultado_letra = parcial_resultado
-    if not resultado_letra.get("success") and faixa_local.id:
+    # Fallback nativo só nas saídas que ainda faltam (recalculadas
+    # depois dos provedores): sem --force ele nunca recebe a matriz
+    # completa, senão sobrescreve a letra embutida editada à mão ao
+    # completar só o .lrc (review devin PR #7). Com --force e
+    # provedor sem resultado, a matriz completa é o pedido.
+    restantes = _saidas_letra_faltantes(settings, caminho, _tags(caminho))
+    if faixa_local.id and (restantes or (force and not resultado_letra.get("success"))):
         try:
+            import dataclasses
+
             from deezer_dl.letras.servico import gravar_letra_nativa
 
             texto_nativo, sync_nativo = _cliente(args, settings).buscar_letra(faixa_local.id)
             if texto_nativo:
-                resultado_letra = gravar_letra_nativa(
-                    settings, faixa_local, caminho, texto_nativo, sync_nativo
-                )
+                if force and not resultado_letra.get("success"):
+                    resultado_letra = gravar_letra_nativa(
+                        settings, faixa_local, caminho, texto_nativo, sync_nativo
+                    )
+                else:
+                    for local_falta, formato_falta in restantes:
+                        parcial = dataclasses.replace(
+                            settings, lyrics_location=local_falta, lyrics_format=formato_falta
+                        )
+                        nativo = gravar_letra_nativa(parcial, faixa_local, caminho, texto_nativo, sync_nativo)
+                        if nativo.get("success"):
+                            resultado_letra = nativo
         except Exception:
             pass
     if resultado_letra.get("success"):

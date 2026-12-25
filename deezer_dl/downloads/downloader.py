@@ -84,6 +84,12 @@ class PlanoLote:
     # substitui a ordem da sentinela; faixa avulsa e retry são
     # subconjuntos e preservam pendências das outras faixas.
     ordem_completa: bool = False
+    # Coleção completa e ordenada quando ``faixas`` é só o subconjunto
+    # a baixar (sync incremental --download-new/--download-missing):
+    # M3U e sentinela reconciliam pela coleção, nunca pelo lote, senão
+    # faixa já baixada sai do M3U e pendência não selecionada some do
+    # retry (review devin PR #7). Vazia = ``faixas`` é a coleção.
+    colecao_completa: list[Faixa] = field(default_factory=list)
 
 
 def _limpar_nome(nome: str) -> str:
@@ -220,6 +226,27 @@ def _existente(pasta: str, nome: str, faixa_id: str = "") -> str:
     return ""
 
 
+def _qualidade_existente(settings: Settings, caminho: str) -> str:
+    """Qualidade real de arquivo já no disco (nunca rótulo genérico).
+
+    Prévia existente: a da tag (``MP3 prévia 30s · 128 kbps``) vence;
+    tag genérica/ausente é enriquecida sondando o arquivo. Devolver
+    só ``MP3 prévia 30s`` fazia o estágio de letra apagar os kbps do
+    COMMENT ao regravar (review devin PR #7).
+    """
+    da_tag = qualidade_da_tag(caminho)
+    if not settings.preview:
+        return _formatar_qualidade_real(caminho, da_tag)
+    if "kbps" in da_tag or (da_tag and "prévia" not in da_tag.lower()):
+        return da_tag  # qualidade real registrada (prévia c/ kbps ou completa)
+    if not caminho.lower().endswith(".mp3"):
+        return _formatar_qualidade_real(caminho, da_tag)
+    sondada = sondar_preview(caminho)
+    if "kbps" in sondada:
+        return sondada
+    return da_tag or sondada
+
+
 def _qualidade_plano(settings: Settings) -> str:
     # Qualidade real conhecida antes de baixar só a da prévia; o tier
     # pedido nunca é apresentado como qualidade entregue.
@@ -237,11 +264,90 @@ def planejar_album(settings: Settings, cliente: Any, faixas: list[Faixa]) -> Pla
     )
 
 
-def planejar_playlist(settings: Settings, cliente: Any, nome: str, faixas: list[Faixa]) -> PlanoLote:
+def planejar_playlist(
+    settings: Settings,
+    cliente: Any,
+    nome: str,
+    faixas: list[Faixa],
+    *,
+    colecao_completa: list[Faixa] | None = None,
+) -> PlanoLote:
+    """Plano de playlist; ``colecao_completa`` separa o todo do lote.
+
+    Sem ela, ``faixas`` é a playlist inteira. No sync incremental o
+    lote é só o novo/faltante e a coleção completa (ordem da conta)
+    é quem reconcilia M3U/sentinela.
+    """
     plano = planejar_album(settings, cliente, faixas)
     plano.pasta = pasta_playlist(settings, nome)
     plano.ordem_completa = True
+    plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
     return plano
+
+
+def _colecao_do_plano(plano: PlanoLote) -> list[Faixa]:
+    """Coleção completa do plano, ou [] se o lote é subconjunto solto."""
+    if plano.colecao_completa:
+        return plano.colecao_completa
+    return list(plano.faixas) if plano.ordem_completa else []
+
+
+def _existentes_por_id(pasta: str) -> dict[str, str]:
+    """DEEZER_ID -> caminho relativo à pasta, p/ reconciliar coleção.
+
+    Varre a pasta e um nível de subpasta (disco CD 01/CD 02); arquivo
+    sem ID na tag não entra (nome é resolvido pelo chamador).
+    """
+    achados: dict[str, str] = {}
+    if not os.path.isdir(pasta):
+        return achados
+    for raiz, subpastas, arquivos in os.walk(pasta):
+        if os.path.abspath(raiz) != os.path.abspath(pasta):
+            subpastas[:] = []  # um nível (disco) basta
+        for nome in sorted(arquivos):
+            if not nome.lower().endswith(_EXTENSOES_CONHECIDAS):
+                continue
+            caminho = os.path.join(raiz, nome)
+            faixa_id = id_da_tag(caminho)
+            if faixa_id and faixa_id not in achados:
+                achados[faixa_id] = os.path.relpath(caminho, pasta)
+    return achados
+
+
+def nomes_m3u_colecao(
+    settings: Settings | None, plano: PlanoLote, resultados: list[ResultadoItem]
+) -> list[str]:
+    """Nomes do M3U na ordem da coleção completa (só arquivo no disco).
+
+    Resultado do lote vence; faixa fora do lote entra pelo arquivo já
+    baixado (DEEZER_ID ou nome esperado), nunca some porque o sync
+    incremental só baixou um subconjunto (review devin PR #7).
+    """
+    colecao = _colecao_do_plano(plano)
+    if not colecao:
+        return []
+    por_id_resultado = {
+        r.faixa.id: os.path.relpath(r.caminho, plano.pasta) for r in resultados if r.caminho and not r.erro
+    }
+    faltam = [f for f in colecao if f.id not in por_id_resultado]
+    esperados: dict[str, str] = {}
+    if settings is not None:
+        for faixa in faltam:
+            nome_base = nome_arquivo(settings, faixa)
+            esperado = _existente(plano.pasta, nome_base, faixa.id) or _existente(
+                plano.pasta, f"{nome_base} [{faixa.id}]", faixa.id
+            )
+            if esperado:
+                esperados[faixa.id] = os.path.basename(esperado)
+    # Varredura por DEEZER_ID só p/ quem o nome esperado não resolveu
+    # (arquivo renomeado/sufixado fora do padrão).
+    existentes = _existentes_por_id(plano.pasta) if any(f.id not in esperados for f in faltam) else {}
+    nomes: list[str] = []
+    for faixa in colecao:
+        nome = por_id_resultado.get(faixa.id) or esperados.get(faixa.id) or existentes.get(faixa.id, "")
+        if nome and nome not in nomes and os.path.isfile(os.path.join(plano.pasta, nome)):
+            nomes.append(nome)
+    return nomes
 
 
 def _chave_caminho(caminho: str) -> str:
@@ -309,9 +415,9 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 usados.add(_chave_caminho(destino))
                 continue
             novo = _destino_livre(plano.pasta, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext)
-            antigo_nome = os.path.basename(destino)
+            antigos = {os.path.basename(destino), os.path.relpath(destino, plano.pasta)}
             plano.m3u_ordem = [
-                os.path.basename(novo) if nome == antigo_nome else nome for nome in plano.m3u_ordem
+                os.path.relpath(novo, plano.pasta) if nome in antigos else nome for nome in plano.m3u_ordem
             ]
             plano.destinos[indice] = novo
             usados.add(_chave_caminho(novo))
@@ -472,16 +578,13 @@ def baixar_faixa(
             )
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
-            _letra(destino, qualidade_da_tag(destino))
+            qualidade_existente = _qualidade_existente(settings, destino)
+            _letra(destino, qualidade_existente)
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
                 pulada=True,
-                qualidade_real=(
-                    QUALIDADE_PREVIEW
-                    if settings.preview
-                    else _formatar_qualidade_real(destino, qualidade_da_tag(destino))
-                ),
+                qualidade_real=qualidade_existente,
                 tier=QUALITY_NAMES[settings.quality],
                 codec=ext_real,
             )
@@ -490,16 +593,13 @@ def baixar_faixa(
         destino = _destino_livre(pasta, nome, faixa.id, set(), extensao=ext_padrao)
         if os.path.isfile(destino):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
-            _letra(destino, qualidade_da_tag(destino))
+            qualidade_existente = _qualidade_existente(settings, destino)
+            _letra(destino, qualidade_existente)
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
                 pulada=True,
-                qualidade_real=(
-                    QUALIDADE_PREVIEW
-                    if settings.preview
-                    else _formatar_qualidade_real(destino, qualidade_da_tag(destino))
-                ),
+                qualidade_real=qualidade_existente,
                 tier=QUALITY_NAMES[settings.quality],
                 codec=ext_real,
             )
@@ -624,7 +724,7 @@ def gravar_capa_e_sentinela(
     contexto: str = "",
     preview: bool | None = None,
 ) -> None:
-    if not resultados:
+    if not resultados and not _colecao_do_plano(plano):
         return
     if capa and settings.save_cover_file:
         try:
@@ -657,7 +757,7 @@ def gravar_capa_e_sentinela(
                     faixa.id,
                     str(faixa.numero or ""),
                     str(faixa.total_faixas or ""),
-                    os.path.basename(plano.destinos[indice])
+                    os.path.relpath(plano.destinos[indice], plano.pasta)
                     if plano.destinos.get(indice)
                     else nome_arquivo(settings, faixa) + _extensao_padrao(settings),
                 ]
@@ -691,12 +791,37 @@ def gravar_capa_e_sentinela(
                     and _titulo_playlist(anterior["contexto"]) == _titulo_playlist(contexto_final)
                 )
             )
-            if plano.ordem_completa and mesmo_contexto:
-                # Sync do lote inteiro: ordem atual substitui a antiga
-                # e quem saiu da playlist não volta pelo retry/M3U.
-                ordem = atuais
-                ids_atuais = {p[0] for p in atuais}
-                faltantes = [a for a in faltantes if a in ids_atuais]
+            colecao = _colecao_do_plano(plano)
+            if colecao and mesmo_contexto:
+                # Coleção completa reconcilia: ordem é a da coleção
+                # (não a do lote) e quem saiu dela não volta pelo
+                # retry/M3U. Faixa fora do lote mantém o nome da
+                # sentinela anterior ou o arquivo já baixado, e a
+                # pendência dela sobrevive ao sync incremental
+                # (review devin PR #7).
+                por_id_atual = {p[0]: p for p in atuais}
+                por_id_anterior = {
+                    p[0]: (p if len(p) == 4 else [p[0], p[1], "", p[2]]) for p in anterior["ordem"]
+                }
+                fora_do_lote = [f for f in colecao if f.id not in por_id_atual]
+                existentes = (
+                    _existentes_por_id(plano.pasta)
+                    if any(f.id not in por_id_anterior for f in fora_do_lote)
+                    else {}
+                )
+                ordem = []
+                for faixa in colecao:
+                    if faixa.id in por_id_atual:
+                        ordem.append(por_id_atual[faixa.id])
+                        continue
+                    nome = (
+                        por_id_anterior.get(faixa.id, ["", "", "", ""])[3]
+                        or existentes.get(faixa.id, "")
+                        or nome_arquivo(settings, faixa) + _extensao_padrao(settings)
+                    )
+                    ordem.append([faixa.id, str(faixa.numero or ""), str(faixa.total_faixas or ""), nome])
+                ids_colecao = {f.id for f in colecao}
+                faltantes = [a for a in faltantes if a in ids_colecao]
             else:
                 ordem = [list(p) for p in anterior["ordem"]]
                 # Sentinela antiga sem total: normaliza para 4 campos.
@@ -845,7 +970,14 @@ async def baixar_plano(
                 cliente,
                 faixa,
                 resultado.caminho,
-                resultado.qualidade_real or qualidade_da_tag(resultado.caminho),
+                # Pulada: a qualidade da tag manda (o rótulo genérico
+                # do plano apagava os kbps do COMMENT); recém-baixada:
+                # a real entregue neste lote (review devin PR #7).
+                (
+                    qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
+                    if resultado.pulada
+                    else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
+                ),
                 capa_faixa,
                 origem_capa,
                 apple_faixa,

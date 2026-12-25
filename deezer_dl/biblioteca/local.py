@@ -126,14 +126,20 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
     if audio is None or audio.tags is None:
         return {}
     saida: dict[str, list[str]] = {}
-    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3) e o EasyMP4
-    # esconde o átomo livre (LYRICS_TTML do M4A): relê sem easy.
+    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3) e COMM (COMMENT,
+    # onde mora o link do álbum) e o EasyMP4 esconde o átomo livre
+    # (LYRICS_TTML do M4A): relê sem easy.
     try:
         bruto = File(caminho, easy=False)
         if bruto is not None and bruto.tags:
+            comentarios: list[tuple[bool, str]] = []
             for chave in bruto.tags.keys():
                 texto_chave = str(chave)
-                if texto_chave.upper().startswith("TXXX:"):
+                if texto_chave.upper().startswith("COMM"):
+                    quadro = bruto.tags[chave]
+                    for valor in getattr(quadro, "text", []):
+                        comentarios.append((bool(getattr(quadro, "desc", "")), str(valor)))
+                elif texto_chave.upper().startswith("TXXX:"):
                     quadro = bruto.tags[chave]
                     saida[texto_chave[5:].lower()] = [str(v) for v in quadro.text]
                 elif texto_chave.startswith("----:"):
@@ -144,6 +150,10 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
                     saida[nome] = [
                         v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v) for v in valores
                     ]
+            if comentarios:
+                # Gerenciado (sem descrição) primeiro, notas depois.
+                comentarios.sort(key=lambda item: item[0])
+                saida["comment"] = [texto for _desc, texto in comentarios]
     except Exception:
         pass
     for chave, valores in audio.tags.items():
@@ -819,6 +829,46 @@ def gravar_lrc_embutido(caminho: str) -> bool:
     return True
 
 
+_PASTA_DISCO = re.compile(r"^(?:cd|disc|disco|disk|vol(?:ume)?)\s*[-_. ]?\d+$", re.IGNORECASE)
+
+
+def _identificador_edicao(tags: dict[str, list[str]]) -> tuple[str, str] | None:
+    """UPC da tag ou link do álbum no COMMENT, se a faixa tiver um."""
+    upc = re.sub(r"[^0-9A-Za-z]", "", _primeira(tags, "upc")).upper()
+    if upc:
+        return ("upc", upc)
+    comentario = _primeira(tags, "comment", "description")
+    achado = re.search(r"deezer\.com/(?:[a-z]{2}/)?album/(\d+)", comentario)
+    if achado:
+        return ("album", achado.group(1))
+    return None
+
+
+def _pasta_edicao(caminho: str) -> str:
+    """Pasta do lançamento; subpasta de disco pertence à pasta-mãe."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    if _PASTA_DISCO.match(os.path.basename(pasta)):
+        pasta = os.path.dirname(pasta)
+    return os.path.normcase(pasta)
+
+
+def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tuple[str, ...]:
+    """Identidade da edição p/ gênero/numeração do retag agrupado.
+
+    Artista+título é só o rótulo do relatório: duas edições do mesmo
+    álbum (pastas diferentes) não compartilham posição/total nem
+    voto de gênero (review devin PR #7). Identidade, nesta ordem:
+    UPC da tag, link do álbum no COMMENT (``deezer.com/album/<id>``)
+    e, sem identificador, a pasta do lançamento -- subpasta de disco
+    (``CD 01``/``Disco 2``) pertence à pasta-mãe. O rótulo entra na
+    chave p/ identificador reutilizado em outro álbum não fundir.
+    """
+    identificador = _identificador_edicao(tags)
+    if identificador:
+        return (rotulo, *identificador)
+    return (rotulo, "pasta", _pasta_edicao(caminho))
+
+
 def retag_agrupado(
     raiz: str,
     *,
@@ -836,27 +886,53 @@ def retag_agrupado(
     - COMMENT força a ordem canônica das 8 categorias mesmo quando
       só reordena, notas do usuário preservadas na categoria 08;
     - ``continuo`` renumera as faixas do álbum em sequência única
-      entre discos (``--continuous-track-numbers``);
+      entre discos (``--continuous-track-numbers``), por edição
+      (UPC/link do álbum/pasta), nunca misturando edições homônimas;
+    - ``limite`` corta só as gravações: posição/total e voto de
+      gênero calculam sobre o álbum inteiro, senão ``--limit 3``
+      gravava ``1/3`` num álbum de dez (review devin PR #7);
     - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
       reais; nunca apaga valor com vazio; segunda passada sem
       mudança não regrava (diff real).
     Devolve ``(alterados, erros, {grupo: alterados})``.
     """
-    arquivos = _limitar(listar_audio(raiz), limite)
+    arquivos = listar_audio(raiz)
+    selecionados = set(_limitar(arquivos, limite))
     tags_lidas = _paralelo(arquivos, _tags, workers)
     tags_por_arquivo = dict(zip(arquivos, tags_lidas, strict=True))
-    grupos: dict[str, list[str]] = defaultdict(list)
-    identidade_album: dict[str, bool] = {}
+    # Identificador parcial (UPC só em parte das faixas) não parte a
+    # edição: quem não tem herda o único identificador da sua pasta
+    # de lançamento, quando ele é inequívoco.
+    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    dados_arquivo: dict[str, tuple[str, bool]] = {}
     for caminho in arquivos:
         tags = tags_por_arquivo[caminho]
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
-        grupo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        rotulo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        dados_arquivo[caminho] = (rotulo, bool(artista and album))
+        identificador = _identificador_edicao(tags)
+        if identificador:
+            identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
+    grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    identidade_album: dict[tuple[str, ...], bool] = {}
+    for caminho in arquivos:
+        rotulo, tem_identidade = dados_arquivo[caminho]
+        if _identificador_edicao(tags_por_arquivo[caminho]):
+            grupo = _chave_edicao(caminho, tags_por_arquivo[caminho], rotulo)
+        else:
+            herdados = identificadores_pasta.get((rotulo, _pasta_edicao(caminho)), set())
+            grupo = (
+                (rotulo, *next(iter(herdados)))
+                if len(herdados) == 1
+                else (rotulo, "pasta", _pasta_edicao(caminho))
+            )
         grupos[grupo].append(caminho)
-        identidade_album[grupo] = bool(artista and album)
+        identidade_album[grupo] = tem_identidade
 
     tarefas: list[tuple[str, str, list[str], int | None, int | None]] = []
     for grupo, caminhos in sorted(grupos.items()):
+        rotulo = grupo[0]
 
         def _generos(caminho: str) -> tuple[str, ...]:
             valores = tags_por_arquivo[caminho].get("genre", [])
@@ -882,9 +958,11 @@ def retag_agrupado(
 
         ordenados = sorted(caminhos, key=_ordem)
         for posicao, caminho in enumerate(ordenados, 1):
+            if caminho not in selecionados:
+                continue  # limite é de gravação; o cálculo já é do todo
             tarefas.append(
                 (
-                    grupo,
+                    rotulo,
                     caminho,
                     genero_lista,
                     posicao if continuo and identidade_album.get(grupo) else None,
@@ -911,12 +989,12 @@ def retag_agrupado(
     alterados = 0
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
-    for grupo, mudou, erro in resultados:
+    for rotulo_resultado, mudou, erro in resultados:
         if erro:
             erros.append(erro)
         if mudou:
             alterados += 1
-            por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+            por_grupo[rotulo_resultado] = por_grupo.get(rotulo_resultado, 0) + 1
     return alterados, erros, por_grupo
 
 
@@ -1043,12 +1121,29 @@ def comparar_catalogo(
 ) -> dict[str, object]:
     """Scan disco x catálogo local (``sync-db``): novos, sumidos, sem ID.
 
-    Identidade por caminho; ``sem_id``/``sem_isrc`` apontam o que o
-    retroativo não consegue casar com o catálogo do Deezer.
+    Identidade por caminho normalizado (relativo e absoluto do mesmo
+    arquivo casam); ``sem_id``/``sem_isrc`` apontam o que o
+    retroativo não consegue casar com o catálogo do Deezer. Sumido é
+    só entrada do catálogo dentro da raiz examinada e fora do disco:
+    com ``limite`` ou varrendo subpasta, arquivo presente fora do
+    recorte não é acusado (review devin PR #7).
     """
     entradas = indice_local(raiz, workers=workers, limite=limite)
     caminhos_disco = {str(e["caminho"]) for e in entradas}
     caminhos_catalogo = {str(e.get("caminho") or "") for e in catalogo or [] if e.get("caminho")}
+
+    def _normal(caminho: str) -> str:
+        return os.path.normcase(os.path.realpath(os.path.expanduser(caminho)))
+
+    catalogo_normal = {_normal(c) for c in caminhos_catalogo}
+    novos = sorted(c for c in caminhos_disco if _normal(c) not in catalogo_normal)
+    raiz_normal = _normal(raiz if os.path.isdir(raiz) else os.path.dirname(raiz) or ".")
+    sumidos = sorted(
+        c
+        for c in caminhos_catalogo
+        if (_normal(c) == raiz_normal or _normal(c).startswith(raiz_normal + os.sep))
+        and not os.path.isfile(os.path.expanduser(c))
+    )
     formatos: Counter[str] = Counter(os.path.splitext(c)[1].lower().lstrip(".") for c in caminhos_disco)
     return {
         "pasta": raiz,
@@ -1056,8 +1151,8 @@ def comparar_catalogo(
         "bytes": sum(int(str(e["bytes"])) for e in entradas),
         "formatos": dict(sorted(formatos.items())),
         "catalogo": len(caminhos_catalogo),
-        "novos_no_disco": sorted(caminhos_disco - caminhos_catalogo) if catalogo is not None else [],
-        "sumidos_do_disco": sorted(caminhos_catalogo - caminhos_disco) if catalogo is not None else [],
+        "novos_no_disco": novos if catalogo is not None else [],
+        "sumidos_do_disco": sumidos if catalogo is not None else [],
         "sem_id": sorted(str(e["caminho"]) for e in entradas if not e["id"]),
         "sem_isrc": sorted(str(e["caminho"]) for e in entradas if not e["isrc"]),
         "entradas": entradas,

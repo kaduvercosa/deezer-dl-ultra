@@ -297,6 +297,29 @@ def interpretar_selecao(texto: str, total: int) -> list[int]:
     return saida
 
 
+def _selecao_exata(texto: str, total: int) -> bool:
+    """Todo número citado existe na lista? (``1,99`` com 5 itens: não)
+
+    ``interpretar_selecao`` filtra os válidos; para agir, a seleção
+    digitada precisa ser exata, senão parte do pedido some em
+    silêncio ou outro item entra no lugar.
+    """
+    partes = [p.strip() for p in (texto or "").replace(";", ",").split(",") if p.strip()]
+    if not partes or total <= 0:
+        return False
+    for parte in partes:
+        if "-" in parte:
+            inicio_txt, _, fim_txt = parte.partition("-")
+            if not (inicio_txt.strip().isdigit() and fim_txt.strip().isdigit()):
+                return False
+            inicio, fim = int(inicio_txt), int(fim_txt)
+            if not (1 <= inicio <= total and 1 <= fim <= total):
+                return False
+        elif not parte.isdigit() or not 1 <= int(parte) <= total:
+            return False
+    return True
+
+
 def caminho_historico(pasta_config: str) -> str:
     return os.path.join(pasta_config, "search-history.txt")
 
@@ -410,8 +433,18 @@ def selecionar_textual(
             estado.ordenar_data()
             continue
         if comando in ("f", "enfileirar", "o", "abrir", "baixar"):
+            # Número dado e inválido (fora da lista ou ilegível)
+            # rejeita a seleção: nunca cai no item em foco, senão
+            # ``f 99`` enfileirava outro item (review devin PR #7).
+            # Sem número, o foco é o alvo, como antes.
+            if resto.strip() and not _selecao_exata(resto, len(estado.itens)):
+                imprimir("[!] seleção inválida; escolha um item da lista")
+                continue
             indices = interpretar_selecao(resto, len(estado.itens))
-            if not indices and estado.itens:
+            if not indices:
+                if not estado.itens:
+                    imprimir("[!] seleção inválida; escolha um item da lista")
+                    continue
                 indices = [estado.foco]
             acao = {"f": "enfileirar", "enfileirar": "enfileirar", "o": "abrir", "abrir": "abrir"}.get(
                 comando, "baixar"
@@ -420,10 +453,10 @@ def selecionar_textual(
                 estado.foco = indices[0]
                 return "abrir", [estado.itens[indices[0]]]
             return acao, [estado.itens[i] for i in indices]
-        indices = interpretar_selecao(bruto, len(estado.itens))
-        if indices:
+        if _selecao_exata(bruto, len(estado.itens)):
+            indices = interpretar_selecao(bruto, len(estado.itens))
             return "baixar", [estado.itens[i] for i in indices]
-        imprimir("[!] seleção não entendida; use números como 1 ou 1,3-5 (q sai)")
+        imprimir("[!] seleção inválida; use números como 1 ou 1,3-5 (q sai)")
 
 
 def selecionar_tui(
