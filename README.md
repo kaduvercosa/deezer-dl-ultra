@@ -45,8 +45,8 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
   motivo. API pública pode desligar em 2027 (anunciado): erro claro
   e canário diário sem conta.
-- iPhone/a-Shell: config e credenciais em
-  `Documents/.deezer-dl-ultra`, pasta padrão `Deezer Downloads`.
+- Caminhos por plataforma: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
+- iPhone/a-Shell: pasta padrão `Deezer Downloads`.
   Se o a-Shell for reinstalado e o container trocar de UUID, pasta
   gravada do container antigo com sufixo `Documents/...` é
   autocorrigida na leitura: regravada uma vez como

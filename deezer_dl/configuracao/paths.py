@@ -1,12 +1,21 @@
-"""Caminhos estáveis no iOS/a-Shell, no desenho dos irmãos.
+"""Caminhos estáveis por plataforma, no desenho dos irmãos.
 
-Config e credenciais moram em ``Documents/.deezer-dl-ultra`` no
-a-Shell; fora dele, em ``~/.config/deezer-dl-ultra``.
+Config e credenciais: iOS/a-Shell em ``Documents/.deezer-dl-ultra``;
+Windows ``%APPDATA%\\deezer-dl-ultra``; macOS ``~/Library/Application
+Support/deezer-dl-ultra``; Linux ``$XDG_CONFIG_HOME/deezer-dl-ultra``
+ou ``~/.config/deezer-dl-ultra``; Termux ``~/.config/deezer-dl-ultra``
+(pasta nativa do ultra-core, mesma matriz do tidal). Instalação
+antiga em ``~/.config/deezer-dl-ultra`` continua descoberta quando a
+pasta nativa ainda não tem config/credenciais -- nada some nem muda
+de lugar sozinho. Downloads padrão: base do núcleo (Documents no
+iOS, ``storage/shared/Download`` no Termux com storage, Downloads
+do sistema no desktop) + ``Deezer Downloads``.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import sys
 
 NOME_PASTA_CONFIG = ".deezer-dl-ultra"
@@ -14,6 +23,9 @@ NOME_CONFIG = "config.ini"
 NOME_CREDENCIAIS = "credentials.json"
 ENV_CONFIG_DIR = "DEEZER_DL_ULTRA_CONFIG_DIR"
 ENV_DOCUMENTS = "DEEZER_DL_ULTRA_DOCUMENTS"
+ENV_ICLOUD = "DEEZER_DL_ICLOUD"
+CONTAINER_ICLOUD = "iCloud~AsheKube~app~a-Shell"
+_ATALHO_ICLOUD = re.compile(r"^(?:icloud:|~icloud(?=$|[/\\]))[/\\]*(.*)$", re.IGNORECASE)
 
 
 def eh_ios() -> bool:
@@ -35,13 +47,36 @@ def pasta_documents() -> str:
     return os.path.normpath(os.path.expanduser("~/Documents"))
 
 
+def _pasta_config_legada() -> str:
+    return os.path.join(os.path.expanduser("~"), ".config", "deezer-dl-ultra")
+
+
 def pasta_config_padrao() -> str:
     env = os.environ.get(ENV_CONFIG_DIR)
     if env:
         return os.path.normpath(os.path.expanduser(env))
     if eh_ios():
         return os.path.join(pasta_documents(), NOME_PASTA_CONFIG)
-    return os.path.join(os.path.expanduser("~"), ".config", "deezer-dl-ultra")
+    try:
+        from ultra_core.plataforma import pasta_config_nativa
+
+        nativa = pasta_config_nativa("deezer-dl-ultra")
+    except Exception:  # núcleo antigo sem a matriz: legado vale
+        return _pasta_config_legada()
+    legada = _pasta_config_legada()
+    if os.path.abspath(nativa) != os.path.abspath(legada):
+        # Descoberta do legado: config/credenciais já gravados em
+        # ~/.config continuam valendo até a pasta nativa ter os
+        # seus -- atualizar não perde login nem configuração.
+        tem_nativa = any(
+            os.path.isfile(os.path.join(nativa, nome)) for nome in (NOME_CONFIG, NOME_CREDENCIAIS)
+        )
+        tem_legada = any(
+            os.path.isfile(os.path.join(legada, nome)) for nome in (NOME_CONFIG, NOME_CREDENCIAIS)
+        )
+        if tem_legada and not tem_nativa:
+            return legada
+    return nativa
 
 
 def caminho_config(pasta: str | None = None) -> str:
@@ -53,7 +88,14 @@ def caminho_credenciais(pasta: str | None = None) -> str:
 
 
 def default_download_folder() -> str:
-    base = pasta_documents() if eh_ios() else os.path.expanduser("~")
+    if eh_ios():
+        return os.path.join(pasta_documents(), "Deezer Downloads")
+    try:
+        from ultra_core.plataforma import pasta_downloads_padrao
+
+        base = pasta_downloads_padrao()
+    except Exception:  # núcleo antigo: casa do usuário, como antes
+        base = os.path.expanduser("~")
     return os.path.join(base, "Deezer Downloads")
 
 
@@ -99,6 +141,25 @@ def caminho_portatil_container_antigo(caminho: str) -> str | None:
     return "~/Documents" + ("/" + "/".join(sufixo) if sufixo else "")
 
 
+def _pasta_icloud() -> str:
+    """iCloud do a-Shell neste aparelho, "" se não houver."""
+    env = os.environ.get(ENV_ICLOUD, "").strip()
+    if env:
+        expandido = os.path.expanduser(env)
+        return expandido if os.path.isdir(expandido) else ""
+    marca = os.path.expanduser("~iCloud")
+    if marca != "~iCloud" and os.path.isdir(marca):
+        return marca
+    for candidato in (
+        os.path.join("/private/var/mobile/Library/Mobile Documents", CONTAINER_ICLOUD, "Documents"),
+        os.path.join("/var/mobile/Library/Mobile Documents", CONTAINER_ICLOUD, "Documents"),
+        os.path.join(os.path.expanduser("~"), "Library", "Mobile Documents", CONTAINER_ICLOUD, "Documents"),
+    ):
+        if os.path.isdir(candidato):
+            return candidato
+    return ""
+
+
 def normalizar_caminho_ios(caminho: str) -> str:
     """``~/...``, relativo e absoluto no container sem ``/Documents``
     resolvem para dentro de ``~/Documents``; pasta externa
@@ -106,6 +167,14 @@ def normalizar_caminho_ios(caminho: str) -> str:
     (2026-12-15), vale para a pasta de download.
     """
     bruto = (caminho or "").strip()
+    achou_icloud = _ATALHO_ICLOUD.match(bruto)
+    if achou_icloud:
+        # Atalho do a-Shell igual ao qobuz: icloud:Pasta / ~iCloud/Pasta.
+        base_icloud = _pasta_icloud()
+        if base_icloud:
+            resto = achou_icloud.group(1).strip().replace("\\", "/")
+            return os.path.normpath(os.path.join(base_icloud, resto)) if resto else base_icloud
+        return bruto  # sem iCloud neste aparelho: literal, erro claro no uso
     if bruto == "~" or bruto.startswith("~/"):
         expandido = os.path.join(os.path.expanduser("~"), bruto[2:].lstrip("/"))
     elif "$PWD" in bruto:
