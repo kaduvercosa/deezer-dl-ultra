@@ -150,9 +150,7 @@ def test_completar_letra_fallback_nativo(tmp_path, monkeypatch) -> None:
 
     caminho = str(tmp_path / "faixa.mp3")
     open(caminho, "wb").write(b"fake")
-    monkeypatch.setattr(
-        servico, "buscar_e_gravar", lambda *a, **k: {"success": False, "source": None}
-    )
+    monkeypatch.setattr(servico, "buscar_e_gravar", lambda *a, **k: {"success": False, "source": None})
 
     class Cliente:
         def buscar_letra(self, faixa_id):
