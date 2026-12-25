@@ -43,6 +43,10 @@ de alterações a cada mudança; README só quando visível ao usuário.
   diretório enquanto o core publicado não reconhece deezer no udl),
   Atalho 32 ordenado, capa por álbum/Apple, qualidade sondada,
   organize/tags agrupados com journal/undo. Sem publicar.
+- Entitlement tri-state: HQ/lossless só afirmados quando a resposta
+  prova (campos planos e `*_sound_quality` aninhados de
+  `USER.OPTIONS`); ausente/OAuth/sessão antiga = "não confirmado",
+  nunca padrão/128 por default. Fallback de qualidade avisa.
 - Código/comentários/mensagens/testes/commits em pt-BR. Não inventar
   endpoint/campo: API pública e OAuth documentados; resto degrada.
 - Merge só com tudo correto (CI verde, review resolvido); release só

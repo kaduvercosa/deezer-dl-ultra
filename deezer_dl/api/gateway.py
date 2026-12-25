@@ -61,15 +61,56 @@ def _ano(data: str) -> int | None:
     return _inteiro(data[:4]) if len(data) >= 4 else None
 
 
+def _bool_opc(valor: object) -> bool | None:
+    """Booleano da resposta, ou ``None`` se ausente/ilegível (nunca inventa)."""
+    if isinstance(valor, bool):
+        return valor
+    if isinstance(valor, (int, float)) and valor in (0, 1):
+        return bool(valor)
+    if isinstance(valor, str) and valor.strip().lower() in ("true", "1", "false", "0"):
+        return valor.strip().lower() in ("true", "1")
+    return None
+
+
+def _entitlement(opcoes: dict[str, Any], plano: str, aninhado: str) -> bool | None:
+    """Entitlement provado pela resposta de ``deezer.getUserData``.
+
+    A resposta real traz o mesmo direito em dois lugares de
+    ``USER.OPTIONS``: plano (``web_hq``/``mobile_hq``,
+    ``web_lossless``/``mobile_lossless``) e aninhado
+    (``web_sound_quality.high``/``mobile_sound_quality.high``,
+    ``...lossless``). Qualquer fonte ``true`` prova o direito;
+    ``false`` só é fato quando web **e** mobile estão provados
+    ``false``; campo ausente/renomeado vira ``None`` (não confirmado),
+    nunca o default falso de "plano padrão".
+    """
+    fontes: dict[str, list[bool | None]] = {"web": [], "mobile": []}
+    for superficie in ("web", "mobile", "tablet"):
+        fontes.setdefault(superficie, []).append(_bool_opc(opcoes.get(f"{superficie}_{plano}")))
+        qualidade = opcoes.get(f"{superficie}_sound_quality")
+        if isinstance(qualidade, dict):
+            fontes[superficie].append(_bool_opc(qualidade.get(aninhado)))
+    if any(valor is True for valores in fontes.values() for valor in valores):
+        return True
+    if all(any(valor is False for valor in fontes[s]) for s in ("web", "mobile")):
+        return False
+    return None
+
+
 @dataclass
 class UsuarioGateway:
     id: str
     name: str
     license_token: str = ""
-    can_stream_hq: bool = False
-    can_stream_lossless: bool = False
+    # Tri-state: True/False provados pela resposta; None = a resposta
+    # não provou (campo ausente/renomeado) -- exibir "não confirmado",
+    # nunca "Padrão (MP3 128)" como fato.
+    can_stream_hq: bool | None = None
+    can_stream_lossless: bool | None = None
     country: str = ""
     loved_tracks_id: str = ""
+    offer_id: str = ""
+    offer_name: str = ""
 
     def __repr__(self) -> str:
         return (
@@ -269,10 +310,14 @@ class ClienteGateway:
             id=usuario_id,
             name=_texto(usuario.get("BLOG_NAME")) or _texto(usuario.get("NAME")) or usuario_id,
             license_token=_texto(opcoes.get("license_token")),
-            can_stream_hq=bool(opcoes.get("web_hq") or opcoes.get("mobile_hq")),
-            can_stream_lossless=bool(opcoes.get("web_lossless") or opcoes.get("mobile_lossless")),
+            can_stream_hq=_entitlement(opcoes, "hq", "high"),
+            can_stream_lossless=_entitlement(opcoes, "lossless", "lossless"),
             country=_texto(opcoes.get("license_country")),
             loved_tracks_id=_texto(usuario.get("LOVEDTRACKS_ID")),
+            # OFFER_ID/OFFER_NAME vêm no nível de results (e em algumas
+            # respostas dentro de USER); nome da oferta não prova tier.
+            offer_id=_texto(resultados.get("OFFER_ID")) or _texto(usuario.get("OFFER_ID")),
+            offer_name=_texto(resultados.get("OFFER_NAME")) or _texto(usuario.get("OFFER_NAME")),
         )
         self._usuario = info
         return info
@@ -493,10 +538,14 @@ class ClienteGateway:
         usuario = self._garantir_usuario()
         desejado = FORMATOS_POR_QUALIDADE.get(qualidade, "FLAC")
         dica = ""
-        if desejado == "FLAC" and not usuario.can_stream_lossless:
-            dica = " (sua conta não libera FLAC no media.deezer.com)"
-        elif desejado == "MP3_320" and not usuario.can_stream_hq:
-            dica = " (sua conta não libera MP3 320 no media.deezer.com)"
+        if desejado == "FLAC" and usuario.can_stream_lossless is False:
+            dica = " (a conta não tem lossless confirmado no media.deezer.com)"
+        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
+            dica = " (lossless não confirmado na sessão; confira com `dzdl auth`)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is False:
+            dica = " (a conta não tem HQ confirmado no media.deezer.com)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is None:
+            dica = " (HQ não confirmado na sessão; confira com `dzdl auth`)"
         raise DeezerUltraError(
             f"o Deezer não liberou stream para a faixa {sng_id or '?'} em {desejado}{dica}"
         )

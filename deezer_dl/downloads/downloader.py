@@ -47,6 +47,9 @@ class ResultadoItem:
     qualidade_real: str = ""
     tier: str = ""
     codec: str = ""
+    # Aviso visível (árvore/resumo/Atalho) quando o entregue ficou
+    # abaixo do pedido -- fallback nunca é silencioso.
+    aviso: str = ""
 
 
 @dataclass
@@ -340,6 +343,32 @@ def _formatar_qualidade_real(caminho: str, fallback: str) -> str:
     return rotulo
 
 
+_ROTULOS_PEDIDOS = {0: "MP3 128 kbps", 1: "MP3 320 kbps", 2: "FLAC"}
+
+
+def _posto_qualidade(rotulo: str, codec: str = "") -> int | None:
+    texto = f"{codec} {rotulo}".upper()
+    if "FLAC" in texto:
+        return 2
+    if "320" in texto:
+        return 1
+    if "128" in texto:
+        return 0
+    return None
+
+
+def aviso_fallback(qualidade_pedida: int, qualidade_real: str, codec: str = "") -> str:
+    """Aviso quando o entregue ficou abaixo do pedido (nunca silencioso)."""
+    posto = _posto_qualidade(qualidade_real, codec)
+    if posto is None or posto >= qualidade_pedida:
+        return ""
+    pedida = _ROTULOS_PEDIDOS.get(qualidade_pedida, str(qualidade_pedida))
+    return (
+        f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
+        "(o Deezer não liberou o formato pedido para esta faixa/conta)"
+    )
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -495,6 +524,7 @@ def baixar_faixa(
         qualidade_real=qualidade_real,
         tier=QUALITY_NAMES[settings.quality],
         codec=codec,
+        aviso="" if settings.preview else aviso_fallback(settings.quality, qualidade_real, codec),
     )
 
 

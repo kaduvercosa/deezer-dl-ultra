@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Entitlement HQ/lossless sem default falso: o parsing de
+  `deezer.getUserData` lê os campos planos (`web_hq`/`mobile_hq`,
+  `web_lossless`/`mobile_lossless`) e os aninhados
+  (`*_sound_quality.high`/`lossless`) de `USER.OPTIONS`, mais
+  `license_country` e `OFFER_NAME`; campo ausente, sessão antiga ou
+  login OAuth vira "não confirmado" (JSON `null`), nunca "Padrão
+  (MP3 128)" como fato -- padrão só quando web e mobile provam
+  `false`. `dzdl auth`/`doctor` reconfirmam na API sessão ARL
+  padrão/desconhecida ou sem país e corrigem a sessão guardada.
+  No download, o formato pedido é tentado primeiro e fallback para
+  qualidade menor avisa na árvore, no resumo e no Atalho, com
+  qualidade real no COMMENT e sem promessa de teto na pasta.
+
 - Rebase da paridade (PR #3) sobre a main atual do Eduardo,
   preservando as atualizações dele (download completo com ARL,
   gateway, login pelo navegador e descriptografia — sem tocar

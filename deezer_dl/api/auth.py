@@ -25,9 +25,28 @@ class Sessao:
     nome: str = ""
     metodo: str = "oauth"
     guardado_em: int = 0
-    can_stream_hq: bool = False
-    can_stream_lossless: bool = False
+    # Tri-state: True/False provados pela API; None = não confirmado
+    # (sessão antiga sem os campos, login OAuth, campo ausente na
+    # resposta). None nunca vira "Padrão (MP3 128)" na exibição.
+    can_stream_hq: bool | None = None
+    can_stream_lossless: bool | None = None
     country: str = ""
+    offer_name: str = ""
+
+
+def bool_guardado(valor: object) -> bool | None:
+    return valor if isinstance(valor, bool) else None
+
+
+def rotulo_plano(can_stream_hq: bool | None, can_stream_lossless: bool | None) -> str:
+    """Plano exibido: só afirma tier que a API provou."""
+    if can_stream_lossless:
+        return "Lossless (FLAC)"
+    if can_stream_hq:
+        return "HQ (MP3 320 kbps)"
+    if can_stream_hq is False and can_stream_lossless is False:
+        return "Padrão (MP3 128 kbps)"
+    return "não confirmado (a API não provou HQ/lossless nesta sessão)"
 
 
 def _caminho(pasta: str | None = None) -> str:
@@ -53,9 +72,10 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         nome=str(dados.get("nome") or ""),
         metodo=str(dados.get("metodo") or "oauth"),
         guardado_em=int(dados.get("guardado_em") or 0),
-        can_stream_hq=bool(dados.get("can_stream_hq", False)),
-        can_stream_lossless=bool(dados.get("can_stream_lossless", False)),
+        can_stream_hq=bool_guardado(dados.get("can_stream_hq")),
+        can_stream_lossless=bool_guardado(dados.get("can_stream_lossless")),
         country=str(dados.get("country") or ""),
+        offer_name=str(dados.get("offer_name") or ""),
     )
 
 
@@ -74,6 +94,7 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
         "can_stream_hq": sessao.can_stream_hq,
         "can_stream_lossless": sessao.can_stream_lossless,
         "country": sessao.country,
+        "offer_name": sessao.offer_name,
     }
     fd, temporario = tempfile.mkstemp(dir=os.path.dirname(destino), prefix=".credenciais-", suffix=".tmp")
     try:
@@ -121,10 +142,28 @@ def estado_login(pasta: str | None = None) -> dict[str, object]:
         "app_id": sessao.app_id,
         "guardado_em": sessao.guardado_em or None,
         "origem": _rotulo_origem(sessao),
-        "can_stream_hq": sessao.can_stream_hq if logado else False,
-        "can_stream_lossless": sessao.can_stream_lossless if logado else False,
+        "can_stream_hq": sessao.can_stream_hq if logado else None,
+        "can_stream_lossless": sessao.can_stream_lossless if logado else None,
         "country": sessao.country if logado else "",
+        "offer_name": sessao.offer_name if logado else "",
+        "plano": rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless) if logado else "",
+        "entitlement_confirmado": bool(
+            logado and sessao.can_stream_hq is not None and sessao.can_stream_lossless is not None
+        ),
     }
+
+
+def atualizar_entitlement(sessao: Sessao, dados: dict[str, object]) -> Sessao:
+    """Funde entitlement recém-confirmado sem apagar valor com vazio."""
+    for campo in ("can_stream_hq", "can_stream_lossless"):
+        valor = dados.get(campo)
+        if isinstance(valor, bool):
+            setattr(sessao, campo, valor)
+    for campo in ("country", "offer_name", "nome", "usuario_id"):
+        valor = str(dados.get(campo) or dados.get("name" if campo == "nome" else "id") or "")
+        if valor:
+            setattr(sessao, campo, valor)
+    return sessao
 
 
 def logout(pasta: str | None = None) -> bool:

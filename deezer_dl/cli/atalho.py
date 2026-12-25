@@ -115,6 +115,7 @@ def registrar(resultados: list) -> None:
                 "nome": nome,
                 "estado": estado,
                 "qualidade_real": resultado.qualidade_real,
+                "aviso": getattr(resultado, "aviso", ""),
                 "erro": resultado.erro,
             }
         )
@@ -130,6 +131,8 @@ def resumo_texto() -> str:
     for item in itens:
         if item["estado"] == "falha":
             linhas.append(f"Falha: {item['nome']} — {item['erro']}")
+        elif item.get("aviso"):
+            linhas.append(f"Aviso: {item['nome']} — {item['aviso']}")
     return "\n".join(linhas)
 
 

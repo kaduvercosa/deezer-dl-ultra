@@ -68,6 +68,13 @@ ou `dzdl login --token` para colar um `access_token` OAuth já obtido.
 ## Ver estado e sair
 
 ```sh
-dzdl auth    # mostra conta, método de origem e plano (Lossless/HQ/Padrão), sem expor ARL
+dzdl auth    # conta, método, plano provado (Lossless/HQ/Padrão/não confirmado) e país, sem expor ARL
 dzdl logout  # remove a sessão guardada localmente
 ```
+
+O plano exibido é o que a API provou na sessão: HQ/lossless vêm dos
+campos de `USER.OPTIONS` (planos e `*_sound_quality` aninhados) e o
+país de `license_country`. Sessão antiga, login OAuth ou campo
+ausente mostram "não confirmado" -- nunca "Padrão (MP3 128)" por
+default. Com ARL, `dzdl auth`/`doctor` reconfirmam na API quando o
+guardado está padrão/desconhecido ou sem país e atualizam a sessão.

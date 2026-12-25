@@ -523,6 +523,8 @@ def _resumo_lote(
             detalhe = resultado.qualidade_real
         else:
             status, detalhe = "baixada", resultado.qualidade_real
+            if resultado.aviso:
+                detalhe = f"{detalhe} · aviso: {resultado.aviso}"
         itens.append(
             (
                 resultado.faixa.titulo or resultado.faixa.id,
@@ -613,7 +615,10 @@ def _executar_plano(
                 + (f" ({resultado.qualidade_real})" if resultado.qualidade_real else "")
             )
         else:
-            print(f"{ramo} {indice} {nome} — {resultado.qualidade_real}")
+            print(
+                f"{ramo} {indice} {nome} — {resultado.qualidade_real}"
+                + (f" · aviso: {resultado.aviso}" if resultado.aviso else "")
+            )
 
     def etapa(texto: str) -> None:
         # Etapa da letra (provedor) na tela do Atalho; no terminal a
@@ -706,6 +711,7 @@ def _eventos_e_hooks(
                                 "titulo": resultado.faixa.titulo,
                                 "caminho": resultado.caminho,
                                 "qualidade_real": resultado.qualidade_real,
+                                "aviso": resultado.aviso,
                                 "erro": resultado.erro,
                                 "pulada": resultado.pulada,
                             },
@@ -1202,10 +1208,44 @@ def _cmd_login(args: argparse.Namespace) -> int:
     return 0
 
 
+def _estado_conta_atualizado(
+    pasta: str | None, settings: settings_mod.Settings
+) -> tuple[dict[str, object], str]:
+    """Estado da conta, reconfirmando entitlement ARL na API.
+
+    Sessão antiga/sem campos (ou salva por parsing que não lia os
+    campos aninhados) se corrige sozinha: o entitlement recém-provado
+    é fundido na sessão guardada sem apagar valor com vazio. Falha de
+    rede não inventa plano: mostra o guardado, dizendo que não foi
+    possível confirmar agora.
+    """
+    sessao = auth.ler_sessao(pasta)
+    if not sessao.arl:
+        return auth.estado_login(pasta), ""
+    if (sessao.can_stream_hq or sessao.can_stream_lossless) and sessao.country:
+        # HQ/lossless já provado e país guardado: nada a reconfirmar
+        # (auth/doctor não viram chamada de rede à toa). O caso do
+        # relato -- padrão/desconhecido e país vazio -- reconfirma.
+        return auth.estado_login(pasta), ""
+    try:
+        dados = ClienteDeezer(proxy=settings.proxy).validar_arl_completo(sessao.arl)
+    except Exception as exc:  # rede/sessão: nunca ecoar credencial
+        detalhe = str(exc) if isinstance(exc, DeezerUltraError) else type(exc).__name__
+        return (
+            auth.estado_login(pasta),
+            f"entitlement guardado; não foi possível confirmar agora ({detalhe})",
+        )
+    auth.atualizar_entitlement(sessao, dados)
+    auth.salvar_sessao(sessao, pasta)
+    return auth.estado_login(pasta), "entitlement confirmado agora na API do Deezer"
+
+
 def _cmd_auth(args: argparse.Namespace) -> int:
     settings = _settings(args)
-    estado = auth.estado_login(_pasta_perfil(args))
+    estado, nota_validacao = _estado_conta_atualizado(_pasta_perfil(args), settings)
     if getattr(args, "json", False):
+        if nota_validacao:
+            estado = {**estado, "validacao": nota_validacao}
         print(json.dumps(estado, ensure_ascii=False, indent=2))
         return 0 if estado.get("logado") else 1
     ap = apresentacao(settings.accent_color)
@@ -1233,17 +1273,16 @@ def _cmd_auth(args: argparse.Namespace) -> int:
         ("Conta", str(estado.get("nome") or estado.get("usuario_id") or "não registrada")),
         ("Guardado em", quando),
     ]
-    if metodo.startswith("arl"):
-        if estado.get("can_stream_lossless"):
-            plano = "Lossless (FLAC)"
-        elif estado.get("can_stream_hq"):
-            plano = "HQ (MP3 320 kbps)"
-        else:
-            plano = "Padrão (MP3 128 kbps)"
-        pares.append(("Plano", plano))
-        if estado.get("country"):
-            pares.append(("País", str(estado["country"])))
-    pares.append(("Validação", "a API valida o token no uso da conta"))
+    pares.append(("Plano", str(estado.get("plano") or "não confirmado")))
+    if estado.get("offer_name"):
+        pares.append(("Oferta", str(estado["offer_name"])))
+    pares.append(("País", str(estado.get("country") or "não confirmado")))
+    pares.append(
+        (
+            "Validação",
+            nota_validacao or "a API valida o token no uso da conta",
+        )
+    )
     print(
         "\n".join(
             ap.painel(
@@ -1311,7 +1350,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
 def _cmd_doctor(args: argparse.Namespace) -> int:
     settings = _settings(args)
     pasta = _pasta_perfil(args)
-    estado = auth.estado_login(pasta)
+    estado, _nota = _estado_conta_atualizado(pasta, settings)
     try:
         import ultra_core
 
@@ -1382,13 +1421,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         ("ok", "Qualidade pedida", f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})"),
         ("ok", "Catálogo", "API pública oficial (api.deezer.com), sem login"),
     ]
-    if str(estado.get("metodo") or "").startswith("arl"):
-        plano = (
-            "Lossless (FLAC)"
-            if estado.get("can_stream_lossless")
-            else ("HQ (MP3 320 kbps)" if estado.get("can_stream_hq") else "Padrão (MP3 128 kbps)")
-        )
-        itens.append(("ok", "Plano da conta", plano))
+    if estado.get("logado"):
+        plano = str(estado.get("plano") or "não confirmado")
+        pais = str(estado.get("country") or "não confirmado")
+        nivel = "ok" if estado.get("entitlement_confirmado") else "aviso"
+        itens.append((nivel, "Plano da conta", f"{plano} · país {pais}"))
     try:
         from ultra_core.ffmpeg import descobrir_ffmpeg, sondar_ffmpeg
 
