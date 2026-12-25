@@ -30,6 +30,8 @@ class Faixa:
     explicita: bool | None = None
     capa_url: str = ""
     compositores: list[str] = field(default_factory=list)
+    artistas: list[str] = field(default_factory=list)  # principal + featured
+    generos: list[str] = field(default_factory=list)
     genero: str = ""
     gravadora: str = ""
     copyright: str = ""
@@ -62,6 +64,7 @@ class Album:
     data: str = ""
     faixas: list[Faixa] = field(default_factory=list)
     capa_url: str = ""
+    generos: list[str] = field(default_factory=list)
     genero: str = ""
     gravadora: str = ""
     copyright: str = ""

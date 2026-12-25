@@ -127,21 +127,26 @@ def montar_tags(
     def por(chave: str, valor: object) -> None:
         if valor is None or valor == "":
             return
-        texto = str(valor)
-        tags[chave] = [p.strip() for p in texto.split(";") if p.strip()] if multi else [texto]
+        tags[chave] = [str(valor)]
+
+    def lista(chave: str, valores: list[str]) -> None:
+        # multi_tags: uma tag por valor; desligado: todos numa tag só,
+        # separados por vírgula (nunca só o principal).
+        limpos = list(dict.fromkeys(v.strip() for v in valores if v and v.strip()))
+        if limpos:
+            tags[chave] = limpos if multi else [", ".join(limpos)]
 
     por("TITLE", faixa.titulo)
-    por("ARTIST", faixa.artista)
+    lista("ARTIST", faixa.artistas or [faixa.artista])
     por("ALBUMARTIST", faixa.artista_album or faixa.artista)
     por("ALBUM", faixa.album)
     por("DATE", faixa.data or faixa.ano)
     por("ISRC", faixa.isrc)
     por("DEEZER_ID", faixa.id)
-    por("GENRE", faixa.genero)
+    lista("GENRE", faixa.generos or ([faixa.genero] if faixa.genero else []))
     por("LABEL", faixa.gravadora)
     por("COPYRIGHT", faixa.copyright)
-    if faixa.compositores:
-        tags["COMPOSER"] = list(faixa.compositores) if multi else ["; ".join(faixa.compositores)]
+    lista("COMPOSER", faixa.compositores)
     if faixa.numero:
         por("TRACKNUMBER", faixa.numero)
     if faixa.total_faixas:

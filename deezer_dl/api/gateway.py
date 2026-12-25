@@ -136,10 +136,19 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     data = _texto(dados.get("PHYSICAL_RELEASE_DATE")) or _texto(dados.get("DIGITAL_RELEASE_DATE"))
     artistas_brutos = dados.get("ARTISTS")
     artista = _texto(dados.get("ART_NAME"))
-    if not artista and isinstance(artistas_brutos, list) and artistas_brutos:
-        primeiro = artistas_brutos[0]
-        if isinstance(primeiro, dict):
-            artista = _texto(primeiro.get("ART_NAME"))
+    artistas: list[str] = []
+    if isinstance(artistas_brutos, list):
+        artistas = list(
+            dict.fromkeys(
+                _texto(a.get("ART_NAME"))
+                for a in artistas_brutos
+                if isinstance(a, dict) and _texto(a.get("ART_NAME"))
+            )
+        )
+    if not artista and artistas:
+        artista = artistas[0]
+    if artista:
+        artistas = list(dict.fromkeys([artista, *artistas]))
     explicit_raw = _texto(dados.get("EXPLICIT_LYRICS"))
     explicita: bool | None = None
     if explicit_raw in ("1", "True", "true"):
@@ -162,6 +171,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         data=data,
         isrc=_texto(dados.get("ISRC")),
         explicita=explicita,
+        artistas=artistas,
         capa_url=_capa_gw(_texto(dados.get("ALB_PICTURE"))),
         track_token=_texto(dados.get("TRACK_TOKEN")),
         md5_origin=_texto(dados.get("MD5_ORIGIN")),

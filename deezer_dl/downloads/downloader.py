@@ -369,6 +369,41 @@ def aviso_fallback(qualidade_pedida: int, qualidade_real: str, codec: str = "") 
     )
 
 
+def _completar_letra(
+    settings: Settings,
+    cliente: Any,
+    faixa: Faixa,
+    destino: str,
+    qualidade_real: str,
+    capa: bytes | None,
+    capa_origem: str,
+    apple_faixa: str,
+    apple_album: str,
+    etapa: Callable[[str], None] | None,
+) -> None:
+    """Letra completa na matriz formato x local, nova ou existente."""
+    if not settings.lyrics:
+        return
+    try:
+        from deezer_dl.letras.servico import completar_letra, origem_letra
+
+        resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa)
+        origem = origem_letra(resultado)
+        if origem:
+            tags_escrita.gravar(
+                destino,
+                faixa,
+                multi=settings.multi_value_tags,
+                qualidade_real=qualidade_real,
+                letra_origem=origem,
+                capa_origem=capa_origem if capa and settings.embed_art else "",
+                apple_faixa=apple_faixa,
+                apple_album=apple_album,
+            )
+    except Exception:
+        pass  # letra é extra: nunca derruba o download
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -392,6 +427,18 @@ def baixar_faixa(
             )
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
+            _completar_letra(
+                settings,
+                cliente,
+                faixa,
+                destino,
+                qualidade_da_tag(destino),
+                capa,
+                capa_origem,
+                apple_faixa,
+                apple_album,
+                etapa,
+            )
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -409,6 +456,18 @@ def baixar_faixa(
         destino = _destino_livre(pasta, nome, faixa.id, set(), extensao=ext_padrao)
         if os.path.isfile(destino):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
+            _completar_letra(
+                settings,
+                cliente,
+                faixa,
+                destino,
+                qualidade_da_tag(destino),
+                capa,
+                capa_origem,
+                apple_faixa,
+                apple_album,
+                etapa,
+            )
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -445,6 +504,18 @@ def baixar_faixa(
             raise DownloadError(f"{faixa.titulo or faixa.id}: stream vazio")
         destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         if os.path.isfile(destino) and id_da_tag(destino) == faixa.id:
+            _completar_letra(
+                settings,
+                cliente,
+                faixa,
+                destino,
+                qualidade_da_tag(destino),
+                capa,
+                capa_origem,
+                apple_faixa,
+                apple_album,
+                etapa,
+            )
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -454,9 +525,6 @@ def baixar_faixa(
                 codec=codec,
             )
         letra = ""
-        if getattr(settings, "lyrics", False) and hasattr(cliente, "buscar_letra"):
-            texto_letra, _sync = cliente.buscar_letra(faixa.id)
-            letra = texto_letra
     else:
         raise StreamProtegidoError(
             f"{faixa.titulo or faixa.id}: stream completo do Deezer é protegido; "
@@ -496,28 +564,9 @@ def baixar_faixa(
     finally:
         if temporario and os.path.exists(temporario):
             os.remove(temporario)
-    # Letra pelo motor do núcleo (provedores substituíveis, ISRC/UPC):
-    # falha não derruba; sucesso entra no slot 07 do COMMENT.
-    if settings.lyrics and not letra:
-        from deezer_dl.letras.servico import buscar_e_gravar, origem_letra
-
-        resultado_letra = buscar_e_gravar(settings, faixa, destino, etapa=etapa)
-        origem = origem_letra(resultado_letra)
-        if origem:
-            try:
-                tags_escrita.gravar(
-                    destino,
-                    faixa,
-                    multi=settings.multi_value_tags,
-                    qualidade_real=qualidade_real,
-                    letra=letra,
-                    letra_origem=origem,
-                    capa_origem=capa_origem if capa and settings.embed_art else "",
-                    apple_faixa=apple_faixa,
-                    apple_album=apple_album,
-                )
-            except Exception:
-                pass
+    _completar_letra(
+        settings, cliente, faixa, destino, qualidade_real, capa, capa_origem, apple_faixa, apple_album, etapa
+    )
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,

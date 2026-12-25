@@ -52,14 +52,18 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
     album_dados = _dict(dados.get("album"))
     contribuidores = dados.get("contributors")
     compositores: list[str] = []
+    artistas: list[str] = []
     if isinstance(contribuidores, list):
-        compositores = [
-            _texto(c.get("name"))
-            for c in contribuidores
-            if isinstance(c, dict)
-            and _texto(c.get("name"))
-            and _texto(c.get("role")).lower() in ("composer", "compositor", "")
-        ]
+        for c in contribuidores:
+            if not isinstance(c, dict) or not _texto(c.get("name")):
+                continue
+            papel = _texto(c.get("role")).lower()
+            if papel in ("composer", "compositor"):
+                compositores.append(_texto(c.get("name")))
+            elif papel in ("main", "featured", "artist", ""):
+                artistas.append(_texto(c.get("name")))
+    principal = _texto(artista.get("name"))
+    artistas = list(dict.fromkeys([principal, *artistas])) if principal else list(dict.fromkeys(artistas))
     data = _texto(dados.get("release_date")) or (album.data if album else "")
     capa = (
         _texto(album_dados.get("cover_xl"))
@@ -86,6 +90,8 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         explicita=bool(dados["explicit_lyrics"]) if "explicit_lyrics" in dados else None,
         capa_url=capa,
         compositores=compositores,
+        artistas=artistas,
+        generos=list(album.generos) if album else [],
         genero=album.genero if album else "",
         gravadora=album.gravadora if album else "",
         preview_url=_texto(dados.get("preview")),
@@ -276,9 +282,16 @@ class ClienteDeezer:
         dados = self._get(f"/album/{album_id}")
         artista = _dict(dados.get("artist"))
         generos = dados.get("genres")
-        genero = ""
+        lista_generos: list[str] = []
         if isinstance(generos, dict) and isinstance(generos.get("data"), list):
-            genero = "; ".join(_texto(g.get("name")) for g in generos["data"] if isinstance(g, dict))
+            lista_generos = list(
+                dict.fromkeys(
+                    _texto(g.get("name"))
+                    for g in generos["data"]
+                    if isinstance(g, dict) and _texto(g.get("name"))
+                )
+            )
+        genero = ", ".join(lista_generos)
         album = Album(
             id=_texto(dados.get("id")),
             titulo=_texto(dados.get("title")),
@@ -287,6 +300,7 @@ class ClienteDeezer:
             ano=_ano(_texto(dados.get("release_date"))),
             data=_texto(dados.get("release_date")),
             capa_url=_texto(dados.get("cover_xl")) or _texto(dados.get("cover_big")),
+            generos=lista_generos,
             genero=genero,
             gravadora=_texto(dados.get("label")),
             total_faixas=_inteiro(dados.get("nb_tracks")),

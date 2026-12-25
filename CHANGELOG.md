@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Linha viva de demora no terminal (flush, aparece e some; Atalho/
+  JSON/pipe sem transitória), capa com prioridade Apple HQ,
+  `multi_tags` completo (ligado: tag por artista/gênero/compositor;
+  desligado: todos numa tag separados por vírgula, inclusive
+  retroativo FLAC/MP3) e letras completas: provedores do núcleo
+  primeiro (formato/local/TTML/tradução/word-sync), letra nativa do
+  Deezer como fallback na mesma matriz, faixa já existente completa
+  só as saídas faltantes e flags `--lyrics-format/--lyrics-location/
+  --lyrics-word-sync/--lyrics-auto-translation/--lyrics-provider`
+  em todos os modos de download.
+
 - Entitlement HQ/lossless sem default falso: o parsing de
   `deezer.getUserData` lê os campos planos (`web_hq`/`mobile_hq`,
   `web_lossless`/`mobile_lossless`) e os aninhados
