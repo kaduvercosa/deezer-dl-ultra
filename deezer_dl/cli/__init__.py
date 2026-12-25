@@ -322,6 +322,15 @@ def _parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", aliases=["check"], help="diagnóstico do ambiente")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--fix", action="store_true", help="cria pasta e completa config")
+    doctor.add_argument(
+        "--canario-qualidade",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="URL_OU_ID_DA_FAIXA",
+        help="canário opt-in: tenta o maior formato que o entitlement provado "
+        "libera numa faixa e sonda o arquivo entregue (saída sanitizada)",
+    )
 
     login = sub.add_parser(
         "login",
@@ -1459,19 +1468,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     aviso_accent = settings_mod.aviso_accent(pasta)
     if aviso_accent:
         itens.append(("aviso", "accent_color", aviso_accent))
-    if getattr(args, "json", False):
-        print(
-            json.dumps(
-                {
-                    "itens": [{"nivel": n, "nome": nome, "detalhe": d} for n, nome, d in itens],
-                    "login": estado,
-                },
-                ensure_ascii=False,
-                indent=2,
-                default=str,
+    canario = None
+    referencia_canario = getattr(args, "canario_qualidade", None)
+    if referencia_canario is not None:
+        from deezer_dl.cli import canario as canario_mod
+
+        if not referencia_canario:
+            canario = {
+                "ok": False,
+                "motivo": 'informe a faixa: dzdl doctor --canario-qualidade "<URL ou ID da faixa>"',
+            }
+        else:
+            canario = canario_mod.executar_canario(
+                _cliente(args, settings), estado, referencia_canario, proxy=settings.proxy
             )
-        )
-        return 0
+    if getattr(args, "json", False):
+        dados: dict[str, object] = {
+            "itens": [{"nivel": n, "nome": nome, "detalhe": d} for n, nome, d in itens],
+            "login": estado,
+        }
+        if canario is not None:
+            dados["canario_qualidade"] = canario
+        print(json.dumps(dados, ensure_ascii=False, indent=2, default=str))
+        return 0 if canario is None or canario.get("ok") else 1
     from ultra_core.ui.paineis import render_doctor
 
     from deezer_dl.ui.apresentacao import terminal
@@ -1489,6 +1508,11 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             terminal=terminal(settings.accent_color),
         )
     )
+    if canario is not None:
+        from deezer_dl.cli import canario as canario_mod
+
+        print("\n".join(canario_mod.linhas_relatorio(canario)))
+        return 0 if canario.get("ok") else 1
     return 0
 
 

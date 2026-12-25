@@ -14,6 +14,12 @@
   No download, o formato pedido é tentado primeiro e fallback para
   qualidade menor avisa na árvore, no resumo e no Atalho, com
   qualidade real no COMMENT e sem promessa de teto na pasta.
+- Canário opt-in `dzdl doctor --canario-qualidade "<URL ou ID da
+  faixa>"`: tenta só o maior formato que o entitlement provado
+  libera, sonda o arquivo entregue (assinatura/codec/bitrate) e
+  imprime saída sanitizada sem credencial; desconhecido não baixa
+  nada. Workflow `canary.yaml` (manual/agendado, fora de PR) ganha
+  job mock/contrato + fixture, sem segredo/conta real no CI.
 
 - Rebase da paridade (PR #3) sobre a main atual do Eduardo,
   preservando as atualizações dele (download completo com ARL,

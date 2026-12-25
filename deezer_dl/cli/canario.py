@@ -1,0 +1,135 @@
+"""Canário opt-in de qualidade do ``doctor`` (conta real, local).
+
+Tenta só o maior formato que o entitlement **provado** libera
+(lossless -> FLAC, HQ -> MP3 320, padrão provado -> MP3 128 sem
+tentar maior, desconhecido -> não baixa nada), sonda o arquivo
+realmente entregue (assinatura + codec/bitrate/bits/taxa via
+mutagen do ultra-core, sem depender de ffprobe) e devolve saída
+sanitizada: nenhum ARL/cookie/token/URL assinada aparece.
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from typing import Any
+
+from deezer_dl.api.referencia import resolver_referencia
+from deezer_dl.downloads.downloader import aviso_fallback
+from deezer_dl.nucleo.exceptions import DeezerUltraError
+
+_FORMATOS = {0: "MP3 128 kbps", 1: "MP3 320 kbps", 2: "FLAC"}
+
+
+def maior_formato_provado(estado: dict[str, object]) -> tuple[int, str] | None:
+    """Maior formato que o entitlement provado libera, ou ``None``."""
+    if estado.get("can_stream_lossless") is True:
+        return 2, _FORMATOS[2]
+    if estado.get("can_stream_hq") is True:
+        return 1, _FORMATOS[1]
+    if estado.get("can_stream_hq") is False and estado.get("can_stream_lossless") is False:
+        return 0, _FORMATOS[0]
+    return None
+
+
+def assinatura(dados: bytes) -> str:
+    """Assinatura do contêiner pelos primeiros bytes (sem inventar codec)."""
+    if dados.startswith(b"fLaC"):
+        return "fLaC (FLAC)"
+    if dados.startswith(b"ID3"):
+        return "ID3 (MP3 com tag)"
+    if len(dados) >= 2 and dados[0] == 0xFF and dados[1] & 0xE0 == 0xE0:
+        return "frame sync MPEG (MP3)"
+    if dados[4:8] == b"ftyp":
+        return "ftyp (MP4/M4A)"
+    return "desconhecida"
+
+
+def sondar_bytes(dados: bytes, extensao: str) -> dict[str, object]:
+    """Qualidade real sondada do arquivo entregue (mutagen/ultra-core)."""
+    from ultra_core.qualidade import sondar_qualidade
+
+    resultado: dict[str, object] = {"assinatura": assinatura(dados), "bytes": len(dados)}
+    fd, caminho = tempfile.mkstemp(prefix="dzdl-canario-", suffix=extensao or ".bin")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(dados)
+        info = sondar_qualidade(caminho)
+    finally:
+        if os.path.exists(caminho):
+            os.remove(caminho)
+    if info is None or not info.conhecida:
+        resultado["sondado"] = "não reconhecido como áudio conhecido"
+        return resultado
+    resultado["sondado"] = info.rotulo_curto
+    resultado["formato_sondado"] = info.formato
+    resultado["bitrate_kbps"] = info.bitrate_kbps
+    resultado["bits"] = info.bits
+    resultado["taxa_hz"] = info.taxa_hz
+    return resultado
+
+
+def executar_canario(
+    cliente: Any, estado: dict[str, object], referencia: str, *, proxy: str = ""
+) -> dict[str, object]:
+    """Roda o canário e devolve o relatório sanitizado (sem segredo)."""
+    relatorio: dict[str, object] = {
+        "can_stream_hq": estado.get("can_stream_hq"),
+        "can_stream_lossless": estado.get("can_stream_lossless"),
+        "country": estado.get("country") or "",
+        "offer_name": estado.get("offer_name") or "",
+        "plano": estado.get("plano") or "",
+    }
+    maior = maior_formato_provado(estado)
+    if maior is None:
+        relatorio["ok"] = False
+        relatorio["motivo"] = (
+            "entitlement não confirmado: o canário não tenta formato maior "
+            "sem prova; rode `dzdl auth`/`dzdl login` e tente de novo"
+        )
+        return relatorio
+    qualidade, rotulo_tentado = maior
+    relatorio["formato_tentado"] = rotulo_tentado
+    if qualidade == 0:
+        relatorio["aviso"] = (
+            "sem HQ/lossless provado nesta conta: canário limitado a MP3 128 kbps, sem tentar formato maior"
+        )
+    ref = resolver_referencia(referencia, proxy=proxy)
+    if ref.tipo not in ("", "track"):
+        raise DeezerUltraError("canário de qualidade pede URL/ID de uma faixa (track)")
+    faixa = cliente.faixa(ref.id)
+    relatorio["faixa"] = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+    conteudo, rotulo_entregue, extensao, codec = cliente.baixar_stream_completo(
+        faixa, qualidade=qualidade, allow_fallback=True
+    )
+    relatorio["formato_entregue"] = rotulo_entregue
+    relatorio.update(sondar_bytes(conteudo, extensao))
+    aviso = aviso_fallback(qualidade, str(relatorio.get("sondado") or rotulo_entregue), codec)
+    if aviso:
+        relatorio["aviso"] = aviso
+    relatorio["ok"] = True
+    return relatorio
+
+
+def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
+    """Relatório em texto puro sanitizado, pronto para colar no chat."""
+    linhas = [
+        "Canário de qualidade (saída sanitizada, sem credencial):",
+        f"can_stream_hq={relatorio.get('can_stream_hq')}",
+        f"can_stream_lossless={relatorio.get('can_stream_lossless')}",
+        f"country={relatorio.get('country') or '(vazio)'}",
+        f"offer_name={relatorio.get('offer_name') or '(vazio)'}",
+        f"plano={relatorio.get('plano') or '(não confirmado)'}",
+    ]
+    if relatorio.get("motivo"):
+        linhas.append(f"resultado: não rodou -- {relatorio['motivo']}")
+        return linhas
+    linhas.append(f"faixa: {relatorio.get('faixa')}")
+    linhas.append(f"formato tentado (maior provado): {relatorio.get('formato_tentado')}")
+    linhas.append(f"formato entregue: {relatorio.get('formato_entregue')}")
+    linhas.append(
+        f"sondado do arquivo: {relatorio.get('sondado')} "
+        f"(assinatura {relatorio.get('assinatura')}, {relatorio.get('bytes')} bytes)"
+    )
+    linhas.append(f"aviso: {relatorio.get('aviso') or 'sem fallback'}")
+    return linhas
