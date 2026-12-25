@@ -181,6 +181,7 @@ class ClienteDeezer:
             "can_stream_hq": usuario.can_stream_hq,
             "can_stream_lossless": usuario.can_stream_lossless,
             "country": usuario.country,
+            "offer_name": usuario.offer_name,
             "loved_tracks_id": usuario.loved_tracks_id,
         }
 
@@ -361,6 +362,7 @@ class ClienteDeezer:
             "country": info.country,
             "can_stream_hq": info.can_stream_hq,
             "can_stream_lossless": info.can_stream_lossless,
+            "offer_name": info.offer_name,
         }
 
     def favoritos_faixas(self, limite: int = 1000) -> list[Faixa]:

@@ -326,6 +326,9 @@ def _validar_e_guardar(token: str, app_id: str, pasta: str | None, metodo: str) 
         usuario_id=str(usuario.get("id") or ""),
         nome=str(usuario.get("name") or ""),
         metodo=metodo,
+        # A API pública/OAuth não prova HQ/lossless: ficam None
+        # (não confirmado), nunca False disfarçado de plano padrão.
+        country=str(usuario.get("country") or ""),
     )
     auth.salvar_sessao(sessao, pasta)
     return sessao
@@ -342,9 +345,10 @@ def _salvar_sessao_arl(
         usuario_id=str(usuario.get("id") or ""),
         nome=str(usuario.get("name") or ""),
         metodo=metodo,
-        can_stream_hq=bool(usuario.get("can_stream_hq", False)),
-        can_stream_lossless=bool(usuario.get("can_stream_lossless", False)),
+        can_stream_hq=auth.bool_guardado(usuario.get("can_stream_hq")),
+        can_stream_lossless=auth.bool_guardado(usuario.get("can_stream_lossless")),
         country=str(usuario.get("country") or ""),
+        offer_name=str(usuario.get("offer_name") or ""),
     )
     auth.salvar_sessao(sessao, pasta)
     return sessao
@@ -358,11 +362,7 @@ def _validar_e_guardar_arl(arl_valor: str, pasta: str | None, *, metodo: str = "
 
 
 def _resumo_plano(sessao: auth.Sessao) -> str:
-    if sessao.can_stream_lossless:
-        return "Lossless (FLAC)"
-    if sessao.can_stream_hq:
-        return "HQ (MP3 320 kbps)"
-    return "Padrão (MP3 128 kbps)"
+    return auth.rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless)
 
 
 def executar_login(

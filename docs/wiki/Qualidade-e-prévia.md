@@ -9,3 +9,15 @@ pasta `[MP3 prévia]`). O tier pedido (0=MP3 128, 1=MP3 320,
 arquivo sondado é 128 kbps, é 128 kbps que aparece. Sem login ARL
 e sem `--preview`, cada faixa degrada com erro claro, sentinela
 `.missing.txt` e `retry` coerentes.
+
+Se o Deezer não liberar o formato pedido e o fallback entregar
+qualidade menor, a faixa sai com aviso de fallback na árvore, no
+resumo e no Atalho (pedido × entregue); COMMENT e pasta seguem só
+com a qualidade real, sem o teto configurado.
+
+Canário na sua conta (opt-in, uma linha, saída sanitizada sem
+credencial): `dzdl doctor --canario-qualidade "<URL ou ID da
+faixa>"` tenta só o maior formato que o entitlement provado libera,
+sonda o arquivo entregue e avisa fallback; entitlement não
+confirmado não baixa nada. No CI, o workflow `canary.yaml` roda o
+mesmo contrato só com mock/fixture, sem segredo.
