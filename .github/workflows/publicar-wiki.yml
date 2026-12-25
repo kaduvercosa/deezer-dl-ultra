@@ -45,7 +45,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -sSL -X DELETE -o /dev/null -w '%{http_code}\n' || true # \
+          codigo=$(curl -sSL -X DELETE -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${GITHUB_REPOSITORY}/git/refs/heads/wiki-publicacao-temp"
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/git/refs/heads/wiki-publicacao-temp")
+          echo "DELETE wiki-publicacao-temp: HTTP ${codigo}"
+          test "${codigo}" = "204" || test "${codigo}" = "404"
