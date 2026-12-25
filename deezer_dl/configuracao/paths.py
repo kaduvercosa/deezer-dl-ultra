@@ -20,7 +20,7 @@ def eh_ios() -> bool:
     return (
         sys.platform in ("ios", "darwin")
         and os.path.isdir(os.path.expanduser("~/Documents"))
-        and "/Containers/Data/Application/" in os.path.expanduser("~")
+        and "/Containers/Data/Application/" in os.path.expanduser("~").replace(os.sep, "/")
     )
 
 
@@ -84,12 +84,15 @@ def caminho_portatil_container_antigo(caminho: str) -> str | None:
     if normalizado == documentos or normalizado.startswith(documentos + os.sep):
         return None  # container atual: já vale como está
     marcador = "/Containers/Data/Application/"
-    if marcador not in normalizado:
+    # Separador do SO normalizado p/ barra: o marcador é do iOS,
+    # mas a simulação dele roda também no Windows (CI cross).
+    com_barras = normalizado.replace(os.sep, "/")
+    if marcador not in com_barras:
         return None  # externo (iCloud/Arquivos/volume): preservado
     # Última ocorrência: vale também p/ container aninhado (testes
     # simulando um container dentro de outro caminho).
-    resto = normalizado.rsplit(marcador, 1)[1]
-    partes = resto.split(os.sep)
+    resto = com_barras.rsplit(marcador, 1)[1]
+    partes = resto.split("/")
     if len(partes) < 2 or partes[1] != "Documents":
         return None  # container sem sufixo Documents/...: preservado
     sufixo = partes[2:]
@@ -117,11 +120,12 @@ def normalizar_caminho_ios(caminho: str) -> str:
         casa = os.path.normpath(os.path.expanduser("~"))
         documentos = os.path.join(casa, "Documents")
         marcador = "/Containers/Data/Application/"
-        if marcador in expandido and not (
+        com_barras = expandido.replace(os.sep, "/")
+        if marcador in com_barras and not (
             expandido == documentos or expandido.startswith(documentos + os.sep)
         ):
-            resto = expandido.split(marcador, 1)[1]
-            partes = resto.split(os.sep)[1:]
+            resto = com_barras.split(marcador, 1)[1]
+            partes = resto.split("/")[1:]
             if partes and partes[0] == "Documents":
                 partes = partes[1:]
             expandido = os.path.normpath(os.path.join(documentos, *partes)) if partes else documentos
