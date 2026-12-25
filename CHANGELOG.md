@@ -44,8 +44,7 @@
 - Com ARL, download completo conforme o plano da conta; sem login,
   prévia oficial de 30s com `--preview`; sem os dois, degradação
   por faixa com erro claro e sentinela/retry coerentes.
-- Caminhos no iOS/a-Shell em `Documents/.deezer-dl-ultra`; pasta
-  padrão `Deezer Downloads`.
+- Caminhos por plataforma: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
 - Autocorreção de container iOS antigo: pasta gravada
   (`directory`/`video_directory`) com UUID de container anterior e
   sufixo `Documents/...` é regravada uma vez como

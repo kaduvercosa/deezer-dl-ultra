@@ -27,6 +27,7 @@ de alterações a cada mudança; README só quando visível ao usuário.
   prévia é `MP3 prévia 30s · N kbps`; tier pedido (0/1/2) chamado
   de tier, nunca prometido. Tags nunca apagam valor com vazio;
   origem em `DEEZER_ID`.
+- Caminhos: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
 - iOS/a-Shell: config/credenciais em `Documents/.deezer-dl-ultra`,
   pasta padrão `Deezer Downloads`, normalização de `~/...`, relativo,
   `$PWD` e container sem `/Documents` igual aos irmãos. Pasta gravada
