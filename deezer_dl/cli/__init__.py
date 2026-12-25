@@ -1696,7 +1696,14 @@ def _gravar_item_deezer(link: str, *, perfil: str = "", nome: str = "") -> str:
     fila_core = _fila_compartilhada()
     diretorio = fila_core.diretorio_padrao()
     os.makedirs(diretorio, exist_ok=True)
-    base = f"{_time.time_ns():020d}-{uuid.uuid4().hex}"
+    # Prefixo estritamente crescente: no Windows o time_ns é grosso
+    # e itens da mesma rajada empatavam, com a ordem caindo no uuid.
+    maior = 0
+    for entrada in os.listdir(diretorio):
+        prefixo = entrada.split("-", 1)[0]
+        if prefixo.isdigit():
+            maior = max(maior, int(prefixo))
+    base = f"{max(_time.time_ns(), maior + 1):020d}-{uuid.uuid4().hex}"
     caminho = os.path.join(diretorio, base + ".link")
     dados = {
         "id": base.rsplit("-", 1)[-1],
