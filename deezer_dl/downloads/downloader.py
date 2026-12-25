@@ -1,5 +1,13 @@
 """Orquestração de download sobre o pool do ultra-core.
 
+Pipeline (fatia 2): capas por álbum buscam em paralelo sobrepostas ao
+download (só são esperadas na gravação das tags) e a letra roda em
+estágio próprio depois dos downloads, fora do worker de áudio
+(``--no-pipeline``/``pipeline=false`` volta ao desenho antigo, letra
+dentro do worker). ``--delay`` pausa antes de cada faixa,
+``--adaptive-workers`` ajusta os workers ao tamanho do lote e
+``--limit-rate`` limita os bytes da prévia/capa no cliente HTTP.
+
 Mesmo contrato dos irmãos: workers fixos + fila limitada
 (backpressure), ordem preservada, exceção por item sem derrubar o
 lote, dry-run sem gravar nem disparar hook, existente pulado sem
@@ -15,6 +23,7 @@ por faixa com erro claro (``StreamProtegidoError``).
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import re
 import shutil
@@ -404,6 +413,21 @@ def _completar_letra(
         pass  # letra é extra: nunca derruba o download
 
 
+def trabalhadores_efetivos(settings: Settings, total: int) -> int:
+    """Workers do lote: ``max_workers``, ou adaptativo ao tamanho.
+
+    Adaptativo (``--adaptive-workers``): ``ceil(sqrt(total))`` limitado
+    a ``max_workers`` e ao próprio lote -- lote pequeno não abre rajada
+    de conexões, lote grande usa o teto configurado.
+    """
+    teto = max(1, int(settings.max_workers))
+    if total <= 0:
+        return teto
+    if not settings.adaptive_workers:
+        return min(teto, total)
+    return max(1, min(teto, total, math.ceil(math.sqrt(total))))
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -416,8 +440,29 @@ def baixar_faixa(
     apple_faixa: str = "",
     apple_album: str = "",
     etapa: Callable[[str], None] | None = None,
+    letra_no_worker: bool = True,
+    capa_pendente: Callable[[], tuple[bytes | None, str]] | None = None,
 ) -> ResultadoItem:
+    # Pipeline: com letra_no_worker=False a letra é estágio próprio do
+    # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
+    # download) só na hora de gravar as tags.
     ext_padrao = _extensao_padrao(settings)
+
+    def _letra(destino_letra: str, qualidade_letra: str) -> None:
+        if letra_no_worker:
+            _completar_letra(
+                settings,
+                cliente,
+                faixa,
+                destino_letra,
+                qualidade_letra,
+                capa,
+                capa_origem,
+                apple_faixa,
+                apple_album,
+                etapa,
+            )
+
     if destino_reservado:
         destino = destino_reservado
         pasta = os.path.dirname(destino) or pasta
@@ -427,18 +472,7 @@ def baixar_faixa(
             )
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
-            _completar_letra(
-                settings,
-                cliente,
-                faixa,
-                destino,
-                qualidade_da_tag(destino),
-                capa,
-                capa_origem,
-                apple_faixa,
-                apple_album,
-                etapa,
-            )
+            _letra(destino, qualidade_da_tag(destino))
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -456,18 +490,7 @@ def baixar_faixa(
         destino = _destino_livre(pasta, nome, faixa.id, set(), extensao=ext_padrao)
         if os.path.isfile(destino):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
-            _completar_letra(
-                settings,
-                cliente,
-                faixa,
-                destino,
-                qualidade_da_tag(destino),
-                capa,
-                capa_origem,
-                apple_faixa,
-                apple_album,
-                etapa,
-            )
+            _letra(destino, qualidade_da_tag(destino))
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -504,18 +527,7 @@ def baixar_faixa(
             raise DownloadError(f"{faixa.titulo or faixa.id}: stream vazio")
         destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         if os.path.isfile(destino) and id_da_tag(destino) == faixa.id:
-            _completar_letra(
-                settings,
-                cliente,
-                faixa,
-                destino,
-                qualidade_da_tag(destino),
-                capa,
-                capa_origem,
-                apple_faixa,
-                apple_album,
-                etapa,
-            )
+            _letra(destino, qualidade_da_tag(destino))
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -548,6 +560,11 @@ def baixar_faixa(
                     f"{faixa.titulo or faixa.id}: verificação pós-download falhou "
                     "(arquivo não reconhecido como áudio; nada foi gravado no destino)"
                 )
+        if capa_pendente is not None and capa is None:
+            try:
+                capa, capa_origem = capa_pendente()
+            except Exception:
+                capa, capa_origem = None, ""  # capa é extra
         tags_escrita.gravar(
             temporario,
             faixa,
@@ -564,9 +581,7 @@ def baixar_faixa(
     finally:
         if temporario and os.path.exists(temporario):
             os.remove(temporario)
-    _completar_letra(
-        settings, cliente, faixa, destino, qualidade_real, capa, capa_origem, apple_faixa, apple_album, etapa
-    )
+    _letra(destino, qualidade_real)
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,
@@ -718,8 +733,43 @@ async def baixar_plano(
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[str], None] | None = None,
+    buscar_capas: Callable[[], dict[str, tuple[bytes, str]]] | None = None,
 ) -> list[ResultadoItem]:
+    """Baixa o plano no pool, com pipeline de capa e letra.
+
+    ``buscar_capas`` roda em thread sobreposta aos downloads; cada
+    worker só espera a capa do seu álbum ao gravar as tags. Com
+    ``pipeline`` ligado (padrão), a letra é estágio próprio depois dos
+    downloads; desligado, volta para dentro do worker. ``delay``
+    pausa antes de cada faixa (nunca no dry-run).
+    """
     reservar_destinos(settings, plano)
+    trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
+    pipeline = bool(settings.pipeline) and not dry_run
+
+    futuro_capas = None
+    executor_capas = None
+    if buscar_capas is not None and not dry_run and plano.faixas and not plano.capas:
+        from concurrent.futures import ThreadPoolExecutor
+
+        executor_capas = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dzdl-capas")
+        futuro_capas = executor_capas.submit(buscar_capas)
+
+    def capa_do_album(album_id: str) -> tuple[bytes | None, str]:
+        if futuro_capas is not None:
+            try:
+                capas = futuro_capas.result(timeout=180)
+            except Exception:
+                return capa, plano.capa_origem
+            if capas:
+                plano.capas = capas
+            achada = capas.get(album_id)
+            if achada:
+                return achada
+            if capas:
+                return next(iter(capas.values()))
+            return capa, plano.capa_origem
+        return plano.capas.get(album_id, (capa, plano.capa_origem))
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
         if dry_run:
@@ -733,6 +783,8 @@ async def baixar_plano(
             )
         else:
             try:
+                if settings.delay:
+                    await asyncio.sleep(float(settings.delay))
                 capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await asyncio.to_thread(
@@ -747,6 +799,10 @@ async def baixar_plano(
                     apple_faixa=apple_faixa,
                     apple_album=apple_album,
                     etapa=etapa,
+                    letra_no_worker=not pipeline,
+                    capa_pendente=(
+                        (lambda: capa_do_album(faixa.album_id)) if futuro_capas is not None else None
+                    ),
                 )
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
@@ -754,12 +810,52 @@ async def baixar_plano(
             progresso(resultado)
         return resultado
 
-    resultados = await run_pool(plano.faixas, worker, workers=max(1, settings.max_workers))
+    try:
+        resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
+    finally:
+        if futuro_capas is not None:
+            # Garante plano.capas p/ cover.jpg/resumo mesmo se nenhum
+            # worker precisou esperar (ex.: tudo já existia).
+            try:
+                capas = await asyncio.wait_for(asyncio.wrap_future(futuro_capas), timeout=180)
+                if capas and not plano.capas:
+                    plano.capas = capas
+            except Exception:
+                pass
+        if executor_capas is not None:
+            executor_capas.shutdown(wait=False)
     saida: list[ResultadoItem] = []
     for item in resultados:
         if isinstance(item, Exception):
             raise DownloadError(str(item)) from item
         saida.append(item)
+
+    if pipeline and settings.lyrics:
+        # Estágio próprio da letra: fora do worker de áudio, com pool
+        # limitado; falha de letra nunca muda o resultado do download.
+        alvos = [r for r in saida if r.caminho and not r.erro]
+
+        async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
+            faixa = resultado.faixa
+            capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+            apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
+            await asyncio.to_thread(
+                _completar_letra,
+                settings,
+                cliente,
+                faixa,
+                resultado.caminho,
+                resultado.qualidade_real or qualidade_da_tag(resultado.caminho),
+                capa_faixa,
+                origem_capa,
+                apple_faixa,
+                apple_album,
+                etapa,
+            )
+            return resultado
+
+        if alvos:
+            await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
     return saida
 
 
@@ -786,13 +882,15 @@ async def baixar_lote(
         if dry_run or os.path.isfile(destino):
             return ResultadoItem(faixa=faixa, caminho=destino, pulada=True)
         try:
+            if settings.delay:
+                await asyncio.sleep(float(settings.delay))
             os.makedirs(os.path.dirname(destino), exist_ok=True)
             caminho = await baixar_um(faixa, destino)
         except Exception as exc:
             return ResultadoItem(faixa=faixa, erro=str(exc))
         return ResultadoItem(faixa=faixa, caminho=caminho)
 
-    resultados = await run_pool(faixas, worker, workers=max(1, settings.max_workers))
+    resultados = await run_pool(faixas, worker, workers=trabalhadores_efetivos(settings, len(faixas)))
     saida: list[ResultadoItem] = []
     for item in resultados:
         if isinstance(item, Exception):

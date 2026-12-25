@@ -10,6 +10,7 @@ nunca derruba o download.
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ultra_core.demora import vigiar, vigiar_async
@@ -73,14 +74,30 @@ def capas_do_plano(
     settings: Settings,
     cliente: Any,
     faixas: list[Faixa],
+    *,
+    trabalhadores: int = 4,
 ) -> dict[str, tuple[bytes, str]]:
-    """Uma capa por álbum presente no lote (playlist agrupada)."""
+    """Uma capa por álbum presente no lote (playlist agrupada).
+
+    Álbuns distintos buscam em paralelo com limite (``trabalhadores``,
+    teto 4: capa é extra e não disputa banda com o áudio); a ordem do
+    dict segue a primeira aparição de cada álbum no lote. Quem chama
+    pode rodar isto em thread/tarefa sobreposta ao download: a capa só
+    é necessária na hora de gravar as tags.
+    """
     por_album: dict[str, list[Faixa]] = {}
     for faixa in faixas:
         por_album.setdefault(faixa.album_id or faixa.id, []).append(faixa)
-    capas: dict[str, tuple[bytes, str]] = {}
-    for album_id, grupo in por_album.items():
-        conteudo, origem = buscar_capa_album(settings, cliente, grupo)
-        if conteudo:
-            capas[album_id] = (conteudo, origem)
-    return capas
+    if not por_album:
+        return {}
+    limite = max(1, min(4, int(trabalhadores or 1), len(por_album)))
+    if limite == 1:
+        resultados = {aid: buscar_capa_album(settings, cliente, grupo) for aid, grupo in por_album.items()}
+    else:
+        with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa") as pool:
+            futuros = {
+                aid: pool.submit(buscar_capa_album, settings, cliente, grupo)
+                for aid, grupo in por_album.items()
+            }
+            resultados = {aid: futuro.result() for aid, futuro in futuros.items()}
+    return {aid: (conteudo, origem) for aid, (conteudo, origem) in resultados.items() if conteudo}

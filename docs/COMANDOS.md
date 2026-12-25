@@ -19,21 +19,41 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
   com login ARL baixa a faixa completa conforme o plano da conta;
   `--preview` baixa a prévia oficial de 30s sem login; sem ARL e
   sem `--preview`, erro claro por faixa. `--dry-run` simula sem
-  gravar (nem a migração da fila antiga roda).
-- `search <termo>` — catálogo público (`-t track|album|artist|playlist`, `-n`)
+  gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum em
+  paralelo sobrepostas ao download, letra em estágio próprio depois
+  (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
+  `--limit-rate 500K|5M` (prévia/capa), planejamento de alvos/artista/
+  playlist-como-álbuns/retry em paralelo. `--segment-workers` e
+  `--download-parts` foram removidos (stream completo é fronteira;
+  chave antiga no config é ignorada).
+- `search [termo]` — busca interativa no catálogo público sobre o seletor do
+  núcleo (`-t track|album|artist|playlist`, `-n/-l`, `--indice` paginação,
+  `-sd` ordenar por data, `-sq/--skip-quality`, `--layout tabela|cartao|compacto`,
+  `--multiplo`, `--enfileirar`, `--listar`, `--interativo` textual sem TTY/a-Shell).
+  No terminal: ↑↓ mover, espaço marcar, Enter baixar, `f` enfileirar, `→` abrir
+  (artista→álbuns→faixas, álbum/playlist→faixas), `←` voltar, `m` mais resultados,
+  `s` data, `q` sair; histórico ↑↓ persistido. Sem termo abre o prompt de pesquisa.
 - `lucky <termo>` — primeiro resultado da busca
-- `sync-playlist <url>` — sincronizar playlist
-- `sync-favorites` — favoritos da conta (pede login)
-- `watch` — acompanhar favoritos da conta
+- `sync-playlist <url>` / `sync-favorites` — sincronizar com diff conta x disco:
+  `--download-new` (novos desde a última sync, estado guardado),
+  `--download-missing` (faltantes no disco por `DEEZER_ID`), `--every MIN`
+  repete até Ctrl+C; removidos da conta só são relatados, nunca apagados
+- `watch [pasta]` — observa a pasta e completa letras de áudios novos/alterados
+  (`--intervalo SEG`, `--every MIN`, `--uma-vez`, `--force`); não é alias de favoritos
 - `import-playlist <arquivo>` / `export-playlist <url>`
 - `artists`, `fila` (única udl/Qobuz/Tidal/Deezer: adicionar/listar/nome/repetir/retry/limpar/remover/baixar), `adicionar <url>`, `retry [pasta]`, `atalho`, `sync-db`
 - `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
 
 ## Biblioteca local
-- `tags [pasta]` — retag agrupado por álbum (gênero unificado, COMMENT 8 categorias, relatório)
-- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync)
-- `duplicates`, `cleanup`, `organize` (relacionados, --undo), `library`, `stats`, `scan`,
-  `inspect <arquivo|pasta>`
+- `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
+  unificado, COMMENT 8 categorias, relatório; `--offline`, `--suggest-names`,
+  `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
+  `--max-workers` reais, `--limit`)
+- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync, --max-workers)
+- `duplicates [--por-isrc]`, `cleanup`, `organize` (relacionados, --undo, --show-files),
+  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
+  `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
+  `inspect <arquivo|pasta>` (`--resumo`/`--completo`)
 
 ## Sistema
 - `completion`, `update`, `hooks`
@@ -53,12 +73,14 @@ positional arguments:
   comando
     dl                  baixar faixa, álbum ou playlist
     search (i, interactive, fun)
-                        buscar no catálogo
+                        buscar no catálogo (interativo no terminal)
     lucky               baixar o primeiro resultado da busca
-    sync-playlist (sp)  sincronizar playlist com a biblioteca
+    sync-playlist (sp)  sincronizar playlist com a biblioteca (diff disco x
+                        conta)
     sync-favorites (sf)
-                        sincronizar favoritos da conta
-    watch               acompanhar novidades
+                        sincronizar favoritos da conta (diff disco x conta)
+    watch               observar pasta e completar letras de áudios
+                        novos/alterados
     import-playlist (ip)
                         importar playlist de arquivo
     export-playlist     exportar manifesto Ultra Playlist

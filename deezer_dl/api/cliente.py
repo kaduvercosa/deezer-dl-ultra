@@ -47,6 +47,49 @@ def _ano(data: str) -> int | None:
     return _inteiro(data[:4]) if len(data) >= 4 else None
 
 
+def resultado_de(item: dict[str, Any], tipo: str) -> ResultadoBusca:
+    """Item bruto da API pública -> ResultadoBusca enriquecido.
+
+    Só campo que a resposta traz: track traz álbum/duração/explícito/
+    rank; album traz ano/nº de faixas; playlist traz criador/nº de
+    faixas/duração; artist traz nº de álbuns quando vem (``nb_album``).
+    """
+    artista = _dict(item.get("artist"))
+    criador = _dict(item.get("creator"))
+    album = _dict(item.get("album"))
+    data = _texto(item.get("release_date"))
+    duracao = item.get("duration")
+    total = _inteiro(item.get("nb_tracks"))
+    if total is None and tipo == "artist":
+        total = _inteiro(item.get("nb_album"))
+    capa = (
+        _texto(item.get("cover_xl"))
+        or _texto(item.get("cover_big"))
+        or _texto(item.get("picture_xl"))
+        or _texto(item.get("picture_big"))
+        or _texto(album.get("cover_xl"))
+        or _texto(album.get("cover_big"))
+    )
+    return ResultadoBusca(
+        id=_texto(item.get("id")),
+        tipo=tipo,
+        titulo=_texto(item.get("title")) or _texto(item.get("name")),
+        artista=_texto(artista.get("name")) or _texto(criador.get("name")),
+        artista_id=_texto(artista.get("id")),
+        album=_texto(album.get("title")),
+        album_id=_texto(album.get("id")),
+        duracao_segundos=float(duracao) if isinstance(duracao, (int, float)) and duracao else None,
+        ano=_ano(data),
+        data=data,
+        explicita=bool(item["explicit_lyrics"]) if "explicit_lyrics" in item else None,
+        rank=_inteiro(item.get("rank")),
+        total_faixas=total,
+        capa_url=capa,
+        link=_texto(item.get("link")),
+        isrc=_texto(item.get("isrc")),
+    )
+
+
 def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
     artista = _dict(dados.get("artist"))
     album_dados = _dict(dados.get("album"))
@@ -149,12 +192,49 @@ class ClienteDeezer:
         arl: str = "",
         proxy: str = "",
         transporte: httpx.BaseTransport | None = None,
+        limite_taxa_bytes: int = 0,
     ) -> None:
         self.access_token = access_token
         self._arl = (arl or "").strip()
         self._proxy = proxy or None
         self._transporte = transporte
         self._gateway: ClienteGateway | None = None
+        # Cliente HTTP único reutilizado (keep-alive): catálogo, capas
+        # e prévias dividem o mesmo pool em vez de abrir conexão por
+        # chamada. Criado sob demanda e fechável (fechar/contexto).
+        self._http: httpx.Client | None = None
+        self._http_trava = threading.Lock()
+        # --limit-rate honrado nos bytes que este cliente baixa
+        # (prévia/capa); o stream completo é fronteira e não muda aqui.
+        self.limite_taxa_bytes = max(0, int(limite_taxa_bytes or 0))
+
+    def _cliente_http(self, timeout: float = 30) -> httpx.Client:
+        with self._http_trava:
+            if self._http is None or self._http.is_closed:
+                self._http = make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=timeout,
+                    follow_redirects=True,
+                    limits=httpx.Limits(
+                        max_connections=16,
+                        max_keepalive_connections=8,
+                        keepalive_expiry=30.0,
+                    ),
+                )
+            return self._http
+
+    def fechar(self) -> None:
+        with self._http_trava:
+            if self._http is not None:
+                self._http.close()
+                self._http = None
+
+    def __enter__(self) -> ClienteDeezer:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.fechar()
 
     @property
     def tem_arl(self) -> bool:
@@ -197,16 +277,8 @@ class ClienteDeezer:
             consulta["access_token"] = self.access_token
         _LIMITADOR.esperar()
         try:
-            with (
-                vigiar("consultando a API do Deezer", servico="Deezer", item=caminho),
-                make_sync_client(
-                    transport=self._transporte,
-                    proxy=self._proxy,
-                    timeout=30,
-                    follow_redirects=True,
-                ) as cliente,
-            ):
-                resposta = cliente.get(BASE + caminho, params=consulta)
+            with vigiar("consultando a API do Deezer", servico="Deezer", item=caminho):
+                resposta = self._cliente_http(30).get(BASE + caminho, params=consulta)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha de rede na API do Deezer: {exc}") from exc
         try:
@@ -256,24 +328,37 @@ class ClienteDeezer:
         return itens[:limite]
 
     # -- catálogo público -------------------------------------------------
-    def buscar(self, termo: str, tipo: str = "track", limite: int = 25) -> list[ResultadoBusca]:
+    def buscar(
+        self, termo: str, tipo: str = "track", limite: int = 25, *, indice: int = 0
+    ) -> list[ResultadoBusca]:
+        """Busca paginada (``index``/``limit`` da API pública).
+
+        ``limite`` é o total desejado a partir de ``indice``; páginas
+        de até 100 são pedidas até juntar o total, a API acabar
+        (sem ``next``/página vazia) ou repetir item já visto.
+        """
         caminho = "/search" if tipo == "track" else f"/search/{tipo}"
-        dados = self._get(caminho, {"q": termo, "limit": max(1, limite)})
+        total = max(1, int(limite))
         saida: list[ResultadoBusca] = []
-        for item in dados.get("data") or []:
-            if not isinstance(item, dict):
-                continue
-            artista = _dict(item.get("artist"))
-            criador = _dict(item.get("creator"))
-            saida.append(
-                ResultadoBusca(
-                    id=_texto(item.get("id")),
-                    tipo=tipo,
-                    titulo=_texto(item.get("title")) or _texto(item.get("name")),
-                    artista=_texto(artista.get("name")) or _texto(criador.get("name")),
-                )
-            )
-        return saida
+        vistos: set[str] = set()
+        posicao = max(0, int(indice))
+        while len(saida) < total:
+            dados = self._get(caminho, {"q": termo, "index": posicao, "limit": min(100, total - len(saida))})
+            pagina = [i for i in dados.get("data") or [] if isinstance(i, dict)]
+            if not pagina:
+                break
+            novos = 0
+            for item in pagina:
+                resultado = resultado_de(item, tipo)
+                if resultado.id and resultado.id in vistos:
+                    continue
+                vistos.add(resultado.id)
+                saida.append(resultado)
+                novos += 1
+            posicao += len(pagina)
+            if not dados.get("next") or novos == 0:
+                break
+        return saida[:total]
 
     def faixa(self, faixa_id: str) -> Faixa:
         return faixa_de(self._get(f"/track/{faixa_id}"))
@@ -321,11 +406,16 @@ class ClienteDeezer:
     def artista(self, artista_id: str) -> dict[str, Any]:
         return self._get(f"/artist/{artista_id}")
 
-    def artista_albuns(self, artista_id: str, limite: int = 100) -> list[ResultadoBusca]:
-        return [
-            ResultadoBusca(id=_texto(a.get("id")), tipo="album", titulo=_texto(a.get("title")))
-            for a in self._paginas(f"/artist/{artista_id}/albums", limite)
-        ]
+    def artista_albuns(self, artista_id: str, limite: int = 100, *, indice: int = 0) -> list[ResultadoBusca]:
+        itens = self._paginas(f"/artist/{artista_id}/albums", indice + limite)[indice:]
+        return [resultado_de(a, "album") for a in itens]
+
+    def album_faixas(self, album_id: str, limite: int = 1000) -> list[ResultadoBusca]:
+        """Faixas do álbum p/ drill-down (sem baixar o álbum inteiro)."""
+        return [resultado_de(f, "track") for f in self._paginas(f"/album/{album_id}/tracks", limite)]
+
+    def playlist_faixas(self, playlist_id: str, limite: int = 2000) -> list[ResultadoBusca]:
+        return [resultado_de(f, "track") for f in self._paginas(f"/playlist/{playlist_id}/tracks", limite)]
 
     def playlist(self, playlist_id: str) -> Playlist:
         dados = self._get(f"/playlist/{playlist_id}")
@@ -347,18 +437,7 @@ class ClienteDeezer:
 
     def chart(self, limite: int = 25) -> list[ResultadoBusca]:
         dados = self._get("/chart/0/tracks", {"limit": limite})
-        return [
-            ResultadoBusca(
-                id=_texto(t.get("id")),
-                tipo="track",
-                titulo=_texto(t.get("title")),
-                artista=_texto((t.get("artist") or {}).get("name"))
-                if isinstance(t.get("artist"), dict)
-                else "",
-            )
-            for t in dados.get("data") or []
-            if isinstance(t, dict)
-        ]
+        return [resultado_de(t, "track") for t in dados.get("data") or [] if isinstance(t, dict)]
 
     # -- conta (OAuth ou ARL/Gateway) ---------------------------------------
     def _exigir_login(self) -> None:
@@ -391,25 +470,12 @@ class ClienteDeezer:
 
     def favoritos_albuns(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
-        return [
-            ResultadoBusca(
-                id=_texto(a.get("id")),
-                tipo="album",
-                titulo=_texto(a.get("title")),
-                artista=_texto((a.get("artist") or {}).get("name"))
-                if isinstance(a.get("artist"), dict)
-                else "",
-            )
-            for a in self._paginas("/user/me/albums", limite)
-        ]
+        return [resultado_de(a, "album") for a in self._paginas("/user/me/albums", limite)]
 
     def minhas_playlists(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
         if self.access_token:
-            return [
-                ResultadoBusca(id=_texto(p.get("id")), tipo="playlist", titulo=_texto(p.get("title")))
-                for p in self._paginas("/user/me/playlists", limite)
-            ]
+            return [resultado_de(p, "playlist") for p in self._paginas("/user/me/playlists", limite)]
         playlists = self.gateway.get_user_playlists(limite=limite)
         return [
             ResultadoBusca(
@@ -439,13 +505,8 @@ class ClienteDeezer:
         alvo = url if "://" in url else f"https://{url}"
         _LIMITADOR.esperar()
         try:
-            with (
-                vigiar("resolvendo link curto do Deezer", servico="Deezer"),
-                make_sync_client(
-                    transport=self._transporte, proxy=self._proxy, timeout=30, follow_redirects=True
-                ) as cliente,
-            ):
-                resposta = cliente.head(alvo)
+            with vigiar("resolvendo link curto do Deezer", servico="Deezer"):
+                resposta = self._cliente_http(30).head(alvo)
                 final = str(resposta.url)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha ao resolver link curto do Deezer: {exc}") from exc
@@ -467,37 +528,35 @@ class ClienteDeezer:
 
     # -- binários públicos e stream completo -------------------------------
     def baixar_bytes(self, url: str, *, limite: int = _LIMITE_BINARIO) -> bytes:
-        """Baixa arquivo em blocos com teto defensivo e cliente do Ultra-Core."""
+        """Baixa arquivo em blocos com teto defensivo, no cliente
+        reutilizado (keep-alive) e com --limit-rate quando ligado."""
         partes: list[bytes] = []
         total = 0
+        inicio = time.monotonic()
         try:
-            with make_sync_client(
-                transport=self._transporte,
-                proxy=self._proxy,
-                timeout=60,
-                follow_redirects=True,
-            ) as cliente:
-                with cliente.stream("GET", url) as resposta:
-                    resposta.raise_for_status()
-                    declarado = resposta.headers.get("content-length")
-                    if declarado:
-                        try:
-                            tamanho = int(declarado)
-                        except ValueError:
-                            tamanho = -1
-                        if tamanho > limite:
-                            raise DeezerUltraError(
-                                f"arquivo excede o limite de {limite // (1024 * 1024)} MiB"
-                            )
-                    for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
-                        if not bloco:
-                            continue
-                        total += len(bloco)
-                        if total > limite:
-                            raise DeezerUltraError(
-                                f"arquivo excede o limite de {limite // (1024 * 1024)} MiB"
-                            )
-                        partes.append(bloco)
+            with self._cliente_http(60).stream("GET", url) as resposta:
+                resposta.raise_for_status()
+                declarado = resposta.headers.get("content-length")
+                if declarado:
+                    try:
+                        tamanho = int(declarado)
+                    except ValueError:
+                        tamanho = -1
+                    if tamanho > limite:
+                        raise DeezerUltraError(f"arquivo excede o limite de {limite // (1024 * 1024)} MiB")
+                for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
+                    if not bloco:
+                        continue
+                    total += len(bloco)
+                    if total > limite:
+                        raise DeezerUltraError(f"arquivo excede o limite de {limite // (1024 * 1024)} MiB")
+                    partes.append(bloco)
+                    if self.limite_taxa_bytes:
+                        # Ritmo médio desde o início <= taxa pedida.
+                        esperado = total / self.limite_taxa_bytes
+                        decorrido = time.monotonic() - inicio
+                        if esperado > decorrido:
+                            time.sleep(esperado - decorrido)
             return b"".join(partes)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha ao baixar arquivo: {exc}") from exc

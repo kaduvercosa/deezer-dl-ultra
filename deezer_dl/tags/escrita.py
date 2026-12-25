@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import os
 import struct
+from typing import Any
 
 from ultra_core.comentario import mesclar_comentario, montar_comentario, valor_do_slot_comentario
 
@@ -241,7 +242,7 @@ def gravar(
         )
     if extensao == ".flac":
         return _gravar_flac(caminho, tags, capa, dry_run=dry_run)
-    if extensao == ".opus":
+    if extensao in (".opus", ".ogg"):
         return _gravar_opus(caminho, tags, capa, dry_run=dry_run)
     if extensao in (".mp4", ".m4a"):
         return _gravar_mp4(caminho, faixa, tags, capa, dry_run=dry_run)
@@ -275,9 +276,15 @@ def _gravar_flac(
 def _gravar_opus(
     caminho: str, tags: dict[str, list[str]], capa: bytes | None, *, dry_run: bool = False
 ) -> list[str]:
-    from mutagen.oggopus import OggOpus
+    audio: Any
+    if caminho.lower().endswith(".ogg"):
+        from mutagen.oggvorbis import OggVorbis
 
-    audio = OggOpus(caminho)
+        audio = OggVorbis(caminho)
+    else:
+        from mutagen.oggopus import OggOpus
+
+        audio = OggOpus(caminho)
     mudancas: list[str] = []
     for chave, valores in tags.items():
         if list(audio.get(chave, [])) != valores:

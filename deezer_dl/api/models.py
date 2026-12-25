@@ -89,7 +89,80 @@ class Playlist:
 
 @dataclass
 class ResultadoBusca:
+    """Item de busca/catálogo com o que a API pública entrega.
+
+    Campo ausente fica ``None``/vazio (nunca inventado): a busca
+    interativa mostra só o que veio (álbum, duração, ano, explícito,
+    rank, nº de faixas) e o seletor do núcleo recebe ``meta()``.
+    """
+
     id: str
     tipo: str  # track | album | artist | playlist
     titulo: str
     artista: str = ""
+    artista_id: str = ""
+    album: str = ""
+    album_id: str = ""
+    duracao_segundos: float | None = None
+    ano: int | None = None
+    data: str = ""
+    explicita: bool | None = None
+    rank: int | None = None
+    total_faixas: int | None = None
+    capa_url: str = ""
+    link: str = ""
+    isrc: str = ""
+
+    @property
+    def duracao_texto(self) -> str:
+        if not self.duracao_segundos:
+            return ""
+        total = int(round(self.duracao_segundos))
+        horas, resto = divmod(total, 3600)
+        minutos, segundos = divmod(resto, 60)
+        if horas:
+            return f"{horas}:{minutos:02d}:{segundos:02d}"
+        return f"{minutos}:{segundos:02d}"
+
+    def rotulo(self) -> str:
+        """``Artista — Título`` (playlist/artista: só o título)."""
+        if self.artista and self.tipo in ("track", "album"):
+            return f"{self.artista} — {self.titulo}"
+        return self.titulo
+
+    def detalhe(self) -> str:
+        """Detalhes reais p/ lista textual, separados por ``·``."""
+        partes: list[str] = []
+        if self.album and self.tipo == "track":
+            partes.append(self.album)
+        if self.ano:
+            partes.append(str(self.ano))
+        if self.duracao_texto:
+            partes.append(self.duracao_texto)
+        if self.total_faixas:
+            rotulo_total = "lançamento(s)" if self.tipo == "artist" else "faixa(s)"
+            partes.append(f"{self.total_faixas} {rotulo_total}")
+        if self.explicita:
+            partes.append("explícita")
+        if self.rank:
+            partes.append(f"rank {self.rank}")
+        return " · ".join(partes)
+
+    def meta(self) -> dict[str, object]:
+        """Dict ``meta`` do ``ultra_core.ui.seletor`` (sem qualidade:
+        a busca não promete tier que o plano ainda não entregou)."""
+        return {
+            "title": self.titulo,
+            "name": self.titulo,
+            "artist": self.artista,
+            "owner": self.artista,
+            "album": self.album,
+            "year": str(self.ano or ""),
+            "type": {"track": "faixa", "album": "álbum", "artist": "artista", "playlist": "playlist"}.get(
+                self.tipo, self.tipo
+            ),
+            "duration": self.duracao_texto,
+            "count": self.total_faixas if self.total_faixas is not None else "",
+            "tracks_count": self.total_faixas or "",
+            "quality": "",
+        }
