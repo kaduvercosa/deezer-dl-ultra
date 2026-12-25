@@ -35,7 +35,11 @@ repositório. Chaves principais:
   (embutida/arquivo/ambos), `lyrics_word_sync`,
   `lyrics_auto_translation`, `lyrics_translation_lang`,
   `lyrics_providers`, `only_synced_lyrics`, `og_cover` (capa Apple
-  HQ), `embed_art`, `save_cover_file`, `embedded_art_size`,
+  HQ), `cover_priority` (prioridade da capa: `apple,deezer` é o
+  padrão — Deezer só como última opção se a Apple não encontrar;
+  `deezer,apple` inverte, `apple`/`deezer` usam só uma fonte;
+  flag `--cover-priority`; `og_cover = false`/`--no-og-cover`
+  desliga a Apple), `embed_art`, `save_cover_file`, `embedded_art_size`,
   `saved_art_size`. Ver [[Letras]].
 - **Tags**: `multi_value_tags`, `musicbrainz`, `no_credits` e os
   toggles `no_*_tag` (ex.: `no_genre_tag`, `no_replaygain_tag`,

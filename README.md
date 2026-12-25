@@ -37,8 +37,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   `dzr.page.link`) são resolvidos antes do parse.
 - **Prévia oficial de 30s** com `--preview`: funciona sem login;
   baixa o MP3 de prévia que a API pública entrega, com tags (COMMENT
-  nas 8 categorias do núcleo), capa por álbum (Apple HQ com
-  `og_cover`, reuso avisado uma vez), letras dos provedores do
+  nas 8 categorias do núcleo), capa por álbum (Apple HQ primeiro,
+  capa do Deezer só como última opção se a Apple não encontrar;
+  prioridade em `cover_priority`/`--cover-priority`, reuso avisado
+  uma vez), letras dos provedores do
   núcleo (LRC/TTML, formato e local independentes, word-sync) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.

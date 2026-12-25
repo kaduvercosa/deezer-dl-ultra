@@ -37,7 +37,7 @@ Sem ARL e sem `--preview`, cada faixa degrada com erro claro,
 sentinela `.missing.txt` e `retry` coerentes (nada é gravado como
 se fosse completo). Com `--preview`, baixa a prévia oficial de 30s
 que a API pública entrega, com tags (COMMENT nas 8 categorias),
-capa por álbum (Apple HQ com `og_cover`, reuso avisado uma vez) e
+capa por álbum (Apple HQ primeiro, Deezer por último — `cover_priority`/`--cover-priority`, reuso avisado uma vez) e
 letras — nunca rotulada como FLAC/320. Confira os termos do Deezer
 para salvar/usar a prévia.
 

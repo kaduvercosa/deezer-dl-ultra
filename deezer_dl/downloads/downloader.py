@@ -65,6 +65,11 @@ class ResultadoItem:
     # Aviso visível (árvore/resumo/Atalho) quando o entregue ficou
     # abaixo do pedido -- fallback nunca é silencioso.
     aviso: str = ""
+    # Origem real da capa embutida e da letra (provedor · sincronia),
+    # p/ árvore/resumo/COMMENT mostrarem o que foi entregue; vazio =
+    # não buscado/não encontrado nesta execução nem na tag existente.
+    capa_origem: str = ""
+    letra_origem: str = ""
 
 
 @dataclass
@@ -475,15 +480,21 @@ def _completar_letra(
     apple_faixa: str,
     apple_album: str,
     etapa: Callable[[str], None] | None,
-) -> None:
-    """Letra completa na matriz formato x local, nova ou existente."""
+) -> str:
+    """Letra completa na matriz formato x local, nova ou existente.
+
+    Devolve a origem (``provedor · sincronizada · formato/local``)
+    p/ árvore/resumo; já completa devolve a origem gravada na tag.
+    """
     if not settings.lyrics:
-        return
+        return ""
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
         resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa)
         origem = origem_letra(resultado)
+        if not origem and resultado.get("ja_completa"):
+            origem = tags_escrita.origem_do_comentario(destino, "letra")
         if origem:
             tags_escrita.gravar(
                 destino,
@@ -496,8 +507,9 @@ def _completar_letra(
                 apple_album=apple_album,
                 omitir=tags_escrita.toggles_ligados(settings),
             )
+        return origem
     except Exception:
-        pass  # letra é extra: nunca derruba o download
+        return ""  # letra é extra: nunca derruba o download
 
 
 def trabalhadores_efetivos(settings: Settings, total: int) -> int:
@@ -535,9 +547,9 @@ def baixar_faixa(
     # download) só na hora de gravar as tags.
     ext_padrao = _extensao_padrao(settings)
 
-    def _letra(destino_letra: str, qualidade_letra: str) -> None:
+    def _letra(destino_letra: str, qualidade_letra: str) -> str:
         if letra_no_worker:
-            _completar_letra(
+            return _completar_letra(
                 settings,
                 cliente,
                 faixa,
@@ -549,6 +561,7 @@ def baixar_faixa(
                 apple_album,
                 etapa,
             )
+        return ""
 
     if destino_reservado:
         destino = destino_reservado
@@ -560,7 +573,7 @@ def baixar_faixa(
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
             qualidade_existente = _qualidade_existente(settings, destino)
-            _letra(destino, qualidade_existente)
+            letra_origem = _letra(destino, qualidade_existente)
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -577,6 +590,8 @@ def baixar_faixa(
                         ext_real,
                     )
                 ),
+                capa_origem=tags_escrita.origem_do_comentario(destino, "capa"),
+                letra_origem=letra_origem or tags_escrita.origem_do_comentario(destino, "letra"),
             )
     else:
         nome = nome_arquivo(settings, faixa)
@@ -584,7 +599,7 @@ def baixar_faixa(
         if os.path.isfile(destino):
             ext_real = os.path.splitext(destino)[1].upper().lstrip(".") or "MP3"
             qualidade_existente = _qualidade_existente(settings, destino)
-            _letra(destino, qualidade_existente)
+            letra_origem = _letra(destino, qualidade_existente)
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -601,6 +616,8 @@ def baixar_faixa(
                         ext_real,
                     )
                 ),
+                capa_origem=tags_escrita.origem_do_comentario(destino, "capa"),
+                letra_origem=letra_origem or tags_escrita.origem_do_comentario(destino, "letra"),
             )
 
     if settings.preview:
@@ -626,7 +643,7 @@ def baixar_faixa(
             raise DownloadError(f"{faixa.titulo or faixa.id}: stream vazio")
         destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         if os.path.isfile(destino) and id_da_tag(destino) == faixa.id:
-            _letra(destino, qualidade_da_tag(destino))
+            letra_origem = _letra(destino, qualidade_da_tag(destino))
             return ResultadoItem(
                 faixa=faixa,
                 caminho=destino,
@@ -639,6 +656,8 @@ def baixar_faixa(
                     _formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
                     codec,
                 ),
+                capa_origem=tags_escrita.origem_do_comentario(destino, "capa"),
+                letra_origem=letra_origem or tags_escrita.origem_do_comentario(destino, "letra"),
             )
         letra = ""
     else:
@@ -696,7 +715,7 @@ def baixar_faixa(
     finally:
         if temporario and os.path.exists(temporario):
             os.remove(temporario)
-    _letra(destino, qualidade_real)
+    letra_origem = _letra(destino, qualidade_real)
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,
@@ -704,6 +723,8 @@ def baixar_faixa(
         tier=QUALITY_NAMES[settings.quality],
         codec=codec,
         aviso="" if settings.preview else aviso_fallback(settings.quality, qualidade_real, codec),
+        capa_origem=capa_origem if capa and settings.embed_art else "",
+        letra_origem=letra_origem,
     )
 
 
@@ -940,6 +961,7 @@ async def baixar_plano(
     progresso: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[str], None] | None = None,
     buscar_capas: Callable[[], dict[str, tuple[bytes, str]]] | None = None,
+    inicio: Callable[[int, Faixa], None] | None = None,
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
 
@@ -978,6 +1000,8 @@ async def baixar_plano(
         return plano.capas.get(album_id, (capa, plano.capa_origem))
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
+        if inicio is not None:
+            inicio(indice, faixa)
         if dry_run:
             resultado = ResultadoItem(
                 faixa=faixa,
@@ -1044,8 +1068,10 @@ async def baixar_plano(
         async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
             faixa = resultado.faixa
             capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+            if capa_faixa and settings.embed_art and not resultado.capa_origem:
+                resultado.capa_origem = origem_capa
             apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
-            await asyncio.to_thread(
+            resultado.letra_origem = await asyncio.to_thread(
                 _completar_letra,
                 settings,
                 cliente,

@@ -59,7 +59,9 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
 - `--on-complete`/`--on-error` por lançamento, `--on-finish` uma vez na
   sessão, `--webhook`, `--ntfy`, `--rescan`
   navidrome/subsonic/plex/jellyfin; `hooks` mostra o estado sem segredo
-- `--adaptive-workers`, `--delay`, `--limit-rate`, `--no-pipeline`
+- `--adaptive-workers`, `--delay`, `--limit-rate`, `--no-pipeline`,
+  `--cover-priority apple,deezer|deezer,apple|apple|deezer`
+  (padrão `apple,deezer`: Deezer só como última opção)
 
 ## Sistema
 

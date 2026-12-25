@@ -86,6 +86,12 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
     ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
     ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
+    ChaveConfig(
+        "cover_priority",
+        "texto",
+        "apple,deezer",
+        descricao="prioridade da capa: apple,deezer (Deezer por último) | deezer,apple | apple | deezer",
+    ),
     # segment_workers/download_parts foram removidos (fatia 2): o
     # stream completo é fronteira e a prévia é arquivo único sem
     # retomada por partes; chave antiga no config.ini é ignorada.
@@ -184,6 +190,7 @@ class Settings:
     check_storage: bool = True
     multi_value_tags: bool = False
     og_cover: bool = True
+    cover_priority: str = "apple,deezer"
     embed_art: bool = True
     save_cover_file: bool = True
     embedded_art_size: str = "org"
@@ -304,6 +311,17 @@ class Settings:
         limite_taxa_bytes(self.limit_rate)  # valida o formato (erro claro)
         if self.ui_density not in ("auto", "compact", "comfortable"):
             raise ConfigError(f"--ui inválido: {self.ui_density!r} (use auto, compact ou comfortable)")
+        fontes_capa = [f.strip().lower() for f in str(self.cover_priority or "").split(",") if f.strip()]
+        if (
+            not fontes_capa
+            or any(f not in ("apple", "deezer") for f in fontes_capa)
+            or len(set(fontes_capa)) != len(fontes_capa)
+        ):
+            raise ConfigError(
+                f"cover_priority inválido: {self.cover_priority!r} "
+                "(use apple,deezer | deezer,apple | apple | deezer)"
+            )
+        self.cover_priority = ",".join(fontes_capa)
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"

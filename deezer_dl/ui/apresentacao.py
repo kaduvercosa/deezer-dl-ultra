@@ -62,3 +62,28 @@ def emitir(accent_color: str, *blocos: Any) -> None:
     texto = juntar_blocos(*blocos)
     if texto:
         print(texto)
+
+
+def destino_curto(caminho: str) -> str:
+    """Destino legível no painel: container iOS e home viram ``~/...``.
+
+    O caminho expandido do a-Shell
+    (``/var/mobile/Containers/Data/Application/<UUID>/Documents/...``)
+    estourava o painel estreito quebrando no meio do UUID; o que
+    importa mostrar é ``~/Documents/...``. Caminho fora da home e sem
+    container fica como está (o painel quebra dentro da borda).
+    Só exibição: o destino real de gravação não muda.
+    """
+    texto = str(caminho or "").replace("\\", "/")
+    if not texto:
+        return texto
+    marcador = "/Containers/Data/Application/"
+    if marcador in texto:
+        resto = texto.split(marcador, 1)[1]
+        partes = resto.split("/", 1)
+        if len(partes) == 2 and partes[1].startswith("Documents"):
+            return "~/" + partes[1]
+    casa = os.path.expanduser("~").replace("\\", "/").rstrip("/")
+    if casa and (texto == casa or texto.startswith(casa + "/")):
+        return "~" + texto[len(casa) :]
+    return texto

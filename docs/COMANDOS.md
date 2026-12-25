@@ -22,7 +22,10 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
   gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum em
   paralelo sobrepostas ao download, letra em estágio próprio depois
   (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
-  `--limit-rate 500K|5M` (prévia/capa), planejamento de alvos/artista/
+  `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
+  apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
+  capa do Deezer só como última opção se a Apple HQ não encontrar;
+  `--no-og-cover` desliga a Apple), planejamento de alvos/artista/
   playlist-como-álbuns/retry em paralelo. `--segment-workers` e
   `--download-parts` foram removidos (stream completo é fronteira;
   chave antiga no config é ignorada).

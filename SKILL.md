@@ -54,7 +54,7 @@ de alterações a cada mudança; README só quando visível ao usuário.
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),
-  Atalho 32 ordenado, capa por álbum/Apple, qualidade sondada,
+  Atalho 32 ordenado, capa por álbum (Apple HQ primeiro, Deezer por último; `cover_priority`/`--cover-priority`), qualidade sondada,
   organize/tags agrupados com journal/undo. Sem publicar.
 - Entitlement tri-state: HQ/lossless/Hi-Res (`can_stream_hires`)
   só afirmados quando a resposta

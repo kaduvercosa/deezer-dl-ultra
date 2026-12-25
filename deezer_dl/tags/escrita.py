@@ -161,6 +161,16 @@ def ler_comentario(caminho: str) -> str:
     return comentarios[0] if comentarios else ""
 
 
+def origem_do_comentario(caminho: str, slot: str) -> str:
+    """Valor de um slot do COMMENT (ex.: ``letra``/``capa``), ou ``""``.
+
+    É o que a árvore/resumo mostram p/ arquivo já existente: provedor
+    e sincronia da letra e origem da capa vêm da tag gravada, nunca
+    de promessa da execução atual.
+    """
+    return valor_do_slot_comentario(ler_comentario(caminho), slot) or ""
+
+
 def qualidade_do_comentario(comentario: str) -> str:
     """Qualidade real do slot 02.1; legado pelado volta como está."""
     valor = valor_do_slot_comentario(comentario, "qualidade")

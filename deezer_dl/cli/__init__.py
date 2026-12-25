@@ -61,10 +61,11 @@ from deezer_dl.downloads.downloader import (
     nomes_m3u_colecao,
     planejar_album,
     planejar_playlist,
+    trabalhadores_efetivos,
     verificar_espaco,
 )
 from deezer_dl.nucleo.exceptions import DeezerUltraError
-from deezer_dl.ui.apresentacao import Apresentacao, apresentacao
+from deezer_dl.ui.apresentacao import Apresentacao, apresentacao, destino_curto
 from deezer_dl.ui.home import home_texto
 
 COMANDOS = [
@@ -239,6 +240,12 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
     p.add_argument("--lyrics-provider", action="append", default=[])
     p.add_argument("--og-cover", action="store_true", default=None)
     p.add_argument("--no-og-cover", action="store_true")
+    p.add_argument(
+        "--cover-priority",
+        default="",
+        metavar="FONTES",
+        help="prioridade da capa: apple,deezer (padrão, Deezer por último) | deezer,apple | apple | deezer",
+    )
     p.add_argument("--no-cover", action="store_true")
     p.add_argument("--limit-rate", default="", help="limite de taxa da prévia/capa (ex.: 500K, 5M)")
     p.add_argument("--delay", type=float, default=None, help="pausa em segundos antes de cada faixa")
@@ -712,6 +719,8 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics_auto_translation = True
     if getattr(args, "lyrics_provider", None):
         settings.lyrics_providers = ",".join(args.lyrics_provider)
+    if getattr(args, "cover_priority", ""):
+        settings.cover_priority = args.cover_priority
     if getattr(args, "no_og_cover", False):
         settings.og_cover = False
     if getattr(args, "no_cover", False):
@@ -764,6 +773,120 @@ def _indice_faixa(resultado: ResultadoItem, total: int) -> str:
     return f"[{faixa.numero or 0:02d}/{total:02d}]"
 
 
+# Respiro entre blocos do terminal (painel -> etapas -> árvore ->
+# resumo -> próximo painel): um bloco novo nunca cola no anterior,
+# igual ao juntar_blocos dos irmãos. O Atalho não usa isto (texto
+# puro próprio) e o primeiro bloco da execução não leva respiro.
+_bloco_emitido = False
+
+
+def _respiro() -> None:
+    global _bloco_emitido
+    if _bloco_emitido:
+        print()
+    _bloco_emitido = True
+
+
+def _emitir_linhas(linhas: list[str]) -> None:
+    if linhas:
+        _respiro()
+        print("\n".join(linhas))
+
+
+def _ramos_resultado(
+    settings: settings_mod.Settings,
+    plano: PlanoLote,
+    resultado: ResultadoItem,
+    *,
+    dry_run: bool = False,
+) -> list[tuple[str, str]]:
+    """Ramos da árvore da faixa: Arquivo/Capa/Letras/Qualidade.
+
+    Só o que a execução/tag provam: capa com origem (e reuso do
+    álbum), letra com provedor e sincronização, qualidade real
+    entregue e aviso de fallback quando ficou abaixo do pedido.
+    """
+    ramos: list[tuple[str, str]] = []
+    if resultado.caminho:
+        ramos.append(("Arquivo", os.path.basename(resultado.caminho)))
+    capa_origem = resultado.capa_origem
+    if not capa_origem:
+        capa_origem = plano.capas.get(resultado.faixa.album_id, (None, ""))[1]
+    if settings.embed_art or settings.save_cover_file:
+        if capa_origem:
+            reuso = (
+                "reutilizada do álbum"
+                if len(plano.faixas) > 1
+                and sum(1 for f in plano.faixas if f.album_id == resultado.faixa.album_id) > 1
+                else ""
+            )
+            ramos.append(("Capa", " · ".join(p for p in (capa_origem, reuso) if p)))
+        elif not dry_run and not resultado.erro:
+            ramos.append(("Capa", "sem capa encontrada"))
+    if settings.lyrics and not dry_run:
+        if resultado.letra_origem:
+            ramos.append(("Letras", resultado.letra_origem))
+        elif not resultado.erro:
+            ramos.append(("Letras", "nenhuma letra encontrada"))
+    qualidade = resultado.qualidade_real
+    if qualidade or resultado.aviso:
+        ramos.append(("Qualidade", " · ".join(p for p in (qualidade, resultado.aviso) if p)))
+    return ramos
+
+
+def _emitir_arvore(
+    ap: Apresentacao,
+    settings: settings_mod.Settings,
+    plano: PlanoLote,
+    resultados: list[ResultadoItem],
+    *,
+    dry_run: bool = False,
+) -> None:
+    """Árvore de downloads no desenho do qobuz (bloco atômico/faixa).
+
+    Sequencial e paralelo usam o mesmo bloco do núcleo
+    (``Concluído``/``Não concluída`` + ramos rotulados no largo, sem
+    rótulo no estreito, quebra dentro da largura); existente/dry-run
+    sai como aviso amarelo com os mesmos ramos em detalhe. A árvore
+    sai depois do estágio de letra: provedor/sincronia entram de
+    verdade, nunca somem por pipeline.
+    """
+    if not resultados:
+        return
+    _respiro()
+    terminal = ap.terminal
+    total = len(plano.faixas) or len(resultados)
+    for resultado in resultados:
+        indice = _indice_faixa(resultado, total).strip("[]")
+        nome = resultado.faixa.titulo or resultado.faixa.id
+        ramos = _ramos_resultado(settings, plano, resultado, dry_run=dry_run)
+        token_indice = terminal.set_track_index(indice)
+        try:
+            if resultado.pulada and not resultado.erro:
+                rotulo = "Dry-run" if dry_run else "Já existe"
+                terminal.skip(f"{rotulo}: {nome}")
+                for pos, (ramo, texto) in enumerate(ramos):
+                    marca = terminal.tree_last() if pos == len(ramos) - 1 else terminal.tree_mid()
+                    terminal.detail(terminal.faint(f"{marca} {ramo}  {texto}"), indent=11)
+                continue
+            token_vista = terminal.begin_track_view(parallel=True)
+            try:
+                if resultado.erro:
+                    terminal.anotar_ramo("Erro", resultado.erro)
+                for ramo, texto in ramos:
+                    if ramo == "Arquivo":
+                        terminal.done(terminal.tail("Áudio transferido", texto))
+                    elif ramo == "Letras":
+                        terminal.lyrics(terminal.tail("Letras:", texto))
+                    else:
+                        terminal.anotar_ramo(ramo, texto)
+                terminal.finish_track_view(nome, success=not resultado.erro)
+            finally:
+                terminal.end_track_view(token_vista)
+        finally:
+            terminal.reset_track_index(token_indice)
+
+
 def _resumo_lote(
     ap: Apresentacao,
     titulo: str,
@@ -780,8 +903,13 @@ def _resumo_lote(
     for resultado in baixadas + puladas:
         if resultado.qualidade_real:
             contagem[resultado.qualidade_real] = contagem.get(resultado.qualidade_real, 0) + 1
+    from deezer_dl.downloads.qualidade import posto_qualidade
+
     qualidade = " · ".join(
-        f"{nome} ×{total}" if total > 1 else nome for nome, total in sorted(contagem.items())
+        f"{nome} ×{total}" if total > 1 else nome
+        for nome, total in sorted(
+            contagem.items(), key=lambda item: (-(posto_qualidade(item[0]) or -1), item[0])
+        )
     )
     itens = []
     for resultado in resultados:
@@ -792,6 +920,10 @@ def _resumo_lote(
             detalhe = resultado.qualidade_real
         else:
             status, detalhe = "baixada", resultado.qualidade_real
+            if resultado.capa_origem:
+                detalhe = " · ".join(p for p in (detalhe, f"capa {resultado.capa_origem}") if p)
+            if resultado.letra_origem:
+                detalhe = " · ".join(p for p in (detalhe, f"letra {resultado.letra_origem}") if p)
             if resultado.aviso:
                 detalhe = f"{detalhe} · aviso: {resultado.aviso}"
         itens.append(
@@ -802,20 +934,18 @@ def _resumo_lote(
                 detalhe,
             )
         )
-    print(
-        "\n".join(
-            ap.resumo_download(
-                titulo,
-                subtitulo=subtitulo,
-                pares=[
-                    ("Destino", pasta),
-                    ("Baixadas", str(len(baixadas))),
-                    ("Existentes", str(len(puladas))),
-                    ("Falhas", str(len(falhas))),
-                ],
-                itens=itens,
-                qualidade=qualidade,
-            )
+    _emitir_linhas(
+        ap.resumo_download(
+            titulo,
+            subtitulo=subtitulo,
+            pares=[
+                ("Destino", destino_curto(pasta)),
+                ("Baixadas", str(len(baixadas))),
+                ("Existentes", str(len(puladas))),
+                ("Falhas", str(len(falhas))),
+            ],
+            itens=itens,
+            qualidade=qualidade,
         )
     )
 
@@ -862,36 +992,46 @@ def _executar_plano(
 
         if len(plano.faixas) > 1 and not atalho:
             albuns = len({f.album_id or f.id for f in plano.faixas})
-            print(
-                f"Capa reutilizada: buscada uma vez por álbum ({albuns} álbum(ns)) "
-                "em paralelo ao download e reaproveitada nas faixas."
+            _emitir_linhas(
+                ap.texto(
+                    f"Capa: buscada uma vez por álbum ({albuns} álbum(ns)), "
+                    "em paralelo ao download, e reutilizada nas faixas."
+                )
             )
     total = len(plano.faixas)
     concluidas = 0
+    ordem_conclusao: list[ResultadoItem] = []
+    iniciou = False
+
+    def inicio(_indice: int, faixa: Faixa) -> None:
+        # Etapa ao vivo igual aos irmãos: [01/02] Baixando: título.
+        # No paralelo as largadas saem conforme o worker pega a
+        # faixa; o bloco final de cada uma sai atômico na árvore.
+        nonlocal iniciou
+        if atalho:
+            return
+        if not iniciou:
+            _respiro()
+            iniciou = True
+        terminal = ap.terminal
+        token = terminal.set_track_index(_indice_faixa(ResultadoItem(faixa=faixa), total).strip("[]"))
+        try:
+            terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {faixa.titulo or faixa.id}")
+        finally:
+            terminal.reset_track_index(token)
 
     def progresso(resultado: ResultadoItem) -> None:
         nonlocal concluidas
         concluidas += 1
-        indice = _indice_faixa(resultado, total)
         nome = resultado.faixa.titulo or resultado.faixa.id
         nome_completo = f"{resultado.faixa.artista} — {nome}".strip(" —")
         if atalho:
             etapa = "falha" if resultado.erro else ("existente" if resultado.pulada else "pronta")
             atalho_mod.EMISSOR.tela(concluidas, total, nome_completo, etapa)
             return
-        ramo = "└─" if concluidas == total else "├─"
-        if resultado.erro:
-            print(f"{ramo} {indice} {nome} — falha: {resultado.erro}")
-        elif resultado.pulada:
-            print(
-                f"{ramo} {indice} {nome} — {'dry-run' if dry_run else 'já existe'}"
-                + (f" ({resultado.qualidade_real})" if resultado.qualidade_real else "")
-            )
-        else:
-            print(
-                f"{ramo} {indice} {nome} — {resultado.qualidade_real}"
-                + (f" · aviso: {resultado.aviso}" if resultado.aviso else "")
-            )
+        # Terminal: a árvore sai depois do estágio de letra (provedor
+        # e sincronia dentro do bloco), na ordem de conclusão.
+        ordem_conclusao.append(resultado)
 
     def etapa(texto: str) -> None:
         # Etapa da letra (provedor) na tela do Atalho; no terminal a
@@ -919,6 +1059,7 @@ def _executar_plano(
             progresso=progresso,
             etapa=etapa,
             buscar_capas=buscar_capas,
+            inicio=inicio,
         )
     )
     if plano.capas and capa is None:
@@ -939,6 +1080,13 @@ def _executar_plano(
     if atalho:
         atalho_mod.registrar(resultados)
     else:
+        _emitir_arvore(
+            ap,
+            settings,
+            plano,
+            ordem_conclusao or resultados,
+            dry_run=dry_run,
+        )
         _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
     return 1 if any(r.erro for r in resultados) else 0
 
@@ -1406,32 +1554,57 @@ def _cmd_dl(
                 continue
             if not atalho:
                 aviso = verificar_espaco(settings)
+                trabalhadores = trabalhadores_efetivos(settings, 2)
+                modo = (
+                    "Sequencial (1 worker)"
+                    if trabalhadores <= 1
+                    else f"Paralelo ({settings.max_workers} workers)"
+                )
+                if settings.lyrics:
+                    provedores = settings.lyrics_providers or "provedores do núcleo"
+                    sincronia = "sincronizada" if settings.synced_lyrics else "sem exigência de sincronia"
+                    if settings.only_synced_lyrics:
+                        sincronia = "só sincronizada"
+                    letra = (
+                        f"{provedores} · {sincronia} · {settings.lyrics_format}/{settings.lyrics_location}"
+                    )
+                else:
+                    letra = "desligada"
+                if settings.embed_art or settings.save_cover_file:
+                    from deezer_dl.downloads.capa import ordem_fontes
+
+                    rotulos = {"apple": "Apple HQ com prova", "deezer": "Deezer"}
+                    capa = " → ".join(rotulos[f] for f in ordem_fontes(settings)) + " · uma vez por álbum"
+                else:
+                    capa = "desligada"
                 pares = [
                     ("ID", ref.id),
                     (
                         "Qualidade pedida",
                         f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
                     ),
-                    ("Destino", settings.directory),
-                    ("Modo", f"Paralelo ({settings.max_workers} workers)"),
+                    ("Destino", destino_curto(settings.directory)),
+                    ("Modo", modo),
+                    ("Capa", capa),
+                    ("Letra", letra),
                 ]
                 if aviso:
                     pares.append(("Espaço livre", aviso))
-                print(
-                    "\n".join(
-                        ap.painel(
-                            {
-                                "album": "ÁLBUM",
-                                "track": "FAIXA",
-                                "playlist": "PLAYLIST",
-                                "artist": "ARTISTA",
-                            }.get(ref.tipo, "DEEZER"),
-                            pares=pares,
-                        )
+                _emitir_linhas(
+                    ap.painel(
+                        {
+                            "album": "ÁLBUM",
+                            "track": "FAIXA",
+                            "playlist": "PLAYLIST",
+                            "artist": "ARTISTA",
+                        }.get(ref.tipo, "DEEZER"),
+                        pares=pares,
                     )
                 )
             if dry_run and not atalho:
-                print(f"[dry-run] {ref.tipo or 'id'} {ref.id}: nada será baixado nem gravado")
+                _emitir_linhas(
+                    ap.texto(f"Simulação: {ref.tipo or 'id'} {ref.id} -- nada será baixado nem gravado")
+                )
             try:
                 if getattr(args, "tag_only", False):
                     codigo_alvo = _retag_ref(args, settings, cliente, ref)
@@ -3261,7 +3434,7 @@ def _capas_retroativas(
     if not candidatos:
         return 0, []
     cliente = _cliente(args, settings)
-    capas_por_url: dict[str, bytes] = {}
+    capas_por_album: dict[str, bytes | None] = {}
     import threading
 
     trava_capas = threading.Lock()
@@ -3270,14 +3443,24 @@ def _capas_retroativas(
         caminho, faixa_id = candidato
         try:
             faixa = cliente.faixa(faixa_id)
-            if not faixa.capa_url:
-                return caminho, None, f"{caminho}: catálogo sem capa para a faixa {faixa_id}"
+            chave = faixa.album_id or faixa.id
             with trava_capas:
-                capa = capas_por_url.get(faixa.capa_url)
-            if capa is None:
-                capa = cliente.baixar_capa(faixa.capa_url)
+                capa = capas_por_album.get(chave)
+                conhecida = chave in capas_por_album
+            if not conhecida:
+                # Mesma prioridade do download: Apple HQ primeiro,
+                # capa do Deezer só como última opção.
+                import dataclasses
+
+                from deezer_dl.downloads.capa import buscar_capa_album
+
+                capa, _origem = buscar_capa_album(
+                    dataclasses.replace(settings, embed_art=True), cliente, [faixa]
+                )
                 with trava_capas:
-                    capas_por_url[faixa.capa_url] = capa
+                    capas_por_album[chave] = capa
+            if not capa:
+                return caminho, None, f"{caminho}: nenhuma capa encontrada para a faixa {faixa_id}"
             return caminho, capa, ""
         except Exception as exc:
             return caminho, None, f"{caminho}: {exc}"
@@ -4028,6 +4211,8 @@ def _configurar_logging(argv: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
+    global _bloco_emitido
+    _bloco_emitido = False
     bruto = list(sys.argv[1:] if argv is None else argv)
     _configurar_demora_da_cli(bruto)
     _configurar_logging(bruto)

@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Terminal na organização do qobuz: respiro entre painel, etapa de
+  capa, largadas (`Baixando:`), árvore de downloads (bloco atômico
+  por faixa com Arquivo/Letras/Capa/Qualidade, sequencial e
+  paralelo, estreito sem vazar da largura) e resumo; destino de
+  container iOS encurtado (`~/Documents/...`) quebrando dentro do
+  painel; capa/letra com provedor e sincronização na árvore e no
+  resumo; qualidade real Hi-Res com aviso de fallback quando o
+  entregue ficou em 16bit. Prioridade da capa configurável
+  (`cover_priority`/`--cover-priority`, padrão `apple,deezer`:
+  Deezer só como última opção se a Apple não encontrar; vale
+  também no retroativo `--covers-only`).
+
 - Paridade fatia 1 com qobuz/tidal: ReplayGain calculado local
   (`tags --calcular-replaygain [--replaygain-tolerante]`, FFmpeg/EBU
   R128 via ultra-core, só GAIN/PEAK ausentes/zerados), toggles
