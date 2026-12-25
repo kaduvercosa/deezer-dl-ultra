@@ -352,6 +352,18 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
                     "accent_color",
                     resolver_accent(cfg.get(secao, "accent_color")),
                 )
+            # max_workers legado: a versão anterior do deezer aceitava
+            # até 32 e a tabela comum valida até 16; valor salvo em
+            # 17-32 normaliza p/ 16 em memória antes da validação,
+            # senão até o `config set` que corrigiria falhava (review
+            # devin). O arquivo não é reescrito aqui.
+            if cfg.has_option(secao, "max_workers"):
+                try:
+                    trabalhadores = int(cfg.get(secao, "max_workers").strip())
+                except ValueError:
+                    trabalhadores = 0
+                if 17 <= trabalhadores <= 32:
+                    cfg.set(secao, "max_workers", "16")
             valores = cfg_core.ler_valores(
                 cfg,
                 secao,
