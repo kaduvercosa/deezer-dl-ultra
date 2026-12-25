@@ -70,12 +70,19 @@ def test_devin_adicionar_aceita_link_curto(tmp_path, monkeypatch):
     from deezer_dl import fila as fila_mod
     from deezer_dl.api.referencia import Referencia
 
-    monkeypatch.setattr(cli, "resolver_referencia", lambda link: Referencia(tipo="album", id="111"))
+    vistos = {}
+    monkeypatch.setattr(cli, "_settings", lambda args: Settings(proxy="http://proxy:8080"))
+    monkeypatch.setattr(
+        cli,
+        "resolver_referencia",
+        lambda link, proxy="": vistos.update(proxy=proxy) or Referencia(tipo="album", id="111"),
+    )
     monkeypatch.setattr(fila_mod, "buscar_nome", lambda link: "Artista — Álbum")
     args = argparse.Namespace(
         acao="adicionar", links=["https://link.deezer.com/s/abc"], perfil="", atalho=False
     )
     assert cli._cmd_fila(args) == 0
+    assert vistos["proxy"] == "http://proxy:8080"  # proxy do perfil
     itens = cli._itens_fila()
     assert [i["link"] for i in itens] == ["https://link.deezer.com/s/abc"]
 
@@ -185,3 +192,39 @@ def test_devin_max_workers_legado_nao_bloqueia(tmp_path):
     assert settings_mod.carregar(str(pasta)).max_workers == 16
     # E o config set que corrige também funciona sobre o legado.
     assert settings_mod.definir("max_workers", "8", str(pasta)).max_workers == 8
+
+
+def test_devin_tag_only_nao_remove_da_fila(tmp_path, monkeypatch):
+    cli, _base = _preparar_fila(tmp_path, monkeypatch)
+    cli._gravar_item_deezer("https://www.deezer.com/album/111")
+    monkeypatch.setattr(cli, "_settings", lambda args: Settings(directory=str(tmp_path / "dl")))
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: object())
+    monkeypatch.setattr(cli, "_retag_ref", lambda args, settings, cliente, ref: 0)
+    args = argparse.Namespace(alvos=["@fila"], perfil="", dry_run=False, atalho=True, tag_only=True)
+    assert cli._cmd_dl(args) == 0
+    assert [i["estado"] for i in cli._itens_fila()] == ["pendente"]
+
+
+def test_devin_m3u_legado_e_undo_sem_sobrescrever_edicao(tmp_path):
+    raiz = tmp_path / "musica"
+    origem = raiz / "playlist"
+    _mp3_com_tags(origem / "Um.mp3", titulo="Um", album="Álbum Um")
+    _mp3_com_tags(origem / "Dois.mp3", titulo="Dois", album="Álbum Dois")
+    m3u = origem / "playlist.m3u"
+    original = "#EXTM3U\nUm.mp3\nCanção.mp3\n".encode("cp1252")
+    m3u.write_bytes(original)
+    diario = tmp_path / "diario.jsonl"
+    organizar(
+        str(raiz),
+        folder_format="{album_artist} - {album}",
+        track_format="{track_number}. {title}",
+        journal=str(diario),
+    )
+    # Canção preservada em cp1252, sem caractere de substituição.
+    assert "Canção.mp3".encode("cp1252") in m3u.read_bytes()
+    # Edição posterior não é sobrescrita pelo undo.
+    editado = m3u.read_bytes() + "Extra.mp3\n".encode("cp1252")
+    m3u.write_bytes(editado)
+    _movidos, erros = desfazer_organizar(str(diario), raiz=str(raiz))
+    assert m3u.read_bytes() == editado
+    assert any("editado depois" in e for e in erros)
