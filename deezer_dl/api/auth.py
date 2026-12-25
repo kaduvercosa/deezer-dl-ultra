@@ -64,6 +64,16 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         return Sessao()
     if not isinstance(dados, dict):
         return Sessao()
+    # Sessão gravada antes do tri-state não tem o marcador: o
+    # ``false`` dela pode ser só o default antigo (OAuth/sessão sem
+    # entitlement), não negação provada pela API -- vira None.
+    # ``true`` antigo continua prova.
+    confirmado = dados.get("entitlement_confirmado") is True
+
+    def _entitlement(valor: object) -> bool | None:
+        lido = bool_guardado(valor)
+        return lido if confirmado or lido is not False else None
+
     return Sessao(
         access_token=str(dados.get("access_token") or ""),
         arl=str(dados.get("arl") or ""),
@@ -72,8 +82,8 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         nome=str(dados.get("nome") or ""),
         metodo=str(dados.get("metodo") or "oauth"),
         guardado_em=int(dados.get("guardado_em") or 0),
-        can_stream_hq=bool_guardado(dados.get("can_stream_hq")),
-        can_stream_lossless=bool_guardado(dados.get("can_stream_lossless")),
+        can_stream_hq=_entitlement(dados.get("can_stream_hq")),
+        can_stream_lossless=_entitlement(dados.get("can_stream_lossless")),
         country=str(dados.get("country") or ""),
         offer_name=str(dados.get("offer_name") or ""),
     )
@@ -93,6 +103,9 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
         "guardado_em": sessao.guardado_em,
         "can_stream_hq": sessao.can_stream_hq,
         "can_stream_lossless": sessao.can_stream_lossless,
+        # Marcador do tri-state: false gravado daqui em diante é
+        # negação provada; sem ele (arquivo antigo), false é default.
+        "entitlement_confirmado": sessao.can_stream_hq is not None and sessao.can_stream_lossless is not None,
         "country": sessao.country,
         "offer_name": sessao.offer_name,
     }
@@ -160,7 +173,8 @@ def atualizar_entitlement(sessao: Sessao, dados: dict[str, object]) -> Sessao:
         if isinstance(valor, bool):
             setattr(sessao, campo, valor)
     for campo in ("country", "offer_name", "nome", "usuario_id"):
-        valor = str(dados.get(campo) or dados.get("name" if campo == "nome" else "id") or "")
+        chave_api = {"nome": "name", "usuario_id": "id"}.get(campo, campo)
+        valor = str(dados.get(campo) or dados.get(chave_api) or "")
         if valor:
             setattr(sessao, campo, valor)
     return sessao

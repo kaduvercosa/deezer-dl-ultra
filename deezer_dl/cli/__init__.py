@@ -1235,8 +1235,13 @@ def _estado_conta_atualizado(
             auth.estado_login(pasta),
             f"entitlement guardado; não foi possível confirmar agora ({detalhe})",
         )
-    auth.atualizar_entitlement(sessao, dados)
-    auth.salvar_sessao(sessao, pasta)
+    # Logout/troca de conta durante a consulta vence: só grava se a
+    # sessão guardada ainda for a mesma que foi consultada.
+    atual = auth.ler_sessao(pasta)
+    if atual.arl != sessao.arl or atual.metodo != sessao.metodo:
+        return auth.estado_login(pasta), "sessão mudou durante a consulta; resposta descartada"
+    auth.atualizar_entitlement(atual, dados)
+    auth.salvar_sessao(atual, pasta)
     return auth.estado_login(pasta), "entitlement confirmado agora na API do Deezer"
 
 

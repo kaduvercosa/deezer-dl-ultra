@@ -330,3 +330,73 @@ def test_resolve_sem_stream_dica_tri_state(qualidade):
     gw.get_track_url = lambda token, formato: None  # type: ignore[method-assign]
     with pytest.raises(Exception, match="não confirmado"):
         gw.resolve_stream_url({"SNG_ID": "1", "TRACK_TOKEN": "tt"}, qualidade, allow_fallback=False)
+
+
+def test_sessao_antiga_false_sem_marcador_e_desconhecida(tmp_path):
+    # Arquivo gravado antes do tri-state: false pode ser o default
+    # antigo (OAuth ou parsing sem aninhados), não negação provada.
+    pasta = str(tmp_path)
+    with open(os.path.join(pasta, "credentials.json"), "w", encoding="utf-8") as fh:
+        json.dump(
+            {
+                "arl": "arl-teste",
+                "metodo": "arl",
+                "nome": "Eduardo",
+                "can_stream_hq": False,
+                "can_stream_lossless": True,
+                "country": "",
+            },
+            fh,
+        )
+    estado = auth.estado_login(pasta)
+    assert estado["can_stream_hq"] is None
+    assert estado["can_stream_lossless"] is True  # true antigo é prova
+    assert estado["plano"] == "Lossless (FLAC)"
+
+
+def test_atualizar_entitlement_sem_pais_nao_vira_id():
+    sessao = auth.Sessao(arl="a", metodo="arl", country="BR", offer_name="Premium")
+    auth.atualizar_entitlement(sessao, {"id": "42", "name": "Eduardo"})
+    assert sessao.country == "BR"
+    assert sessao.offer_name == "Premium"
+    assert sessao.usuario_id == "42"
+    assert sessao.nome == "Eduardo"
+
+
+def test_auth_nao_restaura_sessao_apos_logout(tmp_path, monkeypatch, capsys):
+    pasta = str(tmp_path)
+    auth.salvar_sessao(auth.Sessao(arl="arl-teste", metodo="arl", nome="Eduardo"), pasta)
+
+    class FakeCliente:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def validar_arl_completo(self, arl):
+            auth.logout(pasta)  # logout em outro terminal na espera
+            return {"id": "42", "can_stream_hq": True, "country": "BR"}
+
+    monkeypatch.setattr("deezer_dl.cli.ClienteDeezer", FakeCliente)
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", pasta)
+    assert cli_main(["auth", "--json"]) == 1
+    dados = json.loads(capsys.readouterr().out)
+    assert dados["logado"] is False
+    assert not os.path.isfile(os.path.join(pasta, "credentials.json"))
+
+
+def test_entitlement_valores_texto_e_numero():
+    usuario = _usuario(
+        {
+            "license_token": "lt",
+            "web_hq": "true",
+            "mobile_lossless": 1,
+            "license_country": "BR",
+        }
+    )
+    assert usuario.can_stream_hq is True
+    assert usuario.can_stream_lossless is True
+    estranho = _usuario({"license_token": "lt", "web_hq": "talvez", "mobile_hq": 7})
+    assert estranho.can_stream_hq is None
+
+
+def test_aviso_fallback_rotulo_desconhecido_sem_aviso():
+    assert aviso_fallback(2, "qualidade desconhecida", "") == ""
