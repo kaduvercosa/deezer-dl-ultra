@@ -67,26 +67,36 @@ def slots_comentario(
     return slots
 
 
-def ler_comentario(caminho: str) -> str:
-    """COMMENT atual do arquivo (qualquer formato), "" se não houver."""
+def ler_comentarios(caminho: str) -> list[str]:
+    """Todos os valores de COMMENT, gerenciado primeiro.
+
+    O gerenciado é o quadro COMM sem descrição (MP3) ou o 1º valor
+    (demais formatos); os adicionais são notas de terceiros e o
+    retag nunca os apaga (review devin).
+    """
     try:
         if caminho.lower().endswith(".mp3"):
             from mutagen.id3 import ID3
 
-            for quadro in ID3(caminho).getall("COMM"):
-                if quadro.text:
-                    return str(quadro.text[0])
-            return ""
+            quadros = [q for q in ID3(caminho).getall("COMM") if q.text]
+            quadros.sort(key=lambda q: bool(getattr(q, "desc", "")))
+            return [str(q.text[0]) for q in quadros]
         from mutagen import File as MutagenFile
 
         audio = MutagenFile(caminho, easy=True)
         if audio is not None and audio.tags:
             for chave, valores in audio.tags.items():
                 if str(chave).lower() in ("comment", "description") and valores:
-                    return str(valores[0])
+                    return [str(v) for v in valores]
     except Exception:
         pass
-    return ""
+    return []
+
+
+def ler_comentario(caminho: str) -> str:
+    """COMMENT gerenciado atual do arquivo, "" se não houver."""
+    comentarios = ler_comentarios(caminho)
+    return comentarios[0] if comentarios else ""
 
 
 def qualidade_do_comentario(comentario: str) -> str:
@@ -197,21 +207,33 @@ def gravar(
     ``tags``) regrava mesmo quando só a ordem canonicaliza.
     """
     extensao = os.path.splitext(caminho)[1].lower()
+    comentarios = ler_comentarios(caminho)
     tags = montar_tags(
         faixa,
         multi=multi,
         qualidade_real=qualidade_real,
         letra=letra,
         letra_ttml=letra_ttml,
-        comentario_atual=ler_comentario(caminho),
+        comentario_atual=comentarios[0] if comentarios else "",
         capa_origem=capa_origem,
         letra_origem=letra_origem,
         apple_faixa=apple_faixa,
         apple_album=apple_album,
         forcar_ordem_comentario=forcar_ordem_comentario,
     )
+    if tags.get("COMMENT") and len(comentarios) > 1 and extensao != ".mp3":
+        # Valores adicionais de comentário ficam (só o gerenciado,
+        # 1º, é mesclado); no MP3 o quadro alvo é trocado no lugar.
+        tags["COMMENT"] = [tags["COMMENT"][0], *comentarios[1:]]
     if extensao == ".mp3":
-        return _gravar_mp3(caminho, faixa, tags, capa, dry_run=dry_run)
+        return _gravar_mp3(
+            caminho,
+            faixa,
+            tags,
+            capa,
+            dry_run=dry_run,
+            comentario_atual=comentarios[0] if comentarios else "",
+        )
     if extensao == ".flac":
         return _gravar_flac(caminho, tags, capa, dry_run=dry_run)
     if extensao == ".opus":
@@ -333,7 +355,13 @@ def _gravar_mp4(
 
 
 def _gravar_mp3(
-    caminho: str, faixa: Faixa, tags: dict[str, list[str]], capa: bytes | None, *, dry_run: bool = False
+    caminho: str,
+    faixa: Faixa,
+    tags: dict[str, list[str]],
+    capa: bytes | None,
+    *,
+    dry_run: bool = False,
+    comentario_atual: str = "",
 ) -> list[str]:
     from mutagen.id3 import (
         APIC,
@@ -397,8 +425,20 @@ def _gravar_mp3(
             id3.add(TXXX(encoding=3, desc=chave, text=tags[chave]))
             mudancas.append(chave)
     if tags.get("COMMENT"):
-        id3.delall("COMM")
-        id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
+        # Só o quadro gerenciado muda (o de mesmo texto atual, ou o
+        # sem descrição); quadros adicionais ficam com idioma e
+        # descrição intactos (review devin).
+        alvo = None
+        for quadro in id3.getall("COMM"):
+            if quadro.text and str(quadro.text[0]) == comentario_atual and comentario_atual:
+                alvo = quadro
+                break
+            if alvo is None and not getattr(quadro, "desc", ""):
+                alvo = quadro
+        if alvo is not None:
+            alvo.text = tags["COMMENT"]
+        else:
+            id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
         mudancas.append("COMMENT")
     if tags.get("LYRICS"):
         id3.delall("USLT")

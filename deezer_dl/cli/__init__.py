@@ -23,7 +23,7 @@ from deezer_dl import __version__
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa
-from deezer_dl.api.referencia import Referencia, eh_id, parse_referencia, resolver_referencia
+from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia
 from deezer_dl.biblioteca.local import (
     artistas,
     desfazer_organizar,
@@ -830,17 +830,33 @@ def _cmd_dl(
     codigos_por_alvo: dict[str, int] | None = None,
 ) -> int:
     dry_run = bool(getattr(args, "dry_run", False))
+
+    def _registrar_item_fila(item: dict[str, object] | None, codigo_item: int) -> None:
+        # @fila registra igual a `fila baixar`; dry-run não grava e
+        # item legado em memória (sem caminho) não tem onde gravar.
+        if item is None or dry_run or not item.get("caminho"):
+            return
+        if codigo_item == 0:
+            try:
+                os.remove(str(item["caminho"]))
+            except OSError:
+                pass
+        else:
+            _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
+
     brutos = alvos if alvos is not None else args.alvos
-    # (alvo, perfil): alvo direto usa o perfil do comando; item de
-    # @fila usa o perfil gravado no item (review devin).
-    alvos_perfil: list[tuple[str, str]] = [
-        (b, getattr(args, "perfil", "") or "") for b in brutos if b != "@fila"
+    # (alvo, perfil, item): alvo direto usa o perfil do comando; item
+    # de @fila usa o perfil gravado nele e carrega o próprio item p/
+    # o resultado atualizar o estado no disco, igual a `fila baixar`
+    # (review devin: sucesso saía da fila, falha virava .falhou).
+    alvos_perfil: list[tuple[str, str, dict[str, object] | None]] = [
+        (b, getattr(args, "perfil", "") or "", None) for b in brutos if b != "@fila"
     ]
     if "@fila" in brutos:
         # Simulação não grava nada: nem a migração da fila antiga.
         for item in _itens_fila(migrar=not dry_run):
             if item["estado"] == "pendente" and item["programa"] == "deezer":
-                alvos_perfil.append((str(item["link"]), str(item["perfil"] or "")))
+                alvos_perfil.append((str(item["link"]), str(item["perfil"] or ""), item))
     settings = _settings(args)
     _aplicar_flags(args, settings)
     ap = apresentacao(settings.accent_color)
@@ -854,7 +870,7 @@ def _cmd_dl(
             "nesta rodada (--preview) só a prévia de 30s é baixada."
         )
     codigo = 0
-    for bruto, perfil in alvos_perfil:
+    for bruto, perfil, item_fila in alvos_perfil:
         if perfil != perfil_atual:
             args_perfil = argparse.Namespace(**vars(args))
             args_perfil.perfil = perfil
@@ -871,6 +887,7 @@ def _cmd_dl(
             print(f"[!] {bruto}: {exc}", file=sys.stderr)
             if codigos_por_alvo is not None:
                 codigos_por_alvo[bruto] = 1
+            _registrar_item_fila(item_fila, 1)
             codigo |= 1
             continue
         codigo_bruto = 0
@@ -920,6 +937,7 @@ def _cmd_dl(
             codigo_bruto |= codigo_alvo
         if codigos_por_alvo is not None:
             codigos_por_alvo[bruto] = codigo_bruto
+        _registrar_item_fila(item_fila, codigo_bruto)
         codigo |= codigo_bruto
     return codigo
 
@@ -1737,7 +1755,11 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         adicionados = 0
         for link in args.links:
             try:
-                ref = parse_referencia(link)
+                # Link curto compartilhado resolve antes do parse,
+                # igual ao dl (review devin: a fila recusava o link
+                # válido); o item guarda o link como veio e o
+                # download resolve de novo.
+                ref = resolver_referencia(link)
             except DeezerUltraError as exc:
                 print(f"[!] {link}: {exc}", file=sys.stderr)
                 continue
@@ -2082,7 +2104,9 @@ def _atualizar_origem_letra(caminho: str, origem: str) -> None:
         assert audio_mp3.tags is not None
         quadros = audio_mp3.tags.getall("COMM")
         if quadros:
-            quadros[0].text = [novo]
+            # Gerenciado = quadro sem descrição; os demais ficam.
+            alvo = next((q for q in quadros if not getattr(q, "desc", "")), quadros[0])
+            alvo.text = [novo]
         else:
             audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=novo))
         audio_mp3.save()
