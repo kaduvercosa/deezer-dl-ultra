@@ -1,10 +1,10 @@
-"""Cliente da API pública oficial do Deezer (api.deezer.com).
+"""Cliente unificado do Deezer: API pública (``api.deezer.com``) + Gateway (ARL).
 
-Catálogo, busca, charts e gêneros sem login; dados da conta
-(favoritos e playlists) com o ``access_token`` do OAuth
-oficial. Nenhum endpoint privado, cookie de navegador ou token de
-API interna é usado. Erro da API vira erro claro em pt-BR, sem
-ecoar token.
+Catálogo, busca, charts e gêneros usam a API pública oficial sem login.
+Quando há sessão ARL, o ``ClienteGateway`` (``gw-light.php`` +
+``media.deezer.com/v1/get_url``) é acionado para recursos da conta, letras
+e download do stream completo autorizado pelo plano. Erros nunca ecoam
+credenciais.
 """
 
 from __future__ import annotations
@@ -12,11 +12,17 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from ultra_core.http_cliente import make_sync_client
 
+from deezer_dl.api.gateway import ClienteGateway, faixa_de_gw
 from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
+from deezer_dl.downloads import criptografia
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 BASE = "https://api.deezer.com"
+_LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
+_LIMITE_AUDIO = 300 * 1024 * 1024  # FLAC longo: teto defensivo de 300 MiB
+_TAMANHO_BLOCO = 64 * 1024
 
 
 def _texto(valor: object) -> str:
@@ -89,19 +95,56 @@ class ClienteDeezer:
         self,
         access_token: str = "",
         *,
+        arl: str = "",
         proxy: str = "",
         transporte: httpx.BaseTransport | None = None,
     ) -> None:
         self.access_token = access_token
+        self._arl = (arl or "").strip()
         self._proxy = proxy or None
         self._transporte = transporte
+        self._gateway: ClienteGateway | None = None
+
+    @property
+    def tem_arl(self) -> bool:
+        return bool(self._arl)
+
+    @property
+    def gateway(self) -> ClienteGateway:
+        if not self._arl:
+            raise AuthError("sem login ARL: rode `dzdl login` para baixar faixas completas")
+        if self._gateway is None:
+            self._gateway = ClienteGateway(
+                self._arl,
+                proxy=self._proxy or "",
+                transporte=self._transporte,
+            )
+        return self._gateway
+
+    def validar_arl(self, arl: str) -> dict[str, Any]:
+        """Valida uma sessão ARL via ``deezer.getUserData`` sem ecoar a credencial."""
+        info = self.validar_arl_completo(arl)
+        return {"id": info["id"], "name": info["name"]}
+
+    def validar_arl_completo(self, arl: str) -> dict[str, Any]:
+        """Valida uma sessão ARL e devolve dados da conta + capacidades de stream."""
+        gw = ClienteGateway(arl, proxy=self._proxy or "", transporte=self._transporte)
+        usuario = gw.get_user_data()
+        return {
+            "id": usuario.id,
+            "name": usuario.name,
+            "can_stream_hq": usuario.can_stream_hq,
+            "can_stream_lossless": usuario.can_stream_lossless,
+            "country": usuario.country,
+            "loved_tracks_id": usuario.loved_tracks_id,
+        }
 
     def _get(self, caminho: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         consulta = dict(params or {})
         if self.access_token:
             consulta["access_token"] = self.access_token
         try:
-            with httpx.Client(
+            with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
                 timeout=30,
@@ -230,18 +273,33 @@ class ClienteDeezer:
             if isinstance(t, dict)
         ]
 
-    # -- conta (OAuth) ----------------------------------------------------
+    # -- conta (OAuth ou ARL/Gateway) ---------------------------------------
     def _exigir_login(self) -> None:
-        if not self.access_token:
+        if not self.access_token and not self._arl:
             raise AuthError("sem login: rode `dzdl login` (passo a passo guiado)")
 
     def usuario(self) -> dict[str, Any]:
         self._exigir_login()
-        return self._get("/user/me")
+        if self.access_token:
+            return self._get("/user/me")
+        info = self.gateway.get_user_data()
+        return {
+            "id": info.id,
+            "name": info.name,
+            "country": info.country,
+            "can_stream_hq": info.can_stream_hq,
+            "can_stream_lossless": info.can_stream_lossless,
+        }
 
     def favoritos_faixas(self, limite: int = 1000) -> list[Faixa]:
         self._exigir_login()
-        return [faixa_de(f) for f in self._paginas("/user/me/tracks", limite)]
+        if self.access_token:
+            return [faixa_de(f) for f in self._paginas("/user/me/tracks", limite)]
+        ids = self.gateway.get_favorite_track_ids(limite=limite)
+        if not ids:
+            return []
+        brutas = self.gateway.get_tracks_by_ids(ids[:limite])
+        return [faixa_de_gw(item) for item in brutas]
 
     def favoritos_albuns(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
@@ -259,25 +317,67 @@ class ClienteDeezer:
 
     def minhas_playlists(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
+        if self.access_token:
+            return [
+                ResultadoBusca(id=_texto(p.get("id")), tipo="playlist", titulo=_texto(p.get("title")))
+                for p in self._paginas("/user/me/playlists", limite)
+            ]
+        playlists = self.gateway.get_user_playlists(limite=limite)
         return [
-            ResultadoBusca(id=_texto(p.get("id")), tipo="playlist", titulo=_texto(p.get("title")))
-            for p in self._paginas("/user/me/playlists", limite)
+            ResultadoBusca(
+                id=_texto(p.get("PLAYLIST_ID")),
+                tipo="playlist",
+                titulo=_texto(p.get("TITLE")),
+                artista=_texto(p.get("PARENT_USERNAME")),
+            )
+            for p in playlists
         ]
 
-    # -- binários públicos --------------------------------------------------
-    def baixar_bytes(self, url: str) -> bytes:
+    def buscar_letra(self, faixa_id: str) -> tuple[str, bool]:
+        """Obtém letra pelo gateway autenticado (ARL), ou ``("", False)``."""
+        if not self._arl or not faixa_id:
+            return "", False
         try:
-            with httpx.Client(
+            return self.gateway.get_lyrics(faixa_id)
+        except DeezerUltraError:
+            return "", False
+
+    # -- binários públicos e stream completo -------------------------------
+    def baixar_bytes(self, url: str, *, limite: int = _LIMITE_BINARIO) -> bytes:
+        """Baixa arquivo em blocos com teto defensivo e cliente do Ultra-Core."""
+        partes: list[bytes] = []
+        total = 0
+        try:
+            with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
                 timeout=60,
                 follow_redirects=True,
             ) as cliente:
-                resposta = cliente.get(url)
-                resposta.raise_for_status()
-                return resposta.content
+                with cliente.stream("GET", url) as resposta:
+                    resposta.raise_for_status()
+                    declarado = resposta.headers.get("content-length")
+                    if declarado:
+                        try:
+                            tamanho = int(declarado)
+                        except ValueError:
+                            tamanho = -1
+                        if tamanho > limite:
+                            raise DeezerUltraError(
+                                f"arquivo excede o limite de {limite // (1024 * 1024)} MiB"
+                            )
+                    for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
+                        if not bloco:
+                            continue
+                        total += len(bloco)
+                        if total > limite:
+                            raise DeezerUltraError(
+                                f"arquivo excede o limite de {limite // (1024 * 1024)} MiB"
+                            )
+                        partes.append(bloco)
+            return b"".join(partes)
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha ao baixar arquivo público: {exc}") from exc
+            raise DeezerUltraError(f"falha ao baixar arquivo: {exc}") from exc
 
     def baixar_capa(self, url: str) -> bytes:
         return self.baixar_bytes(url)
@@ -286,3 +386,76 @@ class ClienteDeezer:
         if not faixa.preview_url:
             raise DeezerUltraError(f"faixa {faixa.id} sem prévia oficial na API pública")
         return self.baixar_bytes(faixa.preview_url)
+
+    def baixar_stream_completo(
+        self,
+        faixa: Faixa,
+        *,
+        qualidade: int = 2,
+        allow_fallback: bool = True,
+    ) -> tuple[bytes, str, str, str]:
+        """Baixa e descriptografa o stream completo autorizado pelo plano.
+
+        Devolve ``(audio_bytes, qualidade_real, extensao, codec)``.
+        """
+        criptografia.exigir_backend()
+        gw = self.gateway
+        if faixa.track_token:
+            track_data: dict[str, Any] = {
+                "SNG_ID": faixa.id,
+                "TRACK_TOKEN": faixa.track_token,
+            }
+        else:
+            track_data = gw.get_track(faixa.id)
+
+        url, formato_api, extensao, rotulo, track_id_efetivo = gw.resolve_stream_url(
+            track_data,
+            qualidade,
+            allow_fallback=allow_fallback,
+        )
+        # Se a faixa tiver caído para FALLBACK, a chave Blowfish usa o ID efetivo!
+        chave = criptografia.gerar_chave_blowfish(track_id_efetivo)
+        bruto = bytearray()
+        total = 0
+        try:
+            with make_sync_client(
+                transport=self._transporte,
+                proxy=self._proxy,
+                timeout=120,
+                follow_redirects=True,
+            ) as cliente:
+                with cliente.stream("GET", url) as resposta:
+                    resposta.raise_for_status()
+                    declarado = resposta.headers.get("content-length")
+                    if declarado:
+                        try:
+                            tamanho = int(declarado)
+                        except ValueError:
+                            tamanho = -1
+                        if tamanho > _LIMITE_AUDIO:
+                            raise DeezerUltraError(
+                                f"stream excede o limite de {_LIMITE_AUDIO // (1024 * 1024)} MiB"
+                            )
+                    for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
+                        if not bloco:
+                            continue
+                        total += len(bloco)
+                        if total > _LIMITE_AUDIO:
+                            raise DeezerUltraError(
+                                f"stream excede o limite de {_LIMITE_AUDIO // (1024 * 1024)} MiB"
+                            )
+                        bruto.extend(bloco)
+        except httpx.HTTPError as exc:
+            raise DeezerUltraError(f"falha ao baixar stream de áudio: {type(exc).__name__}") from exc
+
+        if not bruto:
+            raise DeezerUltraError(f"stream vazio recebido para a faixa {faixa.id}")
+
+        cifrado = "/mobile/" in url or "/media/" in url or "dzcdn.net" in url or formato_api in ("FLAC", "MP3_320", "MP3_128")
+        if cifrado:
+            audio = b"".join(criptografia.descriptografar_stream([bytes(bruto)], chave))
+        else:
+            audio = bytes(bruto)
+        audio = criptografia.remover_padding_inicial(audio)
+        codec = "FLAC" if extensao == ".flac" else "MP3"
+        return audio, rotulo, extensao, codec

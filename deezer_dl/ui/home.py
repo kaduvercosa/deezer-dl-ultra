@@ -15,17 +15,17 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Conta",
         [
-            ("login", "entrar com OAuth oficial (favoritos/privadas)"),
-            ("auth / user / me", "estado do login guardado, sem expor segredo"),
+            ("login", "entrar com ARL (--browser, --from-browser, --web, --arl)"),
+            ("auth / user / me", "estado do login guardado e plano, sem expor segredo"),
             ("logout", "apagar a sessão guardada neste aparelho"),
             ("config reset", "assistente de primeira configuração"),
-            ("doctor", "diagnóstico (login, stream, ultra-core, pasta)"),
+            ("doctor", "diagnóstico (login, decrypt, navegador, ultra-core)"),
         ],
     ),
     (
         "Baixar e buscar",
         [
-            ("dl <url|id>", "baixar prévia oficial (--preview); completo é protegido"),
+            ("dl <url|id>", "baixar completo (ARL) ou prévia oficial (--preview)"),
             ("search <termo>", "buscar no catálogo (-t tipo, -n limite)"),
             ("lucky <termo>", "baixar o primeiro resultado da busca"),
             ("sync-playlist <url>", "sincronizar playlist com a biblioteca"),
@@ -90,9 +90,9 @@ def home_texto(
             f"deezer-dl-ultra {__version__}",
             pares=sessao,
             linhas=[
-                "Terminal para o Deezer: catálogo público e conta OAuth,",
-                "irmão do qobuz, tidal e amazon ultra. Stream completo é",
-                "protegido; download real é a prévia oficial de 30s.",
+                "Terminal para o Deezer, irmão do qobuz, tidal e amazon ultra.",
+                "Com ARL + backend Blowfish baixa faixas completas conforme",
+                "o plano (FLAC/320/128). Sem login, prévia oficial de 30s.",
             ],
         )
     )
@@ -100,10 +100,10 @@ def home_texto(
         ap.painel(
             "Início rápido",
             linhas=[
-                "1. dzdl search <termo>: busca no catálogo público, sem login",
-                "2. dzdl dl <url> --preview: baixa a prévia oficial de 30s",
-                "3. dzdl login: OAuth oficial para favoritos e playlists privadas",
-                "4. dzdl doctor: confere login, pasta e ultra-core",
+                "1. dzdl login --browser (ou --from-browser / --web / --arl)",
+                "2. dzdl search <termo>: busca no catálogo público, sem login",
+                "3. dzdl dl <url>: baixa completo com ARL (ou --preview 30s)",
+                "4. dzdl doctor: confere login, decrypt, navegador e ultra-core",
             ],
         )
     )
@@ -114,7 +114,7 @@ def home_texto(
             "Ajuda",
             linhas=[
                 "dzdl <comando> --help: opções e exemplo de cada comando",
-                "dzdl login --help: OAuth oficial passo a passo",
+                "dzdl login --help: login ARL pelo navegador ou colagem",
                 "docs/LOGIN.md e docs/COMANDOS.md: referência completa",
             ],
         )

@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # Núcleo compartilhado com qobuz/tidal (pool, letras, tags, biblioteca,
     # UI e config); faixa estreita porque a API ainda é 0.x.
-    "ultra-core>=0.9.1,<0.10",
+    "ultra-core>=0.10.6,<0.11",
     "httpx",
     "mutagen",
     "colorama>=0.4.6",
@@ -34,11 +34,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+crypto = ["cryptography"]
+browser = ["playwright"]
+cookies = ["browser-cookie3"]
 speed = ["rapidfuzz", "brotli"]
 analyze = ["numpy"]
 keyring = ["keyring"]
 duplicates = ["pyacoustid"]
-all = ["deezer-dl-ultra[speed,keyring,analyze,duplicates]", "platformdirs"]
+all = ["deezer-dl-ultra[crypto,browser,cookies,speed,keyring,analyze,duplicates]", "platformdirs"]
 dev = ["pytest>=8", "pytest-cov>=5", "pytest-randomly>=3.15"]
 dev-full = ["deezer-dl-ultra[dev]", "ruff>=0.6", "mypy", "vulture>=2.11"]
 

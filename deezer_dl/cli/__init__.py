@@ -1,7 +1,7 @@
 """CLI do deezer-dl-ultra: mesmos comandos/modos dos irmãos.
 
 Catálogo/busca pela API pública oficial sem login; favoritos e
-playlists privadas com OAuth oficial. Stream completo protegido
+recursos de conta via ARL ou OAuth oficial. Stream completo protegido
 degrada com erro claro por faixa; --preview baixa a prévia oficial
 de 30s. Modo local executa de verdade. Ctrl+C/EOF 130, uso 2 pt-BR.
 """
@@ -21,7 +21,7 @@ from deezer_dl import __version__
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa
-from deezer_dl.api.referencia import Referencia, eh_id, parse_referencia
+from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia
 from deezer_dl.biblioteca.local import (
     artistas,
     duplicatas,
@@ -169,7 +169,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Terminal para o Deezer: catálogo público, conta OAuth e prévia oficial.",
         epilog=(
             "Início rápido: dzdl login  |  dzdl dl <url>  |  dzdl doctor\n"
-            "Login passo a passo: dzdl login --help"
+            "Login sem app_id: dzdl login  |  OAuth: dzdl login --oauth"
         ),
     )
     p.add_argument("--version", action="version", version=f"deezer-dl-ultra {__version__}")
@@ -302,19 +302,56 @@ def _parser() -> argparse.ArgumentParser:
 
     login = sub.add_parser(
         "login",
-        help="entrar com OAuth oficial (passo a passo guiado)",
+        help="entrar com ARL (navegador, cookie local ou colagem) ou OAuth oficial",
         epilog=(
-            "Catálogo público não pede login. Para favoritos/playlists "
-            "privadas: crie um aplicativo em developers.deezer.com/myapps, "
-            "rode `dzdl login` e siga a tela (URL de autorização, colagem "
-            "oculta da URL de retorno, secret só na troca). Alternativa: "
-            "--token cola um access_token já obtido. Detalhes: docs/LOGIN.md"
+            "Formas de entrar:\n"
+            "  dzdl login --browser            abre o navegador (Playwright) e captura o ARL\n"
+            "  dzdl login --from-browser       lê o ARL de um navegador já logado (browser-cookie3)\n"
+            "  dzdl login --web                página local em 127.0.0.1:11113 com campo mascarado\n"
+            "  dzdl login                      cola o ARL oculto no terminal (compatível com a-Shell)\n"
+            "  dzdl login --oauth              OAuth oficial de desenvolvedor\n"
+            "Detalhes: docs/LOGIN.md"
         ),
     )
     login.add_argument(
+        "--browser",
+        "--navegador",
+        dest="browser",
+        nargs="?",
+        const="chromium",
+        default="",
+        help="abrir navegador (chromium/firefox/webkit via Playwright) e capturar o ARL automaticamente",
+    )
+    login.add_argument(
+        "--from-browser",
+        dest="from_browser",
+        nargs="?",
+        const="auto",
+        default="",
+        help="ler o cookie ARL de um navegador já logado (auto/chrome/firefox/edge/brave/...)",
+    )
+    login.add_argument(
+        "--web",
+        action="store_true",
+        help="subir página local guiada em 127.0.0.1:11113 para validar e salvar o ARL",
+    )
+    login.add_argument(
+        "--no-browser",
+        dest="no_browser",
+        action="store_true",
+        help="com --web, não abrir o navegador automaticamente",
+    )
+    login.add_argument(
+        "--port",
+        type=int,
+        default=11113,
+        help="porta local para --web (padrão: 11113, ao lado de Qobuz 11111 e Tidal 11112)",
+    )
+    login.add_argument("--arl", action="store_true", help="colar ARL em entrada oculta no terminal (padrão)")
+    login.add_argument(
         "--token", action="store_true", help="alternativa: colar um access_token já obtido (oculto)"
     )
-    login.add_argument("--oauth", action="store_true", help="login principal OAuth oficial (padrão)")
+    login.add_argument("--oauth", action="store_true", help="usar OAuth oficial com app_id em vez de ARL")
     login.add_argument("--status", action="store_true", help="só mostrar o estado do login")
 
     auth_cmd = sub.add_parser(
@@ -366,7 +403,7 @@ def _settings(args: argparse.Namespace) -> settings_mod.Settings:
 
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
     sessao = auth.ler_sessao(_pasta_perfil(args))
-    return ClienteDeezer(sessao.access_token, proxy=settings.proxy)
+    return ClienteDeezer(sessao.access_token, arl=sessao.arl, proxy=settings.proxy)
 
 
 def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
@@ -510,14 +547,14 @@ def _executar_plano(
         indice = _indice_faixa(resultado, total)
         nome = resultado.faixa.titulo or resultado.faixa.id
         if resultado.erro:
-            print(f"{indice} {nome} — falha: {resultado.erro}")
+            print(f"{indice} {nome} -- falha: {resultado.erro}")
         elif resultado.pulada:
             print(
-                f"{indice} {nome} — {'dry-run' if dry_run else 'já existe'}"
+                f"{indice} {nome} -- {'dry-run' if dry_run else 'já existe'}"
                 + (f" ({resultado.qualidade_real})" if resultado.qualidade_real else "")
             )
         else:
-            print(f"{indice} {nome} — {resultado.qualidade_real}")
+            print(f"{indice} {nome} -- {resultado.qualidade_real}")
 
     resultados = asyncio.run(
         baixar_plano(
@@ -656,7 +693,7 @@ def _baixar_ref(
             cliente,
             plano,
             titulo="Faixa",
-            subtitulo=f"{faixa.artista} — {faixa.titulo}",
+            subtitulo=f"{faixa.artista} -- {faixa.titulo}",
             capa_url=faixa.capa_url,
             contexto=f"track:{faixa.id}",
         )
@@ -672,7 +709,7 @@ def _baixar_ref(
             cliente,
             plano,
             titulo="Álbum",
-            subtitulo=f"{album.artista} — {album.titulo}",
+            subtitulo=f"{album.artista} -- {album.titulo}",
             capa_url=album.capa_url,
             contexto=f"album:{album.id}",
         )
@@ -699,7 +736,7 @@ def _baixar_artista(
     albuns = cliente.artista_albuns(ref.id, 100)
     if not albuns:
         raise DeezerUltraError(f"nenhum álbum de {nome} encontrado na busca")
-    print(f"Artista: {nome} — {len(albuns)} álbum(ns)")
+    print(f"Artista: {nome} -- {len(albuns)} álbum(ns)")
     codigo = 0
     for resultado in albuns:
         codigo |= _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=resultado.id))
@@ -732,11 +769,23 @@ def _cmd_dl(
         codigo_bruto = 0
         for alvo in expandidos:
             try:
-                ref = parse_referencia(alvo)
+                ref = resolver_referencia(alvo, proxy=settings.proxy)
             except DeezerUltraError as exc:
                 print(f"[!] {alvo}: {exc}", file=sys.stderr)
                 codigo_bruto |= 1
                 continue
+            aviso = verificar_espaco(settings)
+            pares = [
+                ("ID", ref.id),
+                (
+                    "Qualidade pedida",
+                    f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                ),
+                ("Destino", settings.directory),
+                ("Modo", f"Paralelo ({settings.max_workers} workers)"),
+            ]
+            if aviso:
+                pares.append(("Espaço livre", aviso))
             print(
                 "\n".join(
                     ap.painel(
@@ -746,21 +795,10 @@ def _cmd_dl(
                             "playlist": "PLAYLIST",
                             "artist": "ARTISTA",
                         }.get(ref.tipo, "DEEZER"),
-                        pares=[
-                            ("ID", ref.id),
-                            (
-                                "Qualidade pedida",
-                                f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                            ),
-                            ("Destino", settings.directory),
-                            ("Modo", f"Paralelo ({settings.max_workers} workers)"),
-                        ],
+                        pares=pares,
                     )
                 )
             )
-            aviso = verificar_espaco(settings)
-            if aviso:
-                print(f"Espaço livre: {aviso}")
             if dry_run:
                 print(f"[dry-run] {ref.tipo or 'id'} {ref.id}: nada será baixado nem gravado")
             try:
@@ -842,7 +880,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
         print(f"search: nada encontrado para {termo!r} ({args.tipo})")
         return 1
     pares = [
-        (resultado.id, resultado.titulo + (f" — {resultado.artista}" if resultado.artista else ""))
+        (resultado.id, resultado.titulo + (f" -- {resultado.artista}" if resultado.artista else ""))
         for resultado in resultados
     ]
     print(
@@ -866,7 +904,7 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
     escolhido = resultados[args.number - 1]
     print(
         f"lucky: {escolhido.titulo}"
-        + (f" — {escolhido.artista}" if escolhido.artista else "")
+        + (f" -- {escolhido.artista}" if escolhido.artista else "")
         + f" ({escolhido.id})"
     )
     ref = Referencia(tipo=tipo, id=escolhido.id)
@@ -1008,11 +1046,29 @@ def _cmd_login(args: argparse.Namespace) -> int:
     settings = _settings(args)
     if getattr(args, "status", False):
         return _cmd_auth(args)
+    navegador = "auto"
+    if getattr(args, "browser", ""):
+        metodo = "browser"
+        navegador = str(args.browser)
+    elif getattr(args, "from_browser", ""):
+        metodo = "from-browser"
+        navegador = str(args.from_browser)
+    elif getattr(args, "web", False):
+        metodo = "web"
+    elif getattr(args, "token", False):
+        metodo = "token"
+    elif getattr(args, "oauth", False):
+        metodo = "oauth"
+    else:
+        metodo = "arl"
     _guardou, app_id = login_mod.executar_login(
         _pasta_perfil(args),
         accent=settings.accent_color,
         app_id_atual=settings.app_id,
-        metodo="token" if getattr(args, "token", False) else "oauth",
+        metodo=metodo,
+        navegador=navegador,
+        porta=int(getattr(args, "port", 11113) or 11113),
+        abrir_navegador=not getattr(args, "no_browser", False),
     )
     if app_id and app_id != settings.app_id:
         settings.app_id = app_id
@@ -1034,7 +1090,7 @@ def _cmd_auth(args: argparse.Namespace) -> int:
                     "Conta Deezer",
                     linhas=[
                         "Login: sem sessão guardada (catálogo público funciona sem login)",
-                        "Para favoritos/privadas: dzdl login (OAuth oficial guiado)",
+                        "Para baixar faixas completas: dzdl login --browser, --from-browser, --web ou --arl",
                     ],
                 )
             )
@@ -1044,17 +1100,29 @@ def _cmd_auth(args: argparse.Namespace) -> int:
     quando = (
         time.strftime("%d/%m/%Y %H:%M", time.localtime(int(str(guardado)))) if guardado else "não registrado"
     )
+    metodo = str(estado.get("metodo") or "")
+    pares: list[tuple[str, str]] = [
+        ("Login", "sessão guardada neste aparelho (valor nunca exibido)"),
+        ("Método", str(estado.get("origem") or metodo or "OAuth oficial")),
+        ("Conta", str(estado.get("nome") or estado.get("usuario_id") or "não registrada")),
+        ("Guardado em", quando),
+    ]
+    if metodo.startswith("arl"):
+        if estado.get("can_stream_lossless"):
+            plano = "Lossless (FLAC)"
+        elif estado.get("can_stream_hq"):
+            plano = "HQ (MP3 320 kbps)"
+        else:
+            plano = "Padrão (MP3 128 kbps)"
+        pares.append(("Plano", plano))
+        if estado.get("country"):
+            pares.append(("País", str(estado["country"])))
+    pares.append(("Validação", "a API valida o token no uso da conta"))
     print(
         "\n".join(
             ap.painel(
                 "Conta Deezer",
-                pares=[
-                    ("Login", "sessão guardada neste aparelho (valor nunca exibido)"),
-                    ("Método", "OAuth oficial" if estado.get("metodo") == "oauth" else "access_token colado"),
-                    ("Conta", str(estado.get("nome") or estado.get("usuario_id") or "não registrada")),
-                    ("Guardado em", quando),
-                    ("Validação", "a API valida o token no uso da conta"),
-                ],
+                pares=pares,
                 linhas=["Trocar de conta: dzdl login · Sair: dzdl logout"],
             )
         )
@@ -1075,7 +1143,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
         acrescentadas = settings_mod.completar(pasta)
         print(
             f"config completar: {len(acrescentadas)} chave(s) acrescentada(s)"
-            + (f" ({', '.join(acrescentadas)})" if acrescentadas else " — nada faltava")
+            + (f" ({', '.join(acrescentadas)})" if acrescentadas else " -- nada faltava")
         )
         return 0
     if args.acao == "preferencias":
@@ -1127,6 +1195,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     if getattr(args, "fix", False):
         os.makedirs(settings.directory, exist_ok=True)
         settings_mod.completar(pasta)
+    from deezer_dl.api import browser_login
+    from deezer_dl.downloads import criptografia
+
+    backend_bf = criptografia.backend_disponivel()
+    tem_pw = browser_login.playwright_disponivel()
+    tem_bc3 = browser_login.browser_cookie3_disponivel()
     itens: list[tuple[str, str, str]] = [
         ("ok", "Versão", f"deezer-dl-ultra {__version__}"),
         ("ok", "Python", f"{platform.python_version()} ({sys.platform})"),
@@ -1134,9 +1208,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         (
             "ok" if estado.get("logado") else "aviso",
             "Login",
-            "sessão guardada"
+            f"sessão guardada ({estado.get('origem') or estado.get('metodo')})"
             if estado.get("logado")
-            else "sem login (catálogo público ok; favoritos pedem dzdl login)",
+            else "sem login (catálogo público ok; downloads completos pedem dzdl login)",
+        ),
+        (
+            "ok" if backend_bf else "aviso",
+            "Stream / Decrypt",
+            f"BF_CBC_STRIPE ativo via {backend_bf}"
+            if backend_bf
+            else 'sem backend Blowfish -- instale: pip install "deezer-dl-ultra[crypto]"',
+        ),
+        (
+            "ok" if (tem_pw or tem_bc3) else "aviso",
+            "Login navegador",
+            ", ".join(
+                parte
+                for parte in (
+                    "Playwright (--browser)" if tem_pw else "",
+                    "browser-cookie3 (--from-browser)" if tem_bc3 else "",
+                    "página local (--web)",
+                )
+                if parte
+            ),
         ),
         (
             "ok" if os.path.isfile(settings_mod.caminho_config(pasta)) else "aviso",
@@ -1151,10 +1245,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             + (
                 " (sessão guardada, valor nunca exibido)"
                 if os.path.isfile(paths_mod.caminho_credenciais(pasta))
-                else " (ainda não existe — rode: dzdl login)"
+                else " (ainda não existe -- rode: dzdl login)"
             ),
         ),
-        ("aviso", "Stream completo", "protegido; download real é a prévia oficial (--preview)"),
         (
             "ok" if os.path.isdir(settings.directory) else "aviso",
             "Pasta de download",
@@ -1163,6 +1256,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         ("ok", "Qualidade pedida", f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})"),
         ("ok", "Catálogo", "API pública oficial (api.deezer.com), sem login"),
     ]
+    if str(estado.get("metodo") or "").startswith("arl"):
+        plano = (
+            "Lossless (FLAC)"
+            if estado.get("can_stream_lossless")
+            else ("HQ (MP3 320 kbps)" if estado.get("can_stream_hq") else "Padrão (MP3 128 kbps)")
+        )
+        itens.append(("ok", "Plano da conta", plano))
     # accent_color inválido não bloqueia nada (cai na cor padrão com
     # aviso), mas o doctor aponta; nome válido não é aviso.
     aviso_accent = settings_mod.aviso_accent(pasta)
@@ -1187,12 +1287,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     print(
         render_doctor(
-            "Doctor — deezer-dl-ultra",
+            "Doctor -- deezer-dl-ultra",
             itens,
             acoes=[
-                ("dzdl login", "entrar com OAuth oficial (favoritos/privadas)"),
-                ("dzdl config reset", "assistente de configuração"),
-                ("dzdl dl <url> --preview", "baixar a prévia oficial de 30s"),
+                ("dzdl login --browser", "abrir navegador e capturar ARL automaticamente"),
+                ("dzdl login --web", "página local 127.0.0.1:11113 (sem Playwright)"),
+                ("dzdl dl <url>", "baixar completo (ARL) ou --preview para 30s"),
             ],
             largura=72,
             terminal=terminal(settings.accent_color),
@@ -1395,8 +1495,9 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
             json.dump(manifesto, fh, ensure_ascii=False, indent=2)
         print(f"export-playlist: {len(faixas)} faixa(s) em {destino}")
         return 0
-    ref = parse_referencia(args.alvo)
-    playlist = _cliente(args, _settings(args)).playlist(ref.id)
+    settings = _settings(args)
+    ref = resolver_referencia(args.alvo, proxy=settings.proxy)
+    playlist = _cliente(args, settings).playlist(ref.id)
     manifesto = {
         "formato": "ultra-playlist",
         "origem": "deezer-dl-ultra",
@@ -1446,7 +1547,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
     else:
         print(
             f"update: atual {__version__}, última {ultima or 'desconhecida'}"
-            + (" — há versão nova: pip install -U deezer-dl-ultra" if nova else "")
+            + (" -- há versão nova: pip install -U deezer-dl-ultra" if nova else "")
         )
     return 10 if (args.check and nova) else 0
 

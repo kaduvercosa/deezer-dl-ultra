@@ -1,10 +1,8 @@
 """Login guiado passo a passo, igual no comando e no assistente.
 
 Catálogo público não pede login. Login é só para dados da conta e
-usa o OAuth oficial de desenvolvedor: aplicativo próprio em
-developers.deezer.com (app_id, secret e redirect_uri), URL de
-autorização no navegador, colagem oculta da URL de retorno ou do
-código, troca por access_token validada em /user/me. Alternativa:
+usa por padrão uma sessão ARL validada pelo Deezer, sem app_id.
+OAuth oficial continua disponível como alternativa. Alternativa:
 colar um access_token já obtido (--token), também oculto. A colagem
 oculta reutiliza a leitura em modo cru provada no a-Shell pelos
 irmãos (prompt no stderr, rajada longa sem eco).
@@ -305,22 +303,16 @@ def oculto_padrao(prompt: str) -> str:
 
 def instrucoes_oauth() -> list[str]:
     return [
-        "Catálogo, busca e prévia não pedem login. Login é só para",
-        "favoritos, playlists privadas da sua conta.",
+        "Formas de entrar no Deezer:",
+        "• dzdl login --browser       abre o navegador (Playwright) e pega o ARL",
+        "• dzdl login --from-browser  lê o ARL de um navegador já logado",
+        "• dzdl login --web           página local em 127.0.0.1:11113",
+        "• dzdl login --arl           cola o ARL oculto no terminal (a-Shell)",
+        "• dzdl login --oauth         OAuth oficial (developers.deezer.com)",
         "",
-        "1. Crie um aplicativo em https://developers.deezer.com/myapps",
-        "   (nome livre; redirect_uri pode ser https://localhost/callback,",
-        "   desde que seja o mesmo que você informar aqui).",
-        "2. Informe app_id e redirect_uri; o secret é pedido oculto e",
-        "   usado só na troca do código, nunca gravado.",
-        "3. Abra a URL de autorização mostrada, entre na sua conta e",
-        "   aprove. Senha fica só no navegador.",
-        "4. Copie a URL completa de retorno (ou só o code=) e cole",
-        "   aqui. A colagem fica oculta; o programa valida em /user/me",
-        "   e guarda só o access_token, em arquivo restrito (0600).",
-        "",
-        "Já tem um access_token? Use: dzdl login --token",
-        "Nunca cole senha, cookie de navegador nem token em chat.",
+        "O ARL é uma credencial sensível: nunca é exibido, vai só para",
+        "credentials.json com permissão 0600.",
+        "Catálogo público, busca e prévias oficiais (--preview) funcionam sem login.",
     ]
 
 
@@ -339,13 +331,50 @@ def _validar_e_guardar(token: str, app_id: str, pasta: str | None, metodo: str) 
     return sessao
 
 
+def _salvar_sessao_arl(
+    arl_valor: str,
+    usuario: dict[str, object],
+    pasta: str | None,
+    metodo: str = "arl",
+) -> auth.Sessao:
+    sessao = auth.Sessao(
+        arl=arl_valor,
+        usuario_id=str(usuario.get("id") or ""),
+        nome=str(usuario.get("name") or ""),
+        metodo=metodo,
+        can_stream_hq=bool(usuario.get("can_stream_hq", False)),
+        can_stream_lossless=bool(usuario.get("can_stream_lossless", False)),
+        country=str(usuario.get("country") or ""),
+    )
+    auth.salvar_sessao(sessao, pasta)
+    return sessao
+
+
+def _validar_e_guardar_arl(arl_valor: str, pasta: str | None, *, metodo: str = "arl") -> auth.Sessao:
+    from deezer_dl.api.cliente import ClienteDeezer
+
+    usuario = ClienteDeezer().validar_arl_completo(arl_valor)
+    return _salvar_sessao_arl(arl_valor, usuario, pasta, metodo=metodo)
+
+
+def _resumo_plano(sessao: auth.Sessao) -> str:
+    if sessao.can_stream_lossless:
+        return "Lossless (FLAC)"
+    if sessao.can_stream_hq:
+        return "HQ (MP3 320 kbps)"
+    return "Padrão (MP3 128 kbps)"
+
+
 def executar_login(
     pasta: str | None = None,
     *,
     accent: str = "",
     app_id_atual: str = "",
     permitir_pular: bool = False,
-    metodo: str = "oauth",
+    metodo: str = "arl",
+    navegador: str = "auto",
+    porta: int = 11113,
+    abrir_navegador: bool = True,
     perguntar: Perguntar | None = None,
     oculto: Oculto | None = None,
 ) -> tuple[bool, str]:
@@ -355,13 +384,14 @@ def executar_login(
     ap = apresentacao(accent)
     if auth.tem_login(pasta):
         estado = auth.estado_login(pasta)
+        origem = str(estado.get("origem") or estado.get("metodo") or "sessão")
         print(
             "\n".join(
                 ap.painel(
                     "Login",
                     pares=[
                         ("Conta", str(estado.get("nome") or "sessão guardada")),
-                        ("Método", "OAuth oficial"),
+                        ("Método", origem),
                     ],
                     linhas=["Enter mantém; digite trocar para entrar de novo."],
                 )
@@ -370,7 +400,15 @@ def executar_login(
         resposta = perguntar("Manter login atual? [Enter/trocar]:\n- ").strip().lower()
         if resposta not in ("trocar", "t", "sim", "s"):
             return False, str(estado.get("app_id") or app_id_atual)
-    print("\n".join(ap.painel("Login Deezer (OAuth oficial)", linhas=instrucoes_oauth())))
+    titulos = {
+        "arl": "Login Deezer (ARL, sem app_id)",
+        "browser": "Login Deezer (navegador via Playwright)",
+        "from-browser": "Login Deezer (cookie do navegador instalado)",
+        "web": f"Login Deezer (página local 127.0.0.1:{porta})",
+        "token": "Login Deezer (access_token)",
+        "oauth": "Login Deezer (OAuth oficial)",
+    }
+    print("\n".join(ap.painel(titulos.get(metodo, "Login Deezer"), linhas=instrucoes_oauth())))
     if permitir_pular:
         resposta = perguntar("Entrar agora? [S/n]:\n- ").strip().lower()
         if resposta in ("n", "nao", "não", "no"):
@@ -383,6 +421,53 @@ def executar_login(
         sessao = _validar_e_guardar(token, app_id_atual, pasta, "token")
         print(f"Login guardado: {sessao.nome or sessao.usuario_id}")
         return True, app_id_atual
+    if metodo == "browser":
+        from deezer_dl.api import browser_login
+        from deezer_dl.api.cliente import ClienteDeezer
+
+        motor = "chromium" if navegador in ("", "auto") else navegador
+        arl_valor, usuario = browser_login.capturar_arl_playwright(
+            navegador=motor,
+            validador=ClienteDeezer().validar_arl_completo,
+            on_status=print,
+        )
+        sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-browser")
+        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        return True, ""
+    if metodo == "from-browser":
+        from deezer_dl.api import browser_login
+        from deezer_dl.api.cliente import ClienteDeezer
+
+        arl_valor, encontrado, usuario = browser_login.capturar_arl_navegador_instalado(
+            navegador=navegador or "auto",
+            validador=ClienteDeezer().validar_arl_completo,
+        )
+        sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-cookie")
+        print(
+            f"Login Deezer capturado de {encontrado}: "
+            f"{sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})"
+        )
+        return True, ""
+    if metodo == "web":
+        from deezer_dl.api import browser_login
+        from deezer_dl.api.cliente import ClienteDeezer
+
+        arl_valor, usuario = browser_login.executar_login_web(
+            porta=porta,
+            abrir_navegador=abrir_navegador,
+            validador=ClienteDeezer().validar_arl_completo,
+            on_status=print,
+        )
+        sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-web")
+        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        return True, ""
+    if metodo == "arl":
+        arl_valor = oculto("Cole sua credencial ARL (entrada oculta):\n- ").strip()
+        if not arl_valor:
+            raise AuthError("nenhuma credencial ARL informada; nada foi guardado")
+        sessao = _validar_e_guardar_arl(arl_valor, pasta, metodo="arl")
+        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        return True, ""
     app_id = perguntar(f"app_id do seu aplicativo [{app_id_atual}]:\n- ").strip() or app_id_atual
     if not app_id:
         raise AuthError("app_id vazio: crie o aplicativo em developers.deezer.com/myapps")

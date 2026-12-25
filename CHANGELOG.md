@@ -1,5 +1,17 @@
 # Changelog
 
+## Integração Ultra-Core 0.10.5
+
+- Alinhada a dependência do Deezer com a linha `ultra-core>=0.10.6,<0.11`,
+  compatível com a versão usada pelo Tidal-DL-Ultra enviado para análise.
+- Downloads de binários públicos (prévia oficial e capas) passam a usar a
+  fábrica HTTP compartilhada do Ultra-Core, com leitura em blocos e teto
+  defensivo de 25 MiB.
+- Mantido o limite explícito: o stream completo protegido não é
+  descriptografado nem contornado.
+
+# Changelog
+
 ## Em desenvolvimento
 
 - Programa novo, completo no desenho dos irmãos ultra sobre o

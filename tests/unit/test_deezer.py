@@ -12,7 +12,7 @@ import pytest
 from deezer_dl.api import auth, oauth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa
-from deezer_dl.api.referencia import eh_id, parse_referencia
+from deezer_dl.api.referencia import eh_id, eh_link_curto, parse_referencia, resolver_referencia
 from deezer_dl.configuracao import paths
 from deezer_dl.configuracao import settings as settings_mod
 from deezer_dl.configuracao.settings import Settings
@@ -63,9 +63,92 @@ def test_referencia():
     assert eh_id("302127") and not eh_id("B077FLX9ZQ")
     assert parse_referencia("https://www.deezer.com/br/album/302127").tipo == "album"
     assert parse_referencia("https://www.deezer.com/track/3135556").id == "3135556"
+    url_redirecionada = (
+        "https://www.deezer.com/br/track/4394711781"
+        "?host=6997424323&utm_campaign=clipboard-generic&utm_source=user_sharing"
+        "&utm_content=track-4394711781&deferredFl=1&universal_link=1"
+    )
+    ref = parse_referencia(url_redirecionada)
+    assert ref.tipo == "track" and ref.id == "4394711781"
+    assert parse_referencia("deezer.com/br/track/4394711781").id == "4394711781"
     assert parse_referencia("302127").tipo == ""
+    assert eh_link_curto("https://link.deezer.com/s/35l002wjQRD8ptN2sW1aN")
+    assert eh_link_curto("https://deezer.page.link/abc123")
+    assert eh_link_curto("https://dzr.page.link/abc123")
+    assert eh_link_curto("link.deezer.com/s/35l002wjQRD8ptN2sW1aN")
+    assert not eh_link_curto(url_redirecionada)
+    assert not eh_link_curto("302127")
+    with pytest.raises(DeezerUltraError):
+        parse_referencia("https://link.deezer.com/s/35l002wjQRD8ptN2sW1aN")
     with pytest.raises(DeezerUltraError):
         parse_referencia("https://example.com/x")
+
+
+def test_resolver_referencia_link_curto():
+    destino = (
+        "https://www.deezer.com/br/track/4394711781"
+        "?host=6997424323&utm_campaign=clipboard-generic&utm_source=user_sharing"
+        "&utm_content=track-4394711781&deferredFl=1&universal_link=1"
+    )
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "link.deezer.com":
+            return httpx.Response(302, headers={"Location": destino})
+        return httpx.Response(200, text="ok")
+
+    ref = resolver_referencia(
+        "https://link.deezer.com/s/35l002wjQRD8ptN2sW1aN",
+        transporte=httpx.MockTransport(handler_ok),
+    )
+    assert ref.tipo == "track" and ref.id == "4394711781"
+
+    def handler_sem_redirect(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="ainda curto")
+
+    with pytest.raises(DeezerUltraError):
+        resolver_referencia(
+            "https://link.deezer.com/s/35l002wjQRD8ptN2sW1aN",
+            transporte=httpx.MockTransport(handler_sem_redirect),
+        )
+
+    def handler_erro(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("sem rede", request=request)
+
+    with pytest.raises(DeezerUltraError):
+        resolver_referencia(
+            "https://link.deezer.com/s/35l002wjQRD8ptN2sW1aN",
+            transporte=httpx.MockTransport(handler_erro),
+        )
+
+
+def test_formatar_qualidade_real(monkeypatch):
+    from ultra_core.qualidade import QualidadeReal
+
+    from deezer_dl.downloads import downloader
+
+    monkeypatch.setattr(
+        downloader,
+        "sondar_qualidade",
+        lambda _: QualidadeReal(formato="FLAC", bits=16, taxa_hz=44100),
+    )
+    assert downloader._formatar_qualidade_real("a.flac", "FLAC") == "FLAC 16bit/44,1kHz"
+
+    monkeypatch.setattr(
+        downloader,
+        "sondar_qualidade",
+        lambda _: QualidadeReal(formato="FLAC", bits=24, taxa_hz=48000),
+    )
+    assert downloader._formatar_qualidade_real("b.flac", "FLAC") == "FLAC 24bit/48kHz"
+
+    monkeypatch.setattr(
+        downloader,
+        "sondar_qualidade",
+        lambda _: QualidadeReal(formato="MP3", bitrate_kbps=320),
+    )
+    assert downloader._formatar_qualidade_real("c.mp3", "MP3 320 kbps") == "MP3 320 kbps"
+
+    monkeypatch.setattr(downloader, "sondar_qualidade", lambda _: None)
+    assert downloader._formatar_qualidade_real("d.flac", "FLAC") == "FLAC"
 
 
 def test_cliente_busca_e_album():
@@ -260,3 +343,43 @@ def test_assistente_nao_interativo(tmp_path, monkeypatch):
     )
     assert codigo == 0
     assert (tmp_path / "config.ini").exists()
+
+
+def test_validar_arl_usa_gateway_e_nao_expoe_credencial():
+    arl = "credencial-teste-nao-real"
+    observado = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        observado["url"] = str(request.url)
+        observado["cookie"] = request.headers.get("cookie", "")
+        observado["body"] = request.read()
+        return httpx.Response(
+            200,
+            json={"results": {"USER": {"USER_ID": 12345, "BLOG_NAME": "Conta de teste"}}},
+        )
+
+    c = ClienteDeezer(transporte=httpx.MockTransport(handler))
+    usuario = c.validar_arl(arl)
+    assert usuario == {"id": "12345", "name": "Conta de teste"}
+    assert observado["cookie"] == f"arl={arl}"
+    assert "deezer.getUserData" in observado["url"]
+    assert arl not in repr(usuario)
+
+
+def test_validar_arl_recusa_usuario_zero():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"results": {"USER": {"USER_ID": 0}}})
+
+    with pytest.raises(AuthError, match="inválida ou expirada"):
+        ClienteDeezer(transporte=httpx.MockTransport(handler)).validar_arl("arl-teste")
+
+
+def test_sessao_arl_eh_guardada_como_login(tmp_path):
+    sessao = auth.Sessao(arl="arl-secreto-de-teste", usuario_id="123", nome="Conta", metodo="arl")
+    caminho = auth.salvar_sessao(sessao, str(tmp_path))
+    recuperada = auth.ler_sessao(str(tmp_path))
+    assert auth.tem_login(str(tmp_path))
+    assert recuperada.arl == "arl-secreto-de-teste"
+    assert auth.estado_login(str(tmp_path))["metodo"] == "arl"
+    if os.name == "posix":
+        assert os.stat(caminho).st_mode & 0o777 == 0o600

@@ -5,7 +5,7 @@ home. `dzdl <comando> --help` detalha cada um. Aliases iguais aos
 irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 
 ## Conta
-- `login` — OAuth oficial guiado (favoritos/privadas); `--token`, `--status`
+- `login` — sessão ARL sem app_id; `--oauth`, `--token`, `--status`
 - `auth` / `user` / `me` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
 - `config` — show/set/reset/path; `config reset` é o assistente
@@ -71,7 +71,7 @@ positional arguments:
     stats               estatísticas da biblioteca
     sync-db             sincronizar o índice local
     doctor (check)      diagnóstico do ambiente
-    login               entrar com OAuth oficial (passo a passo guiado)
+    login               entrar com ARL sem app_id (ou OAuth oficial)
     auth (user, account, me, info)
                         estado do login guardado
     logout              apagar a sessão guardada neste aparelho
