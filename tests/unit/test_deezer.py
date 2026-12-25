@@ -208,7 +208,8 @@ def test_auth_guardar_sem_expor(tmp_path):
     assert auth.tem_login(str(tmp_path))
     estado = auth.estado_login(str(tmp_path))
     assert estado["logado"] and "tok-secreto" not in json.dumps(estado)
-    assert oct(os.stat(tmp_path / "credentials.json").st_mode)[-3:] == "600"
+    if os.name == "posix":  # Windows: proteção é a ACL da pasta
+        assert oct(os.stat(tmp_path / "credentials.json").st_mode)[-3:] == "600"
     auth.logout(str(tmp_path))
     assert not auth.tem_login(str(tmp_path))
 
