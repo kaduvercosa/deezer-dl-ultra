@@ -28,7 +28,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   - `--oauth`: OAuth oficial de desenvolvedor.
   - Detalhes em `docs/LOGIN.md`.
 - **Catálogo e busca sem login** pela API pública oficial do Deezer
-  (`api.deezer.com`): busca, faixa, álbum, artista, playlist, chart.
+  (`api.deezer.com`): busca interativa real sobre o seletor do núcleo
+  (tabela/cartão/compacto, seleção única/múltipla, drill-down
+  artista→álbuns→faixas, baixar/enfileirar, histórico, paginação,
+  `-sq/--skip-quality`, fallback textual sem TTY/tela estreita),
+  faixa, álbum, artista, playlist, chart.
   Links curtos (`link.deezer.com`, `deezer.page.link`,
   `dzr.page.link`) são resolvidos antes do parse.
 - **Prévia oficial de 30s** com `--preview`: funciona sem login;
@@ -38,10 +42,20 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   núcleo (LRC/TTML, formato e local independentes, word-sync) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.
-- **Modos locais completos**: `tags` (agrupado por álbum, gênero
-  unificado), `lyrics`, `duplicates`, `cleanup`, `organize`
-  (relacionados + diário/`--undo`), `library`, `stats`, `scan`,
-  `inspect` (qualidade sondada), `artists`, `fila` única
+- **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
+  álbum em paralelo sobrepostas ao download, letra em estágio
+  próprio (`--no-pipeline` volta ao worker), planejamento de
+  alvos/artista/playlist-como-álbuns/retry em paralelo,
+  `--adaptive-workers`, `--delay`, `--limit-rate` (prévia/capa).
+  `--segment-workers`/`--download-parts` removidos.
+- **Modos locais completos**: `tags` (agrupado por álbum em
+  FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas),
+  `lyrics`, `duplicates` (conteúdo ou `--por-isrc`), `cleanup`,
+  `organize` (relacionados + diário/`--undo`), `library`
+  (listar/artistas/albuns/sem-letra/sem-tags), `stats`, `scan`
+  (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
+  (`--download-new/--download-missing/--every`), `watch` de letras
+  na pasta, `inspect` (qualidade sondada), `artists`, `fila` única
   udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
   `export-playlist`, `retry`, perfis, hooks, `config`, `doctor`
   (sonda FFmpeg), `completion`, `update`, Atalho do iOS

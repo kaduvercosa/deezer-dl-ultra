@@ -10,4 +10,8 @@ Chaves novas do núcleo: `lyrics_format` (lrc/ttml/ambos),
 `lyrics_location` (embutida/arquivo/ambos), `lyrics_word_sync`,
 `lyrics_auto_translation`, `ffmpeg_location`, `og_cover` (capa
 Apple HQ), `musicbrainz`, `no_credits`. Extras Deezer: `preview`,
-`app_id`, `multi_value_tags`. Exemplo em `docs/config.example.ini`.
+`app_id`, `multi_value_tags`, `interactive_layout`,
+`interactive_skip_quality`, `adaptive_workers`, `pipeline`,
+`limit_rate`, `delay`. `segment_workers`/`download_parts`
+foram removidos (chave antiga é ignorada). Exemplo em
+`docs/config.example.ini`.

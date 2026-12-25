@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import configparser
 import os
+import re
 from dataclasses import dataclass, field
 
 from ultra_core import configuracao as cfg_core
@@ -52,11 +53,18 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("playlist_as_albums", "bool", "false", descricao="playlist como álbuns"),
     ChaveConfig("smart_discography", "bool", "false", descricao="discografia inteligente"),
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
-    ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos"),
-    ChaveConfig("pipeline", "bool", "true", descricao="pipeline download/pós"),
-    ChaveConfig("segment_workers", "int", "0", minimo=0, maximo=16),
-    ChaveConfig("download_parts", "int", "1", minimo=1, maximo=4),
-    ChaveConfig("limit_rate", "texto", "", descricao="limite de taxa (ex.: 5M)"),
+    ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
+    ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
+    # segment_workers/download_parts foram removidos (fatia 2): o
+    # stream completo é fronteira e a prévia é arquivo único sem
+    # retomada por partes; chave antiga no config.ini é ignorada.
+    ChaveConfig("limit_rate", "texto", "", descricao="limite de taxa da prévia/capa (ex.: 500K, 5M)"),
+    ChaveConfig(
+        "interactive_skip_quality",
+        "bool",
+        "false",
+        descricao="busca interativa não pergunta a qualidade (-sq)",
+    ),
     ChaveConfig("proxy", "texto", "", descricao="proxy HTTP(S); vazio = direto/env"),
     ChaveConfig("events_file", "texto", "", descricao="arquivo NDJSON de eventos"),
     ChaveConfig("on_complete", "texto", "", descricao="comando ao concluir um lançamento"),
@@ -152,9 +160,8 @@ class Settings:
     verify_after_download: bool = False
     adaptive_workers: bool = False
     pipeline: bool = True
-    segment_workers: int = 0
-    download_parts: int = 1
     limit_rate: str = ""
+    interactive_skip_quality: bool = False
     proxy: str = ""
     events_file: str = ""
     on_complete: str = ""
@@ -194,6 +201,14 @@ class Settings:
             raise ConfigError(f"max_workers inválido: {self.max_workers} (use 1-16)")
         if self.lyrics_format not in ("lrc", "ttml", "ambos"):
             raise ConfigError(f"lyrics_format inválido: {self.lyrics_format!r} (use lrc, ttml ou ambos)")
+        if float(self.delay or 0) < 0:
+            raise ConfigError(f"delay inválido: {self.delay} (use segundos >= 0)")
+        if self.interactive_layout not in ("auto", "tabela", "cartao", "compacto"):
+            raise ConfigError(
+                f"interactive_layout inválido: {self.interactive_layout!r} "
+                "(use auto, tabela, cartao ou compacto)"
+            )
+        limite_taxa_bytes(self.limit_rate)  # valida o formato (erro claro)
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
@@ -201,6 +216,25 @@ class Settings:
 
 
 _CAMPOS = {f.name for f in Settings.__dataclass_fields__.values()}
+
+_RE_LIMITE_TAXA = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*([KMG]?)(?:B|/s)?\s*$", re.I)
+
+
+def limite_taxa_bytes(texto: str) -> int:
+    """``--limit-rate``/``limit_rate`` -> bytes/s (0 = sem limite).
+
+    Aceita ``500K``, ``5M``, ``1.5M``, ``1024`` (bytes/s). Formato
+    inválido é erro de configuração claro, nunca limite silencioso.
+    """
+    bruto = (texto or "").strip()
+    if not bruto:
+        return 0
+    casamento = _RE_LIMITE_TAXA.match(bruto)
+    if not casamento:
+        raise ConfigError(f"limit_rate inválido: {texto!r} (ex.: 500K, 5M, 1.5M)")
+    valor = float(casamento.group(1).replace(",", "."))
+    multiplicador = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[casamento.group(2).upper()]
+    return int(valor * multiplicador)
 
 
 def caminho_config(pasta: str | None = None) -> str:

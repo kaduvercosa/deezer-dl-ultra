@@ -1,5 +1,9 @@
 """Manutenção local que não depende da conta.
 
+Retag retroativo cobre FLAC/MP3/M4A/Opus/Ogg (fatia 2) e os modos
+locais aceitam ``workers`` reais (``--max-workers``) para leitura de
+tags/hash/escrita por arquivo, sempre preservando a ordem.
+
 Scan/stats/duplicates/inspect/artists/cleanup/organize/tags/sync-db/retry
 operam só sobre arquivos locais. Link quebrado nunca derruba a varredura:
 candidato só entra se apontar para arquivo regular acessível.
@@ -15,6 +19,12 @@ import re
 import shutil
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import TypeVar
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 EXTENSOES = (".flac", ".m4a", ".mp3", ".ogg", ".opus")
 TEMPORARIOS = (".part", ".tmp", ".download", ".crdownload")
@@ -44,21 +54,58 @@ def listar_audio(raiz: str) -> list[str]:
     return sorted(achados)
 
 
-def stats(raiz: str) -> dict[str, object]:
-    arquivos = listar_audio(raiz)
+def _paralelo(itens: list[_T], funcao: Callable[[_T], _R], workers: int = 1) -> list[_R]:
+    """Mapa com workers reais, ordem preservada (1 = sequencial)."""
+    limite = max(1, min(int(workers or 1), 16, len(itens) or 1))
+    if limite == 1:
+        return [funcao(item) for item in itens]
+    with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-local") as pool:
+        return list(pool.map(funcao, itens))
+
+
+def _limitar(arquivos: list[str], limite: int | None) -> list[str]:
+    return arquivos[: max(0, limite)] if limite is not None else arquivos
+
+
+def stats(raiz: str, *, limite: int | None = None) -> dict[str, object]:
+    arquivos = _limitar(listar_audio(raiz), limite)
     total = sum(os.path.getsize(c) for c in arquivos)
     return {"arquivos": len(arquivos), "bytes": total, "pasta": raiz}
 
 
-def duplicatas(raiz: str) -> dict[str, list[str]]:
-    """Duplicata por conteúdo (MD5), sem apagar nada."""
-    por_hash: dict[str, list[str]] = defaultdict(list)
-    for caminho in listar_audio(raiz):
+def duplicatas(
+    raiz: str,
+    *,
+    por_isrc: bool = False,
+    workers: int = 1,
+    limite: int | None = None,
+) -> dict[str, list[str]]:
+    """Duplicata por conteúdo (MD5) ou, com ``por_isrc``, pela mesma
+    gravação (ISRC normalizado, mesmo em álbuns/formatos diferentes).
+    Sem apagar nada; ISRC vazio nunca agrupa."""
+    arquivos = _limitar(listar_audio(raiz), limite)
+    if por_isrc:
+
+        def chave_isrc(caminho: str) -> tuple[str, str]:
+            isrc = _primeira(_tags(caminho), "isrc").upper().replace("-", "").replace(" ", "")
+            return (f"isrc:{isrc}" if isrc else "", caminho)
+
+        grupos: dict[str, list[str]] = defaultdict(list)
+        for chave, caminho in _paralelo(arquivos, chave_isrc, workers):
+            if chave:
+                grupos[chave].append(caminho)
+        return {chave: sorted(cs) for chave, cs in sorted(grupos.items()) if len(cs) > 1}
+
+    def chave_hash(caminho: str) -> tuple[str, str]:
         h = hashlib.md5()
         with open(caminho, "rb") as fh:
             for bloco in iter(lambda: fh.read(1 << 20), b""):
                 h.update(bloco)
-        por_hash[h.hexdigest()].append(caminho)
+        return h.hexdigest(), caminho
+
+    por_hash: dict[str, list[str]] = defaultdict(list)
+    for chave, caminho in _paralelo(arquivos, chave_hash, workers):
+        por_hash[chave].append(caminho)
     return {h: cs for h, cs in por_hash.items() if len(cs) > 1}
 
 
@@ -79,14 +126,20 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
     if audio is None or audio.tags is None:
         return {}
     saida: dict[str, list[str]] = {}
-    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3) e o EasyMP4
-    # esconde o átomo livre (LYRICS_TTML do M4A): relê sem easy.
+    # EasyID3 esconde TXXX (DEEZER_ID/ISRC do MP3) e COMM (COMMENT,
+    # onde mora o link do álbum) e o EasyMP4 esconde o átomo livre
+    # (LYRICS_TTML do M4A): relê sem easy.
     try:
         bruto = File(caminho, easy=False)
         if bruto is not None and bruto.tags:
+            comentarios: list[tuple[bool, str]] = []
             for chave in bruto.tags.keys():
                 texto_chave = str(chave)
-                if texto_chave.upper().startswith("TXXX:"):
+                if texto_chave.upper().startswith("COMM"):
+                    quadro = bruto.tags[chave]
+                    for valor in getattr(quadro, "text", []):
+                        comentarios.append((bool(getattr(quadro, "desc", "")), str(valor)))
+                elif texto_chave.upper().startswith("TXXX:"):
                     quadro = bruto.tags[chave]
                     saida[texto_chave[5:].lower()] = [str(v) for v in quadro.text]
                 elif texto_chave.startswith("----:"):
@@ -97,6 +150,10 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
                     saida[nome] = [
                         v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v) for v in valores
                     ]
+            if comentarios:
+                # Gerenciado (sem descrição) primeiro, notas depois.
+                comentarios.sort(key=lambda item: item[0])
+                saida["comment"] = [texto for _desc, texto in comentarios]
     except Exception:
         pass
     for chave, valores in audio.tags.items():
@@ -170,16 +227,21 @@ def inspecionar(caminho: str) -> dict[str, object]:
     }
 
 
-def artistas(raiz: str) -> list[tuple[str, int]]:
+def artistas(raiz: str, *, workers: int = 1, limite: int | None = None) -> list[tuple[str, int]]:
     """Artistas da biblioteca pelas tags, com contagem de faixas."""
-    contagem: Counter[str] = Counter()
-    for caminho in listar_audio(raiz):
-        artista = _primeira(_tags(caminho), "albumartist", "artist") or "(sem artista)"
-        contagem[artista] += 1
+    arquivos = _limitar(listar_audio(raiz), limite)
+    nomes = _paralelo(
+        arquivos,
+        lambda c: _primeira(_tags(c), "albumartist", "artist") or "(sem artista)",
+        workers,
+    )
+    contagem: Counter[str] = Counter(nomes)
     return sorted(contagem.items(), key=lambda item: (-item[1], item[0].lower()))
 
 
-def limpeza(raiz: str, *, apagar: bool = False, idade_horas: float | None = None) -> dict[str, list[str]]:
+def limpeza(
+    raiz: str, *, apagar: bool = False, idade_horas: float | None = None, limite: int | None = None
+) -> dict[str, list[str]]:
     """Temporários de download e pastas vazias; só apaga com ``apagar``."""
     temporarios: list[str] = []
     for pasta, _sub, arquivos in os.walk(raiz):
@@ -202,11 +264,15 @@ def limpeza(raiz: str, *, apagar: bool = False, idade_horas: float | None = None
         restantes = [a for a in arquivos if os.path.join(pasta, a) not in temporarios]
         if not restantes and not [s for s in subpastas if os.path.join(pasta, s) not in vazias]:
             vazias.append(pasta)
+    if limite is not None:
+        temporarios = temporarios[: max(0, limite)]
+        vazias = vazias[: max(0, limite)]
     if apagar:
         for caminho in temporarios:
             os.remove(caminho)
         for pasta in vazias:
-            os.rmdir(pasta)
+            if os.path.isdir(pasta) and not os.listdir(pasta):
+                os.rmdir(pasta)
     return {"temporarios": temporarios, "pastas_vazias": vazias}
 
 
@@ -244,6 +310,8 @@ def organizar(
     folder_format: str = "",
     track_format: str = "",
     journal: str = "",
+    workers: int = 1,
+    limite: int | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem sobrescrever.
 
@@ -258,8 +326,21 @@ def organizar(
     movidos: list[tuple[str, str]] = []
     erros: list[str] = []
     reservados: set[str] = set()
-    for caminho in listar_audio(raiz):
-        tags = _tags(caminho)
+    arquivos_organizar = _limitar(listar_audio(raiz), limite)
+    # Leitura de tags/COMMENT em paralelo (workers reais); a reserva
+    # de destinos e os movimentos seguem sequenciais, sem colisão.
+    from deezer_dl.tags.escrita import ler_comentario as _ler_comentario_cache
+
+    _tags_cache = dict(zip(arquivos_organizar, _paralelo(arquivos_organizar, _tags, workers), strict=True))
+    _comentario_cache = dict(
+        zip(
+            arquivos_organizar,
+            _paralelo(arquivos_organizar, _ler_comentario_cache, workers),
+            strict=True,
+        )
+    )
+    for caminho in arquivos_organizar:
+        tags = _tags_cache.get(caminho, {})
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
         album = _nome_seguro(_primeira(tags, "album"))
         titulo = _nome_seguro(_primeira(tags, "title"))
@@ -273,9 +354,9 @@ def organizar(
         # a prévia ganha [MP3 prévia] na pasta, reconhecida pela
         # qualidade real no COMMENT; álbum completo fica sem
         # etiqueta e o [] do formato sai (review devin).
-        from deezer_dl.tags.escrita import ler_comentario, qualidade_do_comentario
+        from deezer_dl.tags.escrita import qualidade_do_comentario
 
-        qualidade = qualidade_do_comentario(ler_comentario(caminho))
+        qualidade = qualidade_do_comentario(_comentario_cache.get(caminho, ""))
         etiqueta = "MP3 prévia" if "prévia" in qualidade.lower() else ""
         valores = {
             "album_artist": artista,
@@ -540,65 +621,187 @@ def desfazer_organizar(
     return movidos, erros
 
 
-def normalizar_tags(
-    raiz: str, *, dry_run: bool = False, multi: bool = False, limite: int | None = None
-) -> tuple[int, list[str]]:
-    """Retag local FLAC: multi-tags (se ligado) e valores vazios fora.
-
-    Nunca apaga valor existente com vazio: só remove chave cujo valor já
-    está vazio e só divide campo quando multi-tags está ligado.
-    """
-    alterados = 0
-    erros: list[str] = []
-    candidatos = [c for c in listar_audio(raiz) if c.lower().endswith(".flac")]
-    if limite is not None:
-        candidatos = candidatos[: max(0, limite)]
-    for caminho in candidatos:
-        if not caminho.lower().endswith(".flac"):
-            continue
+def _audio_vorbis(caminho: str):
+    """Objeto mutagen de FLAC/Opus/Ogg (comentários Vorbis)."""
+    minusculo = caminho.lower()
+    if minusculo.endswith(".flac"):
         from mutagen.flac import FLAC
 
-        try:
-            audio = FLAC(caminho)
-        except Exception as exc:  # arquivo ilegível não derruba o lote
-            erros.append(f"{caminho}: {exc}")
-            continue
-        mudou = False
+        return FLAC(caminho)
+    if minusculo.endswith(".opus"):
+        from mutagen.oggopus import OggOpus
+
+        return OggOpus(caminho)
+    from mutagen.oggvorbis import OggVorbis
+
+    return OggVorbis(caminho)
+
+
+def _normalizar_arquivo(
+    caminho: str,
+    *,
+    dry_run: bool = False,
+    multi: bool = False,
+    genero_lista: list[str] | None = None,
+    numero_continuo: int | None = None,
+    total_continuo: int | None = None,
+) -> bool:
+    """Retag retroativo de um arquivo (FLAC/MP3/M4A/Opus/Ogg).
+
+    Multi-tags, valores vazios fora, gênero do álbum (votado no
+    grupo), COMMENT na ordem canônica (só o gerenciado) e, com
+    ``numero_continuo``, numeração contínua entre discos. Nunca
+    apaga valor existente com vazio; sem diff não regrava.
+    """
+    from ultra_core.comentario import forcar_ordem_canonica_comentario
+
+    genero_lista = genero_lista or []
+    genero_album = ", ".join(genero_lista)
+    valores_genero = genero_lista if multi else ([genero_album] if genero_album else [])
+    minusculo = caminho.lower()
+    mudou = False
+    if minusculo.endswith((".flac", ".opus", ".ogg")):
+        audio = _audio_vorbis(caminho)
         for chave in list(audio.keys()):
-            valores = list(audio[chave])
+            valores = [str(v) for v in audio[chave]]
             limpos = [v.strip() for v in valores if v and v.strip()]
             if chave.upper() in _CAMPOS_MULTI:
                 limpos = _ajustar_multi(limpos, multi)
+            if chave.upper() in ("COMMENT", "DESCRIPTION") and limpos:
+                limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
             if limpos != valores:
                 mudou = True
                 if limpos:
                     audio[chave] = limpos
                 else:
                     del audio[chave]
-        if mudou:
-            alterados += 1
-            if not dry_run:
-                audio.save()
-    return alterados, erros
+        if valores_genero and [str(v) for v in audio.get("GENRE", [])] != valores_genero:
+            audio["GENRE"] = valores_genero
+            mudou = True
+        if numero_continuo:
+            texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
+            if [str(v) for v in audio.get("TRACKNUMBER", [])] != [texto]:
+                audio["TRACKNUMBER"] = [texto]
+                mudou = True
+        if mudou and not dry_run:
+            audio.save()
+        return mudou
+    if minusculo.endswith(".mp3"):
+        from mutagen.id3 import TCOM, TCON, TPE1, TPE2, TRCK
+        from mutagen.mp3 import MP3
+
+        audio_mp3 = MP3(caminho)
+        if audio_mp3.tags is None:
+            return False
+        for quadro in audio_mp3.tags.getall("COMM"):
+            if quadro.text:
+                canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
+                if canonico != str(quadro.text[0]):
+                    quadro.text = [canonico, *[str(t) for t in quadro.text[1:]]]
+                    mudou = True
+                break
+        for quadro_id, classe in (("TPE1", TPE1), ("TPE2", TPE2), ("TCOM", TCOM), ("TCON", TCON)):
+            atual_quadro = audio_mp3.tags.get(quadro_id)
+            if atual_quadro is None:
+                if quadro_id == "TCON" and valores_genero:
+                    audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
+                    mudou = True
+                continue
+            valores = _ajustar_multi([str(v) for v in atual_quadro.text], multi)
+            if quadro_id == "TCON" and valores_genero:
+                valores = valores_genero
+            if valores and list(atual_quadro.text) != valores:
+                audio_mp3.tags.delall(quadro_id)
+                audio_mp3.tags.add(classe(encoding=3, text=valores))
+                mudou = True
+        if numero_continuo:
+            texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
+            if str(audio_mp3.tags.get("TRCK", "")) != texto:
+                audio_mp3.tags.delall("TRCK")
+                audio_mp3.tags.add(TRCK(encoding=3, text=texto))
+                mudou = True
+        if mudou and not dry_run:
+            audio_mp3.save()
+        return mudou
+    if minusculo.endswith((".m4a", ".mp4")):
+        from mutagen.mp4 import MP4
+
+        audio_mp4 = MP4(caminho)
+        if audio_mp4.tags is None:
+            return False
+        tags_mp4 = audio_mp4.tags
+        for atomo in ("\xa9ART", "aART", "\xa9wrt", "\xa9gen"):
+            valores = [str(v) for v in tags_mp4.get(atomo, [])]
+            if not valores:
+                if atomo == "\xa9gen" and valores_genero:
+                    tags_mp4[atomo] = valores_genero
+                    mudou = True
+                continue
+            limpos = _ajustar_multi([v.strip() for v in valores if v.strip()], multi)
+            if atomo == "\xa9gen" and valores_genero:
+                limpos = valores_genero
+            if limpos and limpos != valores:
+                tags_mp4[atomo] = limpos
+                mudou = True
+        comentarios = [str(v) for v in tags_mp4.get("\xa9cmt", [])]
+        if comentarios:
+            canonico = forcar_ordem_canonica_comentario(comentarios[0])
+            if canonico != comentarios[0]:
+                tags_mp4["\xa9cmt"] = [canonico, *comentarios[1:]]
+                mudou = True
+        if numero_continuo:
+            par = [(numero_continuo, total_continuo or 0)]
+            if list(tags_mp4.get("trkn", [])) != par:
+                tags_mp4["trkn"] = par
+                mudou = True
+        if mudou and not dry_run:
+            audio_mp4.save()
+        return mudou
+    return False
 
 
-def indice_local(raiz: str) -> list[dict[str, object]]:
+def normalizar_tags(
+    raiz: str,
+    *,
+    dry_run: bool = False,
+    multi: bool = False,
+    limite: int | None = None,
+    workers: int = 1,
+) -> tuple[int, list[str]]:
+    """Retag local (FLAC/MP3/M4A/Opus/Ogg): multi-tags e vazios fora.
+
+    Nunca apaga valor existente com vazio: só remove chave cujo valor já
+    está vazio e só divide campo quando multi-tags está ligado.
+    """
+    candidatos = _limitar(listar_audio(raiz), limite)
+
+    def um(caminho: str) -> tuple[bool, str]:
+        try:
+            return _normalizar_arquivo(caminho, dry_run=dry_run, multi=multi), ""
+        except Exception as exc:  # arquivo ilegível não derruba o lote
+            return False, f"{caminho}: {exc}"
+
+    resultados = _paralelo(candidatos, um, workers)
+    return sum(1 for mudou, _e in resultados if mudou), [e for _m, e in resultados if e]
+
+
+def indice_local(raiz: str, *, workers: int = 1, limite: int | None = None) -> list[dict[str, object]]:
     """Índice da biblioteca para o sync-db (caminho, tamanho e tags)."""
-    entradas: list[dict[str, object]] = []
-    for caminho in listar_audio(raiz):
+    arquivos = _limitar(listar_audio(raiz), limite)
+
+    def entrada(caminho: str) -> dict[str, object]:
         tags = _tags(caminho)
-        entradas.append(
-            {
-                "caminho": caminho,
-                "bytes": os.path.getsize(caminho),
-                "artista": _primeira(tags, "albumartist", "artist"),
-                "titulo": _primeira(tags, "title"),
-                "album": _primeira(tags, "album"),
-                "isrc": _primeira(tags, "isrc"),
-                "id": _primeira(tags, "deezer_id"),
-            }
-        )
-    return entradas
+        return {
+            "caminho": caminho,
+            "bytes": os.path.getsize(caminho),
+            "artista": _primeira(tags, "albumartist", "artist"),
+            "titulo": _primeira(tags, "title"),
+            "album": _primeira(tags, "album"),
+            "isrc": _primeira(tags, "isrc"),
+            "id": _primeira(tags, "deezer_id"),
+        }
+
+    return _paralelo(arquivos, entrada, workers)
 
 
 def pendencias_retry(raiz: str) -> list[str]:
@@ -626,45 +829,110 @@ def gravar_lrc_embutido(caminho: str) -> bool:
     return True
 
 
+_PASTA_DISCO = re.compile(r"^(?:cd|disc|disco|disk|vol(?:ume)?)\s*[-_. ]?\d+$", re.IGNORECASE)
+
+
+def _identificador_edicao(tags: dict[str, list[str]]) -> tuple[str, str] | None:
+    """UPC da tag ou link do álbum no COMMENT, se a faixa tiver um."""
+    upc = re.sub(r"[^0-9A-Za-z]", "", _primeira(tags, "upc")).upper()
+    if upc:
+        return ("upc", upc)
+    comentario = _primeira(tags, "comment", "description")
+    achado = re.search(r"deezer\.com/(?:[a-z]{2}/)?album/(\d+)", comentario)
+    if achado:
+        return ("album", achado.group(1))
+    return None
+
+
+def _pasta_edicao(caminho: str) -> str:
+    """Pasta do lançamento; subpasta de disco pertence à pasta-mãe."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    if _PASTA_DISCO.match(os.path.basename(pasta)):
+        pasta = os.path.dirname(pasta)
+    return os.path.normcase(pasta)
+
+
+def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tuple[str, ...]:
+    """Identidade da edição p/ gênero/numeração do retag agrupado.
+
+    Artista+título é só o rótulo do relatório: duas edições do mesmo
+    álbum (pastas diferentes) não compartilham posição/total nem
+    voto de gênero (review devin PR #7). Identidade, nesta ordem:
+    UPC da tag, link do álbum no COMMENT (``deezer.com/album/<id>``)
+    e, sem identificador, a pasta do lançamento -- subpasta de disco
+    (``CD 01``/``Disco 2``) pertence à pasta-mãe. O rótulo entra na
+    chave p/ identificador reutilizado em outro álbum não fundir.
+    """
+    identificador = _identificador_edicao(tags)
+    if identificador:
+        return (rotulo, *identificador)
+    return (rotulo, "pasta", _pasta_edicao(caminho))
+
+
 def retag_agrupado(
-    raiz: str, *, dry_run: bool = False, multi: bool = False, limite: int | None = None
+    raiz: str,
+    *,
+    dry_run: bool = False,
+    multi: bool = False,
+    limite: int | None = None,
+    workers: int = 1,
+    continuo: bool = False,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
 
     - Exibição/relatório agrupados por ``Artista — Álbum``;
     - gênero unifica o álbum: o gênero não-vazio mais comum do grupo
-      substitui os divergentes (respeitando ``multi``: com multi-tags
-      divide em valores, sem ele fica o texto unido);
+      substitui os divergentes (respeitando ``multi``);
     - COMMENT força a ordem canônica das 8 categorias mesmo quando
-      só reordena (exceção aprovada do retroativo ``tags``), notas do
-      usuário preservadas na categoria 08;
-    - nunca apaga valor existente com vazio; segunda passada sem
+      só reordena, notas do usuário preservadas na categoria 08;
+    - ``continuo`` renumera as faixas do álbum em sequência única
+      entre discos (``--continuous-track-numbers``), por edição
+      (UPC/link do álbum/pasta), nunca misturando edições homônimas;
+    - ``limite`` corta só as gravações: posição/total e voto de
+      gênero calculam sobre o álbum inteiro, senão ``--limit 3``
+      gravava ``1/3`` num álbum de dez (review devin PR #7);
+    - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
+      reais; nunca apaga valor com vazio; segunda passada sem
       mudança não regrava (diff real).
     Devolve ``(alterados, erros, {grupo: alterados})``.
     """
-    from ultra_core.comentario import forcar_ordem_canonica_comentario
-
     arquivos = listar_audio(raiz)
-    if limite is not None:
-        arquivos = arquivos[: max(0, limite)]
-    grupos: dict[str, list[str]] = defaultdict(list)
-    identidade_album: dict[str, bool] = {}
-    tags_por_arquivo: dict[str, dict[str, list[str]]] = {}
+    selecionados = set(_limitar(arquivos, limite))
+    tags_lidas = _paralelo(arquivos, _tags, workers)
+    tags_por_arquivo = dict(zip(arquivos, tags_lidas, strict=True))
+    # Identificador parcial (UPC só em parte das faixas) não parte a
+    # edição: quem não tem herda o único identificador da sua pasta
+    # de lançamento, quando ele é inequívoco.
+    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    dados_arquivo: dict[str, tuple[str, bool]] = {}
     for caminho in arquivos:
-        tags = _tags(caminho)
-        tags_por_arquivo[caminho] = tags
+        tags = tags_por_arquivo[caminho]
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
-        grupo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        rotulo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        dados_arquivo[caminho] = (rotulo, bool(artista and album))
+        identificador = _identificador_edicao(tags)
+        if identificador:
+            identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
+    grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    identidade_album: dict[tuple[str, ...], bool] = {}
+    for caminho in arquivos:
+        rotulo, tem_identidade = dados_arquivo[caminho]
+        if _identificador_edicao(tags_por_arquivo[caminho]):
+            grupo = _chave_edicao(caminho, tags_por_arquivo[caminho], rotulo)
+        else:
+            herdados = identificadores_pasta.get((rotulo, _pasta_edicao(caminho)), set())
+            grupo = (
+                (rotulo, *next(iter(herdados)))
+                if len(herdados) == 1
+                else (rotulo, "pasta", _pasta_edicao(caminho))
+            )
         grupos[grupo].append(caminho)
-        # Rótulo de exibição não é identidade: sem artista ou sem
-        # álbum de verdade, faixas sem relação não votam gênero
-        # umas nas outras (review devin).
-        identidade_album[grupo] = bool(artista and album)
-    alterados = 0
-    erros: list[str] = []
-    por_grupo: dict[str, int] = {}
+        identidade_album[grupo] = tem_identidade
+
+    tarefas: list[tuple[str, str, list[str], int | None, int | None]] = []
     for grupo, caminhos in sorted(grupos.items()):
+        rotulo = grupo[0]
 
         def _generos(caminho: str) -> tuple[str, ...]:
             valores = tags_por_arquivo[caminho].get("genre", [])
@@ -677,71 +945,244 @@ def retag_agrupado(
             else Counter()
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos else []
-        genero_album = ", ".join(genero_lista)
-        for caminho in caminhos:
-            mudou = False
-            try:
-                if caminho.lower().endswith(".flac"):
-                    from mutagen.flac import FLAC
 
-                    audio = FLAC(caminho)
-                    for chave in list(audio.keys()):
-                        valores = list(audio[chave])
-                        limpos = [v.strip() for v in valores if v and v.strip()]
-                        if chave.upper() in _CAMPOS_MULTI:
-                            limpos = _ajustar_multi(limpos, multi)
-                        if chave.upper() == "COMMENT" and limpos:
-                            # Só o 1º valor é o gerenciado; os demais ficam.
-                            limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
-                        if limpos != valores:
-                            mudou = True
-                            if limpos:
-                                audio[chave] = limpos
-                            else:
-                                del audio[chave]
-                    if genero_album:
-                        valores_genero = genero_lista if multi else [genero_album]
-                        if list(audio.get("GENRE", [])) != valores_genero:
-                            audio["GENRE"] = valores_genero
-                            mudou = True
-                    if mudou and not dry_run:
-                        audio.save()
-                elif caminho.lower().endswith(".mp3"):
-                    from mutagen.id3 import TCOM, TCON, TPE1, TPE2
-                    from mutagen.mp3 import MP3
+        def _ordem(caminho: str) -> tuple[int, int, str]:
+            tags = tags_por_arquivo[caminho]
+            disco = _primeira(tags, "discnumber").split("/")[0].strip()
+            numero = _primeira(tags, "tracknumber").split("/")[0].strip()
+            return (
+                int(disco) if disco.isdigit() else 1,
+                int(numero) if numero.isdigit() else 0,
+                caminho,
+            )
 
-                    audio_mp3 = MP3(caminho)
-                    if audio_mp3.tags is not None:
-                        for quadro in audio_mp3.tags.getall("COMM"):
-                            if quadro.text:
-                                canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
-                                if canonico != str(quadro.text[0]):
-                                    # Só este quadro muda; os outros ficam.
-                                    quadro.text = [canonico]
-                                    mudou = True
-                                break
-                        for quadro_id, classe in (
-                            ("TPE1", TPE1),
-                            ("TPE2", TPE2),
-                            ("TCOM", TCOM),
-                            ("TCON", TCON),
-                        ):
-                            atual_quadro = audio_mp3.tags.get(quadro_id)
-                            if atual_quadro is None:
-                                continue
-                            valores = _ajustar_multi([str(v) for v in atual_quadro.text], multi)
-                            if quadro_id == "TCON" and genero_album:
-                                valores = genero_lista if multi else [genero_album]
-                            if valores and list(atual_quadro.text) != valores:
-                                audio_mp3.tags.delall(quadro_id)
-                                audio_mp3.tags.add(classe(encoding=3, text=valores))
-                                mudou = True
-                        if mudou and not dry_run:
-                            audio_mp3.save()
-            except Exception as exc:  # arquivo ilegível não derruba o lote
-                erros.append(f"{caminho}: {exc}")
-                continue
-            if mudou:
-                alterados += 1
-                por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+        ordenados = sorted(caminhos, key=_ordem)
+        for posicao, caminho in enumerate(ordenados, 1):
+            if caminho not in selecionados:
+                continue  # limite é de gravação; o cálculo já é do todo
+            tarefas.append(
+                (
+                    rotulo,
+                    caminho,
+                    genero_lista,
+                    posicao if continuo and identidade_album.get(grupo) else None,
+                    len(ordenados) if continuo and identidade_album.get(grupo) else None,
+                )
+            )
+
+    def executar(tarefa: tuple[str, str, list[str], int | None, int | None]) -> tuple[str, bool, str]:
+        grupo, caminho, genero_lista, numero, total = tarefa
+        try:
+            mudou = _normalizar_arquivo(
+                caminho,
+                dry_run=dry_run,
+                multi=multi,
+                genero_lista=genero_lista,
+                numero_continuo=numero,
+                total_continuo=total,
+            )
+            return grupo, mudou, ""
+        except Exception as exc:  # arquivo ilegível não derruba o lote
+            return grupo, False, f"{caminho}: {exc}"
+
+    resultados = _paralelo(tarefas, executar, workers)
+    alterados = 0
+    erros: list[str] = []
+    por_grupo: dict[str, int] = {}
+    for rotulo_resultado, mudou, erro in resultados:
+        if erro:
+            erros.append(erro)
+        if mudou:
+            alterados += 1
+            por_grupo[rotulo_resultado] = por_grupo.get(rotulo_resultado, 0) + 1
     return alterados, erros, por_grupo
+
+
+def nomes_sugeridos(raiz: str, *, limite: int | None = None, workers: int = 1) -> list[tuple[str, str]]:
+    """``--suggest-names``: nome sugerido pelas tags, sem renomear."""
+    arquivos = _limitar(listar_audio(raiz), limite)
+
+    def sugestao(caminho: str) -> tuple[str, str] | None:
+        tags = _tags(caminho)
+        titulo = _nome_seguro(_primeira(tags, "title"))
+        if not titulo:
+            return None
+        numero = _primeira(tags, "tracknumber").split("/")[0].strip()
+        prefixo = f"{int(numero):02d}. " if numero.isdigit() else ""
+        sugerido = prefixo + titulo + os.path.splitext(caminho)[1].lower()
+        return (caminho, sugerido) if sugerido != os.path.basename(caminho) else None
+
+    return [item for item in _paralelo(arquivos, sugestao, workers) if item is not None]
+
+
+def embutir_capa(caminho: str, capa: bytes, *, dry_run: bool = False, forcar: bool = False) -> bool:
+    """Embute capa retroativa preservando as tags (todos os formatos).
+
+    Sem ``forcar``, arquivo que já tem capa fica intacto.
+    """
+    if not capa:
+        return False
+    minusculo = caminho.lower()
+    mime = "image/png" if capa.startswith(b"\x89PNG") else "image/jpeg"
+    if minusculo.endswith(".flac"):
+        from mutagen.flac import FLAC, Picture
+
+        audio = FLAC(caminho)
+        if audio.pictures and not forcar:
+            return False
+        foto = Picture()
+        foto.type = 3
+        foto.mime = mime
+        foto.data = capa
+        audio.clear_pictures()
+        audio.add_picture(foto)
+        if not dry_run:
+            audio.save()
+        return True
+    if minusculo.endswith((".opus", ".ogg")):
+        import struct
+
+        audio = _audio_vorbis(caminho)
+        if audio.get("METADATA_BLOCK_PICTURE") and not forcar:
+            return False
+        mime_bytes = mime.encode("ascii")
+        bloco = struct.pack(">I", 3)
+        bloco += struct.pack(">I", len(mime_bytes)) + mime_bytes
+        bloco += struct.pack(">I", 0)
+        bloco += struct.pack(">IIII", 0, 0, 0, 0)
+        bloco += struct.pack(">I", len(capa)) + capa
+        audio["METADATA_BLOCK_PICTURE"] = [base64.b64encode(bloco).decode("ascii")]
+        if not dry_run:
+            audio.save()
+        return True
+    if minusculo.endswith(".mp3"):
+        from mutagen.id3 import APIC
+        from mutagen.mp3 import MP3
+
+        audio_mp3 = MP3(caminho)
+        if audio_mp3.tags is None:
+            audio_mp3.add_tags()
+        assert audio_mp3.tags is not None
+        if audio_mp3.tags.getall("APIC") and not forcar:
+            return False
+        audio_mp3.tags.delall("APIC")
+        audio_mp3.tags.add(APIC(encoding=3, mime=mime, type=3, desc="", data=capa))
+        if not dry_run:
+            audio_mp3.save()
+        return True
+    if minusculo.endswith((".m4a", ".mp4")):
+        from mutagen.mp4 import MP4, MP4Cover
+
+        audio_mp4 = MP4(caminho)
+        if audio_mp4.tags is None:
+            audio_mp4.add_tags()
+        assert audio_mp4.tags is not None
+        if audio_mp4.tags.get("covr") and not forcar:
+            return False
+        formato = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
+        audio_mp4.tags["covr"] = [MP4Cover(capa, imageformat=formato)]
+        if not dry_run:
+            audio_mp4.save()
+        return True
+    return False
+
+
+def tem_capa(caminho: str) -> bool:
+    """Já tem capa embutida? (p/ ``tags --covers-only`` não refazer)"""
+    minusculo = caminho.lower()
+    try:
+        if minusculo.endswith(".flac"):
+            from mutagen.flac import FLAC
+
+            return bool(FLAC(caminho).pictures)
+        if minusculo.endswith((".opus", ".ogg")):
+            return bool(_audio_vorbis(caminho).get("METADATA_BLOCK_PICTURE"))
+        if minusculo.endswith(".mp3"):
+            from mutagen.mp3 import MP3
+
+            audio_mp3 = MP3(caminho)
+            return bool(audio_mp3.tags and audio_mp3.tags.getall("APIC"))
+        if minusculo.endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4
+
+            audio_mp4 = MP4(caminho)
+            return bool(audio_mp4.tags and audio_mp4.tags.get("covr"))
+    except Exception:
+        return False
+    return False
+
+
+def comparar_catalogo(
+    raiz: str,
+    catalogo: list[dict[str, object]] | None,
+    *,
+    workers: int = 1,
+    limite: int | None = None,
+) -> dict[str, object]:
+    """Scan disco x catálogo local (``sync-db``): novos, sumidos, sem ID.
+
+    Identidade por caminho normalizado (relativo e absoluto do mesmo
+    arquivo casam); ``sem_id``/``sem_isrc`` apontam o que o
+    retroativo não consegue casar com o catálogo do Deezer. Sumido é
+    só entrada do catálogo dentro da raiz examinada e fora do disco:
+    com ``limite`` ou varrendo subpasta, arquivo presente fora do
+    recorte não é acusado (review devin PR #7).
+    """
+    entradas = indice_local(raiz, workers=workers, limite=limite)
+    caminhos_disco = {str(e["caminho"]) for e in entradas}
+    caminhos_catalogo = {str(e.get("caminho") or "") for e in catalogo or [] if e.get("caminho")}
+
+    def _normal(caminho: str) -> str:
+        return os.path.normcase(os.path.realpath(os.path.expanduser(caminho)))
+
+    catalogo_normal = {_normal(c) for c in caminhos_catalogo}
+    novos = sorted(c for c in caminhos_disco if _normal(c) not in catalogo_normal)
+    raiz_normal = _normal(raiz if os.path.isdir(raiz) else os.path.dirname(raiz) or ".")
+    sumidos = sorted(
+        c
+        for c in caminhos_catalogo
+        if (_normal(c) == raiz_normal or _normal(c).startswith(raiz_normal + os.sep))
+        and not os.path.isfile(os.path.expanduser(c))
+    )
+    formatos: Counter[str] = Counter(os.path.splitext(c)[1].lower().lstrip(".") for c in caminhos_disco)
+    return {
+        "pasta": raiz,
+        "arquivos": len(entradas),
+        "bytes": sum(int(str(e["bytes"])) for e in entradas),
+        "formatos": dict(sorted(formatos.items())),
+        "catalogo": len(caminhos_catalogo),
+        "novos_no_disco": novos if catalogo is not None else [],
+        "sumidos_do_disco": sumidos if catalogo is not None else [],
+        "sem_id": sorted(str(e["caminho"]) for e in entradas if not e["id"]),
+        "sem_isrc": sorted(str(e["caminho"]) for e in entradas if not e["isrc"]),
+        "entradas": entradas,
+    }
+
+
+def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None) -> dict[str, object]:
+    """Ações básicas da ``library``: álbuns, sem letra, sem tags."""
+    arquivos = _limitar(listar_audio(raiz), limite)
+    tags_lidas = _paralelo(arquivos, _tags, workers)
+    albuns: Counter[str] = Counter()
+    sem_tags: list[str] = []
+    for caminho, tags in zip(arquivos, tags_lidas, strict=True):
+        artista = _primeira(tags, "albumartist", "artist")
+        album = _primeira(tags, "album")
+        titulo = _primeira(tags, "title")
+        if artista and album:
+            albuns[f"{artista} — {album}"] += 1
+        if not (artista and album and titulo):
+            sem_tags.append(caminho)
+    sem_letra = [
+        caminho
+        for caminho in arquivos
+        if not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc") and not letra_embutida(caminho)
+    ]
+    return {
+        "pasta": raiz,
+        "arquivos": len(arquivos),
+        "albuns": sorted(albuns.items(), key=lambda item: (-item[1], item[0].lower())),
+        "artistas": artistas(raiz, workers=workers, limite=limite),
+        "sem_letra": sem_letra,
+        "sem_tags": sem_tags,
+    }

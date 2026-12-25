@@ -2,6 +2,49 @@
 
 ## Em desenvolvimento
 
+- Fatia 2 de paridade (busca/pipeline/retroativos, sem publicar):
+  busca interativa real sobre `ultra_core.ui.seletor` (seleção
+  única/múltipla, drill-down artista→álbuns→faixas e
+  álbum/playlist→faixas, baixar/enfileirar, histórico ↑↓
+  persistido, layout tabela/cartão/compacto, fallback textual sem
+  TTY/tela estreita do a-Shell, `-sq/--skip-quality` +
+  `interactive_skip_quality`, `-sd`, `--layout`, `--multiplo`,
+  `--listar/--interativo`); `ResultadoBusca` enriquecido
+  (álbum/duração/ano/explícito/rank/faixas) com paginação
+  (`index`/`limit`). Pipeline: cliente HTTP reutilizado
+  (keep-alive), capas por álbum em paralelo limitado sobrepostas
+  ao download, letra em estágio próprio fora do worker
+  (`--no-pipeline` volta ao desenho antigo), planejamento de
+  alvos/artista/playlist-como-álbuns/retry em paralelo,
+  `--adaptive-workers`, `--delay` e `--limit-rate` (prévia/capa)
+  honrados; `--segment-workers`/`--download-parts` removidos
+  (chave antiga no config ignorada). Retroativos: retag
+  M4A/Opus/Ogg, `--max-workers`/`--limit` reais nos modos locais,
+  `tags --offline/--suggest-names/--continuous-track-numbers/
+  --covers-only/--both/--force-covers`, `duplicates --por-isrc`,
+  `sync-favorites`/`sync-playlist` com diff
+  `--download-new/--download-missing` e `--every` honrado,
+  `watch` observando a pasta para letras (não é mais alias de
+  favoritos), `library` com ações
+  (listar/resumo/artistas/albuns/sem-letra/sem-tags), `scan`
+  disco x catálogo e `inspect --resumo/--completo`.
+  Descriptografia/ARL/gateway/stream completo e resume `.part`
+  intocados (fronteira).
+- Correções do review devin do PR #7: sync incremental
+  (`--download-new/--download-missing`) reconcilia M3U e sentinela
+  pela coleção completa, sem perder faixa já baixada nem pendência
+  fora do lote (inclusive sync sem nada novo); `watch` e completar
+  letra sem `--force` só gravam as saídas faltantes, sem sobrescrever
+  letra embutida existente pelo fallback nativo; numeração contínua
+  do retag calcula posição/total e gênero sobre o álbum inteiro
+  (`--limit` corta só as gravações) e por edição (UPC, link do álbum
+  ou pasta de lançamento, com subpasta de disco), sem misturar
+  edições homônimas; busca `--dry-run` não grava fila nem histórico;
+  prévia já existente preserva os kbps reais no resumo e no COMMENT;
+  seletor textual rejeita número inválido em vez de selecionar o
+  foco; `scan` normaliza caminhos e só aponta sumido dentro da raiz
+  examinada e fora do disco (`--limit`/subpasta não acusam presente).
+
 - Linha viva de demora no terminal (flush, aparece e some; Atalho/
   JSON/pipe sem transitória), capa com prioridade Apple HQ,
   `multi_tags` completo (ligado: tag por artista/gênero/compositor;

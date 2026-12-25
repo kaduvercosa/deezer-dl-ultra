@@ -64,6 +64,18 @@ de alterações a cada mudança; README só quando visível ao usuário.
 - Extras que compilam (`speed`: rapidfuzz/brotli) com marker
   `sys_platform != 'ios'` igual aos irmãos; CI Python 3.10–3.15,
   macOS só semanal/manual, Codecov no Ubuntu 3.12.
+- Fatia 2 paridade (2026-12-25, PR sem merge): busca interativa
+  sobre `ultra_core.ui.seletor` (única/múltipla, drill-down,
+  baixar/enfileirar, histórico, tabela/cartão/compacto, fallback
+  sem TTY/estreito, `-sq`), ResultadoBusca enriquecido + paginação;
+  pipeline (cliente HTTP reutilizado, capas paralelas sobrepostas,
+  letra em estágio próprio, planejamento paralelo,
+  adaptive/no-pipeline/limit-rate/delay honrados,
+  segment-workers/download-parts removidos); retroativos
+  (retag M4A/Opus/Ogg, workers reais, duplicates ISRC, sync diff
+  + `--every`, watch de letras na pasta, library ações, scan
+  disco x catálogo). Fronteira: descriptografia/ARL/gateway/stream
+  completo/resume `.part` intocados.
 - Assistente grava a próxima etapa a cada passo e retoma dela na
   abertura interativa; `--reset` recomeça da etapa 1.
 
@@ -83,6 +95,7 @@ de alterações a cada mudança; README só quando visível ao usuário.
   qualidade real, fila com link inválido por item, login no Windows
   e sem eco, OAuth só leitura, assistente retomável.
 - 2026-12-25: paridade deezer ao nível dos irmãos (ver acima), sem publicar/tag.
+- 2026-12-25: fatia 2 busca/pipeline/retroativos (ver acima), PR sem merge/publicar.
 - 2026-12-25: rebase do PR #3 sobre a main a6e941b do Eduardo
   (links curtos, CSRF do gateway, espaço livre no painel,
   qualidade real; ARL/gateway/browser/descriptografia preservados
