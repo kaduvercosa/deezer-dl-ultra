@@ -76,10 +76,15 @@ def parse_referencia(texto: str) -> Referencia:
     bruto = (texto or "").strip()
     if eh_id(bruto):
         return Referencia(tipo="", id=bruto)
+    if bruto.lower().startswith("deezer:") and not bruto.lower().startswith("deezer://"):
+        resto = bruto.split(":", 1)[1].strip()
+        if eh_id(resto):
+            return Referencia(tipo="", id=resto)
+        bruto = resto
+    if bruto.lower().startswith("deezer://"):
+        bruto = "https://www.deezer.com/" + bruto[len("deezer://") :].lstrip("/")
     if eh_link_curto(bruto):
-        raise DeezerUltraError(
-            f"link curto do Deezer precisa ser resolvido antes do parse: {texto!r}"
-        )
+        raise DeezerUltraError(f"link curto do Deezer precisa ser resolvido antes do parse: {texto!r}")
     partes = [p for p in urlparse(_normalizar_url(bruto)).path.split("/") if p]
     # deezer.com/track/123, deezer.com/br/album/123
     for i, parte in enumerate(partes[:-1]):

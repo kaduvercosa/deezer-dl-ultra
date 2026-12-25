@@ -1,10 +1,11 @@
 # deezer-dl-ultra
 
 Terminal para o Deezer, irmão do `qobuz-dl-ultra`, `tidal-dl-ultra` e
-`amazon-music-ultra`, sobre o núcleo compartilhado `ultra-core`:
-mesma organização, mesmos modos, mesmo visual (painéis e caixas com
-`accent_color`), mesma config, pool de downloads paralelos com
-backpressure, cliente HTTP compartilhado, tags/letras/biblioteca e assistente de primeira
+`amazon-music-ultra`, sobre o núcleo compartilhado `ultra-core`
+(`ultra-core>=0.10.6,<0.11`, Python 3.10–3.15): mesma organização,
+mesmos modos, mesmo visual (painéis e caixas com `accent_color`),
+mesma config, pool de downloads paralelos com backpressure, cliente
+HTTP compartilhado, tags/letras/biblioteca e assistente de primeira
 configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 
 ## O que funciona
@@ -22,12 +23,38 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   - `--arl` (padrão no terminal): colagem oculta compatível com iPhone/a-Shell.
   - `--oauth`: OAuth oficial de desenvolvedor.
   - Detalhes em `docs/LOGIN.md`.
-- **Catálogo e busca sem login** pela API pública oficial (`api.deezer.com`).
-- **Prévia oficial de 30s** com `--preview`: funciona sem login.
-- **Modos locais completos**: `tags`, `lyrics`, `duplicates`,
-  `cleanup`, `organize`, `library`, `stats`, `scan`, `inspect`,
-  `artists`, `fila`, `import-playlist`, `export-playlist`, `retry`,
-  perfis, hooks, `config`, `doctor`, `completion`, `update`.
+- **Catálogo e busca sem login** pela API pública oficial do Deezer
+  (`api.deezer.com`): busca, faixa, álbum, artista, playlist, chart.
+  Links curtos (`link.deezer.com`, `deezer.page.link`,
+  `dzr.page.link`) são resolvidos antes do parse.
+- **Prévia oficial de 30s** com `--preview`: funciona sem login;
+  baixa o MP3 de prévia que a API pública entrega, com tags (COMMENT
+  nas 8 categorias do núcleo), capa por álbum (Apple HQ com
+  `og_cover`, reuso avisado uma vez), letras dos provedores do
+  núcleo (LRC/TTML, formato e local independentes, word-sync) e
+  qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
+  FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.
+- **Modos locais completos**: `tags` (agrupado por álbum, gênero
+  unificado), `lyrics`, `duplicates`, `cleanup`, `organize`
+  (relacionados + diário/`--undo`), `library`, `stats`, `scan`,
+  `inspect` (qualidade sondada), `artists`, `fila` única
+  udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
+  `export-playlist`, `retry`, perfis, hooks, `config`, `doctor`
+  (sonda FFmpeg), `completion`, `update`, Atalho do iOS
+  (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
+- Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
+  motivo. API pública pode desligar em 2027 (anunciado): erro claro
+  e canário diário sem conta.
+- iPhone/a-Shell: config e credenciais em
+  `Documents/.deezer-dl-ultra`, pasta padrão `Deezer Downloads`.
+  Se o a-Shell for reinstalado e o container trocar de UUID, pasta
+  gravada do container antigo com sufixo `Documents/...` é
+  autocorrigida na leitura: regravada uma vez como
+  `~/Documents/...` no config e o aviso some. Destino externo
+  (iCloud/Arquivos) indisponível é preservado, sem regravar.
+- Extras que compilam (`speed`: rapidfuzz/brotli) têm marker
+  `sys_platform != 'ios'`: no iOS/a-Shell a instalação não tenta
+  compilar nada e o fuzzy cai no `difflib` da biblioteca padrão.
 
 ## Instalação
 
@@ -39,6 +66,8 @@ pip install -e ".[crypto,browser,cookies]"   # desktop completo
 pip install -e . --no-deps
 pip install blowfish                         # opcional para descriptografia pura Python
 ```
+
+O pip instala `ultra-core>=0.10.6,<0.11` junto (Python 3.10–3.15).
 
 ## Uso rápido
 
@@ -54,6 +83,6 @@ dzdl doctor
 ## Qualidade
 
 Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC`, `MP3 320 kbps`,
-`MP3 128 kbps` ou `MP3 prévia 30s`). O programa consulta apenas a Media API com o
+`MP3 128 kbps` ou `MP3 prévia 30s · N kbps`). O programa consulta apenas a Media API com o
 `license_token` da própria conta (sem forjar URLs legadas para contornar o plano).
 Tags nunca apagam valor existente com vazio.

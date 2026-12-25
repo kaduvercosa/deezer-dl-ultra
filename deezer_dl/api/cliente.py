@@ -9,9 +9,12 @@ credenciais.
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 
 import httpx
+from ultra_core.demora import vigiar
 from ultra_core.http_cliente import make_sync_client
 
 from deezer_dl.api.gateway import ClienteGateway, faixa_de_gw
@@ -87,7 +90,49 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         gravadora=album.gravadora if album else "",
         preview_url=_texto(dados.get("preview")),
         bpm=float(bpm) if bpm else None,
+        upc=_texto(dados.get("upc")) or (album.upc if album else ""),
+        link=_texto(dados.get("link")),
+        album_link=_texto(album_dados.get("link")) or (album.link if album else ""),
+        artista_link=_texto(artista.get("link")) or (album.artista_link if album else ""),
+        explicit_content_lyrics=_inteiro(dados.get("explicit_content_lyrics")),
+        rank=_inteiro(dados.get("rank")),
     )
+
+
+class _Limitador:
+    """50 requisições / 5 s por processo (limite público documentado).
+
+    Janela deslizante simples com trava: workers paralelos dividem o
+    mesmo orçamento em vez de cada um estourar o limite sozinho.
+    Espera conhecida longa avisa pela vigia de demora do núcleo.
+    """
+
+    def __init__(self, maximo: int = 50, janela: float = 5.0) -> None:
+        self._maximo = maximo
+        self._janela = janela
+        self._instantes: list[float] = []
+        self._trava = threading.Lock()
+
+    def esperar(self) -> None:
+        while True:
+            with self._trava:
+                agora = time.monotonic()
+                self._instantes = [i for i in self._instantes if agora - i < self._janela]
+                if len(self._instantes) < self._maximo:
+                    self._instantes.append(agora)
+                    return
+                espera = self._janela - (agora - self._instantes[0])
+            if espera > 0:
+                with vigiar(
+                    "aguardando limite da API do Deezer",
+                    servico="Deezer",
+                    espera_conhecida=espera,
+                    motivo="limite de 50 requisições em 5 s",
+                ):
+                    time.sleep(min(espera, self._janela))
+
+
+_LIMITADOR = _Limitador()
 
 
 class ClienteDeezer:
@@ -143,13 +188,17 @@ class ClienteDeezer:
         consulta = dict(params or {})
         if self.access_token:
             consulta["access_token"] = self.access_token
+        _LIMITADOR.esperar()
         try:
-            with make_sync_client(
-                transport=self._transporte,
-                proxy=self._proxy,
-                timeout=30,
-                follow_redirects=True,
-            ) as cliente:
+            with (
+                vigiar("consultando a API do Deezer", servico="Deezer", item=caminho),
+                make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=30,
+                    follow_redirects=True,
+                ) as cliente,
+            ):
                 resposta = cliente.get(BASE + caminho, params=consulta)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha de rede na API do Deezer: {exc}") from exc
@@ -165,6 +214,19 @@ class ClienteDeezer:
             if "token" in mensagem.lower() or _texto(erro.get("code")) in ("300", "200"):
                 raise AuthError("sessão recusada pelo Deezer; rode `dzdl login` de novo")
             raise DeezerUltraError(f"API do Deezer: {mensagem or 'erro sem mensagem'}")
+        if resposta.status_code in (404, 410) and caminho not in ("/user/me",):
+            # A Deezer anunciou o fim da API pública para 2027: 404/410
+            # em rota conhecida pode ser item ausente OU API desligada;
+            # a mensagem cobre os dois sem inventar diagnóstico.
+            raise DeezerUltraError(
+                f"API do Deezer: HTTP {resposta.status_code} em {caminho} "
+                "(item não encontrado ou API pública indisponível/desligada; "
+                "confira o link e tente de novo mais tarde)"
+            )
+        if resposta.status_code == 429:
+            raise DeezerUltraError(
+                "API do Deezer: limite de requisições atingido (HTTP 429); aguarde e tente de novo"
+            )
         if resposta.status_code >= 400:
             raise DeezerUltraError(f"API do Deezer: HTTP {resposta.status_code}")
         return dados
@@ -177,7 +239,10 @@ class ClienteDeezer:
             pagina = dados.get("data")
             if not isinstance(pagina, list) or not pagina:
                 break
-            itens.extend(i for i in pagina if isinstance(i, dict))
+            novos = [i for i in pagina if isinstance(i, dict)]
+            if not novos:
+                break
+            itens.extend(novos)
             indice += len(pagina)
             if not dados.get("next"):
                 break
@@ -224,6 +289,10 @@ class ClienteDeezer:
             genero=genero,
             gravadora=_texto(dados.get("label")),
             total_faixas=_inteiro(dados.get("nb_tracks")),
+            upc=_texto(dados.get("upc")),
+            link=_texto(dados.get("link")),
+            artista_link=_texto(artista.get("link")),
+            duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
         )
         faixas_brutas = self._paginas(f"/album/{album_id}/tracks", 1000)
         album.faixas = [faixa_de(f, album) for f in faixas_brutas]
@@ -256,6 +325,9 @@ class ClienteDeezer:
             faixas=faixas,
             capa_url=_texto(dados.get("picture_xl")) or _texto(dados.get("picture_big")),
             curador=_texto(criador.get("name")),
+            link=_texto(dados.get("link")),
+            descricao=_texto(dados.get("description")),
+            total_faixas=_inteiro(dados.get("nb_tracks")),
         )
 
     def chart(self, limite: int = 25) -> list[ResultadoBusca]:
@@ -332,6 +404,41 @@ class ClienteDeezer:
             )
             for p in playlists
         ]
+
+    def resolver_link_curto(self, url: str) -> str:
+        """``link.deezer.com/...`` -> URL final (redirect), sem baixar corpo.
+
+        Só segue redirect dos hosts curtos conhecidos (link.deezer.com,
+        deezer.page.link, dzr.page.link, conferidos antes de qualquer
+        requisição); destino fora do Deezer é recusado (link curto não
+        vira oráculo de URL qualquer).
+        """
+        from urllib.parse import urlparse as _urlparse
+
+        from deezer_dl.api.referencia import eh_link_curto
+
+        host_inicial = (_urlparse(url if "://" in url else f"https://{url}").hostname or "").lower()
+        if not eh_link_curto(url):
+            raise DeezerUltraError(f"link curto fora do Deezer: {host_inicial or url}")
+        alvo = url if "://" in url else f"https://{url}"
+        _LIMITADOR.esperar()
+        try:
+            with (
+                vigiar("resolvendo link curto do Deezer", servico="Deezer"),
+                make_sync_client(
+                    transport=self._transporte, proxy=self._proxy, timeout=30, follow_redirects=True
+                ) as cliente,
+            ):
+                resposta = cliente.head(alvo)
+                final = str(resposta.url)
+        except httpx.HTTPError as exc:
+            raise DeezerUltraError(f"falha ao resolver link curto do Deezer: {exc}") from exc
+        from urllib.parse import urlparse
+
+        host = (urlparse(final).hostname or "").lower()
+        if host != "deezer.com" and not host.endswith(".deezer.com"):
+            raise DeezerUltraError(f"link curto resolveu para fora do Deezer: {host or final}")
+        return final
 
     def buscar_letra(self, faixa_id: str) -> tuple[str, bool]:
         """Obtém letra pelo gateway autenticado (ARL), ou ``("", False)``."""
@@ -451,7 +558,12 @@ class ClienteDeezer:
         if not bruto:
             raise DeezerUltraError(f"stream vazio recebido para a faixa {faixa.id}")
 
-        cifrado = "/mobile/" in url or "/media/" in url or "dzcdn.net" in url or formato_api in ("FLAC", "MP3_320", "MP3_128")
+        cifrado = (
+            "/mobile/" in url
+            or "/media/" in url
+            or "dzcdn.net" in url
+            or formato_api in ("FLAC", "MP3_320", "MP3_128")
+        )
         if cifrado:
             audio = b"".join(criptografia.descriptografar_stream([bytes(bruto)], chave))
         else:

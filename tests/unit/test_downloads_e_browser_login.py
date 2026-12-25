@@ -118,7 +118,9 @@ def test_gateway_user_refresh_e_sem_vazamento():
         if metodo == "song.getData":
             if precisa_renovar:
                 precisa_renovar = False
-                return httpx.Response(200, json={"error": {"VALID_TOKEN_REQUIRED": "Invalid CSRF"}, "results": {}})
+                return httpx.Response(
+                    200, json={"error": {"VALID_TOKEN_REQUIRED": "Invalid CSRF"}, "results": {}}
+                )
             assert request.url.params.get("api_token") == "tok-gw"
             return httpx.Response(
                 200,
@@ -164,7 +166,9 @@ def test_gateway_colecoes_discografia_e_lyrics():
                 },
             )
         if metodo == "song.getFavoriteIds":
-            return httpx.Response(200, json={"error": [], "results": {"data": [{"SNG_ID": i} for i in range(1, 55)]}})
+            return httpx.Response(
+                200, json={"error": [], "results": {"data": [{"SNG_ID": i} for i in range(1, 55)]}}
+            )
         if metodo == "song.getListData":
             return httpx.Response(
                 200,
@@ -184,7 +188,9 @@ def test_gateway_colecoes_discografia_e_lyrics():
         if metodo == "album.getDiscography":
             start = body.get("start", 0)
             if start == 0:
-                return httpx.Response(200, json={"error": [], "results": {"data": [{"ALB_ID": 1}], "total": 2}})
+                return httpx.Response(
+                    200, json={"error": [], "results": {"data": [{"ALB_ID": 1}], "total": 2}}
+                )
             return httpx.Response(200, json={"error": [], "results": {"data": [{"ALB_ID": 2}], "total": 2}})
         if metodo == "song.getLyrics":
             return httpx.Response(
@@ -295,7 +301,15 @@ def test_download_completo_arl_descriptografa_e_ajusta_extensao(tmp_path):
             if fmt == "MP3_320":
                 return httpx.Response(
                     200,
-                    json={"data": [{"media": [{"sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/abc"}]}]}]},
+                    json={
+                        "data": [
+                            {
+                                "media": [
+                                    {"sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/abc"}]}
+                                ]
+                            }
+                        ]
+                    },
                 )
             return httpx.Response(200, json={"data": [{"errors": [{"code": 2002}]}]})
         if request.url.host == "e-cdns-proxy-a.dzcdn.net":
@@ -314,7 +328,9 @@ def test_download_completo_arl_descriptografa_e_ajusta_extensao(tmp_path):
     resultado = baixar_faixa(settings, cliente, faixa, str(tmp_path / "dl"))
     assert resultado.caminho.endswith(".mp3")
     assert os.path.isfile(resultado.caminho)
-    assert resultado.qualidade_real == "MP3 320 kbps"
+    # Qualidade real sondada do arquivo (frame da amostra é 128 kbps),
+    # nunca o tier pedido/entregue pela Media API como promessa.
+    assert resultado.qualidade_real == "MP3 128 kbps"
     assert resultado.codec == "MP3"
     assert resultado.tier == "FLAC"
 

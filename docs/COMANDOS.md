@@ -5,7 +5,8 @@ home. `dzdl <comando> --help` detalha cada um. Aliases iguais aos
 irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 
 ## Conta
-- `login` — sessão ARL sem app_id; `--oauth`, `--token`, `--status`
+- `login` — sessão ARL (`--browser`, `--from-browser`, `--web`,
+  `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
 - `auth` / `user` / `me` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
 - `config` — show/set/reset/path; `config reset` é o assistente
@@ -13,25 +14,29 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 - `perfil` / `perfis` — perfis de configuração
 
 ## Baixar e buscar
-- `dl <url|id>` — faixa/álbum/playlist/artista; `--preview` baixa a
-  prévia oficial de 30s; sem ela, stream completo degrada com erro
-  claro por faixa. `--dry-run` simula sem gravar.
+- `dl <url|id>` — faixa/álbum/playlist/artista (link curto
+  `link.deezer.com`/`deezer.page.link`/`dzr.page.link` resolvido);
+  com login ARL baixa a faixa completa conforme o plano da conta;
+  `--preview` baixa a prévia oficial de 30s sem login; sem ARL e
+  sem `--preview`, erro claro por faixa. `--dry-run` simula sem
+  gravar (nem a migração da fila antiga roda).
 - `search <termo>` — catálogo público (`-t track|album|artist|playlist`, `-n`)
 - `lucky <termo>` — primeiro resultado da busca
 - `sync-playlist <url>` — sincronizar playlist
 - `sync-favorites` — favoritos da conta (pede login)
 - `watch` — acompanhar favoritos da conta
 - `import-playlist <arquivo>` / `export-playlist <url>`
-- `artists`, `fila`, `retry [pasta]`, `atalho`, `sync-db`
+- `artists`, `fila` (única udl/Qobuz/Tidal/Deezer: adicionar/listar/nome/repetir/retry/limpar/remover/baixar), `adicionar <url>`, `retry [pasta]`, `atalho`, `sync-db`
+- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
 
 ## Biblioteca local
-- `tags [pasta]` — retag retroativo (offline, multi-tags, relatório)
-- `lyrics [pasta]` — letras retroativas (.lrc e embutidas)
-- `duplicates`, `cleanup`, `organize`, `library`, `stats`, `scan`,
+- `tags [pasta]` — retag agrupado por álbum (gênero unificado, COMMENT 8 categorias, relatório)
+- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync)
+- `duplicates`, `cleanup`, `organize` (relacionados, --undo), `library`, `stats`, `scan`,
   `inspect <arquivo|pasta>`
 
 ## Sistema
-- `completion`, `update`
+- `completion`, `update`, `hooks`
 
 ## Ajuda completa (`dzdl --help`)
 
@@ -41,7 +46,8 @@ usage: dzdl [-h] [--version] [--perfil PERFIL] [-r] [-v] [--quiet]
             [--watch [PASTA]] [-sc]
             comando ...
 
-Terminal para o Deezer: catálogo público, conta OAuth e prévia oficial.
+Terminal para o Deezer: catálogo público, conta ARL/OAuth, downloads
+completos e prévia oficial.
 
 positional arguments:
   comando

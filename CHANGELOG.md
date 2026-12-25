@@ -1,30 +1,49 @@
 # Changelog
 
-## Integração Ultra-Core 0.10.5
-
-- Alinhada a dependência do Deezer com a linha `ultra-core>=0.10.6,<0.11`,
-  compatível com a versão usada pelo Tidal-DL-Ultra enviado para análise.
-- Downloads de binários públicos (prévia oficial e capas) passam a usar a
-  fábrica HTTP compartilhada do Ultra-Core, com leitura em blocos e teto
-  defensivo de 25 MiB.
-- Mantido o limite explícito: o stream completo protegido não é
-  descriptografado nem contornado.
-
-# Changelog
-
 ## Em desenvolvimento
+
+- Rebase da paridade (PR #3) sobre a main atual do Eduardo,
+  preservando as atualizações dele (download completo com ARL,
+  gateway, login pelo navegador e descriptografia — sem tocar
+  nesse mecanismo): links curtos resolvidos
+  (`link.deezer.com`/`deezer.page.link`/`dzr.page.link`), cookies
+  de sessão do gateway persistidos (CSRF), "Espaço livre" dentro
+  do painel inicial e qualidade real do arquivo exibida
+  (ex.: `FLAC 16bit/44,1kHz`, `MP3 320 kbps` sondados).
+- Paridade com os irmãos sobre o ultra-core 0.10.6 (pin
+  `>=0.10.6,<0.11`, Python 3.10–3.15): COMMENT nas 8 categorias,
+  letras LRC/TTML com formato/local/word-sync e tradução automática
+  opt-in (letra do Deezer com ARL tem prioridade), aviso de demora,
+  fila única compartilhada + `adicionar` com nome, Atalho de 32
+  caracteres ordenado (1 tela/s) com provedor da letra, capa por
+  álbum (Apple HQ) com aviso único de reuso, qualidade real
+  sondada, FFmpeg no doctor/inspect, home com logo em accent
+  e versão cinza, árvore de downloads, organize/tags agrupados com
+  relacionados e undo, throttle 50/5s e link curto resolvido.
+  Extras `speed` (rapidfuzz/brotli) com marker iOS. Sem publicar.
+- Correções do review devin do PR #3: fila baixa cada item com o
+  perfil gravado nele; migração da fila antiga não importa item
+  `baixado`; `--dry-run` não grava nem migra a fila; `lyrics` sem
+  `--force` reconhece letra embutida nativa (USLT/©lyr) e só grava
+  as saídas (local × formato) que faltam; origem da letra gravada
+  também em M4A/Opus preservando comentários extras; comando de
+  undo do organize com a pasta/perfil/diário usados; relacionados
+  do álbum ficam se alguma faixa fica na pasta.
+- Downloads de binários públicos (prévia oficial e capas) usam a
+  fábrica HTTP compartilhada do ultra-core, com leitura em blocos e
+  teto defensivo de 25 MiB.
 
 - Programa novo, completo no desenho dos irmãos ultra sobre o
   ultra-core: mesma superfície de comandos/modos, assistente em 6
   etapas, config unificada, visual em painéis com accent_color, pool
   com backpressure, tags/letras/biblioteca locais.
 - Catálogo e busca pela API pública oficial do Deezer, sem login.
-- Login guiado por OAuth oficial de desenvolvedor (aplicativo
-  próprio), com alternativa `--token`; favoritos e playlists
-  privadas pela API da conta.
-- Stream completo protegido: sem descriptografia nem contorno.
-  Download real é a prévia oficial de 30s com `--preview`; sem ela,
-  degradação por faixa com erro claro e sentinela/retry coerentes.
+- Login guiado: ARL pelo navegador/terminal e OAuth oficial de
+  desenvolvedor (aplicativo próprio), com alternativa `--token`;
+  favoritos e playlists privadas pela API da conta.
+- Com ARL, download completo conforme o plano da conta; sem login,
+  prévia oficial de 30s com `--preview`; sem os dois, degradação
+  por faixa com erro claro e sentinela/retry coerentes.
 - Caminhos no iOS/a-Shell em `Documents/.deezer-dl-ultra`; pasta
   padrão `Deezer Downloads`.
 - Autocorreção de container iOS antigo: pasta gravada

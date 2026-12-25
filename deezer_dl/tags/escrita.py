@@ -13,7 +13,89 @@ import base64
 import os
 import struct
 
+from ultra_core.comentario import mesclar_comentario, montar_comentario, valor_do_slot_comentario
+
 from deezer_dl.api.models import Faixa
+
+
+def _duracao_texto(segundos: float | None) -> str:
+    if not segundos:
+        return ""
+    total = int(round(segundos))
+    return f"{total // 60}:{total % 60:02d}"
+
+
+def slots_comentario(
+    faixa: Faixa,
+    *,
+    qualidade_real: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+) -> dict[str, str]:
+    """Slots das 8 categorias do COMMENT (endereço fixo, núcleo).
+
+    Só o que esta execução realmente sabe: slot vazio colapsa e
+    mesclar preserva o antigo/notas do usuário na categoria 08.
+    Qualidade é a real entregue (prévia), nunca o tier pedido;
+    máximo do serviço não é prometido (stream protegido).
+    """
+    slots: dict[str, str] = {"fonte": "Deezer"}
+    if qualidade_real:
+        slots["qualidade"] = qualidade_real
+    if faixa.duracao_segundos:
+        slots["duracao"] = _duracao_texto(faixa.duracao_segundos)
+    if faixa.data or faixa.ano:
+        slots["lancamento"] = faixa.data or str(faixa.ano)
+    if faixa.id:
+        slots["trk_id"] = faixa.id
+        slots["faixa_servico"] = faixa.link or f"https://www.deezer.com/track/{faixa.id}"
+    if faixa.album_id:
+        slots["album_servico"] = faixa.album_link or f"https://www.deezer.com/album/{faixa.album_id}"
+    if faixa.artista_id:
+        slots["artista_servico"] = faixa.artista_link or f"https://www.deezer.com/artist/{faixa.artista_id}"
+    if apple_faixa:
+        slots["faixa_apple"] = apple_faixa
+    if apple_album:
+        slots["album_apple"] = apple_album
+    if capa_origem:
+        slots["capa_embutida"] = capa_origem
+        slots["capa"] = capa_origem
+    if letra_origem:
+        slots["letra"] = letra_origem
+    return slots
+
+
+def ler_comentario(caminho: str) -> str:
+    """COMMENT atual do arquivo (qualquer formato), "" se não houver."""
+    try:
+        if caminho.lower().endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            for quadro in ID3(caminho).getall("COMM"):
+                if quadro.text:
+                    return str(quadro.text[0])
+            return ""
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho, easy=True)
+        if audio is not None and audio.tags:
+            for chave, valores in audio.tags.items():
+                if str(chave).lower() in ("comment", "description") and valores:
+                    return str(valores[0])
+    except Exception:
+        pass
+    return ""
+
+
+def qualidade_do_comentario(comentario: str) -> str:
+    """Qualidade real do slot 02.1; legado pelado volta como está."""
+    valor = valor_do_slot_comentario(comentario, "qualidade")
+    if valor:
+        return valor
+    texto = (comentario or "").strip()
+    return texto.splitlines()[0].strip() if texto and ":" not in texto.splitlines()[0] else ""
 
 
 def montar_tags(
@@ -22,6 +104,13 @@ def montar_tags(
     multi: bool = False,
     qualidade_real: str = "",
     letra: str = "",
+    letra_ttml: str = "",
+    comentario_atual: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    forcar_ordem_comentario: bool = False,
 ) -> dict[str, list[str]]:
     tags: dict[str, list[str]] = {}
 
@@ -51,10 +140,30 @@ def montar_tags(
         por("DISCNUMBER", faixa.disco)
     if faixa.total_discos:
         por("DISCTOTAL", faixa.total_discos)
-    if qualidade_real:
-        por("COMMENT", qualidade_real)
+    slots = slots_comentario(
+        faixa,
+        qualidade_real=qualidade_real,
+        capa_origem=capa_origem,
+        letra_origem=letra_origem,
+        apple_faixa=apple_faixa,
+        apple_album=apple_album,
+    )
+    if comentario_atual:
+        comentario = mesclar_comentario(comentario_atual, slots, servico="Deezer")
+    elif qualidade_real or capa_origem or letra_origem:
+        comentario = montar_comentario(slots, servico="Deezer")
+    else:
+        comentario = ""
+    if comentario and (comentario != comentario_atual or forcar_ordem_comentario):
+        tags["COMMENT"] = [comentario]
     if letra:
         tags["LYRICS"] = [letra]
+    if letra_ttml:
+        tags["LYRICS_TTML"] = [letra_ttml]
+    if faixa.upc:
+        por("UPC", faixa.upc)
+    if faixa.bpm:
+        por("BPM", f"{faixa.bpm:g}")
     return tags
 
 
@@ -72,11 +181,35 @@ def gravar(
     qualidade_real: str = "",
     capa: bytes | None = None,
     letra: str = "",
+    letra_ttml: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    forcar_ordem_comentario: bool = False,
     dry_run: bool = False,
 ) -> list[str]:
-    """Grava só o que mudou; devolve os campos alterados (diff real)."""
+    """Grava só o que mudou; devolve os campos alterados (diff real).
+
+    COMMENT mescla nas 8 categorias do núcleo sobre o atual: notas
+    do usuário ficam na 08, slot sem valor novo mantém o antigo e
+    vazio nunca apaga. ``forcar_ordem_comentario`` (retroativo
+    ``tags``) regrava mesmo quando só a ordem canonicaliza.
+    """
     extensao = os.path.splitext(caminho)[1].lower()
-    tags = montar_tags(faixa, multi=multi, qualidade_real=qualidade_real, letra=letra)
+    tags = montar_tags(
+        faixa,
+        multi=multi,
+        qualidade_real=qualidade_real,
+        letra=letra,
+        letra_ttml=letra_ttml,
+        comentario_atual=ler_comentario(caminho),
+        capa_origem=capa_origem,
+        letra_origem=letra_origem,
+        apple_faixa=apple_faixa,
+        apple_album=apple_album,
+        forcar_ordem_comentario=forcar_ordem_comentario,
+    )
     if extensao == ".mp3":
         return _gravar_mp3(caminho, faixa, tags, capa, dry_run=dry_run)
     if extensao == ".flac":
@@ -168,6 +301,13 @@ def _gravar_mp4(
         audio.add_tags()
     assert audio.tags is not None
     mudancas: list[str] = []
+    for chave in ("LYRICS_TTML", "UPC", "DEEZER_ID", "ISRC"):
+        valores = tags.get(chave)
+        if valores:
+            atomo_livre = f"----:com.apple.iTunes:{chave}"
+            if list(audio.tags.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
+                audio.tags[atomo_livre] = [v.encode("utf-8") for v in valores]
+                mudancas.append(chave)
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
         if valores and list(audio.tags.get(atomo, [])) != valores:
@@ -241,15 +381,17 @@ def _gravar_mp3(
                 mudancas.append(chave)
     if faixa.numero:
         texto = f"{faixa.numero}/{faixa.total_faixas}" if faixa.total_faixas else str(faixa.numero)
-        id3.delall("TRCK")
-        id3.add(TRCK(encoding=3, text=texto))
-        mudancas.append("TRACKNUMBER")
+        if str(id3.get("TRCK", "")) != texto:
+            id3.delall("TRCK")
+            id3.add(TRCK(encoding=3, text=texto))
+            mudancas.append("TRACKNUMBER")
     if faixa.disco:
         texto = f"{faixa.disco}/{faixa.total_discos}" if faixa.total_discos else str(faixa.disco)
-        id3.delall("TPOS")
-        id3.add(TPOS(encoding=3, text=texto))
-        mudancas.append("DISCNUMBER")
-    for chave in ("DEEZER_ID", "ISRC"):
+        if str(id3.get("TPOS", "")) != texto:
+            id3.delall("TPOS")
+            id3.add(TPOS(encoding=3, text=texto))
+            mudancas.append("DISCNUMBER")
+    for chave in ("DEEZER_ID", "ISRC", "UPC", "BPM", "LYRICS_TTML"):
         if tags.get(chave):
             id3.delall(f"TXXX:{chave}")
             id3.add(TXXX(encoding=3, desc=chave, text=tags[chave]))

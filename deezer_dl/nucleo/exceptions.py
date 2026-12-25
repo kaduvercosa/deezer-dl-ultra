@@ -18,7 +18,7 @@ class NaoVerificadoError(DeezerUltraError):
 
 
 class StreamProtegidoError(DeezerUltraError):
-    """Stream completo protegido: sem descriptografia neste programa."""
+    """Stream completo indisponível: sem login ARL e sem --preview."""
 
 
 class DownloadError(DeezerUltraError):

@@ -244,7 +244,7 @@ def test_preview_baixa_tageia_e_pula_existente(tmp_path):
     s = _settings(tmp_path, preview=True)
     resultado = baixar_faixa(s, c, _faixa(), str(tmp_path))
     assert resultado.caminho.endswith(".mp3") and os.path.isfile(resultado.caminho)
-    assert resultado.qualidade_real == "MP3 prévia 30s"
+    assert resultado.qualidade_real.startswith("MP3 prévia 30s")  # probe real (kbps)
     de_novo = baixar_faixa(s, c, _faixa(), str(tmp_path))
     assert de_novo.pulada
 

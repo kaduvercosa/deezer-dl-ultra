@@ -191,11 +191,7 @@ class ClienteGateway:
     ) -> Any:
         with self._lock:
             token_usado = self._api_token
-            token = (
-                token_usado
-                if (metodo != "deezer.getUserData" and token_usado)
-                else "null"
-            )
+            token = token_usado if (metodo != "deezer.getUserData" and token_usado) else "null"
             cookies_snapshot = dict(self._cookies)
         try:
             with make_sync_client(
@@ -345,7 +341,11 @@ class ClienteGateway:
         res = self._gw_call("song.getFavoriteIds", {"nb": limite, "start": 0})
         if not isinstance(res, dict) or not isinstance(res.get("data"), list):
             return []
-        return [_texto(item.get("SNG_ID")) for item in res["data"] if isinstance(item, dict) and item.get("SNG_ID")]
+        return [
+            _texto(item.get("SNG_ID"))
+            for item in res["data"]
+            if isinstance(item, dict) and item.get("SNG_ID")
+        ]
 
     def get_artist_info(self, art_id: str) -> dict[str, Any]:
         self._garantir_usuario()
@@ -407,9 +407,7 @@ class ClienteGateway:
         """Obtém URL de stream assinada via ``media.deezer.com/v1/get_url``."""
         usuario = self._garantir_usuario()
         if not usuario.license_token:
-            raise AuthError(
-                "conta sem license_token no Deezer; faça login novamente com `dzdl login`"
-            )
+            raise AuthError("conta sem license_token no Deezer; faça login novamente com `dzdl login`")
         if not track_token:
             return None
         try:
@@ -436,9 +434,7 @@ class ClienteGateway:
                 resposta.raise_for_status()
                 corpo = resposta.json()
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(
-                f"falha de rede na Media API do Deezer: {type(exc).__name__}"
-            ) from exc
+            raise DeezerUltraError(f"falha de rede na Media API do Deezer: {type(exc).__name__}") from exc
         except ValueError as exc:
             raise DeezerUltraError("resposta JSON inválida da Media API do Deezer") from exc
 
@@ -502,6 +498,5 @@ class ClienteGateway:
         elif desejado == "MP3_320" and not usuario.can_stream_hq:
             dica = " (sua conta não libera MP3 320 no media.deezer.com)"
         raise DeezerUltraError(
-            f"o Deezer não liberou stream para a faixa {sng_id or '?'} "
-            f"em {desejado}{dica}"
+            f"o Deezer não liberou stream para a faixa {sng_id or '?'} em {desejado}{dica}"
         )
