@@ -22,12 +22,13 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 - `sync-favorites` — favoritos da conta (pede login)
 - `watch` — acompanhar favoritos da conta
 - `import-playlist <arquivo>` / `export-playlist <url>`
-- `artists`, `fila`, `retry [pasta]`, `atalho`, `sync-db`
+- `artists`, `fila` (única udl/Qobuz/Tidal/Deezer: adicionar/listar/nome/repetir/retry/limpar/remover/baixar), `adicionar <url>`, `retry [pasta]`, `atalho`, `sync-db`
+- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
 
 ## Biblioteca local
-- `tags [pasta]` — retag retroativo (offline, multi-tags, relatório)
-- `lyrics [pasta]` — letras retroativas (.lrc e embutidas)
-- `duplicates`, `cleanup`, `organize`, `library`, `stats`, `scan`,
+- `tags [pasta]` — retag agrupado por álbum (gênero unificado, COMMENT 8 categorias, relatório)
+- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync)
+- `duplicates`, `cleanup`, `organize` (relacionados, --undo), `library`, `stats`, `scan`,
   `inspect <arquivo|pasta>`
 
 ## Sistema

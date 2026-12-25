@@ -21,21 +21,22 @@ from deezer_dl import __version__
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa
-from deezer_dl.api.referencia import Referencia, eh_id, parse_referencia
+from deezer_dl.api.referencia import Referencia, eh_id, eh_link_curto, parse_referencia
 from deezer_dl.biblioteca.local import (
     artistas,
+    desfazer_organizar,
     duplicatas,
-    gravar_lrc_embutido,
     indice_local,
     inspecionar,
     limpeza,
     listar_audio,
-    normalizar_tags,
     organizar,
     pendencias_retry,
+    retag_agrupado,
     stats,
 )
 from deezer_dl.cli import assistente
+from deezer_dl.cli import atalho as atalho_mod
 from deezer_dl.cli import login as login_mod
 from deezer_dl.configuracao import paths as paths_mod
 from deezer_dl.configuracao import settings as settings_mod
@@ -50,7 +51,6 @@ from deezer_dl.downloads.downloader import (
     planejar_playlist,
     verificar_espaco,
 )
-from deezer_dl.letras.retroativo import sem_lrc
 from deezer_dl.nucleo.exceptions import DeezerUltraError
 from deezer_dl.ui.apresentacao import Apresentacao, apresentacao
 from deezer_dl.ui.home import home_texto
@@ -86,6 +86,7 @@ COMANDOS = [
     "completion",
     "update",
     "atalho",
+    "adicionar",
     "sync-db",
 ]
 
@@ -191,6 +192,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     dl.add_argument("alvos", nargs="+", help="URL(s) ou ID(s) numérico(s); @arquivo lê uma lista")
     dl.add_argument("--tag-only", action="store_true", help="só retag, sem baixar áudio")
+    dl.add_argument("--atalho", action="store_true", help="modo Atalho do iOS (texto puro, telas de 32)")
+    dl.add_argument("--atalho-json", action="store_true", help="linha JSON interna p/ fila única")
     dl.add_argument("--no-sentinel", action="store_true")
     _flags_download(dl)
 
@@ -236,12 +239,20 @@ def _parser() -> argparse.ArgumentParser:
     fila_sub = fila.add_subparsers(dest="acao")
     fila_add = fila_sub.add_parser("adicionar", help="coloca links na fila")
     fila_add.add_argument("links", nargs="+")
-    fila_sub.add_parser("listar", help="mostra a fila")
+    fila_sub.add_parser("listar", help="mostra a fila única")
     fila_sub.add_parser("repetir", help="devolve à fila os que falharam")
+    fila_retry = fila_sub.add_parser("retry", help="baixa de novo só o que falhou")
+    _flags_download(fila_retry)
+    fila_nome = fila_sub.add_parser("nome", help="nome real do link (Artista — Título)")
+    fila_nome.add_argument("link")
+    fila_remover = fila_sub.add_parser("remover", help="remove item da fila pelo número")
+    fila_remover.add_argument("numero", type=int)
     fila_limpar = fila_sub.add_parser("limpar", help="apaga links da fila")
     fila_limpar.add_argument("--falhados", action="store_true")
-    fila_baixar = fila_sub.add_parser("baixar", help="baixa o que está na fila")
+    fila_baixar = fila_sub.add_parser("baixar", help="baixa o que está na fila única")
     _flags_download(fila_baixar)
+    fila_baixar.add_argument("--atalho", action="store_true")
+    fila_baixar.add_argument("--atalho-json", action="store_true")
 
     locais: list[tuple[str, str, list[str]]] = [
         ("tags", "retag retroativo local", []),
@@ -279,6 +290,10 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--force", action="store_true")
             sp.add_argument("--provedor", "--lyrics-provider", action="append", default=[])
             sp.add_argument("--refazer-pausas", action="store_true")
+            sp.add_argument("--formato", choices=["lrc", "ttml", "ambos"], default="")
+            sp.add_argument("--local", choices=["embutida", "arquivo", "ambos"], default="")
+            sp.add_argument("--word-sync", action="store_true")
+            sp.add_argument("--traducao-automatica", action="store_true")
         if nome == "cleanup":
             sp.add_argument("--apagar", action="store_true", help="remove de verdade")
             sp.add_argument("--idade", type=float, default=None, metavar="HORAS")
@@ -286,6 +301,8 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("-ff", "--folder-format", default="")
             sp.add_argument("-tf", "--track-format", default="")
             sp.add_argument("--show-files", action="store_true")
+            sp.add_argument("--undo", action="store_true", help="desfaz pelo diário do organize")
+            sp.add_argument("--journal", default="", help="arquivo diário (undo)")
         if nome == "inspect":
             sp.add_argument("--resumo", action="store_true")
             sp.add_argument("--completo", action="store_true")
@@ -295,6 +312,8 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--por-isrc", action="store_true")
         if nome == "retry":
             sp.add_argument("--preview", action="store_true", help="baixar a prévia oficial de 30s")
+            sp.add_argument("--atalho", action="store_true")
+            sp.add_argument("--atalho-json", action="store_true")
 
     doctor = sub.add_parser("doctor", aliases=["check"], help="diagnóstico do ambiente")
     doctor.add_argument("--json", action="store_true")
@@ -348,6 +367,9 @@ def _parser() -> argparse.ArgumentParser:
     update.add_argument("--check", action="store_true")
     update.add_argument("--json", action="store_true")
 
+    adicionar = sub.add_parser("adicionar", help="coloca links na fila única com nome")
+    adicionar.add_argument("links", nargs="+")
+    adicionar.add_argument("--simular", action="store_true")
     sub.add_parser("atalho", help="atalho iOS/a-Shell")
     return p
 
@@ -503,22 +525,65 @@ def _executar_plano(
 ) -> int:
     ap = apresentacao(settings.accent_color)
     dry_run = bool(getattr(args, "dry_run", False))
-    capa = None if dry_run else _capa_do_lote(cliente, capa_url, settings)
+    atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
+    # Capa por álbum: playlist agrupa por álbum, álbum/faixa uma vez;
+    # reuso avisa uma única vez (nunca por faixa).
+    capa = None
+    if not dry_run and plano.faixas:
+        from deezer_dl.downloads.capa import capas_do_plano
+
+        plano.capas = capas_do_plano(settings, cliente, plano.faixas)
+        if plano.capas:
+            capa, plano.capa_origem = next(iter(plano.capas.values()))
+        elif capa_url:
+            capa = _capa_do_lote(cliente, capa_url, settings)
+            plano.capa_origem = "Deezer" if capa else ""
+        if capa and len(plano.faixas) > 1 and not atalho:
+            albuns = len({f.album_id or f.id for f in plano.faixas})
+            print(
+                f"Capa reutilizada: buscada uma vez por álbum ({albuns} álbum(ns), "
+                f"origem {plano.capa_origem or 'Deezer'}) e reaproveitada nas faixas."
+            )
     total = len(plano.faixas)
+    concluidas = 0
 
     def progresso(resultado: ResultadoItem) -> None:
+        nonlocal concluidas
+        concluidas += 1
         indice = _indice_faixa(resultado, total)
         nome = resultado.faixa.titulo or resultado.faixa.id
+        nome_completo = f"{resultado.faixa.artista} — {nome}".strip(" —")
+        if atalho:
+            etapa = "falha" if resultado.erro else ("existente" if resultado.pulada else "pronta")
+            atalho_mod.EMISSOR.tela(concluidas, total, nome_completo, etapa)
+            return
+        ramo = "└─" if concluidas == total else "├─"
         if resultado.erro:
-            print(f"{indice} {nome} — falha: {resultado.erro}")
+            print(f"{ramo} {indice} {nome} — falha: {resultado.erro}")
         elif resultado.pulada:
             print(
-                f"{indice} {nome} — {'dry-run' if dry_run else 'já existe'}"
+                f"{ramo} {indice} {nome} — {'dry-run' if dry_run else 'já existe'}"
                 + (f" ({resultado.qualidade_real})" if resultado.qualidade_real else "")
             )
         else:
-            print(f"{indice} {nome} — {resultado.qualidade_real}")
+            print(f"{ramo} {indice} {nome} — {resultado.qualidade_real}")
 
+    def etapa(texto: str) -> None:
+        # Etapa da letra (provedor) na tela do Atalho; no terminal a
+        # árvore já mostra o resultado da faixa.
+        if atalho and texto.startswith("letra:"):
+            provedor = texto.split(":", 1)[1].strip()
+            atalho_mod.EMISSOR.etapa_letra(
+                min(concluidas + 1, total) if total else 1,
+                total,
+                subtitulo,
+                provedor,
+                sincronizada=True,
+            )
+
+    if atalho and total:
+        primeira = plano.faixas[0]
+        atalho_mod.EMISSOR.tela(1, total, f"{primeira.artista} — {primeira.titulo}".strip(" —"), "baixando")
     resultados = asyncio.run(
         baixar_plano(
             settings,
@@ -527,6 +592,7 @@ def _executar_plano(
             capa=capa,
             dry_run=dry_run,
             progresso=progresso,
+            etapa=etapa,
         )
     )
     if not dry_run:
@@ -542,7 +608,10 @@ def _executar_plano(
         if playlist and not getattr(args, "no_m3u", False):
             _gravar_m3u(plano, resultados)
         _eventos_e_hooks(args, settings, plano, resultados)
-    _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
+    if atalho:
+        atalho_mod.registrar(resultados)
+    else:
+        _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
     return 1 if any(r.erro for r in resultados) else 0
 
 
@@ -714,9 +783,21 @@ def _cmd_dl(
     settings = _settings(args)
     _aplicar_flags(args, settings)
     brutos = alvos if alvos is not None else args.alvos
+    if "@fila" in brutos:
+        pendentes = [
+            str(i["link"]) for i in _itens_fila() if i["estado"] == "pendente" and i["programa"] == "deezer"
+        ]
+        brutos = [b for b in brutos if b != "@fila"] + pendentes
     ap = apresentacao(settings.accent_color)
     dry_run = bool(getattr(args, "dry_run", False))
     cliente = _cliente(args, settings)
+    atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
+    if settings.preview and not atalho:
+        print(
+            "Aviso: a prévia oficial de 30s será salva com tags/capa. "
+            "Confira os termos do Deezer para o uso que você fará dela; "
+            "o stream completo continua protegido e não é baixado."
+        )
     codigo = 0
     for bruto in brutos:
         # Falha de um alvo (link inválido, lista @ ausente) é do item,
@@ -732,36 +813,39 @@ def _cmd_dl(
         codigo_bruto = 0
         for alvo in expandidos:
             try:
+                if eh_link_curto(alvo):
+                    alvo = cliente.resolver_link_curto(alvo)
                 ref = parse_referencia(alvo)
             except DeezerUltraError as exc:
                 print(f"[!] {alvo}: {exc}", file=sys.stderr)
                 codigo_bruto |= 1
                 continue
-            print(
-                "\n".join(
-                    ap.painel(
-                        {
-                            "album": "ÁLBUM",
-                            "track": "FAIXA",
-                            "playlist": "PLAYLIST",
-                            "artist": "ARTISTA",
-                        }.get(ref.tipo, "DEEZER"),
-                        pares=[
-                            ("ID", ref.id),
-                            (
-                                "Qualidade pedida",
-                                f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                            ),
-                            ("Destino", settings.directory),
-                            ("Modo", f"Paralelo ({settings.max_workers} workers)"),
-                        ],
+            if not atalho:
+                print(
+                    "\n".join(
+                        ap.painel(
+                            {
+                                "album": "ÁLBUM",
+                                "track": "FAIXA",
+                                "playlist": "PLAYLIST",
+                                "artist": "ARTISTA",
+                            }.get(ref.tipo, "DEEZER"),
+                            pares=[
+                                ("ID", ref.id),
+                                (
+                                    "Qualidade pedida",
+                                    f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                                ),
+                                ("Destino", settings.directory),
+                                ("Modo", f"Paralelo ({settings.max_workers} workers)"),
+                            ],
+                        )
                     )
                 )
-            )
             aviso = verificar_espaco(settings)
-            if aviso:
+            if aviso and not atalho:
                 print(f"Espaço livre: {aviso}")
-            if dry_run:
+            if dry_run and not atalho:
                 print(f"[dry-run] {ref.tipo or 'id'} {ref.id}: nada será baixado nem gravado")
             try:
                 if getattr(args, "tag_only", False):
@@ -1163,6 +1247,29 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         ("ok", "Qualidade pedida", f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})"),
         ("ok", "Catálogo", "API pública oficial (api.deezer.com), sem login"),
     ]
+    try:
+        from ultra_core.ffmpeg import descobrir_ffmpeg, sondar_ffmpeg
+
+        descoberta = descobrir_ffmpeg(settings.ffmpeg_location or None)
+        sonda = sondar_ffmpeg(descoberta, ffmpeg_location=settings.ffmpeg_location or None)
+        detalhe_ffmpeg = (
+            f"{descoberta.ffmpeg} ({descoberta.origem})"
+            + (f" · versão {sonda.versao}" if getattr(sonda, "versao", "") else "")
+            if descoberta.ffmpeg
+            else (descoberta.motivo or "não encontrado (opcional p/ prévia; usado em análise/ReplayGain)")
+        )
+        itens.append(("ok" if descoberta.ffmpeg else "aviso", "FFmpeg", detalhe_ffmpeg))
+        if descoberta.avisos:
+            itens.append(("aviso", "FFmpeg (avisos)", "; ".join(descoberta.avisos)))
+    except Exception as exc:
+        itens.append(("aviso", "FFmpeg", f"sonda indisponível: {exc}"))
+    itens.append(
+        (
+            "aviso",
+            "API pública",
+            "api.deezer.com sem login; a Deezer anunciou fim da API pública p/ 2027 — erro claro se desligar",
+        )
+    )
     # accent_color inválido não bloqueia nada (cai na cor padrão com
     # aviso), mas o doctor aponta; nome válido não é aviso.
     aviso_accent = settings_mod.aviso_accent(pasta)
@@ -1240,70 +1347,252 @@ def _cmd_completion(args: argparse.Namespace) -> int:
     return 0
 
 
-def _arquivo_fila(args: argparse.Namespace) -> str:
-    pasta = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
-    os.makedirs(pasta, exist_ok=True)
-    return os.path.join(pasta, "fila.json")
+def _fila_compartilhada():
+    """Fila única do núcleo (udl/Qobuz/Tidal/Deezer, mesmo diretório).
+
+    Com ultra-core que já reconhece deezer, delega tudo a ele. Com o
+    0.10.6 publicado (ainda sem deezer no roteador), usa o mesmo
+    diretório/formato de item (``.link``/``.falhou`` JSON com
+    ``programa=deezer``) p/ os itens do Deezer e deixa os dos irmãos
+    intactos com aviso -- nada some nem duplica quando o núcleo novo
+    chegar.
+    """
+    from ultra_core import fila as fila_core
+
+    return fila_core
 
 
-def _ler_fila(args: argparse.Namespace) -> list[dict[str, str]]:
-    caminho = _arquivo_fila(args)
-    if not os.path.isfile(caminho):
-        return []
+def _core_reconhece_deezer() -> bool:
+    try:
+        from ultra_core.orquestrador.referencia import PROGRAMAS
+
+        return "deezer" in PROGRAMAS
+    except Exception:
+        return False
+
+
+def _itens_fila() -> list[dict[str, object]]:
+    fila_core = _fila_compartilhada()
+    fila = fila_core.FilaCompartilhada()
+    itens = []
+    for item in fila.todos():
+        programa = item.programa
+        if not programa:
+            # Core antigo não conhece deezer e zera o programa ao ler;
+            # o JSON gravado continua dizendo o dono.
+            try:
+                with open(item.caminho, encoding="utf-8") as fh:
+                    programa = str(json.load(fh).get("programa") or "")
+            except (OSError, ValueError, AttributeError):
+                programa = ""
+        itens.append(
+            {
+                "link": item.link,
+                "programa": programa,
+                "estado": item.estado,
+                "perfil": item.perfil,
+                "flags": list(item.flags),
+                "erro": item.erro,
+                "caminho": item.caminho,
+                "nome": getattr(item, "nome_aprendido", "") or "",
+            }
+        )
+    # Itens deezer gravados pelo fallback (core antigo não os lista
+    # como programa conhecido, mas o arquivo está no mesmo diretório).
+    if not _core_reconhece_deezer():
+        conhecidos = {str(i["caminho"]) for i in itens}
+        diretorio = fila_core.diretorio_padrao()
+        if os.path.isdir(diretorio):
+            for nome in sorted(os.listdir(diretorio)):
+                if not nome.endswith((".link", ".falhou", ".andamento")):
+                    continue
+                caminho = os.path.join(diretorio, nome)
+                if caminho in conhecidos:
+                    continue
+                try:
+                    with open(caminho, encoding="utf-8") as fh:
+                        dados = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(dados, dict) and dados.get("programa") == "deezer" and dados.get("link"):
+                    estado = (
+                        "pendente"
+                        if nome.endswith(".link")
+                        else "falhou"
+                        if nome.endswith(".falhou")
+                        else "andamento"
+                    )
+                    itens.append(
+                        {
+                            "link": dados["link"],
+                            "programa": "deezer",
+                            "estado": estado,
+                            "perfil": dados.get("perfil", ""),
+                            "flags": dados.get("flags", []),
+                            "erro": dados.get("erro", ""),
+                            "caminho": caminho,
+                            "nome": dados.get("nome", ""),
+                        }
+                    )
+        itens.sort(key=lambda i: os.path.basename(str(i["caminho"])))
+    return itens
+
+
+def _gravar_item_deezer(link: str, *, perfil: str = "", nome: str = "") -> str:
+    """Item deezer no formato da fila única (fallback core 0.10.6)."""
+    import time as _time
+    import uuid
+
+    fila_core = _fila_compartilhada()
+    diretorio = fila_core.diretorio_padrao()
+    os.makedirs(diretorio, exist_ok=True)
+    base = f"{_time.time_ns():020d}-{uuid.uuid4().hex}"
+    caminho = os.path.join(diretorio, base + ".link")
+    dados = {
+        "id": base.rsplit("-", 1)[-1],
+        "link": link,
+        "programa": "deezer",
+        "perfil": perfil,
+        "flags": [],
+        "tentativas": 0,
+        "erro": "",
+        "criado_em": _time.time(),
+    }
+    if nome:
+        dados["nome"] = nome
+    with open(caminho, "w", encoding="utf-8") as fh:
+        json.dump(dados, fh, ensure_ascii=False)
+        fh.write("\n")
+    return caminho
+
+
+def _mover_item_fila(item: dict[str, object], estado: str, erro: str = "") -> None:
+    caminho = str(item["caminho"])
+    sufixo = {"pendente": ".link", "falhou": ".falhou", "andamento": ".andamento"}[estado]
+    base = caminho.rsplit(".", 1)[0]
+    destino = base + sufixo
     try:
         with open(caminho, encoding="utf-8") as fh:
             dados = json.load(fh)
-        return dados if isinstance(dados, list) else []
     except (OSError, ValueError):
-        return []
-
-
-def _gravar_fila(args: argparse.Namespace, fila: list[dict[str, str]]) -> None:
-    with open(_arquivo_fila(args), "w", encoding="utf-8") as fh:
-        json.dump(fila, fh, ensure_ascii=False, indent=2)
+        dados = {"link": item["link"], "programa": item["programa"]}
+    if isinstance(dados, dict):
+        dados["erro"] = erro
+        if estado == "falhou":
+            dados["tentativas"] = int(dados.get("tentativas") or 0) + 1
+        with open(caminho, "w", encoding="utf-8") as fh:
+            json.dump(dados, fh, ensure_ascii=False)
+            fh.write("\n")
+    if destino != caminho:
+        os.replace(caminho, destino)
 
 
 def _cmd_fila(args: argparse.Namespace) -> int:
-    fila = _ler_fila(args)
     acao = getattr(args, "acao", None) or "listar"
+    atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
+    if acao == "nome":
+        from deezer_dl.fila import buscar_nome, ultimo_erro
+
+        nome = buscar_nome(args.link)
+        if nome:
+            print(nome)
+            return 0
+        print(ultimo_erro() or "sem nome para este link", file=sys.stderr)
+        return 1
     if acao == "adicionar":
-        novos = [link for link in args.links if link not in {i["link"] for i in fila}]
-        fila.extend({"link": link, "estado": "pendente"} for link in novos)
-        _gravar_fila(args, fila)
-        print(f"fila: {len(novos)} link(s) adicionado(s), {len(fila)} no total")
-        return 0
+        from deezer_dl.fila import buscar_nome
+
+        adicionados = 0
+        for link in args.links:
+            try:
+                ref = parse_referencia(link)
+            except DeezerUltraError as exc:
+                print(f"[!] {link}: {exc}", file=sys.stderr)
+                continue
+            nome = buscar_nome(link) or ""
+            if _core_reconhece_deezer():
+                fila_core = _fila_compartilhada()
+                resultado = fila_core.FilaCompartilhada().adicionar(
+                    link, programa="deezer", perfil=getattr(args, "perfil", "") or ""
+                )
+                if resultado.estado == "invalido":
+                    print(f"[!] link não aceito na fila única: {link}", file=sys.stderr)
+                    continue
+            else:
+                existentes = {str(i["link"]) for i in _itens_fila() if i["estado"] == "pendente"}
+                if link in existentes:
+                    print(f"fila: já estava pendente: {nome or link}")
+                    continue
+                _gravar_item_deezer(link, perfil=getattr(args, "perfil", "") or "", nome=nome)
+            adicionados += 1
+            rotulo = f"[ DEEZER · {ref.tipo.upper() or 'ID'} ] {nome or ref.id}"
+            print(rotulo if atalho else f"fila: adicionado {rotulo}")
+        return 0 if adicionados else 1
+    itens = _itens_fila()
     if acao == "limpar":
-        antes = len(fila)
-        fila = [i for i in fila if i.get("estado") != "falhou"] if args.falhados else []
-        _gravar_fila(args, fila)
-        print(f"fila: {antes - len(fila)} link(s) removido(s)")
+        removidos = 0
+        for item in itens:
+            if getattr(args, "falhados", False) and item["estado"] != "falhou":
+                continue
+            try:
+                os.remove(str(item["caminho"]))
+                removidos += 1
+            except OSError:
+                pass
+        print(f"fila: {removidos} link(s) removido(s)")
+        return 0
+    if acao == "remover":
+        if not 1 <= args.numero <= len(itens):
+            raise DeezerUltraError(f"fila: número fora da lista: {args.numero}")
+        os.remove(str(itens[args.numero - 1]["caminho"]))
+        print(f"fila: item {args.numero} removido")
         return 0
     if acao == "repetir":
-        for item in fila:
-            if item.get("estado") == "falhou":
-                item["estado"] = "pendente"
-        _gravar_fila(args, fila)
-        print(f"fila: {sum(1 for i in fila if i['estado'] == 'pendente')} pendente(s)")
+        voltaram = 0
+        for item in itens:
+            if item["estado"] == "falhou":
+                _mover_item_fila(item, "pendente")
+                voltaram += 1
+        print(f"fila: {voltaram} falho(s) de volta a pendente (baixar: dzdl fila baixar)")
         return 0
-    if acao == "baixar":
-        pendentes = [i["link"] for i in fila if i.get("estado") == "pendente"]
-        if not pendentes:
-            print("fila: nada pendente")
+    if acao in ("baixar", "retry"):
+        alvo_estado = "falhou" if acao == "retry" else "pendente"
+        alvos = [i for i in itens if i["estado"] == alvo_estado]
+        proprios = [i for i in alvos if i["programa"] == "deezer"]
+        alheios = [i for i in alvos if i["programa"] != "deezer"]
+        if alheios and not _core_reconhece_deezer():
+            print(
+                f"fila: {len(alheios)} item(ns) de outro programa ficam na fila única "
+                "(este ultra-core ainda não delega deezer; baixe pelo udl/programa dono)",
+                file=sys.stderr,
+            )
+        if not proprios:
+            print("fila: nada do Deezer para baixar" if acao == "baixar" else "fila: nenhum falho do Deezer")
             return 0
-        args.alvos = pendentes
-        codigos: dict[str, int] = {}
-        codigo = _cmd_dl(args, pendentes, codigos)
-        if not getattr(args, "dry_run", False):
-            for item in fila:
-                if item.get("estado") == "pendente" and item["link"] in codigos:
-                    item["estado"] = "baixado" if codigos[item["link"]] == 0 else "falhou"
-            _gravar_fila(args, fila)
+        for atributo in ("tag_only", "no_sentinel", "playlist_as_albums", "no_m3u", "dry_run"):
+            if not hasattr(args, atributo):
+                setattr(args, atributo, False)
+        codigo = 0
+        for item in proprios:
+            link = str(item["link"])
+            codigos: dict[str, int] = {}
+            codigo_item = _cmd_dl(args, [link], codigos)
+            codigo |= codigo_item
+            if not getattr(args, "dry_run", False):
+                if codigo_item == 0:
+                    try:
+                        os.remove(str(item["caminho"]))
+                    except OSError:
+                        pass
+                else:
+                    _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
         return codigo
-    if not fila:
+    if not itens:
         print("fila vazia. Adicione com: dzdl fila adicionar <url>")
         return 0
-    for i, item in enumerate(fila, 1):
-        print(f"{i:02d}. [{item.get('estado', 'pendente')}] {item['link']}")
+    for i, item in enumerate(itens, 1):
+        nome = str(item["nome"] or item["link"])
+        print(f"{i:02d}. [{item['estado']}] [{str(item['programa']).upper()}] {nome}")
     return 0
 
 
@@ -1535,6 +1824,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         f" {dados['bit_depth']}bit/{int(str(dados['sample_rate'])) / 1000:g}kHz"
                     ).replace(".", ",")
                 nome = " - ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
+                try:
+                    from ultra_core.qualidade import sondar_qualidade
+
+                    sonda = sondar_qualidade(caminho)
+                    if sonda is not None and sonda.bitrate_kbps:
+                        qualidade += f" {sonda.bitrate_kbps}kbps"
+                except Exception:
+                    pass
                 print(f"{caminho}: {dados['formato']}{qualidade} {nome}".rstrip())
         if quer_json:
             print(json.dumps(resultados, ensure_ascii=False, indent=2, default=str))
@@ -1550,7 +1847,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             multi = True
         if getattr(args, "no_multi_tags", False):
             multi = False
-        alterados, erros_tags = normalizar_tags(
+        alterados, erros_tags, por_grupo = retag_agrupado(
             pasta, dry_run=dry, multi=multi, limite=getattr(args, "limit", None)
         )
         relatorio = {
@@ -1559,6 +1856,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             "erros": erros_tags,
             "dry_run": dry,
             "multi_tags": multi,
+            "grupos": por_grupo,
         }
         if getattr(args, "report", ""):
             texto = json.dumps(relatorio, ensure_ascii=False, indent=2)
@@ -1571,15 +1869,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
         elif quer_json:
             print(json.dumps(relatorio, ensure_ascii=False, indent=2))
         else:
+            linhas_grupo = [f"{grupo}: {total} arquivo(s)" for grupo, total in sorted(por_grupo.items())]
             print(
                 "\n".join(
                     ap.painel(
-                        "Tags",
+                        "Tags (agrupado por álbum)",
                         pares=[
                             ("Arquivos", f"{alterados} {'seriam alterados' if dry else 'alterado(s)'}"),
                             ("Pasta", pasta),
                             ("Multi-tags", "sim" if multi else "não"),
                         ],
+                        linhas=linhas_grupo,
                     )
                 )
             )
@@ -1600,46 +1900,112 @@ def _cmd_local(args: argparse.Namespace) -> int:
             )
             print("\n".join(ap.painel("Cleanup", linhas=linhas)))
     elif args.comando == "organize":
-        movidos, erros_organize = organizar(
-            pasta,
-            dry_run=dry,
-            folder_format=getattr(args, "folder_format", ""),
-            track_format=getattr(args, "track_format", ""),
+        journal = getattr(args, "journal", "") or os.path.join(
+            _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "organize-journal.jsonl"
         )
+        if getattr(args, "undo", False):
+            movidos, erros_organize = desfazer_organizar(journal, dry_run=dry)
+            verbo = "seriam devolvidos" if dry else "devolvido(s)"
+        else:
+            movidos, erros_organize = organizar(
+                pasta,
+                dry_run=dry,
+                folder_format=getattr(args, "folder_format", "") or settings.folder_format,
+                track_format=getattr(args, "track_format", "") or settings.track_format,
+                journal="" if dry else journal,
+            )
+            verbo = "seriam movidos" if dry else "movido(s)"
         if quer_json:
             print(json.dumps({"movidos": movidos, "erros": erros_organize}, ensure_ascii=False, indent=2))
         else:
-            linhas = [f"  {origem} -> {destino}" for origem, destino in movidos]
-            linhas.append(f"organize: {len(movidos)} arquivo(s) {'seriam movidos' if dry else 'movido(s)'}")
+            # Diff agrupado por pasta de destino (revisão tipo beets).
+            por_destino: dict[str, list[tuple[str, str]]] = {}
+            for origem, destino in movidos:
+                por_destino.setdefault(os.path.dirname(destino), []).append((origem, destino))
+            linhas = []
+            for destino_pasta in sorted(por_destino):
+                linhas.append(f"{destino_pasta}:")
+                linhas.extend(
+                    f"  {os.path.basename(origem)} -> {os.path.basename(destino)}"
+                    for origem, destino in por_destino[destino_pasta]
+                )
+            linhas.append(f"organize: {len(movidos)} arquivo(s) {verbo}")
+            if not dry and movidos:
+                linhas.append(f"Desfazer: dzdl organize --undo (diário: {journal})")
             print("\n".join(ap.painel("Organize", linhas=linhas)))
         for erro in erros_organize:
             print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_organize else 0
     elif args.comando == "lyrics":
-        faltando = sem_lrc(pasta)
+        # Retroativo pelo motor do núcleo: provedores substituíveis,
+        # formato/local/word-sync/tradução opt-in das chaves comuns.
+        if getattr(args, "formato", ""):
+            settings.lyrics_format = args.formato
+        if getattr(args, "local", ""):
+            settings.lyrics_location = args.local
+        if getattr(args, "word_sync", False):
+            settings.lyrics_word_sync = True
+        if getattr(args, "traducao_automatica", False):
+            settings.lyrics_auto_translation = True
+        if getattr(args, "provedor", None):
+            settings.lyrics_providers = ",".join(args.provedor)
+        arquivos = listar_audio(pasta)
         if getattr(args, "limit", None):
-            faltando = faltando[: args.limit]
+            arquivos = arquivos[: args.limit]
         gravados = 0
-        if not dry:
-            gravados = sum(1 for caminho in faltando if gravar_lrc_embutido(caminho))
-            faltando = [c for c in sem_lrc(pasta)]
-            if getattr(args, "limit", None):
-                faltando = faltando[: args.limit]
+        sem_letra: list[str] = []
+        provedores_usados: dict[str, int] = {}
+        from deezer_dl.api.models import Faixa as _Faixa
+        from deezer_dl.biblioteca.local import _primeira, _tags
+        from deezer_dl.letras.servico import buscar_e_gravar, origem_letra
+
+        for caminho in arquivos:
+            tags_arquivo = _tags(caminho)
+            faixa_local = _Faixa(
+                id=_primeira(tags_arquivo, "deezer_id"),
+                titulo=_primeira(tags_arquivo, "title"),
+                artista=_primeira(tags_arquivo, "artist", "albumartist"),
+                album=_primeira(tags_arquivo, "album"),
+                isrc=_primeira(tags_arquivo, "isrc"),
+                upc=_primeira(tags_arquivo, "upc"),
+            )
+            if not faixa_local.titulo or not faixa_local.artista:
+                sem_letra.append(caminho)
+                continue
+            if dry:
+                continue
+            resultado = buscar_e_gravar(settings, faixa_local, caminho)
+            if resultado.get("success"):
+                gravados += 1
+                fonte = str(resultado.get("source") or "provedor")
+                provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
+                origem = origem_letra(resultado)
+                if origem:
+                    try:
+                        from deezer_dl.tags import escrita as _tags_escrita
+
+                        _tags_escrita.gravar(caminho, faixa_local, letra_origem=origem)
+                    except Exception:
+                        pass
+            else:
+                sem_letra.append(caminho)
         print(
             "\n".join(
                 ap.painel(
                     "Letras",
                     pares=[
-                        ("Gravados", f"{gravados} .lrc a partir da letra embutida"),
-                        ("Sem .lrc", str(len(faltando))),
+                        ("Gravados", f"{gravados} letra(s)" + (" (dry-run: nada gravado)" if dry else "")),
+                        ("Sem letra", str(len(sem_letra))),
+                        ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
                         ("Pasta", pasta),
                     ],
+                    linhas=[f"{fonte}: {total}" for fonte, total in sorted(provedores_usados.items())],
                 )
             )
         )
-        if faltando and not dry:
+        if sem_letra and not dry:
             raise DeezerUltraError(
-                f"{len(faltando)} faixa(s) continuam sem .lrc (API pública do Deezer não entrega letras)"
+                f"{len(sem_letra)} faixa(s) continuam sem letra nos provedores configurados"
             )
     elif args.comando == "sync-db":
         entradas = indice_local(pasta)
@@ -1663,9 +2029,15 @@ def _cmd_local(args: argparse.Namespace) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def _main_interno(argv: list[str] | None = None) -> int:
+    bruto = list(sys.argv[1:] if argv is None else argv)
+    atalho_json = "--atalho-json" in bruto
+    if "--atalho" in bruto or atalho_json:
+        os.environ["DEEZER_DL_ATALHO"] = "1"
     parser = _parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(bruto)
+    args.atalho = bool(getattr(args, "atalho", False)) or atalho_mod.ativo()
+    args.atalho_json = atalho_json
     if getattr(args, "no_color", False):
         os.environ["NO_COLOR"] = "1"
     comando = _ALIASES.get(args.comando or "", args.comando or "")
@@ -1758,8 +2130,22 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_favoritos(args)
         if comando == "completion":
             return _cmd_completion(args)
+        if comando == "adicionar":
+            args.acao = "adicionar"
+            if getattr(args, "simular", False):
+                for link in args.links:
+                    print(f"[simular] entraria na fila única: {link}")
+                return 0
+            return _cmd_fila(args)
         if comando == "atalho":
-            print("No a-Shell: dzdl search <termo>, depois dzdl dl <url> --preview")
+            print(
+                "Atalho do iOS (a-Shell, Long Command):\n"
+                "  dzdl fila adicionar <url>   (confirma com Artista — Título)\n"
+                "  dzdl dl --atalho @fila      (baixa a fila única; telas de 32)\n"
+                "  dzdl dl --atalho <url> --preview\n"
+                "  dzdl fila retry --atalho    (só o que falhou)\n"
+                "No fim sai só o resumo total, em texto puro."
+            )
             return 0
         if comando == "perfis":
             return _cmd_perfis(args)
@@ -1773,6 +2159,19 @@ def main(argv: list[str] | None = None) -> int:
     except (DeezerUltraError, ValueError, OSError) as exc:
         print(f"[!] {exc}", file=sys.stderr)
         return 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Porta única: no Atalho, resumo total em texto puro no fim."""
+    bruto = list(sys.argv[1:] if argv is None else argv)
+    atalho = "--atalho" in bruto or "--atalho-json" in bruto
+    codigo = _main_interno(bruto)
+    if atalho:
+        atalho_mod.EMISSOR.fechar()
+        print(atalho_mod.resumo_texto())
+        if "--atalho-json" in bruto:
+            print(atalho_mod.resumo_json())
+    return codigo
 
 
 if __name__ == "__main__":

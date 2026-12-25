@@ -8,6 +8,7 @@ candidato só entra se apontar para arquivo regular acessível.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -205,18 +206,33 @@ def _mover(origem: str, destino: str) -> None:
     shutil.move(origem, destino)
 
 
+RELACIONADOS_FAIXA = (".lrc", ".ttml")
+RELACIONADOS_ALBUM = (
+    "cover.jpg",
+    "cover.png",
+    "folder.jpg",
+    "playlist.m3u",
+    ".missing.txt",
+)
+
+
 def organizar(
     raiz: str,
     *,
     dry_run: bool = False,
     folder_format: str = "",
     track_format: str = "",
+    journal: str = "",
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem sobrescrever.
 
-    O ``.lrc`` ao lado acompanha a faixa. Destinos aceitos são reservados
-    no planejamento, então a simulação prevê as mesmas colisões da
-    execução real.
+    Relacionados da faixa (``.lrc``/``.ttml``) acompanham; relacionados
+    do álbum (capa solta, M3U, sentinela, Tracklist/relatório) vão
+    junto quando todos os áudios da pasta de origem saem para o mesmo
+    destino; pasta que acaba vazia é removida (desconhecido/lixo de SO
+    fica e é avisado). Destinos reservados no planejamento: a
+    simulação (diff) prevê as mesmas colisões da execução real. Com
+    ``journal``, grava o diário p/ ``desfazer_organizar`` (undo).
     """
     movidos: list[tuple[str, str]] = []
     erros: list[str] = []
@@ -274,10 +290,11 @@ def organizar(
         destino = os.path.join(raiz, pasta_rel, nome_seguro + os.path.splitext(caminho)[1].lower())
         if os.path.abspath(destino) == os.path.abspath(caminho):
             continue
-        lrc_origem = os.path.splitext(caminho)[0] + ".lrc"
         pares = [(caminho, destino)]
-        if os.path.isfile(lrc_origem):
-            pares.append((lrc_origem, os.path.splitext(destino)[0] + ".lrc"))
+        for extensao_rel in RELACIONADOS_FAIXA:
+            rel_origem = os.path.splitext(caminho)[0] + extensao_rel
+            if os.path.isfile(rel_origem):
+                pares.append((rel_origem, os.path.splitext(destino)[0] + extensao_rel))
         colisao = next(
             (d for _o, d in pares if os.path.exists(d) or os.path.abspath(d) in reservados),
             "",
@@ -290,6 +307,95 @@ def organizar(
             movidos.append((origem, alvo))
             if not dry_run:
                 _mover(origem, alvo)
+    # Relacionados do álbum: só quando nenhum áudio fica na pasta de
+    # origem e todos foram para a mesma pasta de destino.
+    audios_movidos = [(o, d) for o, d in movidos if o.lower().endswith(EXTENSOES)]
+    origens: dict[str, set[str]] = defaultdict(set)
+    for origem, destino in audios_movidos:
+        origens[os.path.dirname(origem)].add(os.path.dirname(destino))
+    for pasta_origem, destinos in sorted(origens.items()):
+        if len(destinos) != 1:
+            continue
+        pasta_destino = next(iter(destinos))
+        if os.path.abspath(pasta_origem) == os.path.abspath(pasta_destino):
+            continue
+        restantes = [
+            c
+            for c in listar_audio(pasta_origem)
+            if dry_run and os.path.abspath(c) not in {os.path.abspath(o) for o, _d in audios_movidos}
+        ]
+        if restantes:
+            continue
+        try:
+            nomes = sorted(os.listdir(pasta_origem))
+        except OSError:
+            nomes = []
+        for nome in nomes:
+            if (
+                nome in RELACIONADOS_ALBUM
+                or nome.endswith((" - Tracklist.txt", ".report.json"))
+                or nome == "report.html"
+            ):
+                origem_rel = os.path.join(pasta_origem, nome)
+                destino_rel = os.path.join(pasta_destino, nome)
+                if os.path.isfile(origem_rel) and not os.path.exists(destino_rel):
+                    if os.path.abspath(destino_rel) in reservados:
+                        continue
+                    reservados.add(os.path.abspath(destino_rel))
+                    movidos.append((origem_rel, destino_rel))
+                    if not dry_run:
+                        _mover(origem_rel, destino_rel)
+    if not dry_run:
+        # Pasta que acabou vazia sai; com desconhecido/lixo de SO fica
+        # e avisa (nunca apagar o que não conhecemos).
+        for pasta_origem in sorted(origens, key=len, reverse=True):
+            atual = pasta_origem
+            while os.path.abspath(atual) != os.path.abspath(raiz) and os.path.isdir(atual):
+                try:
+                    sobras = [
+                        n for n in os.listdir(atual) if n not in (".DS_Store", "Thumbs.db", "desktop.ini")
+                    ]
+                    if sobras:
+                        erros.append(f"{atual}: pasta não removida (restou: {', '.join(sorted(sobras)[:5])})")
+                        break
+                    for lixo in os.listdir(atual):
+                        os.remove(os.path.join(atual, lixo))
+                    os.rmdir(atual)
+                except OSError:
+                    break
+                atual = os.path.dirname(atual)
+        if journal and movidos:
+            os.makedirs(os.path.dirname(os.path.abspath(journal)), exist_ok=True)
+            with open(journal, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"movidos": movidos}, ensure_ascii=False) + "\n")
+    return movidos, erros
+
+
+def desfazer_organizar(journal: str, *, dry_run: bool = False) -> tuple[list[tuple[str, str]], list[str]]:
+    """Undo do organize pelo diário: devolve cada arquivo, sem sobrescrever."""
+    movidos: list[tuple[str, str]] = []
+    erros: list[str] = []
+    if not os.path.isfile(journal):
+        return movidos, [f"diário não encontrado: {journal}"]
+    lotes: list[list[tuple[str, str]]] = []
+    with open(journal, encoding="utf-8") as fh:
+        for linha in fh:
+            try:
+                dados = json.loads(linha)
+            except ValueError:
+                continue
+            lotes.append([(str(o), str(d)) for o, d in dados.get("movidos", [])])
+    for lote in reversed(lotes):
+        for origem, destino in reversed(lote):
+            if not os.path.isfile(destino):
+                erros.append(f"{destino}: não está mais lá (undo pulado)")
+                continue
+            if os.path.exists(origem):
+                erros.append(f"{origem}: já existe algo no destino do undo (nada sobrescrito)")
+                continue
+            movidos.append((destino, origem))
+            if not dry_run:
+                _mover(destino, origem)
     return movidos, erros
 
 
@@ -377,3 +483,113 @@ def gravar_lrc_embutido(caminho: str) -> bool:
     with open(destino, "w", encoding="utf-8") as fh:
         fh.write(letra + "\n")
     return True
+
+
+def retag_agrupado(
+    raiz: str, *, dry_run: bool = False, multi: bool = False, limite: int | None = None
+) -> tuple[int, list[str], dict[str, int]]:
+    """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
+
+    - Exibição/relatório agrupados por ``Artista — Álbum``;
+    - gênero unifica o álbum: o gênero não-vazio mais comum do grupo
+      substitui os divergentes (respeitando ``multi``: com multi-tags
+      divide em valores, sem ele fica o texto unido);
+    - COMMENT força a ordem canônica das 8 categorias mesmo quando
+      só reordena (exceção aprovada do retroativo ``tags``), notas do
+      usuário preservadas na categoria 08;
+    - nunca apaga valor existente com vazio; segunda passada sem
+      mudança não regrava (diff real).
+    Devolve ``(alterados, erros, {grupo: alterados})``.
+    """
+    from ultra_core.comentario import forcar_ordem_canonica_comentario
+
+    arquivos = listar_audio(raiz)
+    if limite is not None:
+        arquivos = arquivos[: max(0, limite)]
+    grupos: dict[str, list[str]] = defaultdict(list)
+    tags_por_arquivo: dict[str, dict[str, list[str]]] = {}
+    for caminho in arquivos:
+        tags = _tags(caminho)
+        tags_por_arquivo[caminho] = tags
+        artista = _primeira(tags, "albumartist", "artist") or "(sem artista)"
+        album = _primeira(tags, "album") or "(sem álbum)"
+        grupos[f"{artista} — {album}"].append(caminho)
+    alterados = 0
+    erros: list[str] = []
+    por_grupo: dict[str, int] = {}
+    for grupo, caminhos in sorted(grupos.items()):
+        generos = Counter(
+            _primeira(tags_por_arquivo[c], "genre")
+            for c in caminhos
+            if _primeira(tags_por_arquivo[c], "genre")
+        )
+        genero_album = generos.most_common(1)[0][0] if generos else ""
+        for caminho in caminhos:
+            mudou = False
+            try:
+                if caminho.lower().endswith(".flac"):
+                    from mutagen.flac import FLAC
+
+                    audio = FLAC(caminho)
+                    for chave in list(audio.keys()):
+                        valores = list(audio[chave])
+                        limpos = [v.strip() for v in valores if v and v.strip()]
+                        if multi and chave.upper() in _CAMPOS_MULTI:
+                            limpos = [p.strip() for v in limpos for p in v.split(";") if p.strip()]
+                        if chave.upper() == "COMMENT" and limpos:
+                            canonico = forcar_ordem_canonica_comentario(limpos[0])
+                            if canonico != limpos[0]:
+                                limpos = [canonico]
+                        if limpos != valores:
+                            mudou = True
+                            if limpos:
+                                audio[chave] = limpos
+                            else:
+                                del audio[chave]
+                    if genero_album:
+                        valores_genero = (
+                            [p.strip() for p in genero_album.split(";") if p.strip()]
+                            if multi
+                            else [genero_album]
+                        )
+                        if list(audio.get("GENRE", [])) != valores_genero:
+                            audio["GENRE"] = valores_genero
+                            mudou = True
+                    if mudou and not dry_run:
+                        audio.save()
+                elif caminho.lower().endswith(".mp3"):
+                    from mutagen.id3 import COMM, TCON
+                    from mutagen.mp3 import MP3
+
+                    audio_mp3 = MP3(caminho)
+                    if audio_mp3.tags is not None:
+                        for quadro in audio_mp3.tags.getall("COMM"):
+                            if quadro.text:
+                                canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
+                                if canonico != str(quadro.text[0]):
+                                    audio_mp3.tags.delall("COMM")
+                                    audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=canonico))
+                                    mudou = True
+                                break
+                        if genero_album:
+                            valores_genero = (
+                                [p.strip() for p in genero_album.split(";") if p.strip()]
+                                if multi
+                                else [genero_album]
+                            )
+                            atual = (
+                                list(audio_mp3.tags.get("TCON").text) if audio_mp3.tags.get("TCON") else []
+                            )
+                            if atual != valores_genero:
+                                audio_mp3.tags.delall("TCON")
+                                audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
+                                mudou = True
+                        if mudou and not dry_run:
+                            audio_mp3.save()
+            except Exception as exc:  # arquivo ilegível não derruba o lote
+                erros.append(f"{caminho}: {exc}")
+                continue
+            if mudou:
+                alterados += 1
+                por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+    return alterados, erros, por_grupo

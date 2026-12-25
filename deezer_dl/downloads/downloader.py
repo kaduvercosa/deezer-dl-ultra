@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import tempfile
 import unicodedata
@@ -23,7 +24,9 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ultra_core.demora import vigiar
 from ultra_core.pool import run_pool
+from ultra_core.qualidade import sondar_qualidade
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.constants import QUALITY_NAMES
@@ -60,6 +63,11 @@ class PlanoLote:
     m3u_ordem: list[str] = field(default_factory=list)
     contexto: str = ""
     preview: bool | None = None
+    # Capa por álbum (playlist agrupa por álbum; álbum/faixa uma vez):
+    # album_id -> (bytes, origem). Reuso avisa uma vez no CLI.
+    capas: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    capa_origem: str = ""
+    apple_links: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Só coleção completa (playlist sincronizada, álbum inteiro)
     # substitui a ordem da sentinela; faixa avulsa e retry são
     # subconjuntos e preservam pendências das outras faixas.
@@ -94,9 +102,19 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     return _limpar_nome(nome) or faixa.id
 
 
+def artista_principal(nome: str) -> str:
+    """Só o artista principal p/ a pasta (tags/créditos completos).
+
+    Corta participação (feat./featuring/with); vírgula/& de nome de
+    banda ficam (``Earth, Wind & Fire`` é um artista só).
+    """
+    partes = re.split(r"\s+(?:feat\.?|featuring|with)\s+", nome or "", flags=re.IGNORECASE)
+    return partes[0].strip() or (nome or "")
+
+
 def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> str:
     pasta = settings.folder_format.format(
-        album_artist=faixa.artista_album or faixa.artista,
+        album_artist=artista_principal(faixa.artista_album or faixa.artista),
         artist=faixa.artista,
         album=faixa.album,
         year=faixa.ano or "",
@@ -156,25 +174,27 @@ def id_da_tag(caminho: str) -> str:
 
 
 def qualidade_da_tag(caminho: str) -> str:
-    """Qualidade real gravada no COMMENT, para existente sem download."""
+    """Qualidade real do slot 02.1 do COMMENT, p/ existente sem download."""
+    from deezer_dl.tags.escrita import ler_comentario, qualidade_do_comentario
+
+    return qualidade_do_comentario(ler_comentario(caminho))
+
+
+def sondar_preview(caminho: str) -> str:
+    """Qualidade real da prévia sondada do arquivo (bitrate de verdade).
+
+    ``MP3 prévia 30s · 128 kbps`` quando o probe lê o MP3; sem probe,
+    só ``MP3 prévia 30s`` -- nunca o tier pedido como se fosse entregue.
+    """
     try:
-        if caminho.lower().endswith(".mp3"):
-            from mutagen.id3 import ID3
-
-            for quadro in ID3(caminho).getall("COMM"):
-                if quadro.text:
-                    return str(quadro.text[0])
-            return ""
-        from mutagen import File as MutagenFile
-
-        audio = MutagenFile(caminho, easy=True)
-        if audio is not None and audio.tags:
-            for chave, valores in audio.tags.items():
-                if str(chave).lower() in ("comment", "description") and valores:
-                    return str(valores[0])
+        qualidade = sondar_qualidade(caminho)
     except Exception:
-        pass
-    return ""
+        qualidade = None
+    bitrate = getattr(qualidade, "bitrate_kbps", None) or getattr(qualidade, "kbps", None)
+    if not bitrate and qualidade is not None:
+        bruto = getattr(qualidade, "bitrate", None)
+        bitrate = round(bruto / 1000) if bruto and bruto > 1000 else bruto
+    return f"{QUALIDADE_PREVIEW} · {int(bitrate)} kbps" if bitrate else QUALIDADE_PREVIEW
 
 
 def _existente(pasta: str, nome: str, faixa_id: str = "") -> str:
@@ -284,6 +304,10 @@ def baixar_faixa(
     *,
     capa: bytes | None = None,
     destino_reservado: str = "",
+    capa_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    etapa: Callable[[str], None] | None = None,
 ) -> ResultadoItem:
     if destino_reservado:
         destino = destino_reservado
@@ -319,30 +343,61 @@ def baixar_faixa(
             "protegido e este programa não o descriptografa; use "
             "--preview para a prévia oficial de 30s"
         )
-    conteudo = cliente.baixar_preview(faixa)
+    with vigiar(
+        "baixando prévia oficial",
+        servico="Deezer",
+        item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
+    ):
+        conteudo = cliente.baixar_preview(faixa)
     if not conteudo:
         raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
     os.makedirs(pasta, exist_ok=True)
     fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=".mp3")
+    qualidade_real = QUALIDADE_PREVIEW
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(conteudo)
+        qualidade_real = sondar_preview(temporario)
         tags_escrita.gravar(
             temporario,
             faixa,
             multi=settings.multi_value_tags,
-            qualidade_real=QUALIDADE_PREVIEW,
+            qualidade_real=qualidade_real,
             capa=capa if settings.embed_art else None,
+            capa_origem=capa_origem if capa and settings.embed_art else "",
+            apple_faixa=apple_faixa,
+            apple_album=apple_album,
         )
         os.replace(temporario, destino)
         temporario = ""
     finally:
         if temporario and os.path.exists(temporario):
             os.remove(temporario)
+    # Letra pelo motor do núcleo (provedores substituíveis, ISRC/UPC):
+    # falha não derruba; sucesso entra no slot 07 do COMMENT.
+    if settings.lyrics:
+        from deezer_dl.letras.servico import buscar_e_gravar, origem_letra
+
+        resultado_letra = buscar_e_gravar(settings, faixa, destino, etapa=etapa)
+        origem = origem_letra(resultado_letra)
+        if origem:
+            try:
+                tags_escrita.gravar(
+                    destino,
+                    faixa,
+                    multi=settings.multi_value_tags,
+                    qualidade_real=qualidade_real,
+                    letra_origem=origem,
+                    capa_origem=capa_origem if capa and settings.embed_art else "",
+                    apple_faixa=apple_faixa,
+                    apple_album=apple_album,
+                )
+            except Exception:
+                pass
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,
-        qualidade_real=QUALIDADE_PREVIEW,
+        qualidade_real=qualidade_real,
         tier=QUALITY_NAMES[settings.quality],
         codec="MP3",
     )
@@ -488,6 +543,7 @@ async def baixar_plano(
     capa: bytes | None = None,
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
+    etapa: Callable[[str], None] | None = None,
 ) -> list[ResultadoItem]:
     reservar_destinos(settings, plano)
 
@@ -503,14 +559,20 @@ async def baixar_plano(
             )
         else:
             try:
+                capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+                apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await asyncio.to_thread(
                     baixar_faixa,
                     settings,
                     cliente,
                     faixa,
                     plano.pasta,
-                    capa=capa,
+                    capa=capa_faixa,
                     destino_reservado=plano.destinos[indice],
+                    capa_origem=origem_capa,
+                    apple_faixa=apple_faixa,
+                    apple_album=apple_album,
+                    etapa=etapa,
                 )
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))

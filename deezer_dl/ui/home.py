@@ -9,7 +9,45 @@ accent_color; explicações na cor padrão do terminal. Sem cor
 from __future__ import annotations
 
 from deezer_dl import __version__
-from deezer_dl.ui.apresentacao import apresentacao
+from deezer_dl.ui.apresentacao import apresentacao, terminal
+
+_LOGO_FONT = {
+    "A": ["01110", "10001", "11111", "10001", "10001"],
+    "D": ["11110", "10001", "10001", "10001", "11110"],
+    "E": ["11111", "10000", "11110", "10000", "11111"],
+    "L": ["10000", "10000", "10000", "10000", "11111"],
+    "R": ["11110", "10001", "11110", "10100", "10010"],
+    "T": ["11111", "00100", "00100", "00100", "00100"],
+    "U": ["10001", "10001", "10001", "10001", "01110"],
+    "Z": ["11111", "00010", "00100", "01000", "11111"],
+    "-": ["00000", "00000", "11111", "00000", "00000"],
+}
+
+
+def _render_word(word: str) -> list[str]:
+    rows = ["" for _ in range(5)]
+    for i, ch in enumerate(word):
+        glyph = _LOGO_FONT[ch]
+        for r in range(5):
+            rows[r] += "".join("\u2588" if px == "1" else " " for px in glyph[r])
+            if i != len(word) - 1:
+                rows[r] += " "
+    return rows
+
+
+def logo_texto(cols: int = 72) -> str:
+    """Logo DEEZER-DL / ULTRA; tela estreita cai p/ DZDL (desenho irmãos)."""
+    line1, line2 = _render_word("DEEZER-DL"), _render_word("ULTRA")
+    if cols >= len(line1[0]) + 5:
+        linhas = []
+        for word in (line1, line2):
+            pad = " " * max((cols - len(word[0])) // 2, 0)
+            linhas += [pad + row for row in word]
+        return "\n".join(linhas)
+    short = _render_word("DZDL")
+    pad = " " * max((cols - len(short[0])) // 2, 0)
+    return "\n".join(pad + row for row in short)
+
 
 GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
     (
@@ -35,7 +73,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
             ("artists", "artistas da biblioteca / da conta"),
             ("watch", "acompanhar novidades"),
             ("retry [pasta]", "retomar downloads incompletos"),
-            ("fila", "fila de links (adicionar/listar/repetir/limpar)"),
+            ("fila", "fila única udl/Qobuz/Tidal/Deezer (adicionar/listar/retry/baixar)"),
         ],
     ),
     (
@@ -58,7 +96,7 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
             ("perfil / perfis", "perfis de configuração separados"),
             ("completion bash|zsh|fish", "completar comandos no shell"),
             ("update --check", "verificar se há versão nova"),
-            ("atalho", "atalho do iOS/a-Shell"),
+            ("atalho", "atalho do iOS/a-Shell (dl --atalho, telas de 32)"),
         ],
     ),
 ]
@@ -75,7 +113,18 @@ def home_texto(
     largura: int | None = None,
 ) -> str:
     ap = apresentacao(accent, largura=largura)
-    blocos: list[list[str]] = []
+    cols = largura or 72
+    term = terminal(accent)
+    logo = logo_texto(min(cols, 110))
+    if term.cor_ligada:
+        logo = f"{term.accent.escape}{logo}\x1b[0m"
+    versao = f"v{__version__}"
+    recuo = " " * max((min(cols, 110) - len(versao)) // 2, 0)
+    if term.cor_ligada:
+        versao = f"{recuo}\x1b[38;5;245m{versao}\x1b[0m"
+    else:
+        versao = recuo + versao
+    blocos: list[list[str]] = [[logo, versao]]
     sessao: list[tuple[str, str]] = []
     if logado is not None:
         sessao.append(

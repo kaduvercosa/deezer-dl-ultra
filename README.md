@@ -15,12 +15,23 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   playlists privadas, com aplicativo próprio criado em
   developers.deezer.com. Passo a passo em `docs/LOGIN.md`.
 - **Prévia oficial de 30s** com `--preview`: baixa o MP3 de prévia que
-  a API pública entrega, com tags, capa, pool e qualidade real
-  mostrada como prévia — nunca como FLAC/320.
-- **Modos locais completos**: `tags`, `lyrics`, `duplicates`,
-  `cleanup`, `organize`, `library`, `stats`, `scan`, `inspect`,
-  `artists`, `fila`, `import-playlist`, `export-playlist`, `retry`,
-  perfis, hooks, `config`, `doctor`, `completion`, `update`.
+  a API pública entrega, com tags (COMMENT nas 8 categorias do
+  núcleo), capa por álbum (Apple HQ com `og_cover`, reuso avisado
+  uma vez), letras dos provedores do núcleo (LRC/TTML, formato e
+  local independentes, word-sync) e qualidade real sondada
+  (`MP3 prévia 30s · N kbps`) — nunca como FLAC/320. Confira os
+  termos do Deezer para salvar/usar a prévia.
+- **Modos locais completos**: `tags` (agrupado por álbum, gênero
+  unificado), `lyrics`, `duplicates`, `cleanup`, `organize`
+  (relacionados + diário/`--undo`), `library`, `stats`, `scan`,
+  `inspect` (qualidade sondada), `artists`, `fila` única
+  udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
+  `export-playlist`, `retry`, perfis, hooks, `config`, `doctor`
+  (sonda FFmpeg), `completion`, `update`, Atalho do iOS
+  (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
+- Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
+  motivo. API pública pode desligar em 2027 (anunciado): erro claro
+  e canário diário sem conta.
 - iPhone/a-Shell: config e credenciais em
   `Documents/.deezer-dl-ultra`, pasta padrão `Deezer Downloads`.
   Se o a-Shell for reinstalado e o container trocar de UUID, pasta
@@ -45,13 +56,13 @@ No a-Shell ou no computador, a partir do clone:
 ```sh
 git clone https://github.com/kaduvercosa/deezer-dl-ultra
 cd deezer-dl-ultra
-pip install -e . --no-deps   # ultra-core 0.9.1 já instalado
+pip install -e .
 dzdl
 dzdl search "daft punk"
 dzdl dl https://www.deezer.com/br/album/302127 --preview
 ```
 
-Sem `--no-deps`, o pip instala `ultra-core>=0.9.1,<0.10` junto.
+O pip instala `ultra-core>=0.10.6,<0.11` junto (Python 3.10–3.15).
 
 ## Configuração
 

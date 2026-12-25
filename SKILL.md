@@ -5,7 +5,7 @@ de alterações a cada mudança; README só quando visível ao usuário.
 
 ## Desenho
 
-- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.9.1,<0.10`:
+- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.10.6,<0.11`:
   mesma organização/complexidade, comandos `dzdl`/`deezer-dl`, visual
   em painéis com `accent_color` (só comandos e rótulos antes de `:`
   coloridos), assistente em 6 etapas, config unificada, pool com
@@ -29,8 +29,13 @@ de alterações a cada mudança; README só quando visível ao usuário.
   `video_directory`, se existir): regravada uma vez como
   `~/Documents/...`; destino externo indisponível preservado sem
   regravar; falha ao gravar nunca bloqueia comando.
-- Ponte local de `accent_color` nomeado até o ultra-core publicar a
-  correção; depois remover.
+- Ponte local de `accent_color` nomeado mantém aviso/doctor; o
+  núcleo 0.10.6 já aceita nome de cor.
+- Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
+  (formato/local/word-sync), demora, fila única (fallback no mesmo
+  diretório enquanto o core publicado não reconhece deezer no udl),
+  Atalho 32 ordenado, capa por álbum/Apple, qualidade sondada,
+  organize/tags agrupados com journal/undo. Sem publicar.
 - Código/comentários/mensagens/testes/commits em pt-BR. Não inventar
   endpoint/campo: API pública e OAuth documentados; resto degrada.
 - Merge só com tudo correto (CI verde, review resolvido); release só
@@ -62,3 +67,4 @@ de alterações a cada mudança; README só quando visível ao usuário.
   original com preview/posição e M3U completo, retag sem trocar a
   qualidade real, fila com link inválido por item, login no Windows
   e sem eco, OAuth só leitura, assistente retomável.
+- 2026-12-25: paridade deezer ao nível dos irmãos (ver acima), sem publicar/tag.

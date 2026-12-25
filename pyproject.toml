@@ -16,6 +16,8 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Operating System :: OS Independent",
 ]
 
@@ -25,7 +27,7 @@ classifiers = [
 dependencies = [
     # Núcleo compartilhado com qobuz/tidal (pool, letras, tags, biblioteca,
     # UI e config); faixa estreita porque a API ainda é 0.x.
-    "ultra-core>=0.9.1,<0.10",
+    "ultra-core>=0.10.6,<0.11",
     "httpx",
     "mutagen",
     "colorama>=0.4.6",

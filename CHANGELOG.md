@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Paridade com os irmãos sobre o ultra-core 0.10.6 (pin
+  `>=0.10.6,<0.11`, Python 3.10–3.15): COMMENT nas 8 categorias,
+  letras LRC/TTML com formato/local/word-sync e tradução automática
+  opt-in, aviso de demora, fila única compartilhada + `adicionar`
+  com nome, Atalho de 32 caracteres ordenado com provedor da letra,
+  capa por álbum (Apple HQ) com aviso único de reuso, qualidade
+  real sondada, FFmpeg no doctor/inspect, home com logo em accent
+  e versão cinza, árvore de downloads, organize/tags agrupados com
+  relacionados e undo, throttle 50/5s e link curto resolvido.
+  Sem publicar.
+
 - Programa novo, completo no desenho dos irmãos ultra sobre o
   ultra-core: mesma superfície de comandos/modos, assistente em 6
   etapas, config unificada, visual em painéis com accent_color, pool

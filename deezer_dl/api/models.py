@@ -35,6 +35,12 @@ class Faixa:
     copyright: str = ""
     preview_url: str = ""  # prévia oficial de 30s da API pública
     bpm: float | None = None
+    upc: str = ""
+    link: str = ""
+    album_link: str = ""
+    artista_link: str = ""
+    explicit_content_lyrics: int | None = None
+    rank: int | None = None
 
 
 @dataclass
@@ -51,6 +57,10 @@ class Album:
     gravadora: str = ""
     copyright: str = ""
     total_faixas: int | None = None
+    upc: str = ""
+    link: str = ""
+    artista_link: str = ""
+    duracao_segundos: float | None = None
 
 
 @dataclass
@@ -60,6 +70,9 @@ class Playlist:
     faixas: list[Faixa] = field(default_factory=list)
     capa_url: str = ""
     curador: str = ""
+    link: str = ""
+    descricao: str = ""
+    total_faixas: int | None = None
 
 
 @dataclass
