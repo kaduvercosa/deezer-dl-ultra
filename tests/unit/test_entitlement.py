@@ -400,3 +400,48 @@ def test_entitlement_valores_texto_e_numero():
 
 def test_aviso_fallback_rotulo_desconhecido_sem_aviso():
     assert aviso_fallback(2, "qualidade desconhecida", "") == ""
+
+
+@pytest.mark.parametrize(
+    ("qualidade", "trecho"),
+    [(2, "não tem lossless confirmado"), (1, "não tem HQ confirmado")],
+)
+def test_resolve_sem_stream_dica_false_provado(qualidade, trecho):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "error": [],
+                "results": {
+                    "checkForm": "tok",
+                    "USER": {
+                        "USER_ID": 42,
+                        "OPTIONS": {
+                            "license_token": "lt",
+                            "web_hq": False,
+                            "mobile_hq": False,
+                            "web_lossless": False,
+                            "mobile_lossless": False,
+                            "license_country": "BR",
+                        },
+                    },
+                },
+            },
+        )
+
+    gw = gateway.ClienteGateway("arl-teste", transporte=httpx.MockTransport(handler))
+    gw.get_user_data()
+    gw.get_track_url = lambda token, formato: None  # type: ignore[method-assign]
+    with pytest.raises(Exception, match=trecho):
+        gw.resolve_stream_url({"SNG_ID": "1", "TRACK_TOKEN": "tt"}, qualidade, allow_fallback=False)
+
+
+def test_sessao_confirmacao_parcial_preserva_negativa(tmp_path):
+    pasta = str(tmp_path)
+    auth.salvar_sessao(
+        auth.Sessao(arl="a", metodo="arl", can_stream_hq=False, can_stream_lossless=None),
+        pasta,
+    )
+    relida = auth.ler_sessao(pasta)
+    assert relida.can_stream_hq is False
+    assert relida.can_stream_lossless is None

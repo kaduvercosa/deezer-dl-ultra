@@ -68,7 +68,10 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
     # ``false`` dela pode ser só o default antigo (OAuth/sessão sem
     # entitlement), não negação provada pela API -- vira None.
     # ``true`` antigo continua prova.
-    confirmado = dados.get("entitlement_confirmado") is True
+    # Presença do marcador (true ou false) identifica o formato novo:
+    # confirmação parcial (False num campo, None no outro) preserva a
+    # negativa provada ao reler.
+    confirmado = isinstance(dados.get("entitlement_confirmado"), bool)
 
     def _entitlement(valor: object) -> bool | None:
         lido = bool_guardado(valor)
