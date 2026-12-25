@@ -21,6 +21,16 @@ TEMPORARIOS = (".part", ".tmp", ".download", ".crdownload")
 _CAMPOS_MULTI = ("ARTIST", "ALBUMARTIST", "COMPOSER", "GENRE")
 
 
+def _ajustar_multi(valores: list[str], multi: bool) -> list[str]:
+    """multi_tags retroativo: ligado separa em tags, desligado junta
+    todos numa tag só separados por vírgula. Só ``;`` é separador
+    inequívoco ao dividir (vírgula pode morar no nome, ex. Tyler)."""
+    partes = list(dict.fromkeys(p.strip() for v in valores for p in str(v).split(";") if p.strip()))
+    if not partes:
+        return []
+    return partes if multi else [", ".join(partes)]
+
+
 def listar_audio(raiz: str) -> list[str]:
     """Áudios sob ``raiz`` (ou a própria ``raiz``, se for um arquivo)."""
     if os.path.isfile(raiz):
@@ -557,8 +567,8 @@ def normalizar_tags(
         for chave in list(audio.keys()):
             valores = list(audio[chave])
             limpos = [v.strip() for v in valores if v and v.strip()]
-            if multi and chave.upper() in _CAMPOS_MULTI:
-                limpos = [p.strip() for v in limpos for p in v.split(";") if p.strip()]
+            if chave.upper() in _CAMPOS_MULTI:
+                limpos = _ajustar_multi(limpos, multi)
             if limpos != valores:
                 mudou = True
                 if limpos:
@@ -667,7 +677,7 @@ def retag_agrupado(
             else Counter()
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos else []
-        genero_album = "; ".join(genero_lista)
+        genero_album = ", ".join(genero_lista)
         for caminho in caminhos:
             mudou = False
             try:
@@ -678,8 +688,8 @@ def retag_agrupado(
                     for chave in list(audio.keys()):
                         valores = list(audio[chave])
                         limpos = [v.strip() for v in valores if v and v.strip()]
-                        if multi and chave.upper() in _CAMPOS_MULTI:
-                            limpos = [p.strip() for v in limpos for p in v.split(";") if p.strip()]
+                        if chave.upper() in _CAMPOS_MULTI:
+                            limpos = _ajustar_multi(limpos, multi)
                         if chave.upper() == "COMMENT" and limpos:
                             # Só o 1º valor é o gerenciado; os demais ficam.
                             limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
@@ -697,7 +707,7 @@ def retag_agrupado(
                     if mudou and not dry_run:
                         audio.save()
                 elif caminho.lower().endswith(".mp3"):
-                    from mutagen.id3 import TCON
+                    from mutagen.id3 import TCOM, TCON, TPE1, TPE2
                     from mutagen.mp3 import MP3
 
                     audio_mp3 = MP3(caminho)
@@ -710,14 +720,21 @@ def retag_agrupado(
                                     quadro.text = [canonico]
                                     mudou = True
                                 break
-                        if genero_album:
-                            valores_genero = genero_lista if multi else [genero_album]
-                            atual = (
-                                list(audio_mp3.tags.get("TCON").text) if audio_mp3.tags.get("TCON") else []
-                            )
-                            if atual != valores_genero:
-                                audio_mp3.tags.delall("TCON")
-                                audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
+                        for quadro_id, classe in (
+                            ("TPE1", TPE1),
+                            ("TPE2", TPE2),
+                            ("TCOM", TCOM),
+                            ("TCON", TCON),
+                        ):
+                            atual_quadro = audio_mp3.tags.get(quadro_id)
+                            if atual_quadro is None:
+                                continue
+                            valores = _ajustar_multi([str(v) for v in atual_quadro.text], multi)
+                            if quadro_id == "TCON" and genero_album:
+                                valores = genero_lista if multi else [genero_album]
+                            if valores and list(atual_quadro.text) != valores:
+                                audio_mp3.tags.delall(quadro_id)
+                                audio_mp3.tags.add(classe(encoding=3, text=valores))
                                 mudou = True
                         if mudou and not dry_run:
                             audio_mp3.save()

@@ -115,3 +115,119 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     if formato or local:
         partes.append("/".join(p for p in (formato, local) if p))
     return " · ".join(partes)
+
+
+def saidas_faltantes(settings: Settings, caminho: str) -> list[tuple[str, str]]:
+    """(formato, local) da matriz configurada ainda sem saída no disco."""
+    import os
+
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+    tags = _tags(caminho)
+    locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
+    formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+    faltantes: list[tuple[str, str]] = []
+    for formato in formatos:
+        for local in locais:
+            if local == "arquivo":
+                existe = os.path.isfile(os.path.splitext(caminho)[0] + f".{formato}")
+            elif formato == "ttml":
+                existe = bool(tags.get("lyrics_ttml"))
+            else:
+                existe = bool(letra_embutida(caminho))
+            if not existe:
+                faltantes.append((formato, local))
+    return faltantes
+
+
+def gravar_letra_nativa(
+    settings: Settings, faixa: Faixa, caminho: str, texto: str, sincronizada: bool
+) -> dict[str, Any]:
+    """Letra do próprio Deezer gravada na matriz formato x local.
+
+    Fallback quando os provedores do núcleo não acham: nunca embute
+    à força fora do local escolhido nem pula o TTML pedido.
+    """
+    import os
+
+    if not texto.strip():
+        return {"success": False, "source": None}
+    formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+    locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
+    ttml = ""
+    if "ttml" in formatos:
+        try:
+            from ultra_core.letras.ttml import letra_de_lrcs, renderizar_ttml
+
+            estruturada = letra_de_lrcs(texto)
+            ttml = renderizar_ttml(estruturada) if estruturada is not None else ""
+        except Exception:
+            ttml = ""
+    gravou = False
+    for formato in formatos:
+        conteudo = texto if formato == "lrc" else ttml
+        if not conteudo:
+            continue
+        for local in locais:
+            if local == "arquivo":
+                destino = os.path.splitext(caminho)[0] + f".{formato}"
+                if not os.path.isfile(destino):
+                    with open(destino, "w", encoding="utf-8") as fh:
+                        fh.write(conteudo.rstrip("\n") + "\n")
+                gravou = True
+            else:
+                from deezer_dl.tags import escrita as tags_escrita
+
+                tags_escrita.gravar(
+                    caminho,
+                    faixa,
+                    multi=settings.multi_value_tags,
+                    letra=texto if formato == "lrc" else "",
+                    letra_ttml=ttml if formato == "ttml" else "",
+                )
+                gravou = True
+    if not gravou:
+        return {"success": False, "source": None}
+    return {
+        "success": True,
+        "source": "Deezer",
+        "synchronized": sincronizada,
+        "lyrics_format": settings.lyrics_format,
+        "lyrics_location": settings.lyrics_location,
+    }
+
+
+def completar_letra(
+    settings: Settings,
+    faixa: Faixa,
+    caminho: str,
+    *,
+    cliente: Any = None,
+    etapa: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Completa só as saídas de letra faltantes (nova ou já existente).
+
+    Provedores do núcleo primeiro (tradução/word-sync/TTML); sem
+    resultado, a letra nativa do Deezer entra na mesma matriz.
+    Saída já completa não é tocada nem rebuscada.
+    """
+    if not settings.lyrics:
+        return {"success": False, "source": None, "error": "letras desligadas"}
+    faltantes = saidas_faltantes(settings, caminho)
+    if not faltantes:
+        return {"success": True, "source": None, "ja_completa": True}
+    resultado = buscar_e_gravar(settings, faixa, caminho, etapa=etapa)
+    if resultado.get("success") and not saidas_faltantes(settings, caminho):
+        return resultado
+    if cliente is not None and hasattr(cliente, "buscar_letra"):
+        try:
+            texto, sincronizada = cliente.buscar_letra(faixa.id)
+        except Exception:
+            texto, sincronizada = "", False
+        if texto:
+            nativo = gravar_letra_nativa(settings, faixa, caminho, texto, sincronizada)
+            if nativo.get("success"):
+                if etapa is not None:
+                    etapa("letra: Deezer")
+                return nativo
+    return resultado

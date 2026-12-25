@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigiar, vigiar_async
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
@@ -25,7 +25,7 @@ async def _capa_apple(settings: Settings, faixa: Faixa, faixas_album: list[Faixa
     try:
         from ultra_core.apple.capa import get_apple_hq_cover
 
-        with vigiar("buscando capa na Apple", servico="Apple Music", item=faixa.album):
+        async with vigiar_async("buscando capa na Apple", servico="Apple Music", item=faixa.album):
             url, fonte, _motivo = await get_apple_hq_cover(
                 upc=faixa.upc or None,
                 isrc=faixa.isrc or None,

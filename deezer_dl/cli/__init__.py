@@ -155,6 +155,11 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
     p.add_argument("-tf", "--track-format", default="")
     p.add_argument("--no-lyrics", action="store_true")
     p.add_argument("--no-lrc-files", action="store_true")
+    p.add_argument("--lyrics-format", choices=["lrc", "ttml", "ambos"], default="")
+    p.add_argument("--lyrics-location", choices=["embutida", "arquivo", "ambos"], default="")
+    p.add_argument("--lyrics-word-sync", action="store_true")
+    p.add_argument("--lyrics-auto-translation", action="store_true")
+    p.add_argument("--lyrics-provider", action="append", default=[])
     p.add_argument("--og-cover", action="store_true", default=None)
     p.add_argument("--no-og-cover", action="store_true")
     p.add_argument("--no-cover", action="store_true")
@@ -467,6 +472,19 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics = False
     if getattr(args, "no_lrc_files", False):
         settings.save_lrc = False
+        if settings.lyrics_location in ("arquivo", "ambos"):
+            settings.lyrics_location = "embutida"
+    if getattr(args, "lyrics_format", ""):
+        settings.lyrics_format = args.lyrics_format
+    if getattr(args, "lyrics_location", ""):
+        settings.lyrics_location = args.lyrics_location
+        settings.save_lrc = settings.lyrics_location in ("arquivo", "ambos")
+    if getattr(args, "lyrics_word_sync", False):
+        settings.lyrics_word_sync = True
+    if getattr(args, "lyrics_auto_translation", False):
+        settings.lyrics_auto_translation = True
+    if getattr(args, "lyrics_provider", None):
+        settings.lyrics_providers = ",".join(args.lyrics_provider)
     if getattr(args, "no_og_cover", False):
         settings.og_cover = False
     if getattr(args, "no_cover", False):
@@ -2450,6 +2468,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     parcial_resultado = buscar_e_gravar(parcial, faixa_local, caminho)
                     if parcial_resultado.get("success"):
                         resultado_letra = parcial_resultado
+            if not resultado_letra.get("success") and faixa_local.id:
+                # Fallback nativo Deezer na mesma matriz formato x local.
+                try:
+                    from deezer_dl.letras.servico import gravar_letra_nativa
+
+                    texto_nativo, sync_nativo = _cliente(args, settings).buscar_letra(faixa_local.id)
+                    if texto_nativo:
+                        resultado_letra = gravar_letra_nativa(
+                            settings, faixa_local, caminho, texto_nativo, sync_nativo
+                        )
+                except Exception:
+                    pass
             if resultado_letra.get("success"):
                 gravados += 1
                 fonte = str(resultado_letra.get("source") or "provedor")
@@ -2641,9 +2671,37 @@ def _main_interno(argv: list[str] | None = None) -> int:
         return 1
 
 
+def _configurar_demora_da_cli(argv: list[str]) -> None:
+    """Linha viva da demora: aparece com flush e some ao terminar.
+
+    Sem isto o vigia padrão no a-Shell (stderr sem TTY) só emitia
+    linhas permanentes repetidas de "Aguardando". Terminal de
+    verdade (stdout TTY ou a-Shell/iOS) ganha linha sobrescritível;
+    pipe/log/JSON/Atalho não recebem transitória.
+    """
+    try:
+        from ultra_core.demora import configurar_demora
+
+        modo_env = (os.environ.get("ULTRA_CORE_DEMORA") or "").strip().lower()
+        atalho = "--atalho" in argv or "--atalho-json" in argv
+        json_modo = modo_env == "json" or "--json" in argv or "--progress-json" in argv
+        terminal = bool(getattr(sys.stdout, "isatty", lambda: False)()) or paths_mod.eh_ios()
+        configurar_demora(
+            quiet=modo_env == "quiet" or "--quiet" in argv,
+            ativo=modo_env not in {"off", "0", "nao", "não", "false"},
+            json_modo=json_modo,
+            atalho=atalho,
+            tty=terminal and not atalho and not json_modo,
+            cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
+        )
+    except Exception:
+        pass  # aviso de demora nunca derruba o comando
+
+
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
     bruto = list(sys.argv[1:] if argv is None else argv)
+    _configurar_demora_da_cli(bruto)
     atalho = "--atalho" in bruto or "--atalho-json" in bruto
     codigo = _main_interno(bruto)
     if atalho:
