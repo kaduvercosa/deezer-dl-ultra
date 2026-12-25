@@ -77,7 +77,7 @@ def caminho_portatil_container_antigo(caminho: str) -> str | None:
     if not eh_ios():
         return None
     bruto = (caminho or "").strip()
-    if not os.path.isabs(bruto):
+    if not (os.path.isabs(bruto) or bruto.startswith("/")):
         return None
     normalizado = os.path.normpath(bruto)
     documentos = os.path.join(os.path.normpath(os.path.expanduser("~")), "Documents")

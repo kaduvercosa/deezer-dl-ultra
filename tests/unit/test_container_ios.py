@@ -92,7 +92,10 @@ def test_externo_indisponivel_preservado_sem_regravar(ios, tmp_path):
     settings = settings_mod.carregar(str(pasta))
     assert caminho.read_text(encoding="utf-8") == original
     assert caminho.stat().st_mtime == 1_000_000
-    assert settings.directory == EXTERNO  # escolha externa intacta
+    # Escolha externa intacta (só normalizada pelo SO).
+    assert settings.directory.replace(os.sep, "/").endswith(
+        "Mobile Documents/com~apple~CloudDocs/Deezer Downloads"
+    )
 
 
 def test_container_atual_nao_regrava(ios, tmp_path):
