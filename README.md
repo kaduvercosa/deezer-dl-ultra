@@ -1,4 +1,8 @@
-# deezer-dl-ultra
+# DEEZER-DL-ULTRA
+
+[![Versão PyPI](https://img.shields.io/pypi/v/deezer-dl-ultra.svg)](https://pypi.org/project/deezer-dl-ultra/) [![Downloads PyPI](https://static.pepy.tech/personalized-badge/deezer-dl-ultra?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/deezer-dl-ultra)  [![codecov](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra/branch/main/graph/badge.svg)](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra)
+
+
 
 Terminal para o Deezer, irmão do `qobuz-dl-ultra`, `tidal-dl-ultra` e
 `amazon-music-ultra`, sobre o núcleo compartilhado `ultra-core`
