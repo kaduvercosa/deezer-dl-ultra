@@ -133,6 +133,8 @@ def _enriquecer_album(
     for item in faixas_album:
         if total_album and not item.total_faixas:
             item.total_faixas = total_album
+        if total_album and not item.total_faixas_album:
+            item.total_faixas_album = total_album
         if upc and not item.upc:
             item.upc = upc
     return total_album, upc, str(getattr(album, "record_type", "") or "")
@@ -243,7 +245,9 @@ def buscar_capas_album(
         return None, None, ""
     faixa = faixas_album[0]
     fontes = ordem_fontes(settings)
-    total_album = next((f.total_faixas for f in faixas_album if f.total_faixas), None)
+    # Só total comprovado do álbum: total_faixas pode ser o tamanho
+    # da playlist (numeração), que vetava a capa correta (devin).
+    total_album = next((f.total_faixas_album for f in faixas_album if f.total_faixas_album), None)
     upc = next((f.upc for f in faixas_album if f.upc), "")
     record_type = ""
     if "apple" in fontes:

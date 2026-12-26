@@ -137,6 +137,7 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         artista_album=(album.artista if album else _texto(artista.get("name"))),
         numero=_inteiro(dados.get("track_position")),
         total_faixas=album.total_faixas if album else None,
+        total_faixas_album=album.total_faixas if album else None,
         disco=_inteiro(dados.get("disk_number")),
         duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
         ano=_ano(data),
@@ -497,6 +498,81 @@ class ClienteDeezer:
             f"catálogo ({operacao}) indisponível: " + "; ".join(motivos or ["sem fonte configurada"])
         )
 
+    def _pode_enriquecer_publica(self) -> bool:
+        return self.ultima_fonte_catalogo == "gateway" and "publica" in self.catalog_provider.split(",")
+
+    @staticmethod
+    def _album_incompleto(album: Album) -> bool:
+        return not (
+            album.genero and album.data and album.ano and album.gravadora and album.upc and album.record_type
+        )
+
+    @staticmethod
+    def _completar_faixa(faixa: Faixa, album: Album) -> None:
+        """Só preenche o que falta; valor existente nunca é apagado."""
+        faixa.generos = faixa.generos or list(album.generos)
+        faixa.genero = faixa.genero or album.genero
+        faixa.gravadora = faixa.gravadora or album.gravadora
+        faixa.upc = faixa.upc or album.upc
+        faixa.data = faixa.data or album.data
+        faixa.ano = faixa.ano or album.ano
+        faixa.total_faixas = faixa.total_faixas or album.total_faixas
+        faixa.total_faixas_album = faixa.total_faixas_album or album.total_faixas
+        faixa.capa_url = faixa.capa_url or album.capa_url
+        faixa.album = faixa.album or album.titulo
+        faixa.artista_album = faixa.artista_album or album.artista
+
+    def _enriquecer_album(self, album: Album) -> Album:
+        """Gateway sem gênero/data/gravadora/UPC completa na pública.
+
+        Uma requisição por álbum; tracklist/tags/painel/pasta param
+        de mostrar Unknown Genre/Unknown Date e ano vazio. Falha da
+        pública mantém o que o gateway deu, sem apagar nada.
+        """
+        if not self._pode_enriquecer_publica() or not album.id or not self._album_incompleto(album):
+            return album
+        try:
+            publico = self._album_info_publica(album.id)
+        except Exception:
+            return album
+        album.generos = album.generos or list(publico.generos)
+        album.genero = album.genero or publico.genero
+        album.data = album.data or publico.data
+        album.ano = album.ano or publico.ano
+        album.gravadora = album.gravadora or publico.gravadora
+        album.upc = album.upc or publico.upc
+        album.record_type = album.record_type or publico.record_type
+        album.total_faixas = album.total_faixas or publico.total_faixas
+        album.capa_url = album.capa_url or publico.capa_url
+        album.duracao_segundos = album.duracao_segundos or publico.duracao_segundos
+        for faixa in album.faixas:
+            self._completar_faixa(faixa, album)
+        self.ultimo_fallback_catalogo = "metadados: API pública"
+        return album
+
+    def _enriquecer_faixas(self, faixas: list[Faixa]) -> list[Faixa]:
+        """Faixa/playlist do gateway: completa por álbum, 1 req/álbum."""
+        if not self._pode_enriquecer_publica():
+            return faixas
+        por_album: dict[str, list[Faixa]] = {}
+        for faixa in faixas:
+            if faixa.album_id and not (
+                faixa.genero and faixa.data and faixa.ano and faixa.gravadora and faixa.upc
+            ):
+                por_album.setdefault(faixa.album_id, []).append(faixa)
+        completou = False
+        for album_id, grupo in por_album.items():
+            try:
+                publico = self._album_info_publica(album_id)
+            except Exception:
+                continue
+            for faixa in grupo:
+                self._completar_faixa(faixa, publico)
+            completou = True
+        if completou:
+            self.ultimo_fallback_catalogo = "metadados: API pública"
+        return faixas
+
     # -- catálogo (gateway primeiro com ARL; pública fallback/sem login) --
     def _buscar_publica(
         self, termo: str, tipo: str = "track", limite: int = 25, *, indice: int = 0
@@ -662,11 +738,12 @@ class ClienteDeezer:
         )
 
     def faixa(self, faixa_id: str) -> Faixa:
-        return self._catalogo(
+        faixa = self._catalogo(
             "faixa",
             lambda: faixa_de_gw(self.gateway.get_track(faixa_id)),
             lambda: self._faixa_publica(faixa_id),
         )
+        return self._enriquecer_faixas([faixa])[0]
 
     def _album_de_pagina_gw(self, album_id: str, *, com_faixas: bool) -> Album:
         pagina = self.gateway.get_album_page(album_id)
@@ -722,28 +799,35 @@ class ClienteDeezer:
                 if faixa.numero is None:
                     faixa.numero = i
                 faixa.total_faixas = album.total_faixas or len(album.faixas)
+                faixa.total_faixas_album = album.total_faixas or len(album.faixas)
                 faixa.artista_album = faixa.artista_album or album.artista
                 faixa.generos = faixa.generos or list(album.generos)
                 faixa.genero = faixa.genero or album.genero
                 faixa.gravadora = faixa.gravadora or album.gravadora
                 faixa.upc = faixa.upc or album.upc
+                faixa.data = faixa.data or album.data
+                faixa.ano = faixa.ano or album.ano
                 faixa.capa_url = faixa.capa_url or album.capa_url
             if album.total_faixas is None:
                 album.total_faixas = len(album.faixas)
         return album
 
     def album_info(self, album_id: str) -> Album:
-        return self._catalogo(
-            "álbum",
-            lambda: self._album_de_pagina_gw(album_id, com_faixas=False),
-            lambda: self._album_info_publica(album_id),
+        return self._enriquecer_album(
+            self._catalogo(
+                "álbum",
+                lambda: self._album_de_pagina_gw(album_id, com_faixas=False),
+                lambda: self._album_info_publica(album_id),
+            )
         )
 
     def album(self, album_id: str) -> Album:
-        return self._catalogo(
-            "álbum",
-            lambda: self._album_de_pagina_gw(album_id, com_faixas=True),
-            lambda: self._album_publico(album_id),
+        return self._enriquecer_album(
+            self._catalogo(
+                "álbum",
+                lambda: self._album_de_pagina_gw(album_id, com_faixas=True),
+                lambda: self._album_publico(album_id),
+            )
         )
 
     def _artista_gateway(self, artista_id: str) -> dict[str, Any]:
@@ -850,11 +934,13 @@ class ClienteDeezer:
         )
 
     def playlist(self, playlist_id: str) -> Playlist:
-        return self._catalogo(
+        playlist = self._catalogo(
             "playlist",
             lambda: self._playlist_gateway(playlist_id),
             lambda: self._playlist_publica(playlist_id),
         )
+        self._enriquecer_faixas(playlist.faixas)
+        return playlist
 
     def chart(self, limite: int = 25) -> list[ResultadoBusca]:
         # Sem rota de chart provada no gateway: pública é a fonte, e

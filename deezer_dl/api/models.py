@@ -21,6 +21,9 @@ class Faixa:
     artista_album: str = ""
     numero: int | None = None
     total_faixas: int | None = None
+    # Total do álbum, separado da numeração da playlist (que usa
+    # total_faixas): a prova de capa Apple só aceita este.
+    total_faixas_album: int | None = None
     disco: int | None = None
     total_discos: int | None = None
     duracao_segundos: float | None = None

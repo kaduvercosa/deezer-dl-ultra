@@ -11,15 +11,27 @@ Falha de letra nunca derruba o download.
 
 from __future__ import annotations
 
+import atexit
+import os
+import shutil
+import tempfile
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
 from ultra_core.demora import vigiar
-from ultra_core.letras.engine import LyricsEngine
+from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
 from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+
+# Teto total da cascata de provedores por faixa: sem ele, cooldown
+# de 429 por fonte somava minutos e travava o lote (foto de Eduardo:
+# 4 esperas, mais antiga há 2min13s; álbum levou 3min14s na letra).
+# Vencido o teto, entra o fallback nativo do Deezer.
+TEMPO_MAXIMO_LETRA_S = 45.0
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
@@ -42,15 +54,24 @@ def buscar_e_gravar(
     *,
     engine: Any = None,
     etapa: Callable[[str], None] | None = None,
+    tempo_maximo: float | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
     ``etapa`` recebe o provedor vencedor (``letra: LRCLIB``) p/ a tela
     do Atalho/árvore; sem letra, devolve ``success=False`` sem erro.
+    Orçamento por fonte (``network_budget``, igual qobuz) e teto
+    total por faixa: vencido, fecha a sessão (cancela requisições
+    em voo), ignora resultado tardio e devolve falha p/ o fallback
+    nativo entrar sem travar o download. O motor grava numa cópia
+    temporária isolada: só publica no caminho real se chegar no
+    prazo, então letra tardia nunca sobrescreve o fallback.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
     fechar = engine is None
+    motor: Any = engine
+    sessao: Any = None
     try:
         if engine is None:
             import httpx
@@ -59,35 +80,111 @@ def buscar_e_gravar(
                 follow_redirects=True,
                 trust_env=False,
                 proxy=settings.proxy or None,
-                timeout=30,
+                timeout=15,
             )
             motor = LyricsEngine(settings=opcoes(settings), session=sessao)
+        # Isolamento: motor busca E grava numa cópia temporária;
+        # publicar é decisão do chamador, só dentro do prazo.
+        pasta_tmp = tempfile.mkdtemp(prefix="dzdl-letra-")
+        caminho_tmp = os.path.join(pasta_tmp, os.path.basename(caminho) or "faixa")
+        existia = os.path.isfile(caminho)
+        if existia:
+            shutil.copy2(caminho, caminho_tmp)
         else:
-            motor = engine
+            open(caminho_tmp, "wb").close()
+        caixa: dict[str, Any] = {}
+
+        def _buscar() -> None:
+            try:
+                caixa["resultado"] = motor.fetch_and_inject(
+                    caminho_tmp,
+                    faixa.artista,
+                    faixa.titulo,
+                    faixa.album,
+                    lyrics_format=settings.lyrics_format,
+                    lyrics_location=settings.lyrics_location,
+                    track_number=faixa.numero,
+                    isrc=faixa.isrc or None,
+                    upc=faixa.upc or None,
+                    duration=int(faixa.duracao_segundos) if faixa.duracao_segundos else None,
+                    track_id=faixa.id or None,
+                    network_budget=LYRICS_NETWORK_BUDGET,
+                    quiet=True,
+                    buffer_output=True,
+                )
+            except Exception as exc:  # letra é extra: nunca derruba o lote
+                caixa["erro"] = exc
+
+        teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
+        fio = threading.Thread(target=_buscar, name="dzdl-letra", daemon=True)
         with vigiar(
             "buscando letra",
             servico="provedores de letra",
             item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
         ):
-            resultado = motor.fetch_and_inject(
-                caminho,
-                faixa.artista,
-                faixa.titulo,
-                faixa.album,
-                lyrics_format=settings.lyrics_format,
-                lyrics_location=settings.lyrics_location,
-                track_number=faixa.numero,
-                isrc=faixa.isrc or None,
-                upc=faixa.upc or None,
-                duration=int(faixa.duracao_segundos) if faixa.duracao_segundos else None,
-                track_id=faixa.id or None,
-                quiet=True,
-                buffer_output=True,
-            )
+            fio.start()
+            fio.join(teto)
+        if fio.is_alive():
+            # Cancela o que está em voo; o fio daemon só escreve na
+            # cópia temporária, nunca no caminho real nem no fallback.
+            for alvo in (motor, sessao):
+                try:
+                    if alvo is not None:
+                        alvo.close()
+                except Exception:
+                    pass
+
+            def _remover_tmp() -> None:
+                shutil.rmtree(pasta_tmp, ignore_errors=True)
+
+            # Mesmo se o processo sair com o fio tardio vivo
+            # (watch --uma-vez), a cópia não fica no disco.
+            atexit.register(_remover_tmp)
+
+            def _limpar_tardio() -> None:
+                fio.join()
+                _remover_tmp()
+                atexit.unregister(_remover_tmp)
+
+            threading.Thread(target=_limpar_tardio, name="dzdl-letra-limpeza", daemon=True).start()
+            return {
+                "success": False,
+                "source": None,
+                "error": f"letra: tempo esgotado ({int(teto)}s)",
+            }
+        try:
+            if "erro" in caixa:
+                raise caixa["erro"]
+            resultado = caixa.get("resultado")
+            sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            if sucesso:
+                # Publica só o que o motor gravou na cópia: sidecars
+                # e o áudio com a letra embutida.
+                for extensao in (".lrc", ".ttml"):
+                    origem = os.path.splitext(caminho_tmp)[0] + extensao
+                    if os.path.isfile(origem):
+                        shutil.copy2(origem, os.path.splitext(caminho)[0] + extensao)
+                # Só arquivo: áudio não é tocado (nem link vira cópia).
+                if existia and os.path.isfile(caminho_tmp) and settings.lyrics_location != "arquivo":
+                    # Publica no alvo real (link preservado) via
+                    # staging na mesma pasta/volume do destino:
+                    # os.replace direto falharia com EXDEV entre
+                    # temporário e biblioteca em outro volume.
+                    alvo = os.path.realpath(caminho)
+                    fd, staging = tempfile.mkstemp(prefix=".dzdl-letra-", dir=os.path.dirname(alvo) or ".")
+                    os.close(fd)
+                    try:
+                        shutil.copy2(caminho_tmp, staging)
+                        os.replace(staging, alvo)
+                    finally:
+                        if os.path.exists(staging):
+                            os.remove(staging)
+        finally:
+            shutil.rmtree(pasta_tmp, ignore_errors=True)
     except Exception as exc:  # letra é extra: nunca derruba o lote
         return {"success": False, "source": None, "error": str(exc)}
     finally:
-        if fechar:
+        if fechar and motor is not None:
             try:
                 motor.close()
             except Exception:
@@ -226,13 +323,21 @@ def completar_letra(
     total_saidas = (2 if settings.lyrics_location == "ambos" else 1) * (
         2 if settings.lyrics_format == "ambos" else 1
     )
+    # Teto total da faixa vale somando as saídas parciais, não por
+    # combinação: 4 saídas não podem virar 4 tetos seguidos.
+    prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
     if len(faltantes) == total_saidas:
-        resultado = buscar_e_gravar(settings, faixa, caminho, etapa=etapa)
+        resultado = buscar_e_gravar(
+            settings, faixa, caminho, etapa=etapa, tempo_maximo=max(0.0, prazo - time.monotonic())
+        )
     else:
         resultado = {"success": False, "source": None}
         for formato_falta, local_falta in faltantes:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                break
             parcial = dataclasses.replace(settings, lyrics_location=local_falta, lyrics_format=formato_falta)
-            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa)
+            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa, tempo_maximo=restante)
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
     restantes = saidas_faltantes(settings, caminho)
