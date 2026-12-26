@@ -66,6 +66,7 @@ from deezer_dl.downloads.downloader import (
     trabalhadores_efetivos,
     verificar_espaco,
 )
+from deezer_dl.downloads.transferencia import ProgressoTransferencia
 from deezer_dl.nucleo.exceptions import DeezerUltraError
 from deezer_dl.ui.apresentacao import Apresentacao, apresentacao, destino_curto, terminal
 from deezer_dl.ui.home import home_texto, probe_update
@@ -1269,15 +1270,16 @@ def _executar_plano(
     if not dry_run and plano.faixas and (settings.embed_art or settings.save_cover_file):
         from deezer_dl.downloads.capa import capas_do_plano
 
-        def buscar_capas() -> dict[str, tuple[bytes, str]]:
+        def buscar_capas(cancelar=None) -> dict[str, tuple[bytes, str]]:
             capas = capas_do_plano(
                 settings,
                 cliente,
                 plano.faixas,
                 trabalhadores=settings.max_workers,
                 salvas=plano.capas_salvas,
+                cancelar=cancelar,
             )
-            if not capas and capa_url:
+            if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
                 conteudo = _capa_do_lote(cliente, capa_url, settings)
                 if conteudo:
                     capas = {(plano.faixas[0].album_id or plano.faixas[0].id): (conteudo, "Deezer")}
@@ -1360,6 +1362,55 @@ def _executar_plano(
                 sincronizada=True,
             )
 
+    # Progresso real da transferência (bytes/velocidade/ETA/tentativa).
+    # Terminal: a linha viva da demora já mostra (cliente vigia com o
+    # progresso no item); aqui só JSON estruturado e, no Atalho,
+    # marcos de 25% e espera de retry -- callback mínimo, sem tocar
+    # buffer/fila do Atalho (fatia própria) nem enfileirar tela a
+    # cada bloco (o emissor anda 1/s e não descarta etapa).
+    marcos_atalho: set[tuple[int, int]] = set()
+
+    def progresso_download(indice: int, faixa: Faixa, prog: ProgressoTransferencia) -> None:
+        if settings.progress_json and not atalho:
+            print(
+                json.dumps(
+                    {
+                        "evento": "download_progresso",
+                        "indice": indice + 1,
+                        "total": total,
+                        "id": faixa.id,
+                        "titulo": faixa.titulo,
+                        "baixados": prog.baixados,
+                        "total_bytes": prog.total,
+                        "velocidade_bps": round(prog.velocidade_bps),
+                        "eta_s": round(prog.eta_s, 1) if prog.eta_s is not None else None,
+                        "tentativa": prog.tentativa,
+                        "total_tentativas": prog.total_tentativas,
+                        "estado": prog.estado,
+                        "motivo": prog.motivo,
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            return
+        if not atalho:
+            return
+        nome = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+        if prog.estado == "aguardando":
+            chave = (indice, -prog.tentativa)
+            if chave not in marcos_atalho:
+                marcos_atalho.add(chave)
+                atalho_mod.EMISSOR.tela(
+                    indice + 1, total, nome, f"aguardando {prog.tentativa}/{prog.total_tentativas}"
+                )
+            return
+        if prog.fracao is not None:
+            marco = int(prog.fracao * 4)  # 25/50/75/100%
+            if marco and (indice, marco) not in marcos_atalho:
+                marcos_atalho.add((indice, marco))
+                atalho_mod.EMISSOR.tela(indice + 1, total, nome, f"baixando {marco * 25}%")
+
     if atalho and total:
         primeira = plano.faixas[0]
         atalho_mod.EMISSOR.tela(1, total, f"{primeira.artista} — {primeira.titulo}".strip(" —"), "baixando")
@@ -1374,6 +1425,7 @@ def _executar_plano(
             etapa=etapa,
             buscar_capas=buscar_capas,
             inicio=inicio,
+            progresso_download=progresso_download,
         )
     )
     if plano.capas and capa is None:

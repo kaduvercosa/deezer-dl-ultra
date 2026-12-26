@@ -23,10 +23,13 @@ por faixa com erro claro (``StreamProtegidoError``).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import inspect
 import math
 import os
 import re
 import shutil
+import signal
 import tempfile
 import threading
 import unicodedata
@@ -49,6 +52,11 @@ from deezer_dl.downloads.qualidade import (
     etiqueta_pasta,
     formato_entregue_confere,
     posto_qualidade,
+)
+from deezer_dl.downloads.transferencia import (
+    ProgressoTransferencia,
+    TransferenciaCancelada,
+    formatar_progresso,
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.tags import escrita as tags_escrita
@@ -1054,6 +1062,31 @@ def ids_musicbrainz(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
         return None
 
 
+def _chamar_com_progresso(
+    funcao: Callable[..., Any],
+    *args: Any,
+    progresso: Callable[[ProgressoTransferencia], None] | None,
+    cancelar: threading.Event | None,
+    **kwargs: Any,
+) -> Any:
+    """Chama o cliente passando progresso/cancelar só se ele aceita.
+
+    Cliente real aceita; dublês/compatíveis antigos sem os parâmetros
+    seguem funcionando sem shim de ``TypeError`` (que mascararia erro
+    de dentro da chamada).
+    """
+    try:
+        parametros: dict[str, inspect.Parameter] = dict(inspect.signature(funcao).parameters)
+    except (TypeError, ValueError):
+        parametros = {}
+    aceita_tudo = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values())
+    if progresso is not None and (aceita_tudo or "progresso" in parametros):
+        kwargs["progresso"] = progresso
+    if cancelar is not None and (aceita_tudo or "cancelar" in parametros):
+        kwargs["cancelar"] = cancelar
+    return funcao(*args, **kwargs)
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -1068,6 +1101,8 @@ def baixar_faixa(
     etapa: Callable[[str], None] | None = None,
     letra_no_worker: bool = True,
     capa_pendente: Callable[[], tuple[bytes | None, str]] | None = None,
+    progresso_download: Callable[[ProgressoTransferencia], None] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> ResultadoItem:
     # Pipeline: com letra_no_worker=False a letra é estágio próprio do
     # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
@@ -1166,12 +1201,29 @@ def baixar_faixa(
             )
 
     if settings.preview:
+        item_preview = f"{faixa.artista} — {faixa.titulo}".strip(" —")
         with vigiar(
             "baixando prévia oficial",
             servico="Deezer",
-            item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
-        ):
-            conteudo = cliente.baixar_preview(faixa)
+            item=item_preview,
+        ) as espera_preview:
+
+            def _progresso_preview(prog: ProgressoTransferencia) -> None:
+                espera_preview.atualizar(
+                    item=f"{item_preview} · {formatar_progresso(prog)}",
+                    motivo="limite" if "HTTP 429" in prog.motivo else "rede",
+                    tentativa=prog.tentativa,
+                    total_tentativas=prog.total_tentativas,
+                )
+                if progresso_download is not None:
+                    progresso_download(prog)
+
+            conteudo = _chamar_com_progresso(
+                cliente.baixar_preview,
+                faixa,
+                progresso=_progresso_preview,
+                cancelar=cancelar,
+            )
         if not conteudo:
             raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
         qualidade_real = QUALIDADE_PREVIEW
@@ -1179,8 +1231,11 @@ def baixar_faixa(
         codec = "MP3"
         letra = ""
     elif getattr(cliente, "tem_arl", False):
-        conteudo, qualidade_real, extensao, codec = cliente.baixar_stream_completo(
+        conteudo, qualidade_real, extensao, codec = _chamar_com_progresso(
+            cliente.baixar_stream_completo,
             faixa,
+            progresso=progresso_download,
+            cancelar=cancelar,
             qualidade=settings.quality,
             allow_fallback=settings.allow_quality_fallback,
         )
@@ -1666,8 +1721,10 @@ async def baixar_plano(
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[str], None] | None = None,
-    buscar_capas: Callable[[], dict[str, tuple[bytes, str]]] | None = None,
+    buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
+    progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
 
@@ -1676,7 +1733,13 @@ async def baixar_plano(
     ``pipeline`` ligado (padrão), a letra é estágio próprio depois dos
     downloads; desligado, volta para dentro do worker. ``delay``
     pausa antes de cada faixa (nunca no dry-run).
+    ``progresso_download(indice, faixa, progresso)`` recebe bytes/
+    velocidade/ETA/tentativa de cada transferência; ``cancelar``
+    aborta as transferências em andamento entre blocos (Ctrl+C liga
+    o evento interno antes de propagar, sem esperar timeout de
+    leitura nem deixar parcial no destino).
     """
+    evento_cancelar = cancelar if cancelar is not None else threading.Event()
     reservar_destinos(settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     pipeline = bool(settings.pipeline) and not dry_run
@@ -1687,12 +1750,32 @@ async def baixar_plano(
         from concurrent.futures import ThreadPoolExecutor
 
         executor_capas = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dzdl-capas")
-        futuro_capas = executor_capas.submit(buscar_capas)
+        try:
+            aceita_cancelar = "cancelar" in inspect.signature(buscar_capas).parameters
+        except (TypeError, ValueError):
+            aceita_cancelar = False
+        futuro_capas = (
+            executor_capas.submit(buscar_capas, evento_cancelar)
+            if aceita_cancelar
+            else executor_capas.submit(buscar_capas)
+        )
 
     def capa_do_album(album_id: str) -> tuple[bytes | None, str]:
         if futuro_capas is not None:
             try:
-                capas = futuro_capas.result(timeout=180)
+                # Fatias: capa pendurada não segura a faixa (áudio já
+                # baixado) além do teto, e cancelamento sai na hora.
+                capas = None
+                for _ in range(360):
+                    if evento_cancelar.is_set():
+                        return capa, plano.capa_origem
+                    try:
+                        capas = futuro_capas.result(timeout=0.5)
+                        break
+                    except concurrent.futures.TimeoutError:
+                        continue
+                if capas is None:
+                    return capa, plano.capa_origem
             except Exception:
                 return capa, plano.capa_origem
             if capas:
@@ -1704,6 +1787,15 @@ async def baixar_plano(
                 return next(iter(capas.values()))
             return capa, plano.capa_origem
         return plano.capas.get(album_id, (capa, plano.capa_origem))
+
+    def _progresso_da_faixa(indice: int, faixa: Faixa) -> Callable[[ProgressoTransferencia], None] | None:
+        if progresso_download is None:
+            return None
+
+        def _emitir(prog: ProgressoTransferencia) -> None:
+            progresso_download(indice, faixa, prog)
+
+        return _emitir
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
         if inicio is not None:
@@ -1739,21 +1831,52 @@ async def baixar_plano(
                     capa_pendente=(
                         (lambda: capa_do_album(faixa.album_id)) if futuro_capas is not None else None
                     ),
+                    progresso_download=_progresso_da_faixa(indice, faixa),
+                    cancelar=evento_cancelar,
                 )
+            except TransferenciaCancelada as exc:
+                resultado = ResultadoItem(faixa=faixa, erro=str(exc))
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         if progresso is not None:
             progresso(resultado)
         return resultado
 
+    # Ctrl+C: liga o cancelamento cooperativo ANTES de propagar, p/
+    # as threads de transferência abortarem entre blocos em vez de
+    # esperarem o timeout de leitura com o lote congelado.
+    manipulador_anterior: Any = None
+    if not dry_run and threading.current_thread() is threading.main_thread():
+        try:
+            atual = signal.getsignal(signal.SIGINT)
+            if atual is signal.default_int_handler:
+
+                def _ctrl_c(_sinal: int, _quadro: Any) -> None:
+                    evento_cancelar.set()
+                    raise KeyboardInterrupt
+
+                signal.signal(signal.SIGINT, _ctrl_c)
+                manipulador_anterior = atual
+        except (ValueError, OSError):
+            manipulador_anterior = None
     try:
         resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
+    except asyncio.CancelledError:
+        evento_cancelar.set()
+        raise
     finally:
+        if manipulador_anterior is not None:
+            try:
+                signal.signal(signal.SIGINT, manipulador_anterior)
+            except (ValueError, OSError):
+                pass
         if futuro_capas is not None:
             # Garante plano.capas p/ cover.jpg/resumo mesmo se nenhum
-            # worker precisou esperar (ex.: tudo já existia).
+            # worker precisou esperar (ex.: tudo já existia). No
+            # cancelamento não espera a capa: sair é o pedido.
             try:
-                capas = await asyncio.wait_for(asyncio.wrap_future(futuro_capas), timeout=180)
+                teto_capas = 5 if evento_cancelar.is_set() else 180
+                capas = await asyncio.wait_for(asyncio.wrap_future(futuro_capas), timeout=teto_capas)
                 if capas and not plano.capas:
                     plano.capas = capas
             except Exception:
