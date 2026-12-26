@@ -275,10 +275,26 @@ def gravar_relatorios_download(
         from ultra_core.auxiliares.report_viewer import renderizar_html
 
         primeira = plano.faixas[0] if plano.faixas else None
-        tipo = "playlist" if plano.tipo_destino == "playlist" else "album"
+        contexto = str(getattr(plano, "contexto", "") or "")
+        tipo = (
+            "playlist"
+            if plano.tipo_destino == "playlist" or contexto.startswith(("playlist:", "playlist-id:"))
+            else "album"
+        )
+        # Metadados canônicos da coleção, não rótulos da interface
+        # (titulo/subtitulo da tela são "Álbum"/"artista -- título").
+        if tipo == "playlist":
+            titulo_colecao = (
+                subtitulo or contexto.split(":", 2)[-1] or os.path.basename(plano.pasta.rstrip(os.sep))
+            )
+            artista_colecao = ""
+        else:
+            titulo_colecao = (primeira.album if primeira else "") or titulo
+            artista_colecao = ((primeira.artista_album or primeira.artista) if primeira else "") or subtitulo
         previstas = [
             {
                 "numero": faixa.numero or indice + 1,
+                "id": faixa.id,
                 "item_id": faixa.id,
                 "titulo": faixa.titulo,
                 "artista": faixa.artista,
@@ -293,8 +309,8 @@ def gravar_relatorios_download(
             await _rel.init_report(
                 plano.pasta,
                 tipo=tipo,
-                titulo=titulo or (primeira.album if primeira else ""),
-                artista=subtitulo or (primeira.artista_album or primeira.artista if primeira else ""),
+                titulo=titulo_colecao,
+                artista=artista_colecao,
                 item_id=(primeira.album_id if primeira and tipo == "album" else "") or "",
                 extra={
                     "url": f"https://www.deezer.com/album/{primeira.album_id}"
@@ -306,7 +322,15 @@ def gravar_relatorios_download(
             )
             for resultado in resultados:
                 faixa = resultado.faixa
-                status = "falha" if resultado.erro else ("existente" if resultado.pulada else "concluido")
+                incompleto = getattr(resultado, "estado", "") in (
+                    "existente incompleto",
+                    "existente corrompido",
+                )
+                status = (
+                    "falha"
+                    if resultado.erro or incompleto
+                    else ("pulada" if resultado.pulada else "concluido")
+                )
                 await _rel.update_track_status(
                     plano.pasta,
                     faixa.numero or resultado.posicao_lote or 0,
@@ -323,7 +347,11 @@ def gravar_relatorios_download(
                         else {"situacao": "nao_encontrada"}
                     ),
                 )
-            completo = all(not r.erro for r in resultados)
+            completo = all(
+                not r.erro
+                and getattr(r, "estado", "") not in ("existente incompleto", "existente corrompido")
+                for r in resultados
+            )
             await _rel.finalize_report(plano.pasta, completo=completo)
 
         try:
@@ -344,8 +372,8 @@ def gravar_relatorios_download(
             _rel.generate_index_entry(
                 os.path.join(settings.directory, "collection_index.jsonl"),
                 primeira.album_id or "",
-                titulo or primeira.album,
-                subtitulo or primeira.artista_album or primeira.artista,
+                titulo_colecao,
+                artista_colecao,
                 plano.pasta,
                 formato,
                 None,

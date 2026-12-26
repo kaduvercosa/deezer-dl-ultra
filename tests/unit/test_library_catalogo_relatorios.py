@@ -94,3 +94,54 @@ def test_relatorios_download_gerados(tmp_path):
     settings.no_database = True
     assert catalogo.gravar_relatorios_download(settings, plano, [resultado], titulo="Album") == ""
     assert not os.path.exists(os.path.join(raiz, "collection_index.jsonl"))
+
+
+def test_relatorio_sem_fantasma_e_titulo_canonico(tmp_path):
+    """Devin #32: id nas previstas, título/artista reais, incompleto
+    não é completo e retry de playlist não vira álbum no índice."""
+    raiz, faixa = _biblioteca(tmp_path)
+    pasta_album = os.path.join(raiz, "Artista - Album")
+    settings = Settings(directory=raiz)
+    plano = PlanoLote(faixas=[faixa], pasta=pasta_album)
+    resultado = ResultadoItem(
+        faixa=faixa,
+        caminho=os.path.join(pasta_album, "01. Um.mp3"),
+        qualidade_real="MP3 128kbps",
+        posicao_lote=1,
+    )
+    assert (
+        catalogo.gravar_relatorios_download(
+            settings, plano, [resultado], titulo="Álbum", subtitulo="Artista -- Album"
+        )
+        == ""
+    )
+    report = json.loads(open(os.path.join(pasta_album, ".report.json"), encoding="utf-8").read())
+    faixas_report = report.get("faixas") or report.get("tracks") or []
+    assert len(faixas_report) == 1
+    assert str(faixas_report[0].get("id")) == faixa.id
+    texto_report = json.dumps(report, ensure_ascii=False)
+    assert "Artista -- Album" not in texto_report
+    indice = open(os.path.join(raiz, "collection_index.jsonl"), encoding="utf-8").read()
+    assert "Artista -- Album" not in indice
+
+    # Existente incompleto sem erro de transferência: não completo.
+    resultado.estado = "existente incompleto"
+    assert catalogo.gravar_relatorios_download(settings, plano, [resultado], titulo="Álbum") == ""
+    report2 = json.loads(open(os.path.join(pasta_album, ".report.json"), encoding="utf-8").read())
+    assert report2.get("completo") is not True
+
+    # Retry de playlist: contexto manda, índice não ganha álbum.
+    pasta_mix = os.path.join(raiz, "Mix")
+    os.makedirs(pasta_mix, exist_ok=True)
+    plano_retry = PlanoLote(
+        faixas=[faixa], pasta=pasta_mix, tipo_destino="retry", contexto="playlist-id:99:Mix"
+    )
+    resultado.estado = ""
+    assert (
+        catalogo.gravar_relatorios_download(
+            settings, plano_retry, [resultado], titulo="Playlist", subtitulo="Mix"
+        )
+        == ""
+    )
+    indice2 = open(os.path.join(raiz, "collection_index.jsonl"), encoding="utf-8").read()
+    assert "Mix" not in indice2

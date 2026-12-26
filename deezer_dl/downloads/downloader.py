@@ -2610,7 +2610,15 @@ async def baixar_plano(
             motor_letra, sessao_letra = _servico_letra.criar_motor(settings)
         except Exception:
             motor_letra, sessao_letra = None, None
-    semaforo_letra = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    # Pré-busca e entrega com limites próprios: letra pronta nunca
+    # espera atrás das pré-buscas das faixas seguintes (devin #31).
+    semaforo_prefetch = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    semaforo_entrega = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    # Janela: pré-busca só das próximas faixas do download, não do
+    # lote inteiro enfileirado antes das entregas.
+    janela_prefetch = max(2, trabalhadores * 2)
+    maior_indice_audio = [-1]
+    condicao_janela = asyncio.Condition()
 
     def _precisa_prefetch(indice: int, faixa: Faixa) -> bool:
         if motor_letra is None or evento_cancelar.is_set():
@@ -2636,7 +2644,11 @@ async def baixar_plano(
     async def _prefetch(indice: int, faixa: Faixa) -> None:
         caixa = prefetch_caixas[indice]
         try:
-            async with semaforo_letra:
+            async with condicao_janela:
+                await condicao_janela.wait_for(
+                    lambda: evento_cancelar.is_set() or indice <= maior_indice_audio[0] + janela_prefetch
+                )
+            async with semaforo_prefetch:
                 if evento_cancelar.is_set() or not _precisa_prefetch(indice, faixa):
                     return
                 from deezer_dl.letras import servico as _servico_letra
@@ -2656,6 +2668,7 @@ async def baixar_plano(
                     engine=motor_letra,
                     etapa=_etapa_da_faixa(indice, faixa),
                     tempo_maximo=teto,
+                    abandonar=caixa["abandonar"],
                 )
         except Exception:
             caixa["captura"] = None
@@ -2674,6 +2687,8 @@ async def baixar_plano(
             captura = caixa.get("captura")
             return captura if isinstance(captura, dict) and captura else None
 
+        _esperar.caixa = caixa  # type: ignore[attr-defined]
+
         return _esperar
 
     async def _entregar_letra(resultado: ResultadoItem) -> None:
@@ -2684,8 +2699,18 @@ async def baixar_plano(
             resultado.capa_origem = origem_capa
         apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
         obter = _obter_prefetch(indice)
-        captura = await asyncio.to_thread(obter) if obter is not None else None
-        async with semaforo_letra:
+        captura = None
+        if obter is not None:
+            # Espera assíncrona: não ocupa thread do executor que
+            # baixa o áudio só p/ aguardar a captura.
+            caixa = getattr(obter, "caixa", None)
+            limite = time.monotonic() + 60
+            while caixa is not None and not caixa["pronta"].is_set():
+                if time.monotonic() >= limite or evento_cancelar.is_set():
+                    break
+                await asyncio.sleep(0.05)
+            captura = obter() if caixa is not None and caixa["pronta"].is_set() else None
+        async with semaforo_entrega:
             resultado.letra_origem = await asyncio.to_thread(
                 _completar_letra,
                 settings,
@@ -2708,6 +2733,9 @@ async def baixar_plano(
             )
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
+        maior_indice_audio[0] = max(maior_indice_audio[0], indice)
+        async with condicao_janela:
+            condicao_janela.notify_all()
         if dry_run:
             if inicio is not None:
                 inicio(indice, faixa)
@@ -2755,6 +2783,9 @@ async def baixar_plano(
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         resultado.posicao_lote = indice + 1
+        if resultado.erro and indice in prefetch_caixas:
+            # Áudio falhou: pré-busca descartada não segura a saída.
+            prefetch_caixas[indice]["abandonar"].set()
         if (
             pipeline
             and settings.lyrics
@@ -2813,7 +2844,11 @@ async def baixar_plano(
     try:
         if motor_letra is not None:
             for indice_prefetch, faixa_prefetch in enumerate(plano.faixas):
-                caixa_prefetch: dict[str, Any] = {"pronta": threading.Event(), "captura": None}
+                caixa_prefetch: dict[str, Any] = {
+                    "pronta": threading.Event(),
+                    "captura": None,
+                    "abandonar": threading.Event(),
+                }
                 prefetch_caixas[indice_prefetch] = caixa_prefetch
                 tarefas_prefetch.append(asyncio.ensure_future(_prefetch(indice_prefetch, faixa_prefetch)))
         try:
@@ -2861,7 +2896,13 @@ async def baixar_plano(
         if tarefas_letra:
             # Entregas já rodaram sobrepostas; aqui só espera as
             # restantes (falha de letra nunca muda o download).
-            await asyncio.gather(*tarefas_letra, return_exceptions=True)
+            try:
+                await asyncio.gather(*tarefas_letra, return_exceptions=True)
+            except asyncio.CancelledError:
+                evento_cancelar.set()  # nativa/cascata não gravam após Ctrl+C
+                for tarefa in tarefas_letra:
+                    tarefa.cancel()
+                raise
         if not dry_run:
             _pasta_qualidade_real(settings, plano, saida)
         return saida
@@ -2881,6 +2922,10 @@ async def baixar_plano(
             # Pré-buscas órfãs (faixa que falhou/existente completo)
             # não seguram a saída: cancela a espera e fecha o motor
             # do lote (fios daemon não gravam nada).
+            for caixa in prefetch_caixas.values():
+                caixa["abandonar"].set()
+            async with condicao_janela:
+                condicao_janela.notify_all()
             for tarefa in tarefas_prefetch:
                 tarefa.cancel()
             try:
