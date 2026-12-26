@@ -821,3 +821,23 @@ def test_devin_origem_por_local_nao_bloqueia_upgrade(tmp_path, monkeypatch):
     from deezer_dl.biblioteca.local import letra_embutida
 
     assert LETRA_SYNC in letra_embutida(caminho)
+
+
+def test_devin_origem_ambos_sobe_nos_dois_locais(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=True)
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/ambos",
+    )
+    with open(str(tmp_path / "03. Música.lrc"), "w", encoding="utf-8") as fh:
+        fh.write(LETRA_SEM_SYNC)
+    settings = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=True)
+    estado, _f = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "gravada"
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)
+    assert LETRA_SYNC in open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()

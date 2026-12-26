@@ -321,7 +321,7 @@ def provedor_sem_sync_saida(origem: str, local: str) -> bool:
         if "sem sincronização" not in parte.lower():
             continue
         local_parte = _local_da_origem(parte)
-        if not local_parte or local_parte == local:
+        if not local_parte or local_parte in (local, "ambos"):
             return True
     return False
 
@@ -333,7 +333,14 @@ def mesclar_origem_letra(atual: str, nova: str) -> str:
     local_nova = _local_da_origem(nova)
     if not local_nova or local_nova == "ambos":
         return nova
-    partes = [parte for parte in atual.split("; ") if _local_da_origem(parte) not in (local_nova, "")]
+    partes: list[str] = []
+    for parte in atual.split("; "):
+        local_parte = _local_da_origem(parte)
+        if local_parte == "ambos":
+            outro = "embutida" if local_nova == "arquivo" else "arquivo"
+            partes.append(parte.rsplit("/", 1)[0] + "/" + outro)
+        elif local_parte not in (local_nova, ""):
+            partes.append(parte)
     return "; ".join([*partes, nova])
 
 
