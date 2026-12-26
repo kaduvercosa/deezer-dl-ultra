@@ -19,7 +19,7 @@ def test_truncar_visivel_nunca_ocupa_ultima_coluna():
     texto = "[*] Aguardando: 2 esperas · mais antiga: baixando faixa · Deezer · Doja Cat — slide · 2,6 MiB/17,6 MiB · 15% · 646 KiB/s · restam ~23s · aguardando a rede"
     cortado = _truncar_visivel(texto, 79)
     assert len(_ANSI.sub("", cortado)) <= 79
-    assert cortado.endswith("…\033[0m")
+    assert "…" in cortado and "aguardando a rede" in cortado
 
 
 def test_truncar_visivel_preserva_ansi_e_texto_curto():
@@ -60,3 +60,24 @@ def test_arvore_ordenada_por_posicao_do_lote(capsys):
     saida = capsys.readouterr().out
     posicoes = [saida.index(f"faixa{i}") for i in (1, 2, 3)]
     assert posicoes == sorted(posicoes)
+
+
+def test_truncar_visivel_titulo_cjk_conta_celulas():
+    import unicodedata
+
+    texto = "[*] [01/20] Baixando: なのテーゼなのテーゼ · 2,6 MiB/17,6 MiB · 15% · 646 KiB/s"
+    cortado = _truncar_visivel(texto, 59)
+    celulas = sum(2 if unicodedata.east_asian_width(c) in {"W", "F"} else 1 for c in _ANSI.sub("", cortado))
+    assert celulas <= 59
+    assert "646 KiB/s" in cortado  # fim preservado
+
+
+def test_terminal_vivo_stderr_redirecionado_desliga(tmp_path, monkeypatch):
+    import sys
+
+    from deezer_dl.cli import _terminal_vivo
+
+    monkeypatch.setattr(sys, "argv", ["dzdl", "dl", "LINK"])
+    with open(tmp_path / "erros.log", "w") as log:
+        monkeypatch.setattr(sys, "stderr", log)
+        assert _terminal_vivo() is False

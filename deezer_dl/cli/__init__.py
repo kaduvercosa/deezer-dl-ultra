@@ -157,10 +157,26 @@ _RE_ANSI_CLI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _terminal_vivo() -> bool:
-    """Terminal de verdade p/ linha transitória (nunca Atalho/JSON/pipe)."""
+    """Terminal de verdade p/ linha transitória (nunca Atalho/JSON/pipe).
+
+    A linha vai p/ stderr: stderr redirecionado p/ arquivo/pipe
+    (``2>erros.log``) desliga a transitória, senão o log acumula
+    todos os redesenhos. No a-Shell stderr não é TTY, mas também
+    não é arquivo regular -- a exceção iOS fica, sem o log.
+    """
     argv = sys.argv[1:]
     if any(a in argv for a in ("--atalho", "--atalho-json", "--json", "--progress-json", "--quiet")):
         return False
+    try:
+        import stat as _stat
+
+        modo = os.fstat(sys.stderr.fileno()).st_mode
+        if _stat.S_ISREG(modo):
+            return False
+        if _stat.S_ISFIFO(modo) and not paths_mod.eh_ios():
+            return False
+    except Exception:
+        pass
     return bool(getattr(sys.stdout, "isatty", lambda: False)()) or paths_mod.eh_ios()
 
 
@@ -173,36 +189,63 @@ def _largura_terminal() -> int:
         return 80
 
 
+def _celulas(caractere: str) -> int:
+    import unicodedata
+
+    if unicodedata.combining(caractere):
+        return 0
+    return 2 if unicodedata.east_asian_width(caractere) in {"W", "F"} else 1
+
+
 def _truncar_visivel(texto: str, limite: int) -> str:
-    """Trunca p/ ``limite`` colunas visíveis, preservando ANSI.
+    """Trunca p/ ``limite`` colunas (células), preservando ANSI.
 
     Linha transitória nunca ocupa a última coluna: no a-Shell ela
     quebra, o "\r" seguinte cai na linha de baixo e cada redesenho
     vira linha permanente repetida (foto do "Aguardando" 2026-12-26).
+    Título CJK conta 2 células por caractere. Corte pelo meio: o
+    fim (%/velocidade/contagem) não é o pedaço perdido.
     """
     if limite <= 0:
         return ""
-    if len(_RE_ANSI_CLI.sub("", texto)) <= limite:
-        return texto
-    partes: list[str] = []
-    visiveis = 0
+    tokens: list[tuple[bool, str]] = []  # (é ANSI, trecho)
     pos = 0
     for achado in _RE_ANSI_CLI.finditer(texto):
-        trecho = texto[pos : achado.start()]
-        cabe = limite - 1 - visiveis
-        if len(trecho) > cabe:
-            partes.append(trecho[: max(0, cabe)])
-            visiveis = limite - 1
-            pos = achado.start()
-            break
-        partes.append(trecho)
-        visiveis += len(trecho)
-        partes.append(achado.group(0))
+        tokens.extend((False, c) for c in texto[pos : achado.start()])
+        tokens.append((True, achado.group(0)))
         pos = achado.end()
-    else:
-        trecho = texto[pos:]
-        partes.append(trecho[: max(0, limite - 1 - visiveis)])
-    return "".join(partes).rstrip() + "…\033[0m"
+    tokens.extend((False, c) for c in texto[pos:])
+    total = sum(_celulas(t) for eh_ansi, t in tokens if not eh_ansi)
+    if total <= limite:
+        return texto
+    cabeca = max(1, (limite - 1) * 3 // 5)
+    cauda = max(1, limite - 1 - cabeca)
+    # Índices visíveis mantidos: cabeça + cauda.
+    visiveis = [(i, _celulas(t)) for i, (eh_ansi, t) in enumerate(tokens) if not eh_ansi]
+    manter: set[int] = set()
+    acumulado = 0
+    for i, celulas in visiveis:
+        if acumulado + celulas > cabeca:
+            break
+        manter.add(i)
+        acumulado += celulas
+    acumulado = 0
+    for i, celulas in reversed(visiveis):
+        if acumulado + celulas > cauda:
+            break
+        manter.add(i)
+        acumulado += celulas
+    partes: list[str] = []
+    reticencias = False
+    for i, (eh_ansi, trecho) in enumerate(tokens):
+        if eh_ansi:
+            partes.append(trecho)
+        elif i in manter:
+            partes.append(trecho)
+        elif not reticencias:
+            partes.append("…")
+            reticencias = True
+    return "".join(partes).rstrip() + "\033[0m"
 
 
 def _limpar_linha_transitoria() -> None:
@@ -1762,6 +1805,13 @@ def _executar_plano(
                 ),
                 flush=True,
             )
+        if not atalho and resultado.posicao_lote:
+            # Resultado fecha a faixa na linha de progresso mesmo em
+            # falha definitiva (sem evento concluido/aguardando):
+            # senão o percentual parado dela congela a linha do lote.
+            with _progresso_trava:
+                _progresso_ativos.pop(resultado.posicao_lote - 1, None)
+            _desenhar_progresso(force=True)
         if atalho:
             # Terminal (Pronta/Falha/Já existia) só depois do estágio
             # de letra, na ordem do plano -- nunca na ordem de
