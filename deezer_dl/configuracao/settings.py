@@ -871,8 +871,19 @@ def backup_config(destino: str = "", pasta: str | None = None, *, dry_run: bool 
     os.makedirs(os.path.dirname(os.path.abspath(destino)), exist_ok=True)
     if not os.path.isfile(origem):
         salvar(carregar(pasta), pasta)
-    shutil.copyfile(origem, destino)
-    try:  # backup pode conter segredos: só o dono lê
+    # Backup pode conter segredos: nasce 0600 (sem janela legível
+    # entre copiar e chmod em pasta compartilhada).
+    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as saida, open(origem, "rb") as entrada:
+            shutil.copyfileobj(entrada, saida)
+    except BaseException:
+        try:
+            os.remove(destino)
+        except OSError:
+            pass
+        raise
+    try:
         os.chmod(destino, 0o600)
     except OSError:
         pass
