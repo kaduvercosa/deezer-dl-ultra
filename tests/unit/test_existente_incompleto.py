@@ -919,3 +919,36 @@ def test_incompleto_sem_erro_retorna_codigo_1(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "baixar_plano", plano_incompleto)
     args = argparse.Namespace(dry_run=False, atalho=True, no_sentinel=True, no_m3u=True)
     assert cli._executar_plano(args, settings, object(), plano, titulo="Álbum", subtitulo="Artista") == 1
+
+
+def test_incompleto_entra_na_sentinela_e_nao_dispara_sucesso(tmp_path, monkeypatch):
+    """Devin integração: sentinela guarda incompleto; hook é on-error."""
+    from deezer_dl.downloads import downloader
+
+    settings = _settings(tmp_path, lyrics=False)
+    faixa = _faixa()
+    plano = downloader.planejar_album(settings, None, [faixa])
+    resultado = ResultadoItem(
+        faixa=faixa,
+        caminho=str(tmp_path / "03. Música.mp3"),
+        pulada=True,
+        estado="existente incompleto",
+        detalhe_estado="restante letra sem sincronia",
+    )
+    downloader.gravar_capa_e_sentinela(settings, plano, [resultado], None)
+    sentinela = open(os.path.join(plano.pasta, ".missing.txt"), encoding="utf-8").read()
+    assert faixa.id in sentinela
+
+    eventos = []
+    monkeypatch.setattr(
+        cli,
+        "_sessao_automacao",
+        lambda args, settings: (
+            type("S", (), {"registrar_lancamento": lambda self, ev=None, cfg=None: eventos.append(ev)})(),
+            None,
+        ),
+    )
+    args = argparse.Namespace(events="")
+    cli._eventos_e_hooks(args, settings, plano, [resultado], titulo="Álbum", subtitulo="Artista")
+    assert eventos and eventos[0]["completo"] is False and eventos[0]["ok"] is False
+    assert eventos[0]["resumo"]["incompletos"] == 1

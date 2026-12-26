@@ -1949,10 +1949,19 @@ def gravar_capa_e_sentinela(
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
             anterior = _ler_sentinela(caminho)
-            resolvidos = {r.faixa.id for r in resultados if not r.erro}
+
+            # Incompleto/corrompido sem erro também é pendência:
+            # entra na sentinela p/ o retry local retomar.
+            def pendente(r: ResultadoItem) -> bool:
+                return bool(r.erro) or getattr(r, "estado", "") in (
+                    "existente incompleto",
+                    "existente corrompido",
+                )
+
+            resolvidos = {r.faixa.id for r in resultados if not pendente(r)}
             faltantes = [a for a in anterior["ids"] if a not in resolvidos]
             for resultado in resultados:
-                if resultado.erro and resultado.faixa.id not in faltantes:
+                if pendente(resultado) and resultado.faixa.id not in faltantes:
                     faltantes.append(resultado.faixa.id)
             contexto_final = contexto or plano.contexto or anterior["contexto"]
             preview_final = preview

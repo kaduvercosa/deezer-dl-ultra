@@ -1837,10 +1837,13 @@ def _eventos_e_hooks(
         return
     sessao, cfg_lancamento = sessao_cfg
     falhas = sum(1 for r in resultados if r.erro)
+    incompletos = sum(
+        1 for r in resultados if getattr(r, "estado", "") in ("existente incompleto", "existente corrompido")
+    )
     novas = sum(1 for r in resultados if r.caminho and not r.pulada and not r.erro)
     puladas = sum(1 for r in resultados if r.pulada and not r.erro)
-    concluidas = len(resultados) - falhas
-    if falhas:
+    concluidas = len(resultados) - falhas - incompletos
+    if falhas or incompletos:
         _SESSAO_OK = False
     primeira = plano.faixas[0] if plano.faixas else None
     qualidades = sorted({r.qualidade_real for r in resultados if r.qualidade_real and not r.erro})
@@ -1853,14 +1856,15 @@ def _eventos_e_hooks(
             "pasta": plano.pasta,
             "id": (primeira.album_id or primeira.id) if primeira else "",
             "tipo": titulo.lower() if titulo else "",
-            "completo": falhas == 0,
-            "ok": falhas == 0,
+            "completo": falhas == 0 and incompletos == 0,
+            "ok": falhas == 0 and incompletos == 0,
             "qualidade_real": " · ".join(qualidades),
             "faixas_novas": novas,
             "resumo": {
                 "total": len(resultados),
                 "concluidas": concluidas,
                 "falhas": falhas,
+                "incompletos": incompletos,
                 "puladas": puladas,
             },
         },
