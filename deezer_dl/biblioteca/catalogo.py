@@ -265,30 +265,37 @@ def relatorio_review_html(dados: dict[str, Any]) -> str:
 
 
 def relatorio_review_csv(dados: dict[str, Any]) -> str:
+    import csv
+    import io
+
     resumo = dados.get("resumo") or {}
-    linhas = ["categoria;total"]
+    saida = io.StringIO()
+    escritor = csv.writer(saida, delimiter=";")
+    escritor.writerow(["categoria", "total"])
     for chave in ("arquivos", "albuns", "artistas"):
         valor = resumo.get(chave)
-        linhas.append(f"{chave};{len(valor) if isinstance(valor, list) else valor}")
+        escritor.writerow([chave, len(valor) if isinstance(valor, list) else valor])
     for chave in ("sem_letra", "sem_tags", "sem_capa", "sem_id", "sem_isrc"):
         valor = resumo.get(chave)
-        linhas.append(f"{chave};{len(valor) if isinstance(valor, list) else ''}")
-    linhas.append(f"pendencias_sentinela;{dados.get('total_pendencias', 0)}")
+        escritor.writerow([chave, len(valor) if isinstance(valor, list) else ""])
+    escritor.writerow(["pendencias_sentinela", dados.get("total_pendencias", 0)])
     duplicatas_dados = dados.get("duplicatas")
     if duplicatas_dados:
-        linhas.append(f"duplicatas;{len(duplicatas_dados)}")
-        for grupo in (
-            duplicatas_dados.values()
+        grupos = (
+            list(duplicatas_dados.values())
             if isinstance(duplicatas_dados, dict)
             else duplicatas_dados
             if isinstance(duplicatas_dados, list)
             else []
-        ):
+        )
+        escritor.writerow(["duplicatas", len(grupos)])
+        for indice, grupo in enumerate(grupos, 1):
             caminhos = (
                 grupo.get("caminhos") or grupo.get("arquivos") or [] if isinstance(grupo, dict) else grupo
             )
-            linhas.append("duplicata;" + ";".join(str(c) for c in caminhos))
-    return "\n".join(linhas) + "\n"
+            for caminho in caminhos:
+                escritor.writerow([f"duplicata_{indice}", str(caminho)])
+    return saida.getvalue()
 
 
 # -- relatórios do download -------------------------------------------------

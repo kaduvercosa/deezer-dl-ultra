@@ -766,9 +766,9 @@ def organizar(
         }
         try:
             pasta_rel = (
-                folder_format.replace("/", "\x00").format(**valores)
+                folder_format.replace("\\", "/").replace("/", "\x00").format(**valores)
                 if folder_format
-                else os.path.join(artista, album)
+                else artista + "\x00" + album
             )
             nome = (
                 track_format.format(**valores)

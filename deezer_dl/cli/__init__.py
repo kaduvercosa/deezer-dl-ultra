@@ -1758,7 +1758,9 @@ def _resolver_ui_layout(args: argparse.Namespace, settings: settings_mod.Setting
         settings.interactive_layout = layout_flag
 
 
-def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
+def _aplicar_flags(
+    args: argparse.Namespace, settings: settings_mod.Settings, *, validar_letra: bool = True
+) -> None:
     if getattr(args, "directory", ""):
         settings.directory = args.directory
     if getattr(args, "quality", None) is not None:
@@ -1821,7 +1823,7 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics_auto_translation = False
     if getattr(args, "lyrics_provider", None):
         settings.lyrics_providers = ",".join(args.lyrics_provider)
-    if settings.lyrics and settings.lyrics_providers:
+    if validar_letra and settings.lyrics and settings.lyrics_providers:
         _validar_provedores_letra(settings)  # config/flag inválido: erro de uso
     if getattr(args, "cover_priority", ""):
         settings.cover_priority = args.cover_priority
@@ -3874,7 +3876,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
     from deezer_dl.cli import busca as busca_mod
 
     settings = _settings(args)
-    _aplicar_flags(args, settings)
+    _aplicar_flags(args, settings, validar_letra=not getattr(args, "listar", False))
     cliente = _cliente(args, settings)
     pasta_config = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
     termo = " ".join(getattr(args, "termo", []) or []).strip()

@@ -2446,9 +2446,12 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
-    if os.path.dirname(os.path.abspath(origem)) != os.path.dirname(os.path.abspath(destino_pasta)):
+    if os.path.dirname(os.path.abspath(origem)) == os.path.abspath(settings.directory) and os.path.dirname(
+        os.path.abspath(origem)
+    ) != os.path.dirname(os.path.abspath(destino_pasta)):
         # Biblioteca legada (álbum direto na raiz): etiqueta no
         # mesmo pai, sem migrar p/ Album/ no meio do download.
+        # Modelo personalizado com subpastas respeita o caminho.
         destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
     origem_abs = os.path.abspath(origem)
     destino_abs = os.path.abspath(destino_pasta)
@@ -2487,14 +2490,18 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     movidos: dict[str, str] = {}
     try:
         if os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
-            if not os.path.exists(destino_pasta):
+            if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
+                os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
                 os.rename(origem, destino_pasta)
                 for resultado in entregues:
                     relativo = os.path.relpath(resultado.caminho, origem)
                     if not relativo.startswith(".." + os.sep) and relativo != "..":
                         movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
             else:
+                os.makedirs(destino_pasta, exist_ok=True)
                 for raiz, _pastas, arquivos in os.walk(origem):
+                    if os.path.abspath(raiz).startswith(destino_abs + os.sep):
+                        continue
                     for nome in arquivos:
                         de = os.path.join(raiz, nome)
                         para = os.path.join(destino_pasta, os.path.relpath(de, origem))
