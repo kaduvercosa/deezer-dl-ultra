@@ -78,7 +78,15 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("check_storage", "bool", "true", descricao="verificar espaço antes de baixar"),
     ChaveConfig("multi_value_tags", "bool", "false", descricao="tags com vários valores"),
     ChaveConfig("synced_lyrics", "bool", "true", descricao="preferir letra sincronizada"),
-    ChaveConfig("only_synced_lyrics", "bool", "false", descricao="só letra sincronizada"),
+    # Padrão dos programas ultra (2026-12-26): só sincronizada.
+    # ``false`` explícito no config.ini continua respeitado (aceita
+    # sem sincronia); completar só acrescenta a chave faltante.
+    ChaveConfig(
+        "only_synced_lyrics",
+        "bool",
+        "true",
+        descricao="só letra sincronizada (padrão; false aceita sem sincronia)",
+    ),
     ChaveConfig("albums_only", "bool", "false", descricao="só álbuns completos"),
     ChaveConfig("no_m3u", "bool", "false", descricao="não gerar .m3u de playlist"),
     ChaveConfig("playlist_as_albums", "bool", "false", descricao="playlist como álbuns"),
@@ -164,6 +172,31 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("artists_with_comma", "bool", "false"),
     ChaveConfig("assistente_incompleto", "int", "0", minimo=0, maximo=6, completavel=False),
 )
+
+
+def _sem_duplicar_chave_comum(extras: tuple[ChaveConfig, ...]) -> tuple[ChaveConfig, ...]:
+    """Extra some quando o núcleo já traz a chave com o mesmo padrão.
+
+    O ultra-core novo pode ganhar ``only_synced_lyrics`` na tabela
+    comum (padrão ``true``): duplicar local/comum é proibido, mas
+    com o núcleo antigo (pin/editável sem a chave) o extra é quem
+    garante leitura/completar/``config set``. Comum com padrão
+    diferente do extra não deduplica: o extra continua vencendo na
+    ``tabela_completa`` e o padrão ``true`` fica de pé.
+    """
+    comuns = {chave.nome: chave for chave in getattr(cfg_core, "CHAVES_COMUNS", ())}
+    return tuple(
+        chave
+        for chave in extras
+        if not (
+            chave.nome in comuns
+            and comuns[chave.nome].tipo == chave.tipo
+            and comuns[chave.nome].padrao == chave.padrao
+        )
+    )
+
+
+CHAVES_EXTRAS = _sem_duplicar_chave_comum(CHAVES_EXTRAS)
 
 
 def normalizar_cover_priority(valor: object) -> str:
@@ -296,7 +329,9 @@ class Settings:
     saved_art_size: str = "org"
     lyrics: bool = True
     synced_lyrics: bool = True
-    only_synced_lyrics: bool = False
+    # Só sincronizada por padrão; ``only_synced_lyrics = false``
+    # explícito no config.ini é o opt-out e continua respeitado.
+    only_synced_lyrics: bool = True
     save_lrc: bool = True
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False

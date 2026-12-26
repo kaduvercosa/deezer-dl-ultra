@@ -187,6 +187,13 @@ def executar(
         _etapa(6, "Preferências", settings.accent_color)
         settings.lyrics = _sim_nao(perguntar, "Buscar letras? [s/n]", settings.lyrics)
         if settings.lyrics:
+            settings.only_synced_lyrics = _sim_nao(
+                perguntar,
+                "Só letra sincronizada (descarta sem sincronia)? [s/n]",
+                settings.only_synced_lyrics,
+            )
+            if settings.only_synced_lyrics:
+                settings.synced_lyrics = True
             while True:
                 formato = (
                     perguntar("Formato da letra (lrc/ttml/ambos)", settings.lyrics_format).strip().lower()
@@ -257,7 +264,12 @@ def executar(
                     ("Paralelos", str(settings.max_workers)),
                     (
                         "Letras",
-                        f"{settings.lyrics_format}/{settings.lyrics_location}" if settings.lyrics else "não",
+                        (
+                            f"{settings.lyrics_format}/{settings.lyrics_location} · "
+                            + ("só sincronizada" if settings.only_synced_lyrics else "aceita sem sincronia")
+                        )
+                        if settings.lyrics
+                        else "não",
                     ),
                     ("Multi-tags", "sim" if settings.multi_value_tags else "não"),
                 ],

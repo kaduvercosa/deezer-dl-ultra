@@ -434,7 +434,9 @@ def test_letra_publica_no_alvo_do_link_e_so_arquivo_nao_toca(tmp_path):
         def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
             with open(caminho_motor, "wb") as fh:
                 fh.write(b"com letra")
-            return {"success": True, "source": "LRCLIB"}
+            # Sincronizada: sob o padrão only_synced, sem sincronia
+            # declarada o resultado seria descartado sem publicar.
+            return {"success": True, "source": "LRCLIB", "synchronized": True}
 
         def close(self):
             pass

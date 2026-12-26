@@ -806,9 +806,10 @@ def test_devin_origem_por_local_nao_bloqueia_upgrade(tmp_path, monkeypatch):
         letra=LETRA_SEM_SYNC,
         letra_origem="Deezer · sem sincronização · lrc/embutida",
     )
-    # synced desligado + ambos: grava LRC sincronizado, origem da
-    # embutida (provedor sem sincronia) é preservada na mescla.
-    settings = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=False)
+    # synced + only_synced desligados (opt-out explícito) + ambos:
+    # grava LRC sincronizado, origem da embutida (provedor sem
+    # sincronia) é preservada na mescla.
+    settings = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=False, only_synced_lyrics=False)
     estado, _f = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
     assert estado == "gravada"
     comentario = escrita.ler_comentario(caminho)

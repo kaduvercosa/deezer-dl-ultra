@@ -42,7 +42,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   nas 8 categorias do núcleo), capa por álbum (Apple HQ primeiro,
   capa do Deezer só como última opção se a Apple não encontrar;
   prioridade em `cover_priority`/`--cover-priority`, reuso avisado
-  uma vez), letras dos provedores do
+  uma vez), letras só sincronizadas por padrão
+  (`only_synced_lyrics = true`; sem sincronia é descartada, mesmo em
+  saída ausente — `false` explícito no config aceita sem sincronia)
+  dos provedores do
   núcleo (LRC/TTML, formato e local independentes, word-sync) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.

@@ -75,7 +75,14 @@ def nome_faixa(titulo: str, artista: str = "", explicita: bool | None = None) ->
 
 
 def indice_texto(posicao: int, total: int) -> str:
-    """``[03/16]``: zero à esquerda na largura do total, posição real."""
+    """``[03/16]``: zero à esquerda na largura do total, posição real.
+
+    Nunca atual maior que total: posição fora do intervalo é
+    limitada ao total (número da faixa no álbum não é posição da
+    coleção/lote -- link único da faixa 8 é ``[01/01]``).
+    """
+    total = max(1, int(total or 1))
+    posicao = min(max(1, int(posicao or 1)), total)
     largura = max(2, len(str(total)))
     return f"[{posicao:0{largura}d}/{total:0{largura}d}]"
 
