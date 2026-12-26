@@ -24,6 +24,17 @@ from ultra_core.atalho import etapa_letra, tela_etapa_escalonada
 
 INTERVALO_S = 1.0
 TITULO_MAX = 32
+ESCALA_ANEL = 1000  # unidades finas por faixa, igual irmãos
+
+
+def _base_anel() -> tuple[int, int]:
+    """Base cumulativa da sessão (fila única delega com offset)."""
+    bruto = os.environ.get("ULTRA_DL_FILA_ANEL", "").strip()
+    try:
+        feito, total = bruto.split("/", 1)
+        return max(0, int(feito)), max(0, int(total))
+    except (ValueError, AttributeError):
+        return 0, 0
 
 
 def ativo() -> bool:
@@ -39,6 +50,8 @@ class Emissor:
         self._executar = executar or self._progress
         self._thread: threading.Thread | None = None
         self.telas: list[str] = []
+        self._anel_feito, self._anel_total = _base_anel()
+        self._anel_base = self._anel_feito
 
     @staticmethod
     def _progress(tela: str) -> None:
@@ -69,9 +82,38 @@ class Emissor:
         self._thread = threading.Thread(target=_rodar, daemon=True)
         self._thread.start()
 
+    def anel(self, feito: int, total: int) -> None:
+        """Anel do iOS: ``progress feito/total`` monotônico na sessão.
+
+        Só título deixava o anel em 0% e o iOS fechava com erro
+        mesmo com o arquivo baixado. Nunca manda menor que o já
+        enviado (a-Shell rejeita e dá timeout).
+        """
+        total_unidades = self._anel_base + max(total, 1) * ESCALA_ANEL
+        feito_unidades = self._anel_base + min(max(feito, 0), max(total, 1)) * ESCALA_ANEL
+        if feito_unidades < self._anel_feito:
+            feito_unidades = self._anel_feito
+        if total_unidades < feito_unidades:
+            total_unidades = feito_unidades
+        self._anel_feito, self._anel_total = feito_unidades, total_unidades
+        if sys.platform != "ios":
+            return
+        try:
+            subprocess.run(
+                ["progress", f"{feito_unidades}/{total_unidades}"],
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
     def tela(self, numero: int, total: int, nome: str, etapa: str) -> None:
         texto = tela_etapa_escalonada(numero, total, nome, etapa, limite=TITULO_MAX)
         self.iniciar()
+        # Etapa em andamento conta parcial; pronta/falha/existente
+        # fecha a unidade da faixa.
+        feito = numero if etapa in ("pronta", "falha", "existente") else max(numero - 1, 0)
+        self.anel(feito, total)
         self._fila.put(texto[:TITULO_MAX])
 
     def etapa_letra(self, numero: int, total: int, nome: str, provedor: str, **kwargs: object) -> None:
@@ -83,6 +125,19 @@ class Emissor:
         self._fila.put(None)
         self._thread.join(timeout=10)
         self._thread = None
+        if self._anel_total:
+            # Fecha em 100% antes do --done: sem isso o iOS mostra
+            # erro no fim mesmo com tudo baixado.
+            self._anel_feito = self._anel_total
+            if sys.platform == "ios":
+                try:
+                    subprocess.run(
+                        ["progress", f"{self._anel_total}/{self._anel_total}"],
+                        timeout=5,
+                        check=False,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
         if sys.platform == "ios":
             try:
                 subprocess.run(["progress", "--done"], timeout=5, check=False)
@@ -145,8 +200,8 @@ def resumo_json() -> str:
             "falhas": _CONTAGEM["falhas"],
             "itens": _ITENS,
             "anel": {
-                "feito": _CONTAGEM["baixadas"] + _CONTAGEM["existentes"],
-                "total": len(_ITENS),
+                "feito": EMISSOR._anel_feito,
+                "total": EMISSOR._anel_total,
             },
         },
         ensure_ascii=False,
