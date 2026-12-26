@@ -91,6 +91,9 @@ class ResultadoItem:
     estado: str = ""
     detalhe_estado: str = ""
     letra_tentada: bool = False
+    # Posição 1-based no lote/fila (ordem do plano, não a de
+    # conclusão do paralelo): árvore/resumo numeram por ela.
+    posicao_lote: int = 0
 
 
 @dataclass
@@ -1495,10 +1498,11 @@ def baixar_faixa(
                 from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_antiga
 
                 auditoria_antiga = _auditar_letra_antiga(settings, destino_existente)
-                if auditoria_antiga.estado == "sincronizada":
+                if auditoria_antiga.estado != "ausente":
                     tags_antigas = _tags_antigas(destino_existente)
                     base_antiga = os.path.splitext(destino_existente)[0]
                     letra_sync_antiga = {
+                        "sincronizada": auditoria_antiga.estado == "sincronizada",
                         "origem": auditoria_antiga.origem,
                         "lyrics": [_letra_antiga(destino_existente)]
                         if _letra_antiga(destino_existente)
@@ -1795,7 +1799,14 @@ def baixar_faixa(
     if letra_sync_antiga and settings.lyrics:
         from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_nova
 
-        if _auditar_letra_nova(settings, destino).estado != "sincronizada":
+        estado_novo = _auditar_letra_nova(settings, destino).estado
+        # Sincronizada antiga volta se a nova não for sincronizada;
+        # sem-sincronia antiga volta se a rebusca não gravou nada
+        # (ex.: dl --force sob only_synced rejeitou a nativa plana):
+        # substituir o áudio nunca apaga a letra que já existia.
+        if estado_novo == "ausente" or (
+            letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada"
+        ):
             valores_restaurar: dict[str, list[str]] = {}
             if letra_sync_antiga.get("lyrics"):
                 valores_restaurar["LYRICS"] = list(letra_sync_antiga["lyrics"])
@@ -1810,6 +1821,8 @@ def baixar_faixa(
             if letra_sync_antiga.get("origem"):
                 tags_escrita.atualizar_slot_comentario(destino, "letra", str(letra_sync_antiga["origem"]))
                 letra_origem = str(letra_sync_antiga["origem"])
+            elif not letra_origem:
+                letra_origem = "anterior · sem sincronização"
             letra_restaurada = True
     estado = ""
     detalhe_estado = ""
@@ -1847,7 +1860,11 @@ def baixar_faixa(
             completado.append(f"capa {capa_final}")
         if letra_origem:
             completado.append(
-                f"letra sincronizada mantida ({letra_origem}; rebusca sem sincronizada)"
+                (
+                    f"letra sincronizada mantida ({letra_origem}; rebusca sem sincronizada)"
+                    if letra_sync_antiga.get("sincronizada")
+                    else f"letra anterior mantida ({letra_origem}; rebusca sem sincronizada)"
+                )
                 if letra_restaurada
                 else f"letra {letra_origem}"
             )
@@ -2407,6 +2424,7 @@ async def baixar_plano(
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
+        resultado.posicao_lote = indice + 1
         if progresso is not None:
             progresso(resultado)
         return resultado

@@ -1087,6 +1087,11 @@ class ClienteDeezer:
             raise DeezerUltraError(f"link curto resolveu para fora do Deezer: {host or final}")
         return final
 
+    @property
+    def pode_buscar_letra(self) -> bool:
+        """Nativa exige ARL: sem login não reserva tempo do teto."""
+        return bool(self._arl)
+
     def buscar_letra(self, faixa_id: str) -> tuple[str, bool]:
         """Obtém letra pelo gateway autenticado (ARL), ou ``("", False)``."""
         if not self._arl or not faixa_id:

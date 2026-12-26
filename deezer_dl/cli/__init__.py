@@ -1429,7 +1429,8 @@ def _emitir_arvore(
     _respiro()
     terminal = ap.terminal
     total = len(plano.faixas) or len(resultados)
-    for posicao, resultado in enumerate(resultados, start=1):
+    for ordem, resultado in enumerate(resultados, start=1):
+        posicao = resultado.posicao_lote or ordem
         indice = _indice_faixa(posicao, total).strip("[]")
         nome = _nome_item_resumo(resultado, posicao)
         ramos = _ramos_resultado(settings, plano, resultado, dry_run=dry_run)
@@ -1485,7 +1486,9 @@ def _resumo_lote(
         )
     )
     itens = []
-    for posicao, resultado in enumerate(resultados, start=1):
+    ordenados = sorted(enumerate(resultados, start=1), key=lambda par: par[1].posicao_lote or par[0])
+    for ordem, resultado in ordenados:
+        posicao = resultado.posicao_lote or ordem
         if resultado.erro:
             status, detalhe = "falha", resultado.erro
         elif resultado.pulada:

@@ -658,3 +658,85 @@ def test_duracao_divergente_descartada_dentro_da_tolerancia_aceita(tmp_path):
     nativa = real.gravar_letra_nativa(Settings(), faixa, caminho2, longa, True)
     assert nativa["success"] is False and nativa["descartada_duracao_divergente"] is True
     assert letra_embutida(caminho2).strip() == ""
+
+
+def test_devin_force_preserva_letra_sem_sincronia_existente(tmp_path):
+    # dl --force substitui o áudio antes da letra: se a rebusca só
+    # acha sem sincronia (descartada sob o padrão), a anterior volta.
+    from deezer_dl.biblioteca.local import letra_embutida
+    from deezer_dl.downloads.downloader import baixar_faixa
+
+    class Cliente:
+        tem_arl = True
+        pode_buscar_letra = True
+
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3 * 20, "MP3 128 kbps", ".mp3", "MP3"
+
+        def buscar_letra(self, faixa_id):
+            return LETRA_SEM_SYNC, False
+
+    faixa = _faixa()
+    pasta = str(tmp_path / "dl")
+    settings = Settings(directory=pasta, quality=0, lyrics=False)
+    primeiro = baixar_faixa(settings, Cliente(), faixa, pasta)
+    escrita.gravar_valores(primeiro.caminho, {"LYRICS": [LETRA_SEM_SYNC]})
+    settings_force = Settings(directory=pasta, quality=0, synced_lyrics=False)
+    assert settings_force.only_synced_lyrics is True
+    resultado = baixar_faixa(settings_force, Cliente(), faixa, pasta, forcar=True)
+    assert letra_embutida(resultado.caminho).strip() == LETRA_SEM_SYNC
+    assert "letra anterior mantida" in resultado.detalhe_estado
+
+
+def test_devin_sem_login_nao_reserva_tempo_da_nativa(tmp_path, monkeypatch):
+    # Prévia sem ARL: nativa não pode consultar o Deezer, então a
+    # cascata usa o teto total inteiro (45s), sem reserva morta.
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path)
+    tempos = []
+
+    def cascata(settings, faixa, caminho_alvo, **kwargs):
+        tempos.append(kwargs.get("tempo_maximo"))
+        return {"success": False, "source": None}
+
+    monkeypatch.setattr(real, "buscar_e_gravar", cascata)
+
+    class ClienteSemLogin:
+        pode_buscar_letra = False
+
+        def buscar_letra(self, faixa_id):  # pragma: no cover - não chama
+            raise AssertionError("nativa sem login não é consultada")
+
+    real.completar_letra(Settings(), _faixa(), caminho, cliente=ClienteSemLogin())
+    assert tempos and tempos[0] > 44
+
+
+def test_devin_arvore_resumo_indice_pela_posicao_do_lote(tmp_path, capsys, monkeypatch):
+    # Paralelo conclui fora de ordem: índice é a posição no lote,
+    # não a ordem de conclusão ([02/02] antes de [01/02] na lista).
+    from deezer_dl.downloads.downloader import ResultadoItem
+
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("NO_COLOR", "1")
+    settings = Settings(directory=str(tmp_path))
+    resultados = [
+        ResultadoItem(
+            faixa=Faixa(id="2", titulo="Segunda", artista="Artista", numero=2),
+            caminho=str(tmp_path / "02.mp3"),
+            qualidade_real="MP3 128kbps",
+            posicao_lote=2,
+        ),
+        ResultadoItem(
+            faixa=Faixa(id="1", titulo="Primeira", artista="Artista", numero=1),
+            caminho=str(tmp_path / "01.mp3"),
+            qualidade_real="MP3 128kbps",
+            posicao_lote=1,
+        ),
+    ]
+    cli._bloco_emitido = False
+    cli._resumo_lote(cli._apresentacao(settings), "Álbum", "", str(tmp_path), resultados)
+    saida = " ".join(capsys.readouterr().out.replace("│", " ").split())
+    assert "[01/02] Primeira" in saida and "[02/02] Segunda" in saida
+    assert saida.index("[01/02]") < saida.index("[02/02]")

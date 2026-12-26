@@ -908,7 +908,11 @@ def completar_letra(
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
     prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
-    tem_nativa = cliente is not None and hasattr(cliente, "buscar_letra")
+    tem_nativa = (
+        cliente is not None
+        and hasattr(cliente, "buscar_letra")
+        and bool(getattr(cliente, "pode_buscar_letra", True))
+    )
     reserva = min(RESERVA_NATIVA_S, TEMPO_MAXIMO_LETRA_S / 2) if tem_nativa else 0.0
     prazo_cascata = prazo - reserva
     resultado: dict[str, Any] = {"success": False, "source": None}
