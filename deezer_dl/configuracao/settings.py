@@ -128,7 +128,12 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("notificar", "bool", "false", descricao="notificação do sistema ao fim do download"),
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
     ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
-    ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
+    ChaveConfig(
+        "pipeline",
+        "bool",
+        "true",
+        descricao="pipeline: pré-busca de letra junto do download, entrega fora do worker",
+    ),
     ChaveConfig(
         "catalog_provider",
         "texto",
@@ -191,7 +196,12 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("multiple_disc_prefix", "texto", "CD {disc_number:02d}"),
     ChaveConfig("multiple_disc_one_dir", "bool", "false"),
     ChaveConfig("continuous_track_numbers", "bool", "false"),
-    ChaveConfig("artists_with_comma", "bool", "false"),
+    ChaveConfig(
+        "artists_with_comma",
+        "texto",
+        "",
+        descricao="nomes de artista com vírgula protegidos, separados por ; (ex.: Earth, Wind & Fire)",
+    ),
     ChaveConfig("assistente_incompleto", "int", "0", minimo=0, maximo=6, completavel=False),
 )
 
@@ -462,7 +472,7 @@ class Settings:
     multiple_disc_prefix: str = "CD {disc_number:02d}"
     multiple_disc_one_dir: bool = False
     continuous_track_numbers: bool = False
-    artists_with_comma: bool = False
+    artists_with_comma: str = ""
     assistente_incompleto: int = 0
 
     @property

@@ -116,7 +116,7 @@ def test_devin_sync_colecao_remove_quem_saiu_sem_perder_pendencia(tmp_path):
     settings = Settings(directory=str(tmp_path), preview=True)
     um, dois, tres = (_faixa("1", "Um", 1), _faixa("2", "Dois", 2), _faixa("3", "Tres", 3))
     plano = planejar_playlist(settings, None, "Mix", [tres], colecao_completa=[um, dois, tres])
-    pasta = tmp_path / "Mix"
+    pasta = tmp_path / "Playlist" / "Mix"
     _mp3(pasta / "01. Um.mp3", um)
     caminho_tres = _mp3(pasta / "03. Tres.mp3", tres)
     (pasta / ".missing.txt").write_text(

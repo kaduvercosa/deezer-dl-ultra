@@ -1821,6 +1821,7 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics_auto_translation = False
     if getattr(args, "lyrics_provider", None):
         settings.lyrics_providers = ",".join(args.lyrics_provider)
+        _validar_provedores_letra(settings)  # inválido é erro de uso, não "todas"
     if getattr(args, "cover_priority", ""):
         settings.cover_priority = args.cover_priority
     if getattr(args, "no_og_cover", False):

@@ -464,3 +464,16 @@ def test_orcamento_e_ranks_iguais_irmaos():
     assert "_provider_deezer" in motor.TRANSLATION_SEEKERS
     assert "_provider_deezer" not in motor.TRANSLATING_PROVIDERS
     assert Settings().only_synced_lyrics is True
+
+
+def test_aliases_antigos_de_provedores():
+    import importlib
+
+    real = importlib.reload(servico)
+    assert real.normalizar_provedores_deezer("all") == ()
+    assert real.normalizar_provedores_deezer("todos") == ()
+    assert real.normalizar_provedores_deezer("mxm") == ("musixmatch",)
+    assert real.normalizar_provedores_deezer("lrc.red,better-lyrics") == (
+        "lrcred",
+        "betterlyrics",
+    )

@@ -8,7 +8,7 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
 `fila`). Aliases: `search`=`i`/`interactive`/`fun`,
 `sync-playlist`=`sp`, `sync-favorites`=`sf`,
 `import-playlist`=`ip`, `duplicates`=`dups`, `cleanup`=`clean`,
-`organize`=`rename`, `scan`=`library-scan`,
+`organize` (preserva `Playlist/`; `--include-playlists` inclui)=`rename`, `scan`=`library-scan`,
 `artists`=`artist-review`, `library`=`lib`, `doctor`=`check`,
 `auth`=`user`/`account`/`me`/`info`/`profile`,
 `perfis`=`profiles`, `config`=`cfg`, `update`=`upgrade`,
@@ -158,12 +158,17 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   único), `organize` (relacionados em qualquer caixa, diário
   write-ahead, `--undo` só último lote/parcial, `--show-files`;
   `--force` manda destino ocupado p/ quarentena restaurável),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`,
+  `library [listar|resumo|missing|history|review|reconcile|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`
+  (missing = pendências de sentinela + sumidos do catálogo; history =
+  sincronizações registradas; review = auditoria só leitura com
+  `--report` HTML/CSV e `--duplicates`; reconcile = disco/sentinelas x
+  catálogo, `--fix` grava),
   `stats [--artistas|--generos|--anos]`, `scan`/`sync-db` (disco x
   catálogo local mesclado/atômico: `--limit`/subpasta nunca truncam;
   `--gravar` grava, `--force` sozinho não; corrompido só recria com
   `--force` + backup), `artists` (agrupa por caixa, vista parcial
-  avisada)
+  avisada; `--checklist` exporta e `--sincronizar-checklist` traz os
+  [x] de conferidos, espelhável no Apple Notas)
 - `inspect [arquivo|pasta] [outro]` igual qobuz: sem caminho ou com
   pasta abre navegador `prompt_toolkit` p/ escolher a faixa
   (`--resumo`/`--json`/`--auditar` resumem a pasta); arquivo

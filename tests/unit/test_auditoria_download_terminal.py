@@ -255,7 +255,7 @@ def test_capa_abandonada_daemon_aviso_e_prazos(tmp_path):
     from deezer_dl.api import cliente as cliente_mod
     from deezer_dl.downloads.capa import capas_do_plano
 
-    assert cliente_mod._POLITICA_CAPA.prazo_total_s < PRAZO_ESPERA_CAPA_S
+    assert cliente_mod.ClienteDeezer()._politica_capa.prazo_total_s < PRAZO_ESPERA_CAPA_S
 
     class ClientePreview:
         tem_arl = False

@@ -140,7 +140,7 @@ def test_flags_letra_download() -> None:
     assert settings.save_lrc is True
     assert settings.lyrics_word_sync is True
     assert settings.lyrics_auto_translation is True
-    assert settings.lyrics_providers == "lrclib,musixmatch"
+    assert settings.lyrics_providers == "musixmatch,lrclib"  # ordem da cascata
     _aplicar_flags(argparse.Namespace(no_lrc_files=True), settings)
     assert settings.lyrics_location == "embutida"
 

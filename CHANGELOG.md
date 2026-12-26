@@ -2,6 +2,34 @@
 
 ## Em desenvolvimento
 
+- Ordem/prioridade de provedores de letra igual qobuz/tidal:
+  Deezer (fonte da casa, gateway com ARL) primeiro no slot do
+  Qobuz/Tidal, depois LrcRed, BetterLyrics, BiniLyrics,
+  Musixmatch, Unison, LyricsPlus, SimpMusic, LRCLIB, KuGou e
+  Megalobiz; tradução humana vence, automática só na vencedora
+  dentro do prazo total, `only_synced` padrão e motor único do
+  lote com cache da nativa. (main, sem lançamento)
+
+- Config honrada: `retries` (tentativas da transferência; capa/binário
+  até 3), `requests_per_minute` (teto da API além de 50/5 s) e
+  `artists_with_comma` (nomes protegidos separados por `;`) deixam de
+  ser config morta. Templates padrão iguais ao núcleo
+  (`{release_type}/...`, `{track_number}. {track_title_base} {explicit}`,
+  `Playlist/{playlist_name}`); biblioteca no layout antigo continua
+  reconhecida sem duplicar. `organize` preserva `Playlist/` por
+  padrão (`--include-playlists` inclui). (main, sem lançamento)
+
+- Biblioteca/catálogo igual qobuz (sem publicar): `library missing`
+  (pendências de sentinela + sumidos do catálogo), `history`
+  (sincronizações registradas de sync-db/reconcile/download),
+  `review` (auditoria só leitura, `--report` HTML/CSV sem
+  sobrescrever, `--duplicates`) e `reconcile` (disco/sentinelas x
+  catálogo, `--fix` grava idempotente; aliases `status`/`list`);
+  checklist de artistas exportável/sincronizável
+  (`artists --checklist`/`--sincronizar-checklist`); download grava
+  `.report.json`/`report.html` na pasta e `collection_index.jsonl`
+  na raiz (formato do núcleo; `no_database` desliga só o índice).
+
 - Letra em pipeline igual qobuz/tidal (sem publicar): cascata de
   provedores em pré-busca junto do download do áudio (sequencial e
   paralelo), motor de letras único por lote (cache/token entre

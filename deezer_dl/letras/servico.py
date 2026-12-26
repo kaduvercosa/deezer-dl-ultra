@@ -86,17 +86,26 @@ def normalizar_provedores_deezer(valor: Any) -> tuple[str, ...]:
         itens = []
         for item in valor:
             itens.extend(re.split(r"[,;\s]+", str(item)))
+    if any(item.strip().lower() in ("all", "todos", "todas") for item in itens):
+        return ()
     escolhidos: list[str] = []
     for item in itens:
         nome = item.strip().lower()
         if not nome:
             continue
-        if nome in ("qobuz", "tidal"):
+        if nome in ("deezer", "qobuz", "tidal"):
             nome = "deezer"
-        if nome not in PROVEDORES_DEEZER:
-            raise ValueError(
-                f"provedor de letra desconhecido: {nome!r} (valores: {', '.join(PROVEDORES_DEEZER)})"
-            )
+        elif nome not in PROVEDORES_DEEZER:
+            from ultra_core.letras.provedores import normalizar_provedores_de_letra
+
+            try:
+                nome = normalizar_provedores_de_letra(nome)[0]
+            except Exception:
+                raise ValueError(
+                    f"provedor de letra desconhecido: {nome!r} (valores: {', '.join(PROVEDORES_DEEZER)})"
+                ) from None
+            if nome == "qobuz":
+                nome = "deezer"
         if nome not in escolhidos:
             escolhidos.append(nome)
     return tuple(n for n in PROVEDORES_DEEZER if n in escolhidos)
@@ -126,10 +135,7 @@ def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None)
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
-    try:
-        provedores = normalizar_provedores_deezer(settings.lyrics_providers)
-    except ValueError:
-        provedores = ()  # inválido já é erro de uso na CLI; aqui não derruba
+    provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     campos: dict[str, Any] = {
         "lyrics_providers": provedores,
         "lyrics_word_sync": settings.lyrics_word_sync,
@@ -1525,6 +1531,7 @@ def completar_letra(
                 engine=engine,
                 prefetch=prefetch,
                 cancelar=cancelar,
+                cliente=cliente,
             )
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
