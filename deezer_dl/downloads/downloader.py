@@ -2801,14 +2801,7 @@ async def baixar_plano(
                     return
                 from deezer_dl.letras import servico as _servico_letra
 
-                tem_nativa = bool(
-                    cliente is not None
-                    and hasattr(cliente, "buscar_letra")
-                    and getattr(cliente, "pode_buscar_letra", True)
-                )
-                teto = _servico_letra.TEMPO_MAXIMO_LETRA_S - (
-                    _servico_letra.RESERVA_NATIVA_S if tem_nativa else 0.0
-                )
+                teto = _servico_letra.TEMPO_MAXIMO_LETRA_S
                 caixa["captura"] = await asyncio.to_thread(
                     _servico_letra.prebuscar_letra,
                     settings,
