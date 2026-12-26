@@ -1,33 +1,73 @@
 name: Publish to PyPI
+
+# Só em release publicada (decisão do dono): nunca em push/PR/tag
+# sozinha nem por botão manual. Antes de publicar roda os MESMOS
+# portões de um PR (testes nos 6 Pythons, Windows, Ruff,
+# mypy/Vulture, build com smoke e Docker) via workflows
+# reutilizáveis -- release não é caminho mais fraco que PR.
+# macOS segue só semanal/manual (decisão de 2026-12-22): no
+# cross-platform reutilizado os jobs macOS postam skipping aqui.
 on:
   release:
     types: [published]
+
 permissions:
   contents: read
+
 jobs:
   testes:
     uses: ./.github/workflows/tests.yml
+  cross-platform:
+    uses: ./.github/workflows/tests-crossplatform.yml
+  ruff:
+    uses: ./.github/workflows/ruff.yml
+  qualidade:
+    uses: ./.github/workflows/qualidade.yml
+  build:
+    uses: ./.github/workflows/build.yml
+  docker:
+    uses: ./.github/workflows/docker.yml
+
   publish:
-    needs: testes
+    needs: [testes, cross-platform, ruff, qualidade, build, docker]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: pypi
     permissions:
+      contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Conferir tag x versão
         run: |
           python - <<'PY'
-          import os, sys
-          sys.path.insert(0, ".")
-          from deezer_dl import __version__
+          import os, re, pathlib
+          codigo = re.search(
+              r'^__version__ = "([^"]+)"',
+              pathlib.Path("deezer_dl/__init__.py").read_text(encoding="utf-8"),
+              re.M,
+          ).group(1)
           tag = os.environ["GITHUB_REF_NAME"].lstrip("v")
-          assert tag == __version__, f"tag {tag} != __version__ {__version__}"
+          assert tag == codigo, f"tag {tag} != __version__ {codigo}; nada publicado"
           PY
-      - run: |
-          python -m pip install --upgrade pip build
+      # Sem atualizar o pip: o do setup-python basta. Faixa do build
+      # igual à do build.yml.
+      - name: Build distributions
+        run: |
+          python -m pip install "build>=1.2,<2"
           python -m build
+      # Smoke do artefato exato que vai subir: wheel instalado em
+      # venv limpo abre e diz a versão da tag.
+      - name: Smoke install wheel
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/python -m pip install --no-cache-dir dist/*.whl
+          /tmp/smoke/bin/dzdl --version | grep -q "${GITHUB_REF_NAME#v}"
       - uses: pypa/gh-action-pypi-publish@release/v1
