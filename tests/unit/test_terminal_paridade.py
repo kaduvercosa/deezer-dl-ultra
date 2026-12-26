@@ -80,7 +80,9 @@ def _letra(monkeypatch):
     )
 
 
-def _executar(tmp_path, monkeypatch, capsys, *, largura, workers, tipo="album", total=2, qualidade=3):
+def _executar(
+    tmp_path, monkeypatch, capsys, *, largura, workers, tipo="album", total=2, qualidade=3, esperado=0
+):
     monkeypatch.setenv("COLUMNS", str(largura))
     monkeypatch.setenv("NO_COLOR", "1")
     cli._bloco_emitido = False
@@ -116,7 +118,7 @@ def _executar(tmp_path, monkeypatch, capsys, *, largura, workers, tipo="album", 
         subtitulo="Artista -- Álbum Teste",
         playlist=tipo == "playlist",
     )
-    assert codigo == 0
+    assert codigo == esperado
     return capsys.readouterr().out
 
 
@@ -181,7 +183,9 @@ def test_render_faixa_unica_estreita(tmp_path, monkeypatch, capsys, _letra):
 def test_existente_mostra_capa_letra_da_tag(tmp_path, monkeypatch, capsys, _letra):
     _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2)
     # Segunda execução: tudo já existe; árvore lê capa/letra da tag.
-    saida = _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2)
+    # Capa Deezer sem prova Apple = existente incompleto: código 1
+    # (não é sucesso silencioso; item fica p/ retry/--force).
+    saida = _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2, esperado=1)
     assert "existente" in saida and "[E]" not in saida.split("existente")[0][-20:]
     assert "LRCLIB" in saida and "sincronizada" in saida
     assert "Deezer" in saida

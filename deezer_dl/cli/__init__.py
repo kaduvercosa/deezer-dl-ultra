@@ -1652,7 +1652,12 @@ def _executar_plano(
         _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
     if not dry_run and not atalho:
         _apos_download(args, settings, plano.pasta)
-    return 1 if any(r.erro for r in resultados) else 0
+    # Incompleto/corrompido sem erro de transferência também não é
+    # sucesso: código 1 mantém o item na fila p/ retry (devin).
+    incompletos = any(
+        getattr(r, "estado", "") in ("existente incompleto", "existente corrompido") for r in resultados
+    )
+    return 1 if any(r.erro for r in resultados) or (incompletos and not dry_run) else 0
 
 
 def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pasta: str) -> None:

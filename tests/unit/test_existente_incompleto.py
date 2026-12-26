@@ -895,3 +895,27 @@ def test_devin_lyrics_force_sem_resultado_nao_conclui(tmp_path, monkeypatch):
     estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
     assert estado == "sem-sincronia"
     assert "nenhum provedor sincronizado" in motivo
+
+
+def test_incompleto_sem_erro_retorna_codigo_1(tmp_path, monkeypatch):
+    """Devin integração: incompleto não sai da fila como sucesso."""
+    from deezer_dl.downloads import downloader
+
+    settings = _settings(tmp_path, lyrics=False)
+    faixa = _faixa()
+    plano = downloader.planejar_album(settings, None, [faixa])
+
+    async def plano_incompleto(*args, **kwargs):
+        return [
+            ResultadoItem(
+                faixa=faixa,
+                caminho=str(tmp_path / "03. Música.mp3"),
+                pulada=True,
+                estado="existente incompleto",
+                detalhe_estado="restante letra sem sincronia",
+            )
+        ]
+
+    monkeypatch.setattr(cli, "baixar_plano", plano_incompleto)
+    args = argparse.Namespace(dry_run=False, atalho=True, no_sentinel=True, no_m3u=True)
+    assert cli._executar_plano(args, settings, object(), plano, titulo="Álbum", subtitulo="Artista") == 1
