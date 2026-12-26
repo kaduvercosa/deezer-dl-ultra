@@ -197,3 +197,102 @@ def test_upc_parcial_nao_parte_numeracao_continua(tmp_path):
     assert _tags(str(raiz / "a.mp3"))["tracknumber"] == ["1/2"]
     assert _tags(str(raiz / "b.mp3"))["tracknumber"] == ["2/2"]
     assert alterados >= 1
+
+
+def test_tags_catalogo_falha_album_nao_marca_checkpoint(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+
+    class ClienteAlbumFalha:
+        def faixa(self, faixa_id):
+            return Faixa(
+                id=faixa_id,
+                titulo="Faixa",
+                artista="Artista",
+                album="Álbum",
+                album_id="9",
+                isrc="BRXXX2600001",
+            )
+
+        def album_info(self, album_id):
+            raise RuntimeError("API fora do ar")
+
+    marcados: list[str] = []
+    alterados, erros, _g = cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=False,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=ClienteAlbumFalha(),
+        ao_processar=marcados.append,
+    )
+    # Grava o que veio (ISRC), avisa incompleto e NÃO marca
+    # checkpoint: a retomada tenta completar pelo álbum.
+    assert alterados == 1
+    assert _tags(str(raiz / "a.mp3"))["isrc"] == ["BRXXX2600001"]
+    assert marcados == []
+    assert erros and "incompleto" in erros[0] and "API fora do ar" in erros[0]
+
+
+def test_tags_catalogo_multi_on_generos_do_album_lista(tmp_path):
+    importlib.reload(cli)
+    from deezer_dl.api.models import Album
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+
+    class ClientePublico:
+        def faixa(self, faixa_id):
+            return Faixa(
+                id=faixa_id,
+                titulo="Faixa",
+                artista="Artista",
+                album="Álbum",
+                album_id="9",
+                isrc="BRXXX2600001",
+            )
+
+        def album_info(self, album_id):
+            return Album(
+                id=album_id,
+                titulo="Álbum",
+                genero="Rock, Pop",
+                generos=["Rock", "Pop"],
+                gravadora="Gravadora X",
+                upc="123456789012",
+                data="2026-01-10",
+            )
+
+    cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=True,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=ClientePublico(),
+    )
+    assert _tags(str(raiz / "a.mp3"))["genre"] == ["Rock", "Pop"]
+
+
+def test_tags_sem_id_nao_bloqueia_lote_incremental(tmp_path, monkeypatch):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="")
+    _mp3(raiz / "b.mp3", deezer_id="2")
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: _ClienteFake())
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    # b.mp3 chegou ao catálogo no segundo lote (a.mp3 sem ID não
+    # ocupou a vaga de novo).
+    assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]

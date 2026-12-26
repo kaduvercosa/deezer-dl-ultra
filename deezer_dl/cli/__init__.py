@@ -4121,38 +4121,56 @@ def _tags_catalogo_retroativas(
     trava_album = threading.Lock()
     albuns_cache: dict[str, object] = {}
 
-    def _album_info(album_id: str) -> object:
+    def _album_info(album_id: str) -> tuple[object, str]:
+        """``(info, erro)``: falha de consulta ≠ álbum sem metadados.
+
+        Sem essa distinção, faixa incompleta ganhava checkpoint e
+        nunca era retomada (review devin PR #13).
+        """
         with trava_album:
             if album_id in albuns_cache:
-                return albuns_cache[album_id]
-        info = None
+                return albuns_cache[album_id]  # type: ignore[return-value]
+        info: object = None
+        erro = ""
         buscar_info = getattr(cliente_real, "album_info", None)
         if album_id and callable(buscar_info):
             try:
                 info = buscar_info(album_id)
-            except Exception:
-                info = None
+            except Exception as exc:
+                erro = str(exc)
         with trava_album:
-            albuns_cache[album_id] = info
-        return info
+            albuns_cache[album_id] = (info, erro)
+        return info, erro
 
-    def buscar(candidato: tuple[str, str]) -> tuple[str, dict[str, list[str]], str, str]:
+    def buscar(
+        candidato: tuple[str, str],
+    ) -> tuple[str, dict[str, list[str]], str, str, str]:
         caminho, faixa_id = candidato
         try:
             faixa = cliente_real.faixa(faixa_id)  # type: ignore[attr-defined]
         except Exception as exc:
-            return caminho, {}, "", f"{caminho}: catálogo: {exc}"
+            return caminho, {}, "", f"{caminho}: catálogo: {exc}", ""
         # Faixa pública vem sem gênero/gravadora/UPC do álbum:
         # completa uma vez por album_id via album_info.
+        incompleto = ""
         if not (faixa.genero and faixa.gravadora and faixa.upc):
-            info = _album_info(str(faixa.album_id or ""))
+            info, erro_album = _album_info(str(faixa.album_id or ""))
+            if erro_album:
+                incompleto = f"{caminho}: catálogo (álbum): {erro_album}"
             if info is not None:
                 faixa.genero = faixa.genero or str(getattr(info, "genero", "") or "")
+                if not getattr(faixa, "generos", None):
+                    faixa.generos = list(getattr(info, "generos", []) or [])
                 faixa.gravadora = faixa.gravadora or str(getattr(info, "gravadora", "") or "")
                 faixa.upc = faixa.upc or str(getattr(info, "upc", "") or "")
                 faixa.data = faixa.data or str(getattr(info, "data", "") or "")
                 faixa.ano = faixa.ano or getattr(info, "ano", None)
-        generos = [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()]
+        # Lista estruturada primeiro: o texto do álbum já vem unido
+        # por vírgula e multi-tags gravaria tudo num valor só
+        # (review devin PR #13). Sem lista, divide só por ";".
+        generos = [str(g).strip() for g in (getattr(faixa, "generos", None) or []) if str(g).strip()]
+        if not generos:
+            generos = [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()]
         valores: dict[str, list[str]] = {}
         if generos:
             valores["GENRE"] = generos if multi else [", ".join(generos)]
@@ -4167,18 +4185,22 @@ def _tags_catalogo_retroativas(
             valores["ISRC"] = [str(faixa.isrc)]
         valores = {k: v for k, v in valores.items() if k not in removidas}
         grupo = f"{faixa.artista_album or faixa.artista} — {faixa.album}".strip(" —")
-        return caminho, valores, grupo, ""
+        return caminho, valores, grupo, "", incompleto
 
     alterados = 0
     erros: list[str] = []
     falhas_catalogo: list[str] = []
     por_grupo: dict[str, int] = {}
-    for caminho, valores, grupo, erro in _paralelo_limite(candidatos, buscar, trabalhadores):
+    for caminho, valores, grupo, erro, incompleto in _paralelo_limite(candidatos, buscar, trabalhadores):
         if erro:
             falhas_catalogo.append(erro)
             continue
+        if incompleto:
+            # Grava o que veio, mas sem checkpoint: a retomada
+            # tenta completar gênero/gravadora/UPC do álbum.
+            falhas_catalogo.append(incompleto)
         if not valores:
-            if ao_processar is not None and not dry_run:
+            if ao_processar is not None and not dry_run and not incompleto:
                 ao_processar(caminho)  # type: ignore[operator]
             continue
         antes = _tags(caminho)
@@ -4188,7 +4210,7 @@ def _tags_catalogo_retroativas(
             erros.append(f"{caminho}: {exc}")
             continue
         if not mudancas:
-            if ao_processar is not None and not dry_run:
+            if ao_processar is not None and not dry_run and not incompleto:
                 ao_processar(caminho)  # type: ignore[operator]
             continue
         alterados += 1
@@ -4199,12 +4221,17 @@ def _tags_catalogo_retroativas(
             novo = "; ".join(valores.get(chave, []))
             diffs.append(f"{chave}: {antigo} -> {novo}")
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
-        if ao_processar is not None and not dry_run:
+        if ao_processar is not None and not dry_run and not incompleto:
             ao_processar(caminho)  # type: ignore[operator]
     if falhas_catalogo:
+        primeiro = falhas_catalogo[0]
+        for marcador in (": catálogo (álbum): ", ": catálogo: "):
+            if marcador in primeiro:
+                primeiro = primeiro.split(marcador, 1)[-1]
+                break
         erros.append(
-            f"catálogo: {len(falhas_catalogo)} arquivo(s) sem retag de catálogo "
-            f"(só local); primeiro erro: {falhas_catalogo[0].split(': catálogo: ', 1)[-1]}"
+            f"catálogo: {len(falhas_catalogo)} arquivo(s) com retag de catálogo "
+            f"incompleto (retomada tenta de novo); primeiro erro: {primeiro}"
         )
     return alterados, erros, por_grupo
 
@@ -4654,6 +4681,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
             progresso_catalogo, arquivos_catalogo, _pulados_cat = _progresso_retroativo(
                 args, pasta, modo_tags + ":catalogo", catalogo_tags, dry=dry
             )
+            # Sem DEEZER_ID não há retag de catálogo: fora da
+            # união antes do --limit, senão ocupa a vaga do lote
+            # em toda execução e bloqueia quem tem ID (devin
+            # PR #13). O retag local segue independente.
+            from deezer_dl.biblioteca.local import _primeira as _primeira_tag
+            from deezer_dl.biblioteca.local import _tags as _tags_arquivo
+
+            arquivos_catalogo = [c for c in arquivos_catalogo if _primeira_tag(_tags_arquivo(c), "deezer_id")]
         if calcular_rg:
             progresso_rg, arquivos_rg, _pulados_rg = _progresso_retroativo(
                 args, pasta, "replaygain", catalogo_tags, dry=dry
