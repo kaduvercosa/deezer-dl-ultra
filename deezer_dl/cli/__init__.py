@@ -235,6 +235,12 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
         "3=teto Hi-Res FLAC até 24/192 (mesmo FLAC da API; a real é sondada)",
     )
     p.add_argument("--dry-run", action="store_true", help="simula sem baixar nem gravar")
+    p.add_argument(
+        "--force",
+        action="store_true",
+        help="rebaixa e sobrescreve o existente pela config atual "
+        "(áudio/capa/letra/tags/COMMENT), sem prompt",
+    )
     p.add_argument("--multi-tags", action="store_true")
     p.add_argument("--no-multi-tags", action="store_true")
     p.add_argument("--max-workers", type=int, default=None)
@@ -500,7 +506,7 @@ def _parser() -> argparse.ArgumentParser:
                 "--intervalo", type=float, default=5.0, metavar="SEG", help="intervalo da varredura"
             )
             sp.add_argument("--uma-vez", action="store_true", help="uma varredura e sai")
-            sp.add_argument("--force", action="store_true", help="refazer letra mesmo se já existe")
+            # --force vem de _flags_download: no watch, refaz a letra.
         _flags_download(sp)
 
     imp = sub.add_parser("import-playlist", aliases=["ip"], help="importar playlist de arquivo")
@@ -586,7 +592,7 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--force",
             action="store_true",
-            help="força refazer com a config atual, sem prompt e vencendo "
+            help="força refazer/completar com a config atual, sem prompt e vencendo "
             "--resume/--incremental (idempotente; --dry-run continua prévia)",
         )
         if nome == "tags":
@@ -922,6 +928,7 @@ def _escolher_modo_tags(args: argparse.Namespace) -> None:
         getattr(args, "tags_only", False)
         or getattr(args, "covers_only", False)
         or getattr(args, "both", False)
+        or getattr(args, "force", False)
         or getattr(args, "offline", False)
         or getattr(args, "json", False)
         or getattr(args, "report", "")
@@ -1177,6 +1184,17 @@ def _emitir_linhas(linhas: list[str]) -> None:
         print("\n".join(linhas))
 
 
+def _nome_item_resumo(resultado: ResultadoItem) -> str:
+    """``Música - Artista [E]`` do resumo por item, sem caminho."""
+    faixa = resultado.faixa
+    nome = faixa.titulo or faixa.id
+    if faixa.artista:
+        nome = f"{nome} - {faixa.artista}"
+    if faixa.explicita:
+        nome += " [E]"
+    return nome
+
+
 def _ramos_resultado(
     settings: settings_mod.Settings,
     plano: PlanoLote,
@@ -1191,7 +1209,14 @@ def _ramos_resultado(
     entregue e aviso de fallback quando ficou abaixo do pedido.
     """
     ramos: list[tuple[str, str]] = []
-    if resultado.caminho:
+    if resultado.estado:
+        ramos.append(
+            (
+                "Estado",
+                " · ".join(p for p in (resultado.estado, resultado.detalhe_estado) if p),
+            )
+        )
+    elif resultado.caminho and not resultado.pulada:
         ramos.append(("Arquivo", os.path.basename(resultado.caminho)))
     capa_origem = resultado.capa_origem
     if not capa_origem:
@@ -1242,12 +1267,12 @@ def _emitir_arvore(
     total = len(plano.faixas) or len(resultados)
     for resultado in resultados:
         indice = _indice_faixa(resultado, total).strip("[]")
-        nome = resultado.faixa.titulo or resultado.faixa.id
+        nome = _nome_item_resumo(resultado)
         ramos = _ramos_resultado(settings, plano, resultado, dry_run=dry_run)
         token_indice = terminal.set_track_index(indice)
         try:
             if resultado.pulada and not resultado.erro:
-                rotulo = "Dry-run" if dry_run else "Já existe"
+                rotulo = "Dry-run" if dry_run else (resultado.estado or "Já existe")
                 terminal.skip(f"{rotulo}: {nome}")
                 for pos, (ramo, texto) in enumerate(ramos):
                     marca = terminal.tree_last() if pos == len(ramos) - 1 else terminal.tree_mid()
@@ -1300,35 +1325,60 @@ def _resumo_lote(
         if resultado.erro:
             status, detalhe = "falha", resultado.erro
         elif resultado.pulada:
-            status = "dry-run" if dry_run else "existente"
-            detalhe = resultado.qualidade_real
+            status = "dry-run" if dry_run else (resultado.estado or "existente")
+            detalhe = " · ".join(
+                p
+                for p in (
+                    status if resultado.estado else "",
+                    resultado.qualidade_real,
+                    resultado.detalhe_estado,
+                    resultado.aviso,
+                )
+                if p
+            )
         else:
-            status, detalhe = "baixada", resultado.qualidade_real
-            if resultado.capa_origem:
-                detalhe = " · ".join(p for p in (detalhe, f"capa {resultado.capa_origem}") if p)
-            if resultado.letra_origem:
-                detalhe = " · ".join(p for p in (detalhe, f"letra {resultado.letra_origem}") if p)
+            status = resultado.estado or "baixada"
+            detalhe = resultado.qualidade_real
+            if resultado.detalhe_estado:
+                detalhe = " · ".join(
+                    p for p in (status if resultado.estado else "", detalhe, resultado.detalhe_estado) if p
+                )
+            else:
+                if resultado.capa_origem:
+                    detalhe = " · ".join(p for p in (detalhe, f"capa {resultado.capa_origem}") if p)
+                if resultado.letra_origem:
+                    detalhe = " · ".join(p for p in (detalhe, f"letra {resultado.letra_origem}") if p)
             if resultado.aviso:
                 detalhe = f"{detalhe} · aviso: {resultado.aviso}"
         itens.append(
             (
-                resultado.faixa.titulo or resultado.faixa.id,
+                _nome_item_resumo(resultado),
                 status,
                 _indice_faixa(resultado, len(resultados)),
                 detalhe,
             )
         )
+    completados = [r for r in resultados if r.estado == "existente completado" and not r.erro]
+    incompletos = [r for r in resultados if r.estado == "existente incompleto" and not r.erro]
+    pares = [
+        ("Destino", destino_curto(pasta)),
+        ("Baixadas", str(len(baixadas))),
+        ("Existentes", str(len(puladas))),
+    ]
+    if completados:
+        pares.append(("Completados", str(len(completados))))
+    if incompletos:
+        pares.append(("Incompletos", str(len(incompletos))))
+    pares.append(("Falhas", str(len(falhas))))
     _emitir_linhas(
         ap.resumo_download(
             titulo,
             subtitulo=subtitulo,
-            pares=[
-                ("Destino", destino_curto(pasta)),
-                ("Baixadas", str(len(baixadas))),
-                ("Existentes", str(len(puladas))),
-                ("Falhas", str(len(falhas))),
-            ],
+            pares=pares,
             itens=itens,
+            # Resumo por item: [03/16] Música - Artista [E] + estado,
+            # sem caminho/[+]; incompleto nunca some no corte de 5.
+            max_itens=None,
             qualidade=qualidade,
         )
     )
@@ -1357,6 +1407,7 @@ def _executar_plano(
 ) -> int:
     ap = _apresentacao(settings)
     dry_run = bool(getattr(args, "dry_run", False))
+    plano.forcar = bool(getattr(args, "force", False)) or plano.forcar
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
     # playlist agrupa por álbum, álbum/faixa uma vez; reuso avisa uma
@@ -1601,7 +1652,12 @@ def _executar_plano(
         _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
     if not dry_run and not atalho:
         _apos_download(args, settings, plano.pasta)
-    return 1 if any(r.erro for r in resultados) else 0
+    # Incompleto/corrompido sem erro de transferência também não é
+    # sucesso: código 1 mantém o item na fila p/ retry (devin).
+    incompletos = any(
+        getattr(r, "estado", "") in ("existente incompleto", "existente corrompido") for r in resultados
+    )
+    return 1 if any(r.erro for r in resultados) or (incompletos and not dry_run) else 0
 
 
 def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pasta: str) -> None:
@@ -1757,6 +1813,8 @@ def _eventos_e_hooks(
                                 "aviso": resultado.aviso,
                                 "erro": resultado.erro,
                                 "pulada": resultado.pulada,
+                                "estado": resultado.estado,
+                                "detalhe_estado": resultado.detalhe_estado,
                             },
                             ensure_ascii=False,
                         )
@@ -1779,10 +1837,13 @@ def _eventos_e_hooks(
         return
     sessao, cfg_lancamento = sessao_cfg
     falhas = sum(1 for r in resultados if r.erro)
+    incompletos = sum(
+        1 for r in resultados if getattr(r, "estado", "") in ("existente incompleto", "existente corrompido")
+    )
     novas = sum(1 for r in resultados if r.caminho and not r.pulada and not r.erro)
     puladas = sum(1 for r in resultados if r.pulada and not r.erro)
-    concluidas = len(resultados) - falhas
-    if falhas:
+    concluidas = len(resultados) - falhas - incompletos
+    if falhas or incompletos:
         _SESSAO_OK = False
     primeira = plano.faixas[0] if plano.faixas else None
     qualidades = sorted({r.qualidade_real for r in resultados if r.qualidade_real and not r.erro})
@@ -1795,14 +1856,15 @@ def _eventos_e_hooks(
             "pasta": plano.pasta,
             "id": (primeira.album_id or primeira.id) if primeira else "",
             "tipo": titulo.lower() if titulo else "",
-            "completo": falhas == 0,
-            "ok": falhas == 0,
+            "completo": falhas == 0 and incompletos == 0,
+            "ok": falhas == 0 and incompletos == 0,
             "qualidade_real": " · ".join(qualidades),
             "faixas_novas": novas,
             "resumo": {
                 "total": len(resultados),
                 "concluidas": concluidas,
                 "falhas": falhas,
+                "incompletos": incompletos,
                 "puladas": puladas,
             },
         },
@@ -2816,6 +2878,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                     continue
                 contexto = ""
                 preview: bool | None = None
+                cover_priority = ""
                 ordem: list[tuple[str, str, str, str]] = []
                 ids: list[str] = []
                 with open(os.path.join(pasta, nome), encoding="utf-8", errors="replace") as fh:
@@ -2825,6 +2888,8 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                             contexto = linha[len("#contexto:") :]
                         elif linha.startswith("#preview:"):
                             preview = linha[len("#preview:") :] == "1"
+                        elif linha.startswith("#cover-priority:"):
+                            cover_priority = linha[len("#cover-priority:") :]
                         elif linha.startswith("#faixa:"):
                             partes = linha[len("#faixa:") :].split("|", 3)
                             if len(partes) == 3 and partes[0]:
@@ -2839,6 +2904,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                             "pasta": pasta,
                             "contexto": contexto,
                             "preview": preview,
+                            "cover_priority": cover_priority,
                             "ordem": ordem,
                             "ids": ids,
                         }
@@ -2863,7 +2929,11 @@ def _cmd_retry(args: argparse.Namespace) -> int:
         por_id = {fid: (numero, total, nome) for fid, numero, total, nome in ordem_grupo}
         settings_grupo = settings
         if grupo["preview"] is not None and not getattr(args, "preview", False):
-            settings_grupo = dataclasses.replace(settings, preview=bool(grupo["preview"]))
+            settings_grupo = dataclasses.replace(settings_grupo, preview=bool(grupo["preview"]))
+        # Requisito de capa da sentinela vale no retry (flag
+        # explícita da rodada vence).
+        if grupo.get("cover_priority") and not getattr(args, "cover_priority", ""):
+            settings_grupo = dataclasses.replace(settings_grupo, cover_priority=str(grupo["cover_priority"]))
         faixas: list[Faixa] = []
         destinos: dict[int, str] = {}
 
@@ -5367,17 +5437,24 @@ def _letra_ja_existe(settings, caminho: str, tags_arquivo: dict) -> bool:
     return not _saidas_letra_faltantes(settings, caminho, tags_arquivo)
 
 
-def _atualizar_origem_letra(caminho: str, origem: str) -> None:
-    """Grava só o slot LETRA do COMMENT, preservando todo o resto.
+def _atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> None:
+    """Grava só um slot do COMMENT, deduplicado, notas 08 mantidas.
 
     FLAC/Opus/Ogg (Vorbis), MP3 (quadro COMM) e M4A (átomo ©cmt):
-    valores extras de comentário ficam intactos (review devin).
+    nota adicional distinta fica, duplicata do gerenciado sai.
     """
     from ultra_core.comentario import mesclar_comentario
 
-    from deezer_dl.tags.escrita import ler_comentario
+    from deezer_dl.tags.escrita import (
+        comentarios_sem_duplicata,
+        deduplicar_comentario,
+        ler_comentario,
+        ler_comentarios,
+    )
 
-    novo = mesclar_comentario(ler_comentario(caminho), {"letra": origem})
+    novo = deduplicar_comentario(mesclar_comentario(ler_comentario(caminho), {slot: origem}))
+    comentarios = ler_comentarios(caminho)
+    valores_finais = comentarios_sem_duplicata(comentarios or [novo], novo)
     minusculo = caminho.lower()
     if minusculo.endswith((".flac", ".opus", ".ogg")):
         audio: Any
@@ -5394,8 +5471,7 @@ def _atualizar_origem_letra(caminho: str, origem: str) -> None:
 
             audio = OggVorbis(caminho)
         chave = "COMMENT" if "COMMENT" in audio or "DESCRIPTION" not in audio else "DESCRIPTION"
-        valores = list(audio.get(chave, []))
-        audio[chave] = [novo, *valores[1:]]
+        audio[chave] = valores_finais
         audio.save()
     elif minusculo.endswith(".mp3"):
         from mutagen.id3 import COMM
@@ -5405,11 +5481,23 @@ def _atualizar_origem_letra(caminho: str, origem: str) -> None:
         if audio_mp3.tags is None:
             audio_mp3.add_tags()
         assert audio_mp3.tags is not None
-        quadros = audio_mp3.tags.getall("COMM")
+        quadros = [q for q in audio_mp3.tags.getall("COMM") if q.text]
+        quadros.sort(key=lambda q: bool(getattr(q, "desc", "")))
         if quadros:
-            # Gerenciado = quadro sem descrição; os demais ficam.
-            alvo = next((q for q in quadros if not getattr(q, "desc", "")), quadros[0])
-            alvo.text = [novo]
+            alvo = quadros[0]
+            extras = [str(v) for v in alvo.text[1:] if str(v) not in (str(alvo.text[0]), novo)]
+            alvo.text = [novo, *extras]
+            for quadro in quadros[1:]:
+                texto_quadro = str(quadro.text[0])
+                if texto_quadro == novo or deduplicar_comentario(texto_quadro) == novo:
+                    extras_distintos = [
+                        str(v)
+                        for v in quadro.text[1:]
+                        if str(v) not in (texto_quadro, novo) and str(v) not in [str(x) for x in alvo.text]
+                    ]
+                    if extras_distintos:
+                        alvo.text = [*[str(v) for v in alvo.text], *extras_distintos]
+                    del audio_mp3.tags[quadro.HashKey]
         else:
             audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=novo))
         audio_mp3.save()
@@ -5420,9 +5508,13 @@ def _atualizar_origem_letra(caminho: str, origem: str) -> None:
         if audio_mp4.tags is None:
             audio_mp4.add_tags()
         assert audio_mp4.tags is not None
-        valores = list(audio_mp4.tags.get("\xa9cmt", []))
-        audio_mp4.tags["\xa9cmt"] = [novo, *valores[1:]]
+        audio_mp4.tags["\xa9cmt"] = valores_finais
         audio_mp4.save()
+
+
+def _atualizar_origem_letra(caminho: str, origem: str) -> None:
+    """Grava só o slot LETRA do COMMENT (ver ``_atualizar_slot_comentario``)."""
+    _atualizar_slot_comentario(caminho, "letra", origem)
 
 
 def _processar_letra_arquivo(
@@ -5433,14 +5525,18 @@ def _processar_letra_arquivo(
     force: bool = False,
     dry_run: bool = False,
 ) -> tuple[str, str]:
-    """Letra retroativa de um arquivo: (estado, fonte).
+    """Letra retroativa de um arquivo: (estado, fonte/motivo).
 
-    Estado: ``gravada``/``existente``/``sem-letra``/``sem-tags``/
-    ``dry-run``. Mesma matriz formato x local do download; saída
-    existente nunca é regravada sem ``force``.
+    Estado: ``gravada``/``existente``/``sem-letra``/``sem-sincronia``/
+    ``sem-tags``/``dry-run``. Mesma matriz formato x local e mesmas
+    regras do download: faltante completa, provedor sem sincronia
+    sobe p/ sincronizada, sincronizada nunca regride, letra sem
+    origem registrada (manual) só troca com ``force`` -- que rebusca
+    tudo pela config atual, sem prompt. Motivo conciso quando não dá.
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
-    from deezer_dl.letras.servico import buscar_e_gravar, origem_letra
+    from deezer_dl.downloads.existente import auditar_letra
+    from deezer_dl.letras.servico import completar_letra, origem_letra
 
     tags_arquivo = _tags(caminho)
     faixa_local = Faixa(
@@ -5452,63 +5548,51 @@ def _processar_letra_arquivo(
         upc=_primeira(tags_arquivo, "upc"),
     )
     if not faixa_local.titulo or not faixa_local.artista:
-        return "sem-tags", ""
+        return "sem-tags", "sem título/artista nas tags p/ buscar"
     if dry_run:
         return "dry-run", ""
-    faltantes = _saidas_letra_faltantes(settings, caminho, tags_arquivo)
-    if not force and not faltantes:
-        return "existente", ""
-    total_saidas = (2 if settings.lyrics_location == "ambos" else 1) * (
-        2 if settings.lyrics_format == "ambos" else 1
-    )
-    if force or len(faltantes) == total_saidas:
-        resultado_letra: dict[str, object] = buscar_e_gravar(settings, faixa_local, caminho)
-    else:
-        import dataclasses
-
-        resultado_letra = {"success": False, "source": None}
-        for local_falta, formato_falta in faltantes:
-            parcial = dataclasses.replace(settings, lyrics_location=local_falta, lyrics_format=formato_falta)
-            parcial_resultado = buscar_e_gravar(parcial, faixa_local, caminho)
-            if parcial_resultado.get("success"):
-                resultado_letra = parcial_resultado
-    # Fallback nativo só nas saídas que ainda faltam (recalculadas
-    # depois dos provedores): sem --force ele nunca recebe a matriz
-    # completa, senão sobrescreve a letra embutida editada à mão ao
-    # completar só o .lrc (review devin PR #7). Com --force e
-    # provedor sem resultado, a matriz completa é o pedido.
-    restantes = _saidas_letra_faltantes(settings, caminho, _tags(caminho))
-    if faixa_local.id and (restantes or (force and not resultado_letra.get("success"))):
+    cliente = None
+    if faixa_local.id:
         try:
-            import dataclasses
-
-            from deezer_dl.letras.servico import gravar_letra_nativa
-
-            texto_nativo, sync_nativo = _cliente(args, settings).buscar_letra(faixa_local.id)
-            if texto_nativo:
-                if force and not resultado_letra.get("success"):
-                    resultado_letra = gravar_letra_nativa(
-                        settings, faixa_local, caminho, texto_nativo, sync_nativo
-                    )
-                else:
-                    for local_falta, formato_falta in restantes:
-                        parcial = dataclasses.replace(
-                            settings, lyrics_location=local_falta, lyrics_format=formato_falta
-                        )
-                        nativo = gravar_letra_nativa(parcial, faixa_local, caminho, texto_nativo, sync_nativo)
-                        if nativo.get("success"):
-                            resultado_letra = nativo
+            cliente = _cliente(args, settings)
         except Exception:
-            pass
-    if resultado_letra.get("success"):
-        origem = origem_letra(resultado_letra)
+            cliente = None
+    resultado_letra = completar_letra(settings, faixa_local, caminho, cliente=cliente, force=force)
+    if resultado_letra.get("alterada"):
+        origem = resultado_letra.get("origem_mesclada") or origem_letra(resultado_letra)
         if origem:
             try:
                 _atualizar_origem_letra(caminho, origem)
             except Exception:
                 pass
         return "gravada", str(resultado_letra.get("source") or "provedor")
-    return "sem-letra", ""
+    auditoria = auditar_letra(settings, caminho)
+    estado_letra = auditoria.estado
+    origem_registrada = auditoria.origem
+    provedor_sem_sync = auditoria.provedor_sem_sync
+    if estado_letra == "sincronizada":
+        return "existente", origem_registrada or "já sincronizada"
+    if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
+        return "existente", origem_registrada or "já completa"
+    if (
+        estado_letra == "sem_sincronia"
+        and not force
+        and not (settings.only_synced_lyrics or settings.synced_lyrics)
+    ):
+        # Sem preferência por sincronia, letra sem sincronia é
+        # completa p/ a config atual: não é falha.
+        return "existente", origem_registrada or "sem sincronização (config atual aceita)"
+    if estado_letra == "sem_sincronia" and not provedor_sem_sync and not force:
+        return (
+            "existente",
+            "letra sem sincronia sem origem registrada mantida; ação: lyrics --force",
+        )
+    if estado_letra == "sem_sincronia":
+        return (
+            "sem-sincronia",
+            "nenhum provedor sincronizado; letra sem sincronia mantida",
+        )
+    return "sem-letra", "nenhum provedor entregou letra (pode ser instrumental)"
 
 
 def _capas_retroativas(
@@ -5525,8 +5609,9 @@ def _capas_retroativas(
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
-    Só arquivo com DEEZER_ID e sem capa (``--force-covers`` refaz);
-    busca da faixa/capa em paralelo limitado, uma capa por álbum.
+    Arquivo com DEEZER_ID sem capa ou com capa Deezer provada
+    (Apple HQ troca); ``forcar`` refaz todas pela config atual.
+    Origem real gravada no COMMENT (deduplicado, notas 08 ficam).
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
 
@@ -5534,26 +5619,30 @@ def _capas_retroativas(
         arquivos = listar_audio(pasta)
         if limite is not None:
             arquivos = arquivos[: max(0, limite)]
+    from deezer_dl.downloads.existente import auditar_capa
+
     candidatos: list[tuple[str, str]] = []
     for caminho in arquivos:
         faixa_id = _primeira(_tags(caminho), "deezer_id")
-        if faixa_id and (forcar or not tem_capa(caminho)):
+        if faixa_id and (
+            forcar or not tem_capa(caminho) or auditar_capa(settings, caminho).estado == "deezer"
+        ):
             candidatos.append((caminho, faixa_id))
     if not candidatos:
         return 0, []
     cliente = _cliente(args, settings)
-    capas_por_album: dict[str, bytes | None] = {}
+    capas_por_album: dict[str, tuple[bytes | None, str]] = {}
     import threading
 
     trava_capas = threading.Lock()
 
-    def buscar(candidato: tuple[str, str]) -> tuple[str, bytes | None, str]:
+    def buscar(candidato: tuple[str, str]) -> tuple[str, bytes | None, str, str]:
         caminho, faixa_id = candidato
         try:
             faixa = cliente.faixa(faixa_id)
             chave = faixa.album_id or faixa.id
             with trava_capas:
-                capa = capas_por_album.get(chave)
+                capa, origem = capas_por_album.get(chave, (None, ""))
                 conhecida = chave in capas_por_album
             if not conhecida:
                 # Mesma prioridade do download: Apple HQ primeiro,
@@ -5562,28 +5651,43 @@ def _capas_retroativas(
 
                 from deezer_dl.downloads.capa import buscar_capa_album
 
-                capa, _origem = buscar_capa_album(
+                capa, origem = buscar_capa_album(
                     dataclasses.replace(settings, embed_art=True), cliente, [faixa]
                 )
                 with trava_capas:
-                    capas_por_album[chave] = capa
+                    capas_por_album[chave] = (capa, origem)
             if not capa:
-                return caminho, None, f"{caminho}: nenhuma capa encontrada para a faixa {faixa_id}"
-            return caminho, capa, ""
+                return (
+                    caminho,
+                    None,
+                    "",
+                    f"{os.path.basename(caminho)}: capa não corrigida (nenhuma capa encontrada)",
+                )
+            return caminho, capa, origem, ""
         except Exception as exc:
-            return caminho, None, f"{caminho}: {exc}"
+            return caminho, None, "", f"{os.path.basename(caminho)}: capa não corrigida ({exc})"
 
     gravadas = 0
     erros: list[str] = []
-    for caminho, capa, erro in _paralelo_limite(candidatos, buscar, trabalhadores):
+    for caminho, capa, origem, erro in _paralelo_limite(candidatos, buscar, trabalhadores):
         if erro or not capa:
-            erros.append(erro or f"{caminho}: capa vazia")
+            erros.append(erro or f"{os.path.basename(caminho)}: capa vazia")
+            continue
+        from deezer_dl.downloads.existente import capa_embutida_bytes as _bytes_capa
+
+        if capa == _bytes_capa(caminho) and not dry_run:
+            if origem:
+                _atualizar_slot_comentario(caminho, "capa_embutida", origem)
+            if ao_processar is not None:
+                ao_processar(caminho)
             continue
         try:
-            if embutir_capa(caminho, capa, dry_run=dry_run, forcar=forcar):
+            if embutir_capa(caminho, capa, dry_run=dry_run, forcar=True):
                 gravadas += 1
+                if origem and not dry_run:
+                    _atualizar_slot_comentario(caminho, "capa_embutida", origem)
         except Exception as exc:
-            erros.append(f"{caminho}: {exc}")
+            erros.append(f"{os.path.basename(caminho)}: capa não corrigida ({exc})")
             continue
         # Embutir muda a assinatura do arquivo: quem chamou renova
         # o checkpoint da etapa anterior já, por arquivo (review
@@ -5621,6 +5725,7 @@ def _tags_catalogo_retroativas(
     continuo: bool = False,
     preservar_numeracao: bool = False,
     atualizar_capas: bool = True,
+    forcar_capas: bool = False,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
@@ -5630,7 +5735,8 @@ def _tags_catalogo_retroativas(
     número/disco, gênero, data, gravadora, copyright, tipo,
     créditos, ISRC, UPC, BPM, explícita, IDs/links, COMMENT
     mesclado preservando qualidade/capa/letra/notas) e capa
-    embutida só quando ausente (Apple primeiro, Deezer último).
+    ausente ou Deezer provada (Apple primeiro, Deezer último;
+    ``forcar_capas`` refaz todas, sem rebaixar Apple provada).
     Valor ausente nunca apaga existente; segunda passada sem
     diff não regrava nada (idempotente). Diff por arquivo em
     ``detalhes``, nome uma vez por arquivo no painel.
@@ -5793,15 +5899,33 @@ def _tags_catalogo_retroativas(
         # retag comum (--force-covers é o caminho p/ refazer).
         capa: bytes | None = None
         capa_origem = _escrita.origem_do_comentario(caminho, "capa")
+        from deezer_dl.downloads.existente import auditar_capa as _auditar_capa
+
+        estado_capa = _auditar_capa(settings, caminho).estado
         if (
             atualizar_capas
             and settings.embed_art
             and callable(getattr(cliente_real, "baixar_capa", None))
-            and not tem_capa(caminho)
+            and (forcar_capas or not tem_capa(caminho) or estado_capa == "deezer")
         ):
-            capa, origem_capa = _capa_album(faixa)
-            if capa and origem_capa:
+            capa_buscada, origem_capa = _capa_album(faixa)
+            from deezer_dl.downloads.existente import capa_embutida_bytes as _capa_bytes
+
+            if capa_buscada and origem_capa and capa_buscada == _capa_bytes(caminho):
+                # Mesma capa já embutida: idempotente, sem regarvar
+                # nem contar alteração (origem/motivo já no COMMENT).
                 capa_origem = origem_capa
+            elif capa_buscada and origem_capa:
+                if estado_capa == "apple" and not origem_capa.startswith("Apple"):
+                    # Force não rebaixa Apple provada p/ Deezer.
+                    erros.append(
+                        f"{os.path.basename(caminho)}: capa Apple mantida (busca só trouxe {origem_capa})"
+                    )
+                else:
+                    capa = capa_buscada
+                    capa_origem = origem_capa
+            elif forcar_capas and estado_capa != "apple":
+                erros.append(f"{os.path.basename(caminho)}: capa não corrigida (nenhuma capa encontrada)")
         try:
             mudancas = _escrita.gravar(
                 caminho,
@@ -5835,12 +5959,12 @@ def _tags_catalogo_retroativas(
         diffs = []
         for chave in mudancas:
             if chave == "COVER":
-                diffs.append(f"COVER: (ausente) -> {capa_origem or 'embutida'}")
+                diffs.append(f"COVER: {estado_capa} -> {capa_origem or 'embutida'}")
                 continue
             antigo = "; ".join(antes.get(chave.lower(), [])) or "(vazio)"
             novo = "; ".join(depois.get(chave.lower(), valores.get(chave, []))) or "(vazio)"
             if chave == "COMMENT" and antigo != "(vazio)":
-                diffs.append("COMMENT: slots atualizados (ordem canônica)")
+                diffs.append("COMMENT: slots atualizados/deduplicados (notas 08 mantidas)")
             else:
                 diffs.append(f"{chave}: {antigo} -> {novo}")
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
@@ -6923,13 +7047,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # Padrão igual qobuz/tidal: tags e capas. --tags-only não
         # pesquisa capa; --covers-only não regrava tag; --offline
         # fica só no retag local (capa preservada).
-        quer_capas = bool(not getattr(args, "tags_only", False)) and (
-            bool(
-                getattr(args, "covers_only", False)
-                or getattr(args, "both", False)
-                or getattr(args, "force_covers", False)
-            )
-            or not getattr(args, "offline", False)
+        forcar_tags = bool(getattr(args, "force", False))
+        capas_explicitas = bool(
+            getattr(args, "covers_only", False)
+            or getattr(args, "both", False)
+            or getattr(args, "force_covers", False)
+        )
+        # --force completa tags+capa+COMMENT pela config atual,
+        # sem prompt; --offline --force fica no retag local +
+        # COMMENT deduplicado (capa não conferida, sem travar).
+        quer_capas = (
+            bool(not getattr(args, "tags_only", False))
+            and (capas_explicitas or forcar_tags or not getattr(args, "offline", False))
+            and not (getattr(args, "offline", False) and forcar_tags and not capas_explicitas)
         )
         if quer_capas and getattr(args, "offline", False):
             raise DeezerUltraError(
@@ -7031,13 +7161,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_capas:
             from deezer_dl.biblioteca.local import _primeira as _primeira_capa
             from deezer_dl.biblioteca.local import _tags as _tags_capa
+            from deezer_dl.downloads.existente import auditar_capa as _auditar_capa_tags
 
             for caminho_capa in catalogo_tags:
                 if _primeira_capa(_tags_capa(caminho_capa), "deezer_id") and (
-                    getattr(args, "force_covers", False) or not tem_capa(caminho_capa)
+                    getattr(args, "force_covers", False)
+                    or forcar_tags
+                    or not tem_capa(caminho_capa)
+                    or _auditar_capa_tags(settings, caminho_capa).estado == "deezer"
                 ):
                     arquivos_capas.append(caminho_capa)
-            if getattr(args, "force_covers", False):
+            if forcar_tags and quer_catalogo:
+                # Catálogo já refaz a capa destes no mesmo passo;
+                # retroativa fica p/ quem não entrou no catálogo.
+                arquivos_capas = [c for c in arquivos_capas if c not in set(arquivos_catalogo)]
+            if getattr(args, "force_covers", False) and not forcar_tags:
                 # Capa forçada tem progresso próprio: retomada não
                 # recoloca no lote quem já teve a capa substituída
                 # nesta sequência (review devin PR #17).
@@ -7073,7 +7211,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             # anteriores (comecar limpa): a simulação idem, p/
             # prever o mesmo lote. Ordem de caminho dentro de
             # cada grupo (ordenação estável).
-            usa_tentados = bool(getattr(args, "resume", False) or getattr(args, "incremental", False))
+            usa_tentados = bool(
+                (getattr(args, "resume", False) or getattr(args, "incremental", False)) and not forcar_tags
+            )
             progressos = [
                 p
                 for p in (progresso_tags, progresso_catalogo, progresso_rg, progresso_capas)
@@ -7194,6 +7334,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     continuo=continuo,
                     preservar_numeracao=preservar_numeracao,
                     atualizar_capas=quer_capas,
+                    forcar_capas=forcar_tags,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
@@ -7247,19 +7388,26 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         valores_mb["MUSICBRAINZ_ARTISTID"] = [str(a) for a in ids["artists"]]
                     if valores_mb:
                         _tags_escrita.gravar_valores(caminho, valores_mb)
-        capas_gravadas = 0
+        capas_gravadas = sum(
+            1
+            for itens in detalhes_tags.values()
+            for _rel, diffs in itens
+            for diff in diffs
+            if diff.startswith("COVER:")
+        )
         if quer_capas:
-            capas_gravadas, erros_capas = _capas_retroativas(
+            _capas_retro, erros_capas = _capas_retroativas(
                 args,
                 settings,
                 pasta,
                 limite=limite_local,
                 trabalhadores=trabalhadores,
-                forcar=bool(getattr(args, "force_covers", False)),
+                forcar=bool(getattr(args, "force_covers", False)) or forcar_tags,
                 dry_run=dry,
                 ao_processar=_ao_gravar_capa,
                 arquivos=arquivos_capas,
             )
+            capas_gravadas += _capas_retro
             erros_tags.extend(erros_capas)
         sugestoes: list[tuple[str, str]] = []
         if getattr(args, "suggest_names", False):
@@ -7730,7 +7878,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         )
         gravados = sum(1 for _c, estado, _f in resultados_letra if estado == "gravada")
         sem_letra = [
-            caminho for caminho, estado, _f in resultados_letra if estado in ("sem-letra", "sem-tags")
+            caminho
+            for caminho, estado, _f in resultados_letra
+            if estado in ("sem-letra", "sem-tags", "sem-sincronia")
         ]
         provedores_usados: dict[str, int] = {}
         for _c, estado, fonte in resultados_letra:
@@ -7775,17 +7925,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         [("Resultado", "letra gravada"), ("Fonte", fonte or "-")],
                     )
                 )
-            elif estado in ("sem-letra", "sem-tags"):
+            elif estado in ("sem-letra", "sem-tags", "sem-sincronia"):
                 itens_letra.append(
                     (
                         _nome_musica_artista(caminho),
                         "atencao",
-                        [("Resultado", "sem letra" if estado == "sem-letra" else "sem tags p/ buscar")],
+                        [("Resultado", fonte or estado)],
                     )
                 )
             elif estado == "existente":
                 itens_letra.append(
-                    (_nome_musica_artista(caminho), "inalterado", [("Resultado", "já completa")])
+                    (
+                        _nome_musica_artista(caminho),
+                        "inalterado",
+                        [("Resultado", fonte or "já completa")],
+                    )
                 )
             elif estado == "dry-run":
                 itens_letra.append(
@@ -7821,7 +7975,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         for fonte, total in sorted(provedores_usados.items())
                     ],
                 ],
-                conclusao=f"Letras: {gravados} gravada(s), {len(sem_letra)} sem letra",
+                conclusao=(
+                    f"Letras: {gravados} gravada(s), {len(sem_letra)} "
+                    "sem letra/sincronia (motivo por item acima)"
+                ),
                 status_conclusao="atencao" if sem_letra else "alterado",
             ),
         )

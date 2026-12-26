@@ -611,6 +611,9 @@ def test_sync_favorites_diff_e_every(tmp_path, monkeypatch, capsys):
     dormidas = []
 
     def dormir(segundos):
+        # Polling da linha viva (ms) não é o sono do --every.
+        if segundos < 60:
+            return
         dormidas.append(segundos)
         raise KeyboardInterrupt
 

@@ -445,21 +445,40 @@ class Emissor:
 EMISSOR = Emissor()
 
 # Acumulador da rodada: o resumo final é UM só, total da fila/lote.
-_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0}
+_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0, "completados": 0, "incompletos": 0}
 _ITENS: list[dict[str, str]] = []
 
 
 def reiniciar() -> None:
     """Zera emissor e acumulador p/ o comando atual."""
     EMISSOR.reiniciar()
-    _CONTAGEM.update(baixadas=0, existentes=0, falhas=0)
+    _CONTAGEM.update(baixadas=0, existentes=0, falhas=0, completados=0, incompletos=0)
     _ITENS.clear()
 
 
 def _registrar_item(
-    nome: str, estado: str, *, qualidade: str = "", aviso: str = "", erro: str = "", programa: str = "deezer"
+    nome: str,
+    estado: str,
+    *,
+    qualidade: str = "",
+    aviso: str = "",
+    erro: str = "",
+    programa: str = "deezer",
+    detalhe_estado: str = "",
 ) -> None:
-    _CONTAGEM[{"baixada": "baixadas", "existente": "existentes", "falha": "falhas"}[estado]] += 1
+    # Completado conta também como existente (total não duplica);
+    # incompleto/corrompido é categoria própria, nunca sucesso.
+    chave = {
+        "baixada": "baixadas",
+        "existente": "existentes",
+        "existente completado": "existentes",
+        "existente incompleto": "incompletos",
+        "existente corrompido": "incompletos",
+        "falha": "falhas",
+    }[estado]
+    _CONTAGEM[chave] += 1
+    if estado == "existente completado":
+        _CONTAGEM["completados"] += 1
     _ITENS.append(
         {
             "nome": nome,
@@ -468,6 +487,7 @@ def _registrar_item(
             "aviso": aviso,
             "erro": erro,
             "programa": programa,
+            "detalhe_estado": detalhe_estado,
         }
     )
 
@@ -475,22 +495,38 @@ def _registrar_item(
 def registrar(resultados: list) -> None:
     for resultado in resultados:
         nome = f"{resultado.faixa.artista} — {resultado.faixa.titulo}".strip(" —") or resultado.faixa.id
+        # Existente completado/incompleto/corrompido entra no
+        # resumo total com nome e motivo, nunca sucesso silencioso.
+        estado_existente = getattr(resultado, "estado", "") or ""
         if resultado.erro:
-            _registrar_item(nome, "falha", erro=resultado.erro)
+            estado = "falha"
+        elif estado_existente in (
+            "existente completado",
+            "existente incompleto",
+            "existente corrompido",
+        ):
+            estado = estado_existente
         elif resultado.pulada:
-            _registrar_item(
-                nome,
-                "existente",
-                qualidade=resultado.qualidade_real,
-                aviso=getattr(resultado, "aviso", ""),
-            )
+            estado = estado_existente or "existente"
         else:
-            _registrar_item(
-                nome,
-                "baixada",
-                qualidade=resultado.qualidade_real,
-                aviso=getattr(resultado, "aviso", ""),
-            )
+            estado = estado_existente or "baixada"
+        if estado not in (
+            "baixada",
+            "existente",
+            "existente completado",
+            "existente incompleto",
+            "existente corrompido",
+            "falha",
+        ):
+            estado = "existente" if resultado.pulada else "baixada"
+        _registrar_item(
+            nome,
+            estado,
+            qualidade=resultado.qualidade_real,
+            aviso=getattr(resultado, "aviso", ""),
+            erro=resultado.erro,
+            detalhe_estado=getattr(resultado, "detalhe_estado", ""),
+        )
 
 
 def registrar_falha(nome: str, erro: str, *, programa: str = "deezer") -> None:
@@ -514,6 +550,12 @@ def registrar_externo(programa: str, itens: list[dict[str, str]]) -> None:
         "pulada": "existente",
         "ja_existia": "existente",
         "já existia": "existente",
+        "existente completado": "existente completado",
+        "completado": "existente completado",
+        "existente incompleto": "existente incompleto",
+        "incompleto": "existente incompleto",
+        "existente corrompido": "existente corrompido",
+        "corrompido": "existente corrompido",
         "falha": "falha",
         "faltou": "falha",
         "erro": "falha",
@@ -527,27 +569,54 @@ def registrar_externo(programa: str, itens: list[dict[str, str]]) -> None:
             aviso=item.get("aviso", ""),
             erro=item.get("erro", ""),
             programa=programa,
+            detalhe_estado=item.get("detalhe_estado", ""),
         )
 
 
 def contagem_total() -> int:
-    return sum(_CONTAGEM.values())
+    # Completados já estão em existentes: não somar de novo.
+    return (
+        _CONTAGEM["baixadas"]
+        + _CONTAGEM["existentes"]
+        + _CONTAGEM.get("incompletos", 0)
+        + _CONTAGEM["falhas"]
+    )
 
 
 def resumo_texto() -> str:
     baixadas = _CONTAGEM["baixadas"]
     existentes = _CONTAGEM["existentes"]
     falhas = _CONTAGEM["falhas"]
-    total = baixadas + existentes + falhas
+    completados = _CONTAGEM.get("completados", 0)
+    incompletos = _CONTAGEM.get("incompletos", 0)
+    total = contagem_total()
     programas = {item.get("programa", "deezer") for item in _ITENS}
     rotulo = "Fila" if len(programas) > 1 or (programas and programas != {"deezer"}) else "Deezer"
-    linhas = [f"{rotulo}: {baixadas} baixada(s), {existentes} existente(s), {falhas} falha(s) de {total}."]
+    linha = f"{rotulo}: {baixadas} baixada(s), {existentes} existente(s)"
+    if completados:
+        linha += f", {completados} completado(s)"
+    if incompletos:
+        linha += f", {incompletos} incompleto(s)"
+    linha += f", {falhas} falha(s) de {total}."
+    linhas = [linha]
+    rotulos = {
+        "existente completado": "Completado",
+        "existente incompleto": "Incompleto",
+        "existente corrompido": "Corrompido",
+    }
     for item in _ITENS:
         nome = item["nome"]
         if rotulo == "Fila" and item.get("programa"):
             nome = f"{nome} ({item['programa']})"
         if item["estado"] == "falha":
             linhas.append(f"Falha: {nome} — {item['erro']}" if item["erro"] else f"Falha: {nome}")
+        elif item["estado"] in rotulos:
+            detalhe = item.get("detalhe_estado") or item.get("qualidade_real") or ""
+            linhas.append(
+                f"{rotulos[item['estado']]}: {nome} — {detalhe}"
+                if detalhe
+                else f"{rotulos[item['estado']]}: {nome}"
+            )
         elif item["estado"] == "existente":
             detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
             linhas.append(f"Existente: {nome}{detalhe}")
@@ -563,10 +632,12 @@ def resumo_json() -> str:
     return json.dumps(
         {
             "programa": "deezer",
-            "ok": _CONTAGEM["falhas"] == 0,
+            "ok": _CONTAGEM["falhas"] == 0 and _CONTAGEM.get("incompletos", 0) == 0,
             "baixadas": _CONTAGEM["baixadas"],
             "existentes": _CONTAGEM["existentes"],
             "falhas": _CONTAGEM["falhas"],
+            "completados": _CONTAGEM.get("completados", 0),
+            "incompletos": _CONTAGEM.get("incompletos", 0),
             "total": contagem_total(),
             "itens": _ITENS,
             "nomes": [item["nome"] for item in _ITENS],
