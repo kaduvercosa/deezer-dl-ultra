@@ -34,7 +34,10 @@ repositório. Chaves principais:
   `lyrics_format` (lrc/ttml/ambos), `lyrics_location`
   (embutida/arquivo/ambos), `lyrics_word_sync`,
   `lyrics_auto_translation`, `lyrics_translation_lang`,
-  `lyrics_providers`, `only_synced_lyrics`, `og_cover` (capa Apple
+  `lyrics_providers`, `only_synced_lyrics` (padrão `true`: só
+  letra sincronizada, sem sincronia é descartada; `false`
+  explícito aceita e nunca é sobrescrito pelo completar),
+  `og_cover` (capa Apple
   HQ), `cover_priority` (prioridade da capa: `apple,deezer` é o
   padrão — Deezer só como última opção se a Apple não encontrar;
   `deezer,apple` inverte, `apple`/`deezer` usam só uma fonte;

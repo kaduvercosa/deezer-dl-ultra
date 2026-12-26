@@ -27,24 +27,49 @@ from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_l
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
 
-# Teto total da cascata de provedores por faixa: sem ele, cooldown
-# de 429 por fonte somava minutos e travava o lote (foto de Eduardo:
-# 4 esperas, mais antiga há 2min13s; álbum levou 3min14s na letra).
-# Vencido o teto, entra o fallback nativo do Deezer.
+# Teto TOTAL da letra por faixa (cascata + fallback nativo): sem
+# ele, cooldown de 429 por fonte somava minutos e travava o lote
+# (foto de Eduardo: 4 esperas, mais antiga há 2min13s; álbum levou
+# 3min14s na letra). A cascata reserva uma fatia do teto p/ a
+# nativa, que também roda com prazo e vigia de demora: vencido o
+# total, o download segue sem letra e o resultado tardio é
+# ignorado sem gravar nada.
 TEMPO_MAXIMO_LETRA_S = 45.0
+RESERVA_NATIVA_S = 10.0
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
     provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
-    return OpcoesLetra(
-        lyrics_providers=provedores,
-        lyrics_word_sync=settings.lyrics_word_sync,
-        lyrics_translation_lang=settings.lyrics_translation_lang,
-        lyrics_auto_translation=settings.lyrics_auto_translation,
-        lyrics_format=settings.lyrics_format,
-        lyrics_location=settings.lyrics_location,
-        lyrics_ttml=settings.lyrics_ttml,
-    )
+    campos: dict[str, Any] = {
+        "lyrics_providers": provedores,
+        "lyrics_word_sync": settings.lyrics_word_sync,
+        "lyrics_translation_lang": settings.lyrics_translation_lang,
+        "lyrics_auto_translation": settings.lyrics_auto_translation,
+        "lyrics_format": settings.lyrics_format,
+        "lyrics_location": settings.lyrics_location,
+        "lyrics_ttml": settings.lyrics_ttml,
+    }
+    # O ultra-core novo pode ganhar ``only_synced_lyrics`` em
+    # ``OpcoesLetra``; com o pin/editável antigo o kwarg quebraria
+    # a construção, então só entra se a assinatura instalada aceita.
+    # Sem o campo no núcleo, quem descarta é este serviço (abaixo).
+    import inspect
+
+    if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
+        campos["only_synced_lyrics"] = settings.only_synced_lyrics
+    return OpcoesLetra(**campos)
+
+
+def _saida_presente_sem_sincronia(settings: Settings, caminho: str) -> bool:
+    """Alguma saída pedida presente no arquivo está sem sincronia?
+
+    Prova no conteúdo (timestamp LRC / ``begin=`` TTML), não no
+    rótulo do provedor: TTML sem tempos ou LRC plano gravado na
+    cópia temporária não publica sob exigência de sincronizada,
+    mesmo se o motor disser ``synchronized``. Saída ausente não
+    conta aqui (faltante é outro estado, não letra sem sincronia).
+    """
+    return any(saida["existe"] and not saida["sincronizada"] for saida in saidas_letra(settings, caminho))
 
 
 def buscar_e_gravar(
@@ -73,9 +98,15 @@ def buscar_e_gravar(
     ``only_synced_lyrics``): resultado sem sincronia é descartado
     sem publicar -- sincronizada nunca regride p/ sem sincronia e
     sem-sincronia de provedor não troca por outra sem-sincronia.
+    ``only_synced_lyrics`` ligado (padrão) exige por si só, mesmo
+    se um chamador esquecer ``exigir_sincronizada``: nenhum caminho
+    (direto/fila/retry/delegado/Atalho/retroativo/force) grava sem
+    sincronia sob o padrão. A prova é no conteúdo da cópia
+    temporária (TTML sem ``begin=`` não publica), não só no rótulo.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
+    exigir_sincronizada = bool(exigir_sincronizada or settings.only_synced_lyrics)
     fechar = engine is None
     motor: Any = engine
     sessao: Any = None
@@ -167,7 +198,10 @@ def buscar_e_gravar(
             if (
                 sucesso
                 and exigir_sincronizada
-                and not (isinstance(resultado, dict) and resultado.get("synchronized"))
+                and (
+                    not (isinstance(resultado, dict) and resultado.get("synchronized"))
+                    or _saida_presente_sem_sincronia(settings, caminho_tmp)
+                )
             ):
                 fonte = resultado.get("source") if isinstance(resultado, dict) else None
                 return {
@@ -475,12 +509,24 @@ def gravar_letra_nativa(
     """Letra do próprio Deezer gravada na matriz formato x local.
 
     Fallback quando os provedores do núcleo não acham: nunca embute
-    à força fora do local escolhido nem pula o TTML pedido.
+    à força fora do local escolhido nem pula o TTML pedido. Sob
+    ``only_synced_lyrics`` (padrão), nativa sem sincronia é
+    descartada aqui dentro -- nenhum chamador escapa -- e TTML sem
+    tempos não entra mesmo se o texto vier rotulado sincronizado.
+    Sincronizada existente nunca regride, nem com ``force``.
     """
     import os
 
     if not texto.strip():
         return {"success": False, "source": None}
+    if settings.only_synced_lyrics and not sincronizada:
+        return {
+            "success": False,
+            "source": "Deezer",
+            "synchronized": False,
+            "descartada_sem_sincronia": True,
+            "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
+        }
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
     ttml = ""
@@ -493,9 +539,15 @@ def gravar_letra_nativa(
         except Exception:
             ttml = ""
     gravou = False
+    descartada = False
     for formato in formatos:
         conteudo = texto if formato == "lrc" else ttml
         if not conteudo:
+            continue
+        # Prova no conteúdo: TTML sem ``begin=`` (ou LRC sem
+        # timestamp) não entra sob only_synced, rótulo não basta.
+        if settings.only_synced_lyrics and not texto_sincronizado(conteudo, formato):
+            descartada = True
             continue
         for local in locais:
             if local == "arquivo":
@@ -505,8 +557,10 @@ def gravar_letra_nativa(
                     with open(destino, encoding="utf-8", errors="replace") as fh:
                         existente = fh.read()
                 # Sidecar sem sincronia só é trocado por sincronizada
-                # (ou --force); sincronizado nunca regride.
-                if (
+                # (ou --force); sincronizado nunca regride, nem com
+                # --force p/ uma nativa sem sincronia.
+                regride = texto_sincronizado(existente, formato) and not sincronizada
+                if not regride and (
                     not existente.strip()
                     or force
                     or (sincronizada and not texto_sincronizado(existente, formato))
@@ -517,8 +571,22 @@ def gravar_letra_nativa(
                 elif existente.strip() == conteudo.strip():
                     gravou = True
             else:
+                from deezer_dl.biblioteca.local import _tags, letra_embutida
                 from deezer_dl.tags import escrita as tags_escrita
 
+                if formato == "ttml":
+                    valores = _tags(caminho).get("lyrics_ttml") or []
+                    existente = valores[0] if valores else ""
+                else:
+                    existente = letra_embutida(caminho)
+                # Embutida sincronizada nunca regride p/ sem
+                # sincronia; sem sincronia existente só troca por
+                # sincronizada ou com --force (manual preservada).
+                if existente.strip() and existente.strip() != conteudo.strip():
+                    if texto_sincronizado(existente, formato) and not sincronizada:
+                        continue
+                    if not force and not (sincronizada and not texto_sincronizado(existente, formato)):
+                        continue
                 # Só o campo da letra: retag completo trocava tag
                 # editada à mão ao completar a letra do existente.
                 tags_escrita.gravar_valores(
@@ -527,6 +595,14 @@ def gravar_letra_nativa(
                 )
                 gravou = True
     if not gravou:
+        if descartada:
+            return {
+                "success": False,
+                "source": "Deezer",
+                "synchronized": False,
+                "descartada_sem_sincronia": True,
+                "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
+            }
         return {"success": False, "source": None}
     return {
         "success": True,
@@ -596,9 +672,13 @@ def completar_letra(
             "synchronized": all(s["sincronizada"] for s in saidas_antes),
         }
     total_saidas = len(saidas_antes)
-    # Teto total da faixa vale somando as saídas parciais, não por
-    # combinação: 4 saídas não podem virar 4 tetos seguidos.
+    # Teto total da faixa vale somando cascata + nativa e as saídas
+    # parciais, não por combinação: 4 saídas não viram 4 tetos e a
+    # nativa não soma outro teto depois da cascata travada.
     prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
+    tem_nativa = cliente is not None and hasattr(cliente, "buscar_letra")
+    reserva = min(RESERVA_NATIVA_S, TEMPO_MAXIMO_LETRA_S / 2) if tem_nativa else 0.0
+    prazo_cascata = prazo - reserva
     resultado: dict[str, Any] = {"success": False, "source": None}
     exigir_uniforme = {exigir for _f, _l, exigir in alvos}
     if len(alvos) == total_saidas and len(exigir_uniforme) == 1:
@@ -607,7 +687,7 @@ def completar_letra(
             faixa,
             caminho,
             etapa=etapa,
-            tempo_maximo=max(0.0, prazo - time.monotonic()),
+            tempo_maximo=max(0.0, prazo_cascata - time.monotonic()),
             exigir_sincronizada=exigir_uniforme.pop(),
         )
     else:
@@ -615,7 +695,7 @@ def completar_letra(
         # completa sobrescrevia saída existente (ex.: letra embutida
         # editada à mão) ao completar só o .lrc (review devin PR #7).
         for formato_alvo, local_alvo, exigir in alvos:
-            restante = prazo - time.monotonic()
+            restante = prazo_cascata - time.monotonic()
             if restante <= 0:
                 break
             parcial = dataclasses.replace(settings, lyrics_location=local_alvo, lyrics_format=formato_alvo)
@@ -636,11 +716,43 @@ def completar_letra(
     pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
     if force and not resultado.get("success"):
         pendentes = alvos
-    if pendentes and cliente is not None and hasattr(cliente, "buscar_letra"):
-        try:
-            texto, sincronizada = cliente.buscar_letra(faixa.id)
-        except Exception:
-            texto, sincronizada = "", False
+    if pendentes and tem_nativa:
+        # Nativa dentro do mesmo teto total, com vigia de demora
+        # transitória (motivo visível, flush, some depois) e fio
+        # daemon: vencido o prazo, segue sem letra e o resultado
+        # tardio é ignorado -- nada grava depois do timeout e o
+        # download não trava (cancelamento limpo).
+        caixa_nativa: dict[str, Any] = {}
+
+        def _buscar_nativa() -> None:
+            try:
+                caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
+            except Exception:
+                caixa_nativa["resultado"] = ("", False)
+
+        restante_nativa = prazo - time.monotonic()
+        texto, sincronizada = "", False
+        if restante_nativa > 0:
+            fio_nativo = threading.Thread(target=_buscar_nativa, name="dzdl-letra-nativa", daemon=True)
+            with vigiar(
+                "buscando letra no Deezer",
+                servico="Deezer",
+                item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
+                motivo="fallback nativo após os provedores",
+            ):
+                fio_nativo.start()
+                fio_nativo.join(restante_nativa)
+            if fio_nativo.is_alive():
+                if not resultado.get("success"):
+                    resultado = {
+                        **resultado,
+                        "source": resultado.get("source") or "Deezer",
+                        "synchronized": False,
+                        "letra_tempo_esgotado": True,
+                        "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+                    }
+            else:
+                texto, sincronizada = caixa_nativa.get("resultado", ("", False))
         if texto:
             nativo: dict[str, Any] = {"success": False, "source": None}
             for formato_alvo, local_alvo, exigir in pendentes:
@@ -659,6 +771,17 @@ def completar_letra(
                     sincronia = "sincronizada" if sincronizada else "sem-sync"
                     etapa(f"letra: Deezer|{sincronia}")
                 resultado = nativo
+            elif not sincronizada and any(exigir for _f, _l, exigir in pendentes):
+                # Só havia nativa sem sincronia e ela foi descartada:
+                # o resultado diz isso (resumo/Atalho/COMMENT não
+                # fingem provedor sincronizado nem sucesso).
+                if not resultado.get("success"):
+                    resultado = {
+                        **resultado,
+                        "source": resultado.get("source") or "Deezer",
+                        "synchronized": False,
+                        "descartada_sem_sincronia": True,
+                    }
     saidas_depois = saidas_letra(settings, caminho)
     resultado = dict(resultado)
     resultado["alterada"] = bool(resultado.get("success"))

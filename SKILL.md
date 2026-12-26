@@ -53,6 +53,19 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   on-finish/webhook/ntfy/rescan uma vez na sessão; segredos fora da
   tabela, nunca exibidos) e `--resume/--incremental` em tags/lyrics
   (`biblioteca/progresso.py`). Flags `--on-*` antes mortas agora valem.
+- Letras só sincronizadas por padrão (2026-12-26, sem publicar):
+  `only_synced_lyrics=true` em Settings/tabela/exemplo/assistente/
+  doctor; cascata e nativa sem sincronia (e TTML sem tempos)
+  descartadas mesmo em saída ausente em todo caminho
+  (direto/fila/retry/delegado/Atalho/retroativo/force), existente
+  preservada, resumo/Atalho/COMMENT verdadeiros; `false` explícito
+  é opt-out respeitado e completar nunca sobrescreve. Compatível
+  com ultra-core antigo (sem chave comum/`OpcoesLetra` novo) e novo
+  (sem duplicar local/comum). Índice exibido é posição/total do
+  lote/fila, faixa do álbum separada (`[01/01]` + `faixa 08 do
+  álbum`, nunca `[08/01]`); letra com teto total por faixa
+  (cascata reserva fatia p/ nativa), etapa visível e demora
+  transitória com motivo.
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),

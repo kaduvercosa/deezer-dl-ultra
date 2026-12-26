@@ -9,6 +9,20 @@ mesma matriz formato × local, nunca embutida à força. Faixa já
 existente completa só as saídas de letra que faltam, sem rebaixar o
 áudio.
 
+## Só sincronizada por padrão
+
+`only_synced_lyrics = true` é o padrão: letra sem sincronia da
+cascata ou do próprio Deezer (e TTML sem tempos) é descartada,
+mesmo quando a saída está ausente — no download, na fila/Atalho,
+no retroativo e com `--force`. Letra existente nunca é apagada nem
+rebaixada por isso, e o resumo diz quando só havia sem sincronia.
+Para aceitar sem sincronia, ponha `only_synced_lyrics = false`
+explicitamente no `config.ini` (o `config completar` nunca
+sobrescreve esse `false`). A busca tem teto total por faixa, com
+etapa visível e aviso de demora transitório; o índice exibido é a
+posição/total do lote ou da fila (`[01/01]` em link único), com a
+faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
+
 ## Formato × local (independentes)
 
 - `lyrics_format`: `lrc`, `ttml` ou `ambos`.

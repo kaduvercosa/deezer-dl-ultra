@@ -74,6 +74,7 @@ def _prefixo_sessao() -> str:
         return ""
     if total <= 1 or indice < 1:
         return ""
+    indice = min(indice, total)  # nunca atual maior que total
     modo = os.environ.get("ULTRA_DL_FILA_MODO", "").strip().lower()
     rotulo = "Download" if modo == "direto" else "Fila"
     return f"{rotulo} {indice}/{total}"
@@ -194,6 +195,10 @@ class Emissor:
         terminal: bool | None = None,
     ) -> None:
         """Uma etapa real de um item do plano, na ordem total."""
+        # Índice é posição/total do lote/fila, nunca número da
+        # faixa no álbum contra total do lote ([08/01] proibido).
+        total = max(1, int(total or 1))
+        indice = min(max(1, int(indice or 1)), total)
         texto_etapa = _ETAPAS.get(etapa.strip().lower(), etapa.strip())
         if not texto_etapa:
             return

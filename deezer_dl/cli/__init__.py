@@ -420,7 +420,11 @@ def _flags_download(p: argparse.ArgumentParser, *, ajuda_force: str = "") -> Non
     p.add_argument(
         "--multiple-disc-track-format", default="", metavar="PADRÃO", help="formato da faixa em vários discos"
     )
-    p.add_argument("--only-synced-lyrics", action="store_true", help="só letra sincronizada")
+    p.add_argument(
+        "--only-synced-lyrics",
+        action="store_true",
+        help="só letra sincronizada (já é o padrão; only_synced_lyrics = true no config.ini)",
+    )
     p.add_argument(
         "--no-embed-lyrics",
         action="store_true",
@@ -1281,11 +1285,29 @@ def _expandir_alvos(alvos: list[str]) -> list[str]:
     return saida
 
 
-def _indice_faixa(resultado: ResultadoItem, total: int) -> str:
-    faixa = resultado.faixa
+def _indice_faixa(posicao: int, total: int) -> str:
+    """``[posicao/total]`` do lote/fila -- nunca atual maior que total.
+
+    Posição da faixa no álbum (``faixa.numero``) é outra coisa e
+    aparece separada (``_rotulo_faixa_album``): link único da faixa
+    8 do álbum é ``[01/01]`` no lote, nunca ``[08/01]`` (foto de
+    Eduardo na busca de letra). Álbum inteiro: posição do lote e
+    número no álbum coincidem e o índice segue ``[03/16]``.
+    """
+    total = max(1, int(total or 1))
+    posicao = min(max(1, int(posicao or 1)), total)
+    return f"[{posicao:02d}/{total:02d}]"
+
+
+def _rotulo_faixa_album(faixa: Faixa, posicao_lote: int | None = None) -> str:
+    """``faixa 08 do álbum`` quando difere da posição no lote."""
+    if not faixa.numero:
+        return ""
+    if posicao_lote is not None and faixa.numero == posicao_lote and (faixa.total_discos or 1) <= 1:
+        return ""
     if (faixa.total_discos or 1) > 1:
-        return f"[{faixa.disco or 1}.{faixa.numero or 0:02d}]"
-    return f"[{faixa.numero or 0:02d}/{total:02d}]"
+        return f"disco {faixa.disco or 1}, faixa {faixa.numero:02d} do álbum"
+    return f"faixa {faixa.numero:02d} do álbum"
 
 
 # Respiro entre blocos do terminal (painel -> etapas -> árvore ->
@@ -1310,14 +1332,21 @@ def _emitir_linhas(linhas: list[str]) -> None:
         print("\n".join(linhas))
 
 
-def _nome_item_resumo(resultado: ResultadoItem) -> str:
-    """``Música - Artista [E]`` do resumo por item, sem caminho."""
+def _nome_item_resumo(resultado: ResultadoItem, posicao_lote: int | None = None) -> str:
+    """``Música - Artista [E]`` do resumo por item, sem caminho.
+
+    Posição no álbum separada do índice do lote quando difere:
+    ``Música - Artista (faixa 08 do álbum)`` sob ``[01/01]``.
+    """
     faixa = resultado.faixa
     nome = faixa.titulo or faixa.id
     if faixa.artista:
         nome = f"{nome} - {faixa.artista}"
     if faixa.explicita:
         nome += " [E]"
+    rotulo_album = _rotulo_faixa_album(faixa, posicao_lote)
+    if rotulo_album:
+        nome = f"{nome} ({rotulo_album})"
     return nome
 
 
@@ -1362,7 +1391,16 @@ def _ramos_resultado(
         if resultado.letra_origem:
             ramos.append(("Letras", resultado.letra_origem))
         elif not resultado.erro:
-            ramos.append(("Letras", "nenhuma letra encontrada"))
+            # Sob only_synced (padrão), sem sincronia encontrada e
+            # descartada não vira "nenhuma letra" nem sucesso.
+            ramos.append(
+                (
+                    "Letras",
+                    "nenhuma letra sincronizada encontrada"
+                    if settings.only_synced_lyrics
+                    else "nenhuma letra encontrada",
+                )
+            )
     qualidade = resultado.qualidade_real
     if qualidade or resultado.aviso:
         ramos.append(("Qualidade", " · ".join(p for p in (qualidade, resultado.aviso) if p)))
@@ -1391,9 +1429,9 @@ def _emitir_arvore(
     _respiro()
     terminal = ap.terminal
     total = len(plano.faixas) or len(resultados)
-    for resultado in resultados:
-        indice = _indice_faixa(resultado, total).strip("[]")
-        nome = _nome_item_resumo(resultado)
+    for posicao, resultado in enumerate(resultados, start=1):
+        indice = _indice_faixa(posicao, total).strip("[]")
+        nome = _nome_item_resumo(resultado, posicao)
         ramos = _ramos_resultado(settings, plano, resultado, dry_run=dry_run)
         token_indice = terminal.set_track_index(indice)
         try:
@@ -1447,7 +1485,7 @@ def _resumo_lote(
         )
     )
     itens = []
-    for resultado in resultados:
+    for posicao, resultado in enumerate(resultados, start=1):
         if resultado.erro:
             status, detalhe = "falha", resultado.erro
         elif resultado.pulada:
@@ -1478,9 +1516,9 @@ def _resumo_lote(
                 detalhe = f"{detalhe} · aviso: {resultado.aviso}"
         itens.append(
             (
-                _nome_item_resumo(resultado),
+                _nome_item_resumo(resultado, posicao),
                 status,
-                _indice_faixa(resultado, len(resultados)),
+                _indice_faixa(posicao, len(resultados)),
                 detalhe,
             )
         )
@@ -1576,8 +1614,11 @@ def _executar_plano(
     ordem_conclusao: list[ResultadoItem] = []
     iniciou = False
 
-    def inicio(_indice: int, faixa: Faixa) -> None:
+    def inicio(indice: int, faixa: Faixa) -> None:
         # Etapa ao vivo igual aos irmãos: [01/02] Baixando: título.
+        # O índice é a posição no lote/fila (``indice`` do worker),
+        # nunca o número da faixa no álbum contra o total do lote
+        # ([08/01] em link único); faixa do álbum vai separada.
         # No paralelo as largadas saem conforme o worker pega a
         # faixa; o bloco final de cada uma sai atômico na árvore.
         nonlocal iniciou
@@ -1587,9 +1628,12 @@ def _executar_plano(
             _respiro()
             iniciou = True
         terminal = ap.terminal
-        token = terminal.set_track_index(_indice_faixa(ResultadoItem(faixa=faixa), total).strip("[]"))
+        posicao = indice + 1
+        token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
         try:
-            terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {faixa.titulo or faixa.id}")
+            rotulo_album = _rotulo_faixa_album(faixa, posicao)
+            sufixo = f" ({rotulo_album})" if rotulo_album else ""
+            terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {faixa.titulo or faixa.id}{sufixo}")
         finally:
             terminal.reset_track_index(token)
 
@@ -1638,12 +1682,28 @@ def _executar_plano(
         return f"{faixa.artista} — {faixa.titulo or faixa.id}".strip(" —")
 
     def etapa(faixa: Faixa, texto: str) -> None:
-        if not atalho or plano_atalho < 0:
-            return
         indice = indice_por_faixa.get(id(faixa), 0)
         if not indice:
             return
         nome = _nome_faixa(faixa)
+        if not atalho:
+            # Terminal: etapa da letra visível com flush e índice
+            # do lote ([01/01], faixa do álbum separada) -- busca
+            # lenta nunca fica muda nem em [08/01]; a demora em si
+            # é a linha viva transitória do vigia. Provedor/
+            # sincronia finais saem na árvore, sem duplicar aqui.
+            if texto == "letra:inicio" and settings.progress_bar and not dry_run:
+                terminal = ap.terminal
+                token = terminal.set_track_index(_indice_faixa(indice, total).strip("[]"))
+                try:
+                    rotulo_album = _rotulo_faixa_album(faixa, indice)
+                    sufixo = f" ({rotulo_album})" if rotulo_album else ""
+                    terminal.progress(f"Buscando letra: {faixa.titulo or faixa.id}{sufixo}")
+                finally:
+                    terminal.reset_track_index(token)
+            return
+        if plano_atalho < 0:
+            return
         if texto == "letra:inicio":
             atalho_mod.EMISSOR.etapa_item(plano_atalho, indice, total, nome, "Letra")
         elif texto == "letra:sem":
@@ -1729,7 +1789,7 @@ def _executar_plano(
                 capa=capa,
                 dry_run=dry_run,
                 progresso=progresso,
-                etapa=etapa if atalho else None,
+                etapa=etapa,
                 buscar_capas=buscar_capas,
                 inicio=inicio,
                 progresso_download=progresso_download,
@@ -3823,6 +3883,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             settings.directory + ("" if os.path.isdir(settings.directory) else " (ainda não existe)"),
         ),
         ("ok", "Qualidade pedida", f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})"),
+        (
+            "ok",
+            "Letras",
+            (
+                f"só sincronizada (only_synced_lyrics=true) · {settings.lyrics_format}/{settings.lyrics_location}"
+                if settings.only_synced_lyrics
+                else "aceita sem sincronia (only_synced_lyrics=false explícito) · "
+                f"{settings.lyrics_format}/{settings.lyrics_location}"
+            )
+            if settings.lyrics
+            else "desligadas (lyrics=false)",
+        ),
         _item_catalogo_doctor(pasta, settings),
     ]
     from deezer_dl.configuracao.origem import origem_instalacao
@@ -6393,6 +6465,13 @@ def _processar_letra_arquivo(
         return (
             "sem-sincronia",
             "nenhum provedor sincronizado; letra sem sincronia mantida",
+        )
+    if resultado_letra.get("descartada_sem_sincronia"):
+        # Só havia sem sincronia e o padrão descartou: não é
+        # "nenhum provedor entregou" nem sucesso.
+        return (
+            "sem-sincronia",
+            "só havia letra sem sincronia; descartada (only_synced_lyrics)",
         )
     return "sem-letra", "nenhum provedor entregou letra (pode ser instrumental)"
 

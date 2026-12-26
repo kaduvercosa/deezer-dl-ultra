@@ -1,0 +1,457 @@
+"""Letras só sincronizadas por padrão (autorizado em 2026-12-26).
+
+``only_synced_lyrics=true`` é o padrão em Settings/tabela/exemplo/
+assistente/doctor; ``false`` explícito no config.ini continua sendo
+o opt-out respeitado e completar nunca sobrescreve. Sob o padrão,
+cascata e nativa sem sincronia (e TTML sem tempos) não são gravadas
+nem em saída ausente -- download, retroativo e ``--force`` --, a
+existente não é apagada/rebaixada e resumo/Atalho/COMMENT não fingem
+sucesso nem provedor sincronizado.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+
+from deezer_dl import cli
+from deezer_dl.api.models import Faixa
+from deezer_dl.configuracao import settings as settings_mod
+from deezer_dl.configuracao.settings import CHAVES_EXTRAS, Settings
+from deezer_dl.letras import servico
+from deezer_dl.tags import escrita
+from tests.unit.test_modos import MP3
+
+LETRA_SYNC = "[00:01.00] verso sincronizado"
+LETRA_SEM_SYNC = "verso sem sincronia"
+
+
+def _faixa() -> Faixa:
+    return Faixa(id="42", titulo="Música", artista="Artista", album="Álbum", album_id="9", numero=3)
+
+
+def _arquivo(tmp_path, *, letra: str = "", letra_origem: str = "") -> str:
+    caminho = str(tmp_path / "03. Música.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(
+        caminho,
+        _faixa(),
+        qualidade_real="MP3 128kbps",
+        letra=letra,
+        letra_origem=letra_origem,
+    )
+    return caminho
+
+
+def _provedor_fake(monkeypatch, *, sincronizada: bool, fonte: str = "Genius"):
+    """Cascata falsa com o mesmo contrato de descarte do serviço."""
+
+    def buscar(settings, faixa, caminho, **kwargs):
+        exigir = kwargs.get("exigir_sincronizada") or settings.only_synced_lyrics
+        if exigir and not sincronizada:
+            return {
+                "success": False,
+                "source": fonte,
+                "synchronized": False,
+                "descartada_sem_sincronia": True,
+            }
+        texto = LETRA_SYNC if sincronizada else LETRA_SEM_SYNC
+        if settings.lyrics_location in ("arquivo", "ambos"):
+            with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+                fh.write(texto)
+        if settings.lyrics_location in ("embutida", "ambos"):
+            escrita.gravar_valores(caminho, {"LYRICS": [texto]})
+        return {
+            "success": True,
+            "source": fonte,
+            "synchronized": sincronizada,
+            "lyrics_format": settings.lyrics_format,
+            "lyrics_location": settings.lyrics_location,
+        }
+
+    monkeypatch.setattr(servico, "buscar_e_gravar", buscar)
+
+
+class _ClienteNativo:
+    def __init__(self, texto: str, sincronizada: bool):
+        self.texto = texto
+        self.sincronizada = sincronizada
+
+    def buscar_letra(self, faixa_id):
+        return self.texto, self.sincronizada
+
+
+def test_padrao_settings_tabela_e_exemplo():
+    settings = Settings()
+    assert settings.only_synced_lyrics is True
+    assert settings.synced_lyrics is True
+    # Defaults já aprovados do deezer não mudam nesta fatia.
+    assert settings.lyrics_auto_translation is True
+    assert settings.lyrics_format == "lrc"
+    assert settings.lyrics_location == "embutida"
+    assert settings.lyrics_word_sync is False
+
+    tabela = settings_mod.cfg_core.tabela_completa(CHAVES_EXTRAS)
+    assert tabela["only_synced_lyrics"].padrao == "true"
+    nomes = [chave.nome for chave in CHAVES_EXTRAS]
+    assert len(nomes) == len(set(nomes))  # sem duplicar local/comum
+
+    raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(raiz, "docs", "config.example.ini"), encoding="utf-8") as fh:
+        exemplo = fh.read()
+    assert "only_synced_lyrics = true" in exemplo
+    assert "only_synced_lyrics = false" not in exemplo
+
+
+def test_dedupe_com_chave_comum_do_nucleo_novo(monkeypatch):
+    from ultra_core.configuracao import ChaveConfig
+
+    extra = (ChaveConfig("only_synced_lyrics", "bool", "true"),)
+    # Núcleo novo com a chave comum no mesmo padrão: extra some.
+    monkeypatch.setattr(
+        settings_mod.cfg_core,
+        "CHAVES_COMUNS",
+        (ChaveConfig("only_synced_lyrics", "bool", "true"),),
+    )
+    assert settings_mod._sem_duplicar_chave_comum(extra) == ()
+    # Comum com padrão diferente: extra fica e o true vence.
+    monkeypatch.setattr(
+        settings_mod.cfg_core,
+        "CHAVES_COMUNS",
+        (ChaveConfig("only_synced_lyrics", "bool", "false"),),
+    )
+    assert settings_mod._sem_duplicar_chave_comum(extra) == extra
+    # Núcleo antigo sem a chave: extra é quem garante a chave.
+    monkeypatch.setattr(settings_mod.cfg_core, "CHAVES_COMUNS", ())
+    assert settings_mod._sem_duplicar_chave_comum(extra) == extra
+
+
+def test_opcoes_compatível_com_opcoesletra_antigo_e_novo(monkeypatch):
+    # Assinatura instalada (pin antigo ou núcleo novo): não quebra.
+    opcoes = servico.opcoes(Settings())
+    if hasattr(opcoes, "only_synced_lyrics"):
+        assert opcoes.only_synced_lyrics is True
+
+    class Nova:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    # Sem o campo na assinatura, o kwarg não é passado.
+    monkeypatch.setattr(servico, "OpcoesLetra", lambda **kwargs: kwargs)
+    assert "only_synced_lyrics" not in servico.opcoes(Settings())
+
+    class ComCampo:
+        def __init__(self, only_synced_lyrics=False, **kwargs):
+            self.only_synced_lyrics = only_synced_lyrics
+            self.kwargs = kwargs
+
+    monkeypatch.setattr(servico, "OpcoesLetra", ComCampo)
+    assert servico.opcoes(Settings()).only_synced_lyrics is True
+    assert servico.opcoes(Settings(only_synced_lyrics=False)).only_synced_lyrics is False
+    assert Nova  # (classe de referência do contrato novo)
+
+
+def test_completar_acrescenta_true_e_preserva_false_explicito(tmp_path):
+    pasta = str(tmp_path / "cfg")
+    os.makedirs(pasta)
+    caminho = os.path.join(pasta, "config.ini")
+    with open(caminho, "w", encoding="utf-8") as fh:
+        fh.write(f"[deezer-dl-ultra]\ndirectory = {tmp_path}\n")
+    settings_mod.completar(pasta)
+    assert "only_synced_lyrics = true" in open(caminho, encoding="utf-8").read()
+    assert settings_mod.carregar(pasta).only_synced_lyrics is True
+
+    # False explícito é opt-out: completar não sobrescreve.
+    pasta2 = str(tmp_path / "cfg2")
+    os.makedirs(pasta2)
+    caminho2 = os.path.join(pasta2, "config.ini")
+    with open(caminho2, "w", encoding="utf-8") as fh:
+        fh.write(f"[deezer-dl-ultra]\ndirectory = {tmp_path}\nonly_synced_lyrics = false\n")
+    settings_mod.completar(pasta2)
+    texto = open(caminho2, encoding="utf-8").read()
+    assert "only_synced_lyrics = false" in texto
+    assert "only_synced_lyrics = true" not in texto
+    assert settings_mod.carregar(pasta2).only_synced_lyrics is False
+
+
+def test_flag_only_synced_liga_na_sessao():
+    settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
+    args = cli._parser().parse_args(["dl", "x", "--only-synced-lyrics"])
+    cli._aplicar_flags(args, settings)
+    assert settings.only_synced_lyrics is True
+    assert settings.synced_lyrics is True
+
+
+def test_download_sem_sincronia_descartada_e_resumo_verdadeiro(tmp_path, monkeypatch):
+    from deezer_dl.biblioteca.local import letra_embutida
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
+
+    _provedor_fake(monkeypatch, sincronizada=False)
+    caminho = _arquivo(tmp_path)
+    etapas: list[str] = []
+    resultado = servico.completar_letra(
+        Settings(),
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(LETRA_SEM_SYNC, False),
+        etapa=etapas.append,
+    )
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    assert resultado["alterada"] is False
+    assert letra_embutida(caminho) == ""
+    assert not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc")
+    # COMMENT/Atalho: nenhum provedor (muito menos sincronizado).
+    assert servico.origem_letra(resultado) == ""
+    assert not any("sincronizada" in etapa for etapa in etapas)
+    assert "Genius" not in escrita.ler_comentario(caminho)
+    assert "Deezer ·" not in escrita.ler_comentario(caminho)
+    # Árvore/resumo: sem fingir sucesso.
+    plano = PlanoLote(faixas=[_faixa()], pasta=str(tmp_path))
+    item = ResultadoItem(faixa=_faixa(), caminho=caminho, letra_origem="")
+    ramos = dict(cli._ramos_resultado(Settings(), plano, item))
+    assert ramos["Letras"] == "nenhuma letra sincronizada encontrada"
+
+
+def test_download_sincronizada_aceita_cascata_e_nativa(tmp_path, monkeypatch):
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    _provedor_fake(monkeypatch, sincronizada=True, fonte="LRCLIB")
+    caminho = _arquivo(tmp_path)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, cliente=None)
+    assert resultado["success"] is True
+    assert resultado["synchronized"] is True
+    assert LETRA_SYNC in letra_embutida(caminho)
+    assert "LRCLIB · sincronizada" in servico.origem_letra(resultado)
+
+    # Cascata sem resultado: nativa sincronizada entra.
+    monkeypatch.setattr(servico, "buscar_e_gravar", lambda *a, **k: {"success": False, "source": None})
+    caminho2 = str(tmp_path / "outra.mp3")
+    with open(caminho2, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho2, _faixa(), qualidade_real="MP3 128kbps")
+    resultado2 = servico.completar_letra(
+        Settings(), _faixa(), caminho2, cliente=_ClienteNativo(LETRA_SYNC, True)
+    )
+    assert resultado2["success"] is True
+    assert resultado2["source"] == "Deezer"
+    assert LETRA_SYNC in letra_embutida(caminho2)
+
+
+def test_opt_out_explicito_aceita_sem_sincronia(tmp_path, monkeypatch):
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    _provedor_fake(monkeypatch, sincronizada=False)
+    caminho = _arquivo(tmp_path)
+    settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
+    resultado = servico.completar_letra(settings, _faixa(), caminho, cliente=None)
+    assert resultado["success"] is True
+    assert LETRA_SEM_SYNC in letra_embutida(caminho)
+    assert "sem sincronização" in servico.origem_letra(resultado)
+
+
+def test_existente_sem_sincronia_preservada_sem_force_e_com_force(tmp_path, monkeypatch):
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    _provedor_fake(monkeypatch, sincronizada=False)
+    # Manual (sem origem registrada): sem --force nem tenta trocar.
+    caminho = _arquivo(tmp_path, letra=LETRA_SEM_SYNC)
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho, force=False)
+    assert estado == "existente"
+    assert "mantida" in motivo
+    assert letra_embutida(caminho) == LETRA_SEM_SYNC
+    # --force relê a config atual (padrão só sincronizada), busca
+    # sincronizada e, sem ela, mantém a existente reportando.
+    estado, motivo = cli._processar_letra_arquivo(
+        argparse.Namespace(),
+        Settings(),
+        caminho,
+        force=True,
+    )
+    assert estado == "sem-sincronia"
+    assert "mantida" in motivo
+    assert letra_embutida(caminho) == LETRA_SEM_SYNC
+
+    # Provedor sem sincronia registrado: upgrade tenta e descarta,
+    # existente continua e o COMMENT não finge sincronizada.
+    caminho2 = str(tmp_path / "02. Outra.mp3")
+    with open(caminho2, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(
+        caminho2,
+        _faixa(),
+        qualidade_real="MP3 128kbps",
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/embutida",
+    )
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho2, force=False)
+    assert estado == "sem-sincronia"
+    assert letra_embutida(caminho2) == LETRA_SEM_SYNC
+    assert "sincronizada" not in escrita.ler_comentario(caminho2).split("Letra:")[-1]
+
+
+def test_retroativo_ausente_so_sem_sincronia_reporta_descarte(tmp_path, monkeypatch):
+    _provedor_fake(monkeypatch, sincronizada=False)
+    caminho = _arquivo(tmp_path)
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho, force=False)
+    assert estado == "sem-sincronia"
+    assert "descartada" in motivo
+
+
+def test_nativa_direta_sem_sincronia_e_ttml_sem_tempos_descartadas(tmp_path):
+    caminho = _arquivo(tmp_path)
+    resultado = servico.gravar_letra_nativa(Settings(), _faixa(), caminho, LETRA_SEM_SYNC, False)
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert letra_embutida(caminho) == ""
+
+    # TTML sem tempos não entra mesmo rotulado sincronizado.
+    settings_ttml = Settings(lyrics_format="ttml", lyrics_location="arquivo")
+    resultado = servico.gravar_letra_nativa(settings_ttml, _faixa(), caminho, LETRA_SEM_SYNC, True)
+    assert resultado["success"] is False
+    assert not os.path.isfile(os.path.splitext(caminho)[0] + ".ttml")
+
+    # Opt-out explícito: nativa sem sincronia grava.
+    resultado = servico.gravar_letra_nativa(
+        Settings(only_synced_lyrics=False, synced_lyrics=False),
+        _faixa(),
+        caminho,
+        LETRA_SEM_SYNC,
+        False,
+    )
+    assert resultado["success"] is True
+    assert letra_embutida(caminho) == LETRA_SEM_SYNC
+
+
+def test_buscar_e_gravar_real_exige_pelo_padrao_e_prova_no_conteudo(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path)
+    antes = open(caminho, "rb").read()
+
+    class MotorSemSync:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [LETRA_SEM_SYNC]})
+            return {"success": True, "source": "Genius", "synchronized": False}
+
+        def close(self):
+            pass
+
+    # Chamador sem exigir_sincronizada: o padrão manda e descarta.
+    resultado = real.buscar_e_gravar(Settings(), _faixa(), caminho, engine=MotorSemSync())
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    assert open(caminho, "rb").read() == antes
+
+    class MotorTtmlSemTempos:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            destino = os.path.splitext(caminho_motor)[0] + ".ttml"
+            with open(destino, "w", encoding="utf-8") as fh:
+                fh.write("<tt><body><p>verso sem tempos</p></body></tt>")
+            return {"success": True, "source": "Genius", "synchronized": True}
+
+        def close(self):
+            pass
+
+    settings_ttml = Settings(lyrics_format="ttml", lyrics_location="arquivo")
+    resultado = real.buscar_e_gravar(settings_ttml, _faixa(), caminho, engine=MotorTtmlSemTempos())
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    assert not os.path.isfile(os.path.splitext(caminho)[0] + ".ttml")
+
+
+def test_indice_lote_nunca_maior_que_total_e_album_separado():
+    from deezer_dl.cli import _indice_faixa, _nome_item_resumo, _rotulo_faixa_album
+    from deezer_dl.cli.colecoes import indice_texto
+    from deezer_dl.downloads.downloader import ResultadoItem
+
+    # Link único/fila com 1 item, faixa 8 do álbum: [01/01], nunca [08/01].
+    assert _indice_faixa(1, 1) == "[01/01]"
+    assert _indice_faixa(8, 1) == "[01/01]"
+    assert indice_texto(8, 1) == "[01/01]"
+    faixa8 = Faixa(id="8", titulo="Oitava", artista="Artista", numero=8, total_faixas_album=16)
+    assert _rotulo_faixa_album(faixa8, 1) == "faixa 08 do álbum"
+    nome = _nome_item_resumo(ResultadoItem(faixa=faixa8), 1)
+    assert nome == "Oitava - Artista (faixa 08 do álbum)"
+    # Álbum inteiro: posição do lote coincide com o número no álbum.
+    assert _indice_faixa(3, 16) == "[03/16]"
+    assert _rotulo_faixa_album(Faixa(id="3", titulo="Terceira", numero=3), 3) == ""
+    # Multi-disco: disco/faixa do álbum separados do índice do lote.
+    faixa_disco = Faixa(id="9", titulo="Nona", numero=5, disco=2, total_discos=2)
+    assert _rotulo_faixa_album(faixa_disco, 1) == "disco 2, faixa 05 do álbum"
+    assert _indice_faixa(1, 1) == "[01/01]"
+
+
+def test_atalho_fila_um_item_faixa8_indice_coerente():
+    from deezer_dl.cli.atalho import Emissor
+
+    emissor = Emissor(intervalo=0)
+    plano = emissor.registrar_plano(1)
+    # Mesmo se um chamador passar o número do álbum (8) contra o
+    # total da fila (1), a tela nunca mostra [08/01].
+    emissor.etapa_item(plano, 8, 1, "Artista — Oitava", "Letra")
+    telas = [texto for texto, _terminal in emissor._planos[plano].eventos[1]]
+    assert telas and telas[0].startswith("[01/1]")
+    assert "[08/01]" not in telas[0]
+
+
+def test_letra_travada_timeout_total_e_resumo_verdadeiro(tmp_path, monkeypatch):
+    import time
+
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    # Provedor lento/travado: cascata respeita o teto reservando a
+    # nativa; nativa travada também vence no teto total.
+    monkeypatch.setattr(servico, "TEMPO_MAXIMO_LETRA_S", 0.6)
+    monkeypatch.setattr(servico, "RESERVA_NATIVA_S", 0.2)
+
+    def buscar_lento(settings, faixa, caminho, **kwargs):
+        time.sleep(kwargs.get("tempo_maximo") or 0)
+        return {"success": False, "source": None, "error": "letra: tempo esgotado"}
+
+    monkeypatch.setattr(servico, "buscar_e_gravar", buscar_lento)
+
+    class ClienteTravado:
+        def buscar_letra(self, faixa_id):
+            time.sleep(5)
+            return LETRA_SYNC, True
+
+    caminho = _arquivo(tmp_path)
+    inicio = time.monotonic()
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, cliente=ClienteTravado())
+    duracao = time.monotonic() - inicio
+    assert duracao < 2.0  # teto total, sem travar o download
+    assert resultado["success"] is False
+    assert resultado["letra_tempo_esgotado"] is True
+    assert resultado["alterada"] is False
+    assert letra_embutida(caminho) == ""  # tardio não grava
+    assert servico.origem_letra(resultado) == ""
+
+
+def test_buscar_e_gravar_motor_travado_timeout_sem_publicar(tmp_path, monkeypatch):
+    import importlib
+    import time
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path)
+    antes = open(caminho, "rb").read()
+
+    class MotorTravado:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            time.sleep(5)
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [LETRA_SYNC]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True}
+
+        def close(self):
+            pass
+
+    inicio = time.monotonic()
+    resultado = real.buscar_e_gravar(Settings(), _faixa(), caminho, engine=MotorTravado(), tempo_maximo=0.3)
+    assert time.monotonic() - inicio < 2.0
+    assert resultado["success"] is False
+    assert "tempo esgotado" in resultado["error"]
+    assert open(caminho, "rb").read() == antes

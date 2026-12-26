@@ -2,6 +2,30 @@
 
 ## Em desenvolvimento
 
+- Letras só sincronizadas por padrão (sem publicar; segue 0.1.0,
+  quem usa editável precisa atualizar a pasta):
+  `only_synced_lyrics = true` é o padrão em Settings/tabela de
+  config/exemplo/assistente/doctor, igual aos irmãos e ao núcleo.
+  Cascata de provedores e letra nativa do Deezer sem sincronia (e
+  TTML sem tempos) são descartadas mesmo em saída ausente — download
+  direto/fila/retry/delegado/Atalho, `lyrics` retroativo, existente
+  incompleto e `--force` —, sem apagar nem rebaixar letra existente
+  e sem resumo/Atalho/COMMENT fingirem sucesso ou provedor
+  sincronizado. `only_synced_lyrics = false` explícito no
+  `config.ini` continua respeitado (aceita sem sincronia) e
+  `config completar` só acrescenta a chave faltante com `true`,
+  nunca sobrescreve o `false` existente. `--only-synced-lyrics`
+  continua ligando na sessão. Compatível com o ultra-core antigo
+  (pin/editável sem a chave comum/`OpcoesLetra` novo) e com o novo
+  (sem duplicar chave local/comum). Junto, correção do índice
+  `08/01` na busca de letra: numeração exibida é posição/total do
+  lote/fila (`[01/01]` em link único/fila de 1 item), faixa do
+  álbum separada (`faixa 08 do álbum`), nunca atual maior que
+  total, em terminal, resumo, coleções e Atalho; busca de letra
+  com teto total por faixa (cascata + nativa), etapa
+  `Buscando letra:` visível com flush, aviso de demora transitório
+  com motivo e timeout sem gravar tardio nem travar o download.
+
 - Telas básicas/design igual qobuz/tidal em todos os modos:
   comandos e rótulos antes de `:` em `accent_color`, explicações
   na cor padrão, respiro entre painéis/etapas/blocos e quebra

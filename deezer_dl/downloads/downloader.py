@@ -1251,7 +1251,11 @@ def _completar_existente(
                     completado.append(f"letra {letra_origem_final}")
                 letra_depois = auditar_letra(settings, destino)
                 if letra_depois.estado in ("ausente", "parcial"):
-                    restante.append("sem letra nos provedores (pode ser instrumental)")
+                    restante.append(
+                        "sem letra sincronizada (só havia sem sincronia; descartada)"
+                        if resultado_letra.get("descartada_sem_sincronia")
+                        else "sem letra nos provedores (pode ser instrumental)"
+                    )
                 elif letra_depois.estado == "sem_sincronia" and quer_sync:
                     restante.append(
                         "letra sem sincronia mantida (nenhum provedor sincronizado); ação: lyrics --force"
@@ -1825,7 +1829,11 @@ def baixar_faixa(
         if settings.lyrics:
             letra_aud = auditar_letra(settings, destino)
             if letra_aud.estado == "ausente":
-                restante.append("sem letra nos provedores (pode ser instrumental)")
+                restante.append(
+                    "sem letra sincronizada nos provedores (sem sincronia é descartada)"
+                    if settings.only_synced_lyrics
+                    else "sem letra nos provedores (pode ser instrumental)"
+                )
             elif letra_aud.estado == "sem_sincronia" and (
                 settings.only_synced_lyrics or settings.synced_lyrics
             ):

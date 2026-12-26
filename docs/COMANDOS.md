@@ -78,7 +78,8 @@ clean, rename, add, artist-review, profile, profiles...).
   `-s/--smart-discography` (tributo/feature/duplicado fora), cada corte avisado
 - Flags de download dos irmãos: `-e/--embed-art`, `--embedded-art-size`/
   `--saved-art-size` (50..600/max/org, variante da URL da capa Apple/Deezer),
-  `--only-synced-lyrics`, `--no-embed-lyrics`, `--ffmpeg-location`,
+  `--only-synced-lyrics` (já é o padrão; liga na sessão mesmo com
+  `only_synced_lyrics = false` no config), `--no-embed-lyrics`, `--ffmpeg-location`,
   `-fbff/--fallback-folder-format`, `--playlist-folder-format`,
   `--multiple-disc-*`, `--no-progress`, `--progress-json`, `--abrir-pasta`,
   `--notificar` (ou `notificar=true`), `--no-credits`/`--with-credits`
@@ -112,11 +113,16 @@ clean, rename, add, artist-review, profile, profiles...).
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --max-workers, --resume/--incremental); sem `--force` completa
-  faltante e sobe provedor sem sincronia p/ sincronizada (manual
-  sem origem fica), com `--force` rebusca tudo pela config atual
-  sem prompt e sem regredir sincronizada; motivo conciso por item
-  quando não dá
+  --max-workers, --resume/--incremental); só sincronizada por
+  padrão (`only_synced_lyrics = true`; sem sincronia é descartada
+  mesmo em saída ausente, `false` explícito aceita); sem `--force`
+  completa faltante e sobe provedor sem sincronia p/ sincronizada
+  (manual sem origem fica), com `--force` rebusca tudo pela config
+  atual sem prompt e sem regredir sincronizada; motivo conciso por
+  item quando não dá. Índice exibido é posição/total do lote/fila
+  (`[01/01]` em link único), faixa do álbum separada
+  (`faixa 08 do álbum`), nunca `[08/01]`; busca de letra tem teto
+  total por faixa com etapa visível e aviso de demora transitório
 - `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
   `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]`, `stats [--artistas|--generos|--anos]`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
