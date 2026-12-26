@@ -858,3 +858,69 @@ def test_devin_force_sidecar_somente_leitura_nao_falha(tmp_path):
         assert not resultado.erro
     finally:
         os.chmod(lado, 0o644)
+
+
+def test_devin_betterlyrics_qq_e_previa_com_duracao_do_comment(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    # Prévia com duração completa no COMMENT: usa a da faixa.
+    caminho_previa = _arquivo(tmp_path)
+    escrita.gravar(
+        caminho_previa,
+        Faixa(id="42", titulo="Música", artista="Artista", duracao_segundos=200),
+        qualidade_real="MP3 prévia 30s · 128 kbps",
+    )
+    assert real._duracao_faixa(_faixa(), caminho_previa) == 200
+    # BetterLyrics (QQ) divergente exclui betterlyrics e tenta outra.
+    faixa = _faixa()
+    faixa.duracao_segundos = 10
+    caminho = str(tmp_path / "qq.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho, faixa, qualidade_real="MP3 128kbps")
+    longa = LETRA_PT.replace("[00:04.00]", "[00:40.00]")
+    chamadas = []
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            chamadas.append(1)
+            if len(chamadas) == 1:
+                escrita.gravar_valores(caminho_motor, {"LYRICS": [longa]})
+                return {
+                    "success": True,
+                    "source": "BetterLyrics (QQ)",
+                    "synchronized": True,
+                    "language": "pt",
+                    "embedded_lrc": True,
+                }
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [LETRA_PT]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(Settings(), faixa, caminho, engine=Motor())
+    assert resultado["success"] is True and len(chamadas) == 2
+    # Regravada idêntica (flag embedded_lrc) também valida duração.
+    caminho2 = str(tmp_path / "identica.mp3")
+    with open(caminho2, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho2, faixa, qualidade_real="MP3 128kbps", letra=longa)
+
+    class MotorIdentico:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [longa]})
+            return {
+                "success": True,
+                "source": "LRCLIB",
+                "synchronized": True,
+                "language": "pt",
+                "embedded_lrc": True,
+            }
+
+        def close(self):
+            pass
+
+    resultado2 = real.buscar_e_gravar(Settings(), faixa, caminho2, engine=MotorIdentico())
+    assert resultado2["success"] is False and resultado2["descartada_duracao_divergente"] is True

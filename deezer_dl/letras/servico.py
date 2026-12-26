@@ -239,10 +239,20 @@ def _buscar_e_gravar_uma_vez(
                 # Só saída nova/alterada pelo motor conta: TTML
                 # embutido entra, LRC antigo herdado na cópia não
                 # reprova a candidata nem a valida por engano.
+                flags = {
+                    "lyrics": "embedded_lrc",
+                    "lyrics_ttml": "embedded_ttml",
+                    ".lrc": "saved_external",
+                    ".ttml": "saved_ttml",
+                }
                 mudados = [
                     texto
                     for chave, texto in _textos_entregues(caminho_tmp).items()
-                    if texto.strip() and texto != textos_antes.get(chave, "")
+                    if texto.strip()
+                    and (
+                        texto != textos_antes.get(chave, "")
+                        or (isinstance(resultado, dict) and resultado.get(flags.get(chave, "")))
+                    )
                 ]
                 if mudados and any(not _letra_cabe_na_duracao(texto, duracao) for texto in mudados):
                     fonte = resultado.get("source") if isinstance(resultado, dict) else None
@@ -379,7 +389,7 @@ def buscar_e_gravar(
         try:
             from ultra_core.letras.provedores import PROVEDORES_DE_LETRA, PROVEDORES_ROTULOS
 
-            rotulo = str(resultado.get("source") or "")
+            rotulo = str(resultado.get("source") or "").split(" (")[0].strip()
             nome = next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
             todos = list(normalizar_provedores_de_letra(settings.lyrics_providers) or PROVEDORES_DE_LETRA)
         except Exception:
@@ -548,6 +558,21 @@ def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
     """
     if faixa.duracao_segundos:
         return float(faixa.duracao_segundos)
+    try:
+        # Duração completa salva no COMMENT (slot duracao) vale
+        # inclusive p/ prévia: é a da faixa, não a do recorte.
+        from deezer_dl.tags.escrita import origem_do_comentario
+
+        texto_duracao = origem_do_comentario(caminho, "duracao")
+        partes = [int(parte) for parte in texto_duracao.split(":") if parte.strip().isdigit()]
+        if len(partes) >= 2:
+            total = 0
+            for parte in partes:
+                total = total * 60 + parte
+            if total > 0:
+                return float(total)
+    except Exception:
+        pass
     try:
         # Prévia oficial de 30s: o arquivo é recorte, não a faixa;
         # sondar compararia a letra inteira com 30s e descartaria
