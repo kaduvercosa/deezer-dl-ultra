@@ -469,12 +469,18 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
         _caminho_pendente(diario),
         {"quando": time.time(), "raiz": os.path.abspath(raiz), "antes": antes},
     )
-    estado = {"fechado": False, "gravados": 0}
+    estado: dict[str, Any] = {"fechado": False, "gravados": 0, "antes": antes}
 
     def fechar(apenas: set[str] | None = None) -> int:
         if not estado["fechado"]:
             estado["fechado"] = True
-            estado["gravados"] = gravar_lote(diario, raiz, antes, apenas=apenas)
+            try:
+                estado["gravados"] = gravar_lote(diario, raiz, estado["antes"], apenas=apenas)
+            finally:
+                # Watch fecha lote a cada varredura: sem liberar o
+                # callback/snapshot, capas acumulam na memória.
+                atexit.unregister(_fechar_no_atexit)
+                estado["antes"] = {}
             try:
                 os.remove(_caminho_pendente(diario))
             except OSError:
@@ -803,20 +809,30 @@ def desfazer(
             if isinstance(estado.get("sidecars_bytes"), dict):
                 atuais = _sidecars_bytes(caminho)
                 pasta = os.path.dirname(caminho) or "."
-                for ext in _SIDECARS:
+                tocados = estado.get("sidecars_tocados")
+                exts_restaurar = (
+                    [str(e) for e in tocados if str(e) in _SIDECARS]
+                    if isinstance(tocados, list)
+                    else list(_SIDECARS)
+                )
+                for ext in exts_restaurar:
+                    originais = estado["sidecars_bytes"].get(ext, [])
+                    nomes_originais = {_chave_caminho(os.path.join(pasta, str(i["nome"]))) for i in originais}
                     for item in atuais.get(ext, []):
                         alvo_sc = os.path.join(pasta, item["nome"])
-                        if _chave_caminho(alvo_sc) in sidecars_vistos:
+                        chave_sc = _chave_caminho(alvo_sc)
+                        if chave_sc in sidecars_vistos or chave_sc in nomes_originais:
                             continue
-                        sidecars_vistos.add(_chave_caminho(alvo_sc))
                         os.remove(alvo_sc)
-                    for item in estado["sidecars_bytes"].get(ext, []):
+                        sidecars_vistos.add(chave_sc)
+                    for item in originais:
                         alvo_sc = os.path.join(pasta, str(item["nome"]))
-                        if _chave_caminho(alvo_sc) in sidecars_vistos:
+                        chave_sc = _chave_caminho(alvo_sc)
+                        if chave_sc in sidecars_vistos:
                             continue
-                        sidecars_vistos.add(_chave_caminho(alvo_sc))
                         with open(alvo_sc, "wb") as fh:
                             fh.write(base64.b64decode(str(item["b64"])))
+                        sidecars_vistos.add(chave_sc)
             else:
                 for ext, texto in (estado.get("sidecars") or {}).items():
                     alvo_sidecar = os.path.splitext(caminho)[0] + str(ext)

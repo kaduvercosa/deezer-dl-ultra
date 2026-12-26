@@ -17,6 +17,7 @@ import re
 import struct
 import subprocess
 from typing import Any
+from urllib.parse import urlsplit
 
 from deezer_dl.biblioteca.local import (
     _primeira,
@@ -753,7 +754,7 @@ def link_destino(caminho: str, destino: str) -> str:
         "apple-album": ("apple_music_album_url",),
     }.get(destino, ())
     url = _primeira(tags, *chaves)
-    if url:
+    if url and _url_destino_segura(url, destino):
         return url
     # Arquivo antigo: link pode morar só no COMMENT.
     for linha in (_primeira(tags, "comment") or "").splitlines():
@@ -761,13 +762,31 @@ def link_destino(caminho: str, destino: str) -> str:
         if not achado:
             continue
         candidato = achado.group(0).rstrip(").,")
-        if destino in ("deezer", "album", "artista") and "deezer" in candidato:
+        if not _url_destino_segura(candidato, destino):
+            continue
+        if destino in ("deezer", "album", "artista"):
             if destino == "album" and "/album/" in candidato:
                 return candidato
             if destino == "artista" and "/artist/" in candidato:
                 return candidato
             if destino == "deezer" and "/track/" in candidato:
                 return candidato
-        if destino.startswith("apple") and "music.apple" in candidato:
+        if destino.startswith("apple"):
             return candidato
     return ""
+
+
+def _url_destino_segura(url: str, destino: str) -> bool:
+    """Só https do serviço pedido: tag de terceiro não abre programa."""
+    try:
+        partes = urlsplit(url.strip())
+    except ValueError:
+        return False
+    if partes.scheme != "https" or partes.username or partes.password:
+        return False
+    host = (partes.hostname or "").lower()
+    if destino in ("deezer", "album", "artista"):
+        return host == "deezer.com" or host.endswith(".deezer.com")
+    if destino.startswith("apple"):
+        return host == "music.apple.com"
+    return False

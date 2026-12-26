@@ -315,3 +315,33 @@ def test_undo_bruto_mp3_preserva_nota_e_uslt(tmp_path):
     assert restaurados == [str(arquivo)] and erros == []
     textos = [str(v) for q in ID3(str(arquivo)).getall("COMM") for v in q.text]
     assert "minha nota" in textos and "Fonte: Deezer" in textos
+
+
+def test_undo_restaura_sidecar_e_nao_toca_nao_tocado(tmp_path):
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arq = raiz / "01. Faixa.mp3"
+    _mp3(arq)
+    (raiz / "01. Faixa.lrc").write_bytes(b"[00:01.00] original\r\n")
+    (raiz / "01. Faixa.ttml").write_bytes(b"<tt>original</tt>")
+    antes = desfazer.snapshot_arquivos([str(arq)])
+    (raiz / "01. Faixa.lrc").write_bytes(b"[00:02.00] nova\n")
+    diario = str(tmp_path / "undo.jsonl")
+    assert desfazer.gravar_lote(diario, str(raiz), antes) == 1
+    # TTML muda depois, mas o lote não tocou nele: undo não apaga.
+    (raiz / "01. Faixa.ttml").write_bytes(b"<tt>editado depois</tt>")
+    restaurados, erros = desfazer.desfazer(diario, str(raiz))
+    assert restaurados == [str(arq)] and not erros
+    assert (raiz / "01. Faixa.lrc").read_bytes() == b"[00:01.00] original\r\n"
+    assert (raiz / "01. Faixa.ttml").read_bytes() == b"<tt>editado depois</tt>"
+
+
+def test_inspect_abrir_recusa_url_de_tag_maliciosa(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    raiz = tmp_path / "musica"
+    arq = raiz / "01. Faixa.mp3"
+    _mp3(arq, extras={"DEEZER_TRACK_URL": "file:///tmp/programa.exe"})
+    assert cli.main(["inspect", str(arq), "--abrir", "deezer", "--json"]) == 1
+    dados = json.loads(capsys.readouterr().out)
+    assert not dados["abrir"] and dados["erro_abrir"]
