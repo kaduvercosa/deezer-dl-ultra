@@ -554,43 +554,42 @@ def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
 
     Retroativo monta a faixa das tags sem duração; sem ela o motor
     não valida e candidata de outra versão (duração divergente)
-    venceria como certa. Sonda o áudio local como reserva.
+    venceria como certa. Reserva: duração completa do COMMENT e
+    sonda do áudio -- arquivo encurtado com COMMENT antigo usa a
+    menor das duas; prévia de 30s usa só a do COMMENT (o recorte
+    não é a faixa) e sem ela fica desconhecida.
     """
     if faixa.duracao_segundos:
         return float(faixa.duracao_segundos)
+    do_comment: float | None = None
+    previa = False
     try:
-        # Duração completa salva no COMMENT (slot duracao) vale
-        # inclusive p/ prévia: é a da faixa, não a do recorte.
-        from deezer_dl.tags.escrita import origem_do_comentario
+        from deezer_dl.tags.escrita import ler_comentario, origem_do_comentario
 
+        previa = "prévia" in ler_comentario(caminho).lower()
         texto_duracao = origem_do_comentario(caminho, "duracao")
         partes = [int(parte) for parte in texto_duracao.split(":") if parte.strip().isdigit()]
         if len(partes) >= 2:
             total = 0
             for parte in partes:
                 total = total * 60 + parte
-            if total > 0:
-                return float(total)
+            do_comment = float(total) if total > 0 else None
     except Exception:
         pass
-    try:
-        # Prévia oficial de 30s: o arquivo é recorte, não a faixa;
-        # sondar compararia a letra inteira com 30s e descartaria
-        # letra válida no retroativo.
-        from deezer_dl.tags.escrita import ler_comentario
-
-        if "prévia" in ler_comentario(caminho).lower():
-            return None
-    except Exception:
-        pass
+    if previa:
+        return do_comment
+    sondada: float | None = None
     try:
         from mutagen import File as MutagenFile
 
         audio = MutagenFile(caminho)
         comprimento = float(getattr(getattr(audio, "info", None), "length", 0) or 0)
-        return comprimento or None
+        sondada = comprimento or None
     except Exception:
-        return None
+        sondada = None
+    if do_comment and sondada:
+        return min(do_comment, sondada)
+    return sondada or do_comment
 
 
 def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:

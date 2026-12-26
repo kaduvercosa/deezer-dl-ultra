@@ -924,3 +924,21 @@ def test_devin_betterlyrics_qq_e_previa_com_duracao_do_comment(tmp_path):
 
     resultado2 = real.buscar_e_gravar(Settings(), faixa, caminho2, engine=MotorIdentico())
     assert resultado2["success"] is False and resultado2["descartada_duracao_divergente"] is True
+
+
+def test_devin_arquivo_encurtado_usa_menor_duracao(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    escrita.gravar(
+        caminho,
+        Faixa(id="42", titulo="Música", artista="Artista", duracao_segundos=200),
+        qualidade_real="MP3 128 kbps",
+    )
+
+    class Info:
+        length = 60.0
+
+    class Audio:
+        info = Info()
+
+    monkeypatch.setattr("mutagen.File", lambda _caminho: Audio())
+    assert servico._duracao_faixa(_faixa(), caminho) == 60
