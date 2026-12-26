@@ -213,3 +213,18 @@ def test_faixa_substituta_preservada():
     )
     assert faixa.fallback_id == "999"
     assert faixa.fallback_token == "tok2"
+
+
+def test_parcial_publica_tambem_falha_claro():
+    cliente = ClienteDeezer(transporte=httpx.MockTransport(_handler()))
+    cliente._get = lambda path, params=None: {  # type: ignore[method-assign]
+        "id": 9,
+        "title": "P",
+        "nb_tracks": 3,
+        "creator": {"name": "X"},
+    }
+    cliente._paginas = lambda path, limite: [  # type: ignore[method-assign]
+        {"id": 1, "title": "Uma", "artist": {"name": "A"}, "album": {"title": "B"}}
+    ]
+    with pytest.raises(DeezerUltraError, match="parcial na API pública"):
+        cliente._playlist_publica("9")

@@ -574,6 +574,10 @@ class ClienteDeezer:
     def _album_publico(self, album_id: str) -> Album:
         album = self._album_info_publica(album_id)
         faixas_brutas = self._paginas(f"/album/{album_id}/tracks", 1000)
+        if album.total_faixas and len(faixas_brutas) < album.total_faixas:
+            raise DeezerUltraError(
+                f"álbum parcial na API pública ({len(faixas_brutas)}/{album.total_faixas} faixas)"
+            )
         album.faixas = [faixa_de(f, album) for f in faixas_brutas]
         for i, faixa in enumerate(album.faixas, 1):
             if faixa.numero is None:
@@ -601,7 +605,10 @@ class ClienteDeezer:
     def _playlist_publica(self, playlist_id: str) -> Playlist:
         dados = self._get(f"/playlist/{playlist_id}")
         criador = _dict(dados.get("creator"))
+        total = _inteiro(dados.get("nb_tracks"))
         faixas = [faixa_de(f) for f in self._paginas(f"/playlist/{playlist_id}/tracks", 2000)]
+        if total and len(faixas) < total:
+            raise DeezerUltraError(f"playlist parcial na API pública ({len(faixas)}/{total} faixas)")
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
             faixa.total_faixas = len(faixas)
@@ -613,7 +620,7 @@ class ClienteDeezer:
             curador=_texto(criador.get("name")),
             link=_texto(dados.get("link")),
             descricao=_texto(dados.get("description")),
-            total_faixas=_inteiro(dados.get("nb_tracks")),
+            total_faixas=total,
         )
 
     # -- catálogo via gateway ---------------------------------------------
