@@ -778,6 +778,28 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
     )
 
 
+def _nome_musica_artista(caminho: str) -> str:
+    """``Artista - Título`` das tags, sem caminho (igual qobuz).
+
+    Fallback: nome do arquivo sem diretório, extensão nem prefixo
+    de faixa; truncado em 54 como o qobuz.
+    """
+    try:
+        from deezer_dl.biblioteca.local import _primeira, _tags
+
+        tags_arquivo = _tags(caminho)
+        artista = _primeira(tags_arquivo, "artist", "albumartist")
+        titulo = _primeira(tags_arquivo, "title")
+    except Exception:
+        artista = titulo = ""
+    if not titulo:
+        titulo = os.path.splitext(os.path.basename(caminho))[0]
+        titulo = re.sub(r"^\d{1,3}\s*[-_. ]\s*", "", titulo)
+    nome = f"{artista} - {titulo}" if artista else titulo
+    nome = re.sub(r"\s+", " ", nome).strip()
+    return nome[:53].rstrip() + "…" if len(nome) > 54 else nome
+
+
 def _comando_sem_dry_run() -> str:
     """Comando sugerido = argv original sem --dry-run (devin PR #15).
 
@@ -4503,7 +4525,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
             for entrada in indice_local(pasta, workers=trabalhadores, limite=limite_local):
                 nome = " — ".join(x for x in (str(entrada["artista"]), str(entrada["titulo"])) if x)
                 itens_bib.append(
-                    (_curto(str(entrada["caminho"]), pasta), "inalterado", [("Faixa", nome or "-")])
+                    (
+                        nome or _nome_musica_artista(str(entrada["caminho"])),
+                        "inalterado",
+                        [("Arquivo", os.path.basename(str(entrada["caminho"])))],
+                    )
                 )
             _retro.emitir(
                 ap.painel("BIBLIOTECA", pares=[("Pasta", _curto(pasta)), ("Arquivos", len(itens_bib))]),
@@ -4513,7 +4539,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "Resumo",
                     [("Arquivos", len(itens_bib), "faixa(s) na biblioteca")],
                     conclusao=f"Biblioteca: {len(itens_bib)} arquivo(s)",
-                    status_conclusao="inalterado",
+                    status_conclusao="alterado",
                 ),
             )
             return 0
@@ -4531,7 +4557,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "Resumo",
                     [(titulo_bib.title(), len(fonte), "na biblioteca")],
                     conclusao=f"{titulo_bib.title()}: {len(fonte)}",
-                    status_conclusao="inalterado",
+                    status_conclusao="alterado",
                 ),
             )
             return 0
@@ -4544,7 +4570,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 *_retro.blocos_itens_simples(
                     ap,
                     [
-                        (_curto(caminho, pasta), "atencao", [("Resultado", titulo_sem.lower())])
+                        (_nome_musica_artista(caminho), "atencao", [("Resultado", titulo_sem.lower())])
                         for caminho in lista_sem
                     ],
                 ),
@@ -4579,7 +4605,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ("Sem tags", len(resumo_bib["sem_tags"]), "arquivo(s)"),
                 ],
                 conclusao=f"Biblioteca: {dados['arquivos']} arquivo(s)",
-                status_conclusao="inalterado",
+                status_conclusao="alterado",
                 comando="dzdl library [listar|artistas|albuns|sem-letra|sem-tags]",
                 rotulo_comando="Ações",
             ),
@@ -4625,7 +4651,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "Resumo",
                     [("Arquivos", dados["arquivos"], "na biblioteca")],
                     conclusao=f"Estatísticas: {dados['arquivos']} arquivo(s)",
-                    status_conclusao="inalterado",
+                    status_conclusao="alterado",
                 )
             )
             _retro.emitir(*blocos_stats)
@@ -4689,7 +4715,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                             _retro.blocos_itens_simples(
                                 ap,
                                 [
-                                    (_curto(str(c), pasta), "atencao", [("Resultado", titulo_scan.lower())])
+                                    (
+                                        _nome_musica_artista(str(c)),
+                                        "atencao",
+                                        [("Resultado", titulo_scan.lower())],
+                                    )
                                     for c in caminhos_scan[:20]
                                 ],
                             )
@@ -4754,12 +4784,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 for caminho in caminhos:
                     if "_duplicatas" in caminho.split(os.sep):
                         itens_dup.append(
-                            (_curto(caminho, pasta), "inalterado", [("Resultado", "já em _duplicatas")])
+                            (
+                                _nome_musica_artista(caminho),
+                                "inalterado",
+                                [("Resultado", "já em _duplicatas")],
+                            )
                         )
                     elif caminho == mantido:
-                        itens_dup.append((_curto(caminho, pasta), "inalterado", [("Resultado", "mantido")]))
+                        itens_dup.append(
+                            (_nome_musica_artista(caminho), "inalterado", [("Resultado", "mantido")])
+                        )
                     else:
-                        itens_dup.append((_curto(caminho, pasta), "atencao", [("Resultado", "sobra")]))
+                        itens_dup.append((_nome_musica_artista(caminho), "atencao", [("Resultado", "sobra")]))
                 blocos_dup.extend(_retro.blocos_itens_simples(ap, itens_dup))
             blocos_dup.append(
                 ap.resumo(
@@ -4806,7 +4842,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         "Resumo",
                         [("Candidatos", len(nomes), "artista(s)")],
                         conclusao=f"Artista sorteado p/ conferir: {sorteado}",
-                        status_conclusao="inalterado",
+                        status_conclusao="alterado",
                     ),
                 )
             else:
@@ -4920,7 +4956,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             ]
             itens_inspect.append(
                 (
-                    exibido,
+                    nome or exibido,
                     "atencao" if not dados.get("tem_capa") or not dados["tem_letra"] else "inalterado",
                     detalhes_inspect,
                 )
@@ -4986,7 +5022,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             com_letra = sum(1 for dados in resultados if dados["tem_letra"])
             com_capa = sum(1 for dados in resultados if dados.get("tem_capa"))
             if itens_inspect:
-                blocos_inspect.extend(_retro.blocos_itens_simples(ap, itens_inspect))
+                blocos_inspect.extend(
+                    _retro.blocos_itens_simples(ap, itens_inspect, total_verificados=len(alvos))
+                )
             if erros_inspect:
                 blocos_inspect.extend(
                     _retro.blocos_itens_simples(ap, [(nome, "erro", [erro]) for nome, erro in erros_inspect])
@@ -5382,7 +5420,16 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ],
                 ),
                 ap.legenda_cores(),
-                *_retro.blocos_tags(ap, detalhes_tags),
+                *_retro.blocos_tags(
+                    ap,
+                    detalhes_tags,
+                    total_verificados=len(catalogo_tags),
+                    nomes={
+                        rel: _nome_musica_artista(os.path.join(pasta, rel))
+                        for itens in detalhes_tags.values()
+                        for rel, _diffs in itens
+                    },
+                ),
             ]
             if sugestoes:
                 blocos_tags.append(
@@ -5543,7 +5590,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ap,
                         [
                             (
-                                os.path.basename(origem),
+                                _nome_musica_artista(origem),
                                 "atencao" if dry else "alterado",
                                 [("Destino", os.path.basename(destino))],
                             )
@@ -5558,7 +5605,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ap,
                         [
                             (
-                                _curto(caminho, pasta),
+                                _nome_musica_artista(caminho),
                                 "atencao" if caminho in movidos_origem else "inalterado",
                                 [("Resultado", "move" if caminho in movidos_origem else "fica")],
                             )
@@ -5696,7 +5743,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if estado == "gravada":
                 itens_letra.append(
                     (
-                        _curto(caminho, pasta),
+                        _nome_musica_artista(caminho),
                         "alterado",
                         [("Resultado", "letra gravada"), ("Fonte", fonte or "-")],
                     )
@@ -5704,13 +5751,15 @@ def _cmd_local(args: argparse.Namespace) -> int:
             elif estado in ("sem-letra", "sem-tags"):
                 itens_letra.append(
                     (
-                        _curto(caminho, pasta),
+                        _nome_musica_artista(caminho),
                         "atencao",
                         [("Resultado", "sem letra" if estado == "sem-letra" else "sem tags p/ buscar")],
                     )
                 )
             elif estado == "existente":
-                itens_letra.append((_curto(caminho, pasta), "inalterado", [("Resultado", "já completa")]))
+                itens_letra.append(
+                    (_nome_musica_artista(caminho), "inalterado", [("Resultado", "já completa")])
+                )
         _retro.emitir(
             ap.painel(
                 "LETRAS RETROATIVAS",
@@ -5722,7 +5771,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 ],
             ),
             ap.legenda_cores(),
-            *_retro.blocos_itens_simples(ap, itens_letra),
+            *_retro.blocos_itens_simples(ap, itens_letra, total_verificados=len(arquivos)),
             ap.resumo(
                 "Resumo",
                 [

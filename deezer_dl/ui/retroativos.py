@@ -46,13 +46,40 @@ def nome_curto(caminho: str, pasta: str = "") -> str:
     return os.path.basename(texto) or texto
 
 
-def blocos_tags(ap: Any, detalhes: dict[str, list[tuple[str, list[str]]]]) -> list[list[str]]:
+def _sem_marcador(linhas: list[str]) -> list[str]:
+    """Remove ``[+]``/``[-]``/``[!]`` antes de ``[01/N]``, mantendo a cor.
+
+    Igual qobuz: o cabeçalho retroativo é só ``[01/27] Artista -
+    Título``, sem marcador e sem caminho; a cor do status fica.
+    """
+    if not linhas:
+        return linhas
+    primeira = re.sub(
+        r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(4)}{m.group(3) or ''}",
+        linhas[0],
+    )
+    return [primeira, *linhas[1:]]
+
+
+def blocos_tags(
+    ap: Any,
+    detalhes: dict[str, list[tuple[str, list[str]]]],
+    *,
+    total_verificados: int | None = None,
+    nomes: dict[str, str] | None = None,
+) -> list[list[str]]:
     """Painel ÁLBUM + bloco por arquivo, diffs deduplicados.
 
     O mesmo arquivo alterado no retag local e no de catálogo sai
     uma vez só, com os diffs das duas etapas juntos e sem repetir.
+    Cabeçalho igual qobuz: ``[01/N] Artista - Título`` com número
+    geral sobre o total verificado, sem ``[+]`` e sem caminho.
     """
     blocos: list[list[str]] = []
+    contador = 0
+    total_itens = sum(len({rel for rel, _d in itens}) for itens in detalhes.values())
+    total_geral = total_verificados or total_itens
     for grupo in sorted(detalhes):
         por_arquivo: dict[str, list[str]] = {}
         for rel, diffs in detalhes[grupo]:
@@ -68,37 +95,53 @@ def blocos_tags(ap: Any, detalhes: dict[str, list[tuple[str, list[str]]]]) -> li
             pares.append(("Álbum", album))
         pares.append(("Arquivos", f"{len(por_arquivo)} alterado(s)"))
         blocos.append(ap.painel("ÁLBUM", pares=pares))
-        itens = []
-        for i, (rel, diffs) in enumerate(sorted(por_arquivo.items()), 1):
+        for rel, diffs in sorted(por_arquivo.items()):
+            contador += 1
             estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
             textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
-            itens.append(
-                BlocoItem(
-                    titulo=rel,
-                    status="alterado",
-                    indice=(i, len(por_arquivo)),
-                    detalhes=textos,
-                    diffs=estruturados,
+            titulo = (nomes or {}).get(rel) or os.path.splitext(os.path.basename(rel))[0]
+            blocos.append(
+                _sem_marcador(
+                    ap.bloco_item(
+                        BlocoItem(
+                            titulo=titulo,
+                            status="alterado",
+                            indice=(contador, total_geral),
+                            detalhes=textos,
+                            diffs=estruturados,
+                        )
+                    )
                 )
             )
-        blocos.append(ap.blocos_itens(itens))
     return blocos
 
 
 def blocos_itens_simples(
     ap: Any,
     itens: list[tuple[str, str, list[Any]]],
+    *,
+    total_verificados: int | None = None,
+    inicio: int = 1,
 ) -> list[list[str]]:
-    """Blocos ``(título, status, detalhes)`` numerados, nome uma vez."""
-    if not itens:
-        return []
+    """Blocos ``(título, status, detalhes)`` no desenho qobuz.
+
+    Cabeçalho ``[01/N] Título``: número geral sobre o total
+    verificado, sem ``[+]``/``[-]``/``[!]`` e sem caminho (quem
+    chama passa nome da música-artista como título).
+    """
+    total_geral = total_verificados or (inicio - 1 + len(itens))
     return [
-        ap.blocos_itens(
-            [
-                BlocoItem(titulo=titulo, status=status, detalhes=detalhes, indice=(i, len(itens)))
-                for i, (titulo, status, detalhes) in enumerate(itens, 1)
-            ]
+        _sem_marcador(
+            ap.bloco_item(
+                BlocoItem(
+                    titulo=titulo,
+                    status=status,
+                    detalhes=detalhes,
+                    indice=(inicio + i, total_geral),
+                )
+            )
         )
+        for i, (titulo, status, detalhes) in enumerate(itens)
     ]
 
 
