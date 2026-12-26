@@ -2820,6 +2820,7 @@ async def baixar_plano(
                     cliente=cliente,
                     terminou=caixa["consulta"],
                 )
+                caixa["pronta"].set()  # entrega não espera a vaga
                 # Abandonada em curso: a vaga fica ocupada até a
                 # consulta terminar (sem travar o lote: esta tarefa
                 # é órfã e ninguém a aguarda na saída).
