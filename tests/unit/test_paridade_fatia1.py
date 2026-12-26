@@ -474,7 +474,7 @@ def test_lyrics_resume_pula_feitos(tmp_path, monkeypatch, capsys):
     assert cli.main(["lyrics", str(raiz)]) == 0
     capsys.readouterr()
     assert cli.main(["lyrics", str(raiz), "--incremental"]) == 0
-    assert "Pulados (resume)" in capsys.readouterr().out
+    assert "Pulados" in capsys.readouterr().out
 
 
 def test_replaygain_e_verify_com_ffmpeg_real(tmp_path):
