@@ -377,7 +377,8 @@ def gravar(
     """
     extensao = os.path.splitext(caminho)[1].lower()
     comentarios = ler_comentarios(caminho)
-    if not comentarios and comentario_anterior:
+    sem_comentario = not comentarios
+    if sem_comentario and comentario_anterior:
         # Substituição (force/reparo): notas 08 do arquivo antigo
         # entram na mescla do novo, deduplicadas.
         comentarios = [comentario_anterior]
@@ -397,6 +398,10 @@ def gravar(
         replaygain=replaygain,
         musicbrainz_ids=musicbrainz_ids,
     )
+    if sem_comentario and comentario_anterior and not tags.get("COMMENT"):
+        # Mescla igual ao anterior ainda precisa gravar no arquivo
+        # novo (senão a nota 08 some na substituição).
+        tags["COMMENT"] = [deduplicar_comentario(comentario_anterior)]
     removidas = list(chaves_removidas(omitir))
     if faixa.explicita is False and "EXPLICIT" not in removidas:
         # Catálogo afirma "não explícita": resíduo de gravação
@@ -853,8 +858,8 @@ def _gravar_mp4(
     for atomo_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
         (
             "trkn",
-            faixa.numero,
-            faixa.total_faixas,
+            int(tags["TRACKNUMBER"][0]) if tags.get("TRACKNUMBER") else None,
+            int(tags["TRACKTOTAL"][0]) if tags.get("TRACKTOTAL") else None,
             "TRACKNUMBER",
             "TRACKTOTAL",
             "no_track_number_tag",
@@ -862,8 +867,8 @@ def _gravar_mp4(
         ),
         (
             "disk",
-            faixa.disco,
-            faixa.total_discos,
+            int(tags["DISCNUMBER"][0]) if tags.get("DISCNUMBER") else None,
+            int(tags["DISCTOTAL"][0]) if tags.get("DISCTOTAL") else None,
             "DISCNUMBER",
             "DISCTOTAL",
             "no_disc_number_tag",
@@ -976,8 +981,8 @@ def _gravar_mp3(
         (
             "TRCK",
             TRCK,
-            faixa.numero,
-            faixa.total_faixas,
+            int(tags["TRACKNUMBER"][0]) if tags.get("TRACKNUMBER") else None,
+            int(tags["TRACKTOTAL"][0]) if tags.get("TRACKTOTAL") else None,
             "TRACKNUMBER",
             "TRACKTOTAL",
             "no_track_number_tag",
@@ -986,8 +991,8 @@ def _gravar_mp3(
         (
             "TPOS",
             TPOS,
-            faixa.disco,
-            faixa.total_discos,
+            int(tags["DISCNUMBER"][0]) if tags.get("DISCNUMBER") else None,
+            int(tags["DISCTOTAL"][0]) if tags.get("DISCTOTAL") else None,
             "DISCNUMBER",
             "DISCTOTAL",
             "no_disc_number_tag",
@@ -1062,6 +1067,7 @@ def _gravar_mp3(
         if alvo is not None:
             # Quadro adicional duplicado do gerenciado sai; nota
             # distinta (descrição/texto próprios) fica intacta.
+            extras_duplicados: list[str] = []
             for quadro in list(id3.getall("COMM")):
                 if quadro is alvo or not quadro.text:
                     continue
@@ -1069,12 +1075,24 @@ def _gravar_mp3(
                 if texto_quadro in (comentario_atual, tags["COMMENT"][0]) or (
                     deduplicar_comentario(texto_quadro) == tags["COMMENT"][0]
                 ):
+                    # Nota distinta nos demais textos do quadro
+                    # duplicado não some junto (devin PR #23).
+                    extras_duplicados.extend(
+                        str(v)
+                        for v in quadro.text[1:]
+                        if str(v) not in (comentario_atual, tags["COMMENT"][0])
+                    )
                     del id3[quadro.HashKey]
                     if "COMMENT" not in mudancas:
                         mudancas.append("COMMENT")
             # Só o primeiro valor é gerenciado; notas adicionais
             # do mesmo quadro ficam intactas (sem repetir o gerenciado).
-            extras = [str(v) for v in alvo.text[1:] if str(v) not in (comentario_atual, tags["COMMENT"][0])]
+            extras = list(
+                dict.fromkeys(
+                    [str(v) for v in alvo.text[1:] if str(v) not in (comentario_atual, tags["COMMENT"][0])]
+                    + extras_duplicados
+                )
+            )
             if (
                 not alvo.text
                 or str(alvo.text[0]) != tags["COMMENT"][0]

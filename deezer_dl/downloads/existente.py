@@ -189,7 +189,8 @@ def auditar_audio(settings: Settings, faixa: Faixa, caminho: str) -> Integridade
                 f"duração {_duracao_texto(duracao)} maior que a do catálogo "
                 f"({_duracao_texto(esperada)}); pode ser outra versão"
             )
-    tamanho_esperado = _tamanho_esperado(faixa, codec, bitrate_kbps)
+    # Prévia íntegra não tem o tamanho da faixa completa.
+    tamanho_esperado = 0 if settings.preview else _tamanho_esperado(faixa, codec, bitrate_kbps)
     if tamanho_esperado and auditoria.tamanho < 0.85 * tamanho_esperado:
         auditoria.estado = "truncado"
         auditoria.motivo = (
@@ -360,6 +361,8 @@ def auditar_letra(settings: Settings, caminho: str) -> AuditoriaLetra:
     )
     if all(s["existe"] and s["sincronizada"] for s in saidas):
         auditoria.estado = "sincronizada"
+    elif any(not s["existe"] for s in saidas) and any(s["existe"] for s in saidas):
+        auditoria.estado = "parcial"
     elif any(s["existe"] for s in saidas):
         auditoria.estado = "sem_sincronia"
     else:

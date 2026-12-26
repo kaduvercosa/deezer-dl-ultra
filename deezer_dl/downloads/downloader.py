@@ -1187,13 +1187,15 @@ def _completar_existente(
         quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
         if letra_aud.estado == "ausente":
             faltava.append("sem letra")
+        elif letra_aud.estado == "parcial":
+            faltava.append("letra faltando em saída da config atual")
         elif letra_aud.estado == "sem_sincronia" and quer_sync and letra_aud.provedor_sem_sync:
             faltava.append(f"letra sem sincronia ({letra_aud.origem or 'provedor'})")
         elif letra_aud.estado == "sem_sincronia" and quer_sync:
             restante.append(
                 "letra sem sincronia sem origem registrada mantida (pode ser manual); ação: lyrics --force"
             )
-        if letra_aud.estado == "ausente" or (
+        if letra_aud.estado in ("ausente", "parcial") or (
             letra_aud.estado == "sem_sincronia" and quer_sync and letra_aud.provedor_sem_sync
         ):
             try:
@@ -1205,7 +1207,7 @@ def _completar_existente(
                     letra_origem_final = origem_letra(resultado_letra) or letra_origem_final
                     completado.append(f"letra {letra_origem_final}")
                 letra_depois = auditar_letra(settings, destino)
-                if letra_depois.estado == "ausente":
+                if letra_depois.estado in ("ausente", "parcial"):
                     restante.append("sem letra nos provedores (pode ser instrumental)")
                 elif letra_depois.estado == "sem_sincronia" and quer_sync:
                     restante.append(
@@ -1623,9 +1625,33 @@ def baixar_faixa(
                 for chave, valores in tags_antigas.items()
                 if chave.upper() not in fornecidas
                 and chave.upper() not in omitidas
-                and chave.lower() not in ("comment", "description", "lyrics", "unsyncedlyrics")
+                and chave.lower()
+                not in (
+                    "comment",
+                    "description",
+                    "lyrics",
+                    "unsyncedlyrics",
+                    "tracknumber",
+                    "discnumber",
+                )
                 and valores
+                # Catálogo afirma não explícita: marcação antiga
+                # não volta; MusicBrainz ligado: ID conferido manda.
+                and not (
+                    faixa.explicita is False and chave.upper() in ("EXPLICIT", "ITUNESADVISORY", "RATING")
+                )
+                and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
             }
+            # Total local de faixa/disco (MP3 lê "3/16" junto) fica
+            # quando o catálogo só fornece o número.
+            for chave_par, chave_total in (
+                ("tracknumber", "TRACKTOTAL"),
+                ("discnumber", "DISCTOTAL"),
+            ):
+                antigo_par = (tags_antigas.get(chave_par) or [""])[0]
+                _num, _, total_antigo = antigo_par.partition("/")
+                if total_antigo.strip().isdigit() and chave_total not in fornecidas:
+                    preservar[chave_total] = [total_antigo.strip()]
             if preservar:
                 tags_escrita.gravar_valores(temporario, preservar)
         os.replace(temporario, destino)

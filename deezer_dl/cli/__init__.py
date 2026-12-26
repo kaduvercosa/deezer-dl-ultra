@@ -4310,6 +4310,13 @@ def _atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> None:
             for quadro in quadros[1:]:
                 texto_quadro = str(quadro.text[0])
                 if texto_quadro == novo or deduplicar_comentario(texto_quadro) == novo:
+                    extras_distintos = [
+                        str(v)
+                        for v in quadro.text[1:]
+                        if str(v) not in (texto_quadro, novo) and str(v) not in [str(x) for x in alvo.text]
+                    ]
+                    if extras_distintos:
+                        alvo.text = [str(alvo.text[0]), *extras_distintos]
                     del audio_mp3.tags[quadro.HashKey]
         else:
             audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=novo))

@@ -11,6 +11,7 @@ valor presente, COMMENT duplicado deduplica mantendo notas 08 e
 from __future__ import annotations
 
 import argparse
+import os
 
 import pytest
 
@@ -701,3 +702,59 @@ def test_existente_dimensoes_e_auditorias(tmp_path):
     open(vazio, "wb").close()
     assert auditar_audio(settings, _faixa(), vazio).estado == "corrompido"
     assert auditar_audio(settings, _faixa(), str(tmp_path / "sumiu.mp3")).estado == "corrompido"
+
+
+def test_devin_completar_nao_troca_numeracao_local(tmp_path):
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    from mutagen.id3 import TRCK
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    audio.tags.delall("TRCK")
+    audio.tags.add(TRCK(encoding=3, text="7/20"))
+    audio.save()
+    escrita.completar_tags_faltantes(caminho, faixa, qualidade_real="MP3 128kbps")
+    assert str(MutagenMP3(caminho).tags["TRCK"]) == "7/20"
+
+
+def test_devin_preview_integra_nao_rebaixa_por_tamanho(tmp_path):
+    settings = _settings(tmp_path, preview=True)
+    faixa = _faixa(duracao_segundos=200, filesize_mp3_128=10_000_000)
+    caminho = str(tmp_path / "previa.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 1200)  # ~31s
+    escrita.gravar(caminho, faixa, qualidade_real="MP3 prévia 128kbps")
+    assert auditar_audio(settings, faixa, caminho).estado == "integro"
+
+
+def test_devin_letra_parcial_completa_outro_local(tmp_path, monkeypatch):
+    import deezer_dl.letras.servico as servico
+
+    def buscar(settings, faixa, caminho, **kwargs):
+        base = caminho.rsplit(".", 1)[0]
+        with open(base + ".lrc", "w", encoding="utf-8") as fh:
+            fh.write(LETRA_SYNC)
+        return {
+            "success": True,
+            "source": "LRCLIB",
+            "synchronized": True,
+            "lyrics_format": "lrc",
+            "lyrics_location": "arquivo",
+        }
+
+    monkeypatch.setattr(servico, "buscar_e_gravar", buscar)
+    settings = _settings(tmp_path, lyrics_location="ambos")
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    assert os.path.isfile(str(tmp_path / "03. Música.lrc"))

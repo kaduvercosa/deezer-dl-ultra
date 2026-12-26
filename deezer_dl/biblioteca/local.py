@@ -745,6 +745,14 @@ def _normalizar_arquivo(
             for quadro in quadros_comm[1:]:
                 texto_quadro = str(quadro.text[0])
                 if texto_quadro == canonico or deduplicar_comentario(texto_quadro) == canonico:
+                    extras_distintos = [
+                        str(v)
+                        for v in quadro.text[1:]
+                        if str(v) not in (texto_quadro, canonico)
+                        and str(v) not in [str(x) for x in gerenciado.text]
+                    ]
+                    if extras_distintos:
+                        gerenciado.text = [str(gerenciado.text[0]), *extras_distintos]
                     del audio_mp3.tags[quadro.HashKey]
                     if diffs is not None and not any("COMMENT" in d for d in diffs):
                         diffs.append("COMMENT: duplicado removido (notas 08 mantidas)")
