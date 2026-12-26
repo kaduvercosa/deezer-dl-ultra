@@ -2,11 +2,93 @@
 
 ## Em desenvolvimento
 
-- Pasta `skills/` do projeto (sem mudança de comportamento nem de
-  versão): skill curta do deezer-dl-ultra com arquitetura/comandos e
-  ponte para a skill compartilhada dos programas ultra no ultra-core,
-  para acelerar atualizações sem duplicar as regras comuns. README e
-  SKILL apontam para ela; segue sem lançamento.
+- Sync/import/busca no desenho dos irmãos (sem publicar): `search`
+  sem termo abre menu tipo/favoritos (com submenu) e cartão com
+  `[01/02] Música - Artista [E]`; `lucky -n N` baixa os N primeiros
+  (teto 100, falha não aborta); `sync-playlist`/`sync-favorites`
+  com diff nominal `[03/16]`, confirmação (`-y/--force/--every`
+  sem prompt), `--dry-run`, órfãs com `DEEZER_ID` p/ `_removidas/`
+  com sidecars só após download ok, sem ID nunca removida
+  (reconhecida por ISRC/título+artista) e repetição idempotente;
+  `import-playlist` TXT/CSV/JSON com matching ID/ISRC exato e
+  fuzzy 75/60, menu, `--name` nomeando a pasta, `--auto/--force/
+  --dry-run`; `export-playlist` Ultra Playlist v1 com
+  `--force` idempotente, `--dry-run` e `--json` puro. `--atalho`
+  em search/lucky/sync/import sem painel/lista/prompt, resumo
+  total com nome. Sem rota verificada p/ criar playlist na conta
+  Deezer: import baixa p/ pasta local.
+  Review devin PR #21: pasta homônima de outra coleção recusada,
+  legada sem dono e lista truncada preservam órfãs, prévia não
+  dispensa download completo, reconhecida entra no M3U, matching
+  preserva alfabetos não latinos, `search --atalho --listar` só lê,
+  import respeita data/gravadora/`albums_only`, export ignora
+  `_removidas/`.
+
+- Existente incompleto é auditado e completado com certeza, sem
+  rebaixar áudio íntegro: integridade por tamanho/duração/codec/
+  bits/taxa (ffprobe e decode `ffmpeg -xerror` quando disponível,
+  degradando honesto sem eles), capa Deezer sobe p/ Apple HQ
+  provada (Deezer só última opção, motivo conciso do fallback),
+  letra de provedor sem sincronia sobe p/ sincronizada (nunca
+  regride, nem com `--force`), tags faltantes (gênero/data/...)
+  completam sem trocar valor presente nem apagar com vazio e
+  COMMENT duplicado deduplica os slots canônicos mantendo as
+  notas da categoria 08. Truncado/prévia de 30s fingindo completo
+  ou corrompido rebaixa e só substitui após download íntegro
+  (original mantido se falhar); incerto vira incompleto com
+  motivo e ação. Resumo por item `[03/16] Música - Artista [E]`
+  com estado existente completo/completado/incompleto, o que
+  faltava/foi completado/restante, sem caminho nem `[+]`; Atalho
+  resume completados/incompletos com nome e motivo, sem falso
+  sucesso. `--force` em `dl`/`tags`/`lyrics` completa/sobrescreve
+  pela config atual, sem prompt e ignorando resume/incremental
+  (`tags --offline --force` fica no retag local + COMMENT
+  deduplicado).
+
+- Biblioteca/retroativos (fatia C): `library` com
+  sem-capa/sem-id/sem-isrc/formatos/generos/anos e resumo completo;
+  `inspect --auditar/--comparar/--abrir/--espectro/--sem-espectro`;
+  `tags`/`lyrics --undo` por diário (organize já tinha) e `--force`
+  em todos os modos locais aplicáveis (config atual, sem prompt,
+  vence resume/incremental, dry-run continua prévia, JSON puro);
+  índices `[03/16]` na posição real do total verificado, erros
+  antes do resumo, flags/JSON antes ignorados agora valem
+  (lyrics/duplicates/scan/organize/sync-db). `completion` gerado
+  do parser (aliases/subcomandos/flags); `config
+  backup/exportar/importar/validar`, completar com prévia/JSON e
+  reset/importar com `-y/--force` sem travar sem terminal; `hooks
+  --exemplos/--json`; `update -y/--force/--dry-run` conforme a
+  origem (pip x editável/clone); `doctor --json` sai 1 com falha e
+  mostra origem editável/clone; perfis por
+  `DEEZER_DL_PERFIL` com validação completa e `--json`.
+
+- Atalho igual qobuz/tidal: buffer ordenado por item na ordem total
+  do plano (paralelo baixa, exibição mostra Download/Capa/Letra/
+  provedor + sincronia real/Tags/Pronta ✓ de um item antes do
+  próximo, 1 s/tela, nome cortado com `…` e etapa inteira em até
+  32 caracteres), heartbeat só no banner, anel monotônico que só
+  fecha em 100% depois da última tela, resumo total em texto puro
+  com `Artista — Título` também no sucesso e erro antes do plano
+  como falha nomeada (nunca `0 de 0`). Fila/portas: `adicionar`
+  aceita `@arquivo`, flags de download guardadas no item e
+  `--atalho`, confirma com nome completo ou `Sem o nome: motivo`;
+  `fila baixar`/`retry` (e `dl @fila`) consomem a ordem global
+  delegando qobuz/tidal ao programa dono; porta leve
+  `python3 -m deezer_dl.fila` com nome/adicionar/listar/baixar/
+  retry/repetir/remover/limpar; `config reset --force` sobrescreve
+  a config pelos padrões sem prompt, idempotente.
+
+- Download não trava mais mudo em "Baixando": transferência
+  controlada do stream/prévia/capa com timeout por fase (conectar
+  10s, sem dados 20s), detecção de servidor pingando, retry limitado
+  com backoff/jitter respeitando `Retry-After` (429/5xx/rede/corpo
+  interrompido), retomada por `Range` validada dentro da chamada,
+  URL assinada expirada resolvida de novo, tamanho entregue
+  conferido (parcial nunca é sucesso nem vira arquivo), progresso
+  real (bytes/velocidade/ETA/tentativa) na linha viva, no
+  `--progress-json` e em marcos no Atalho, e Ctrl+C cancelando
+  entre blocos sem parcial no destino. Media API transitória repete
+  o mesmo formato antes de degradar a qualidade.
 
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava

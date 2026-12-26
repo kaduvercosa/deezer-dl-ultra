@@ -2,8 +2,6 @@
 
 Memória oficial do projeto. Atualizar as seções afetadas e o registro
 de alterações a cada mudança; README só quando visível ao usuário.
-Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
-(skill deste programa + ponte para a compartilhada no ultra-core).
 
 ## Desenho
 
@@ -68,6 +66,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   pública; resto degrada com fallback claro.
 - Merge só com tudo correto (CI verde, review resolvido); release só
   com decisão do Eduardo e notas do changelog automático.
+- Existente incompleto (fatia E): auditar integridade/capa/letra/
+  tags/COMMENT e completar com certeza sem rebaixar íntegro;
+  Apple provada > Deezer, sincronizada nunca regride (nem
+  `--force` dl/tags/lyrics, que sobrescreve pela config atual sem
+  prompt), truncado/prévia/corrompido rebaixa mantendo original
+  em falha, resumo `[03/16] Música - Artista [E]` + estado/motivo.
 - Homônimos: destino reservado por faixa antes do lote (sufixo
   `[ID]` no desempate) e `DEEZER_ID` lido do quadro nativo (TXXX no
   MP3); existente de outro ID nunca é pulado nem retagado.
@@ -103,6 +107,30 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `docs/wiki-fonte/` duplicada.
 - Assistente grava a próxima etapa a cada passo e retoma dela na
   abertura interativa; `--reset` recomeça da etapa 1.
+- Sync/import/busca P1/P2 (2026-12-26, fatia B, sem merge/publicar):
+  `cli/colecoes.py` puro/testável (diff sync, parsers/matching de
+  import, manifesto v1). Índice `[03/16]` zero à esquerda posição
+  real, nome `Música - Artista [E]` sem caminho, sem `[+]`.
+  `search` sem termo menu tipo/favoritos+submenu; `lucky -n N` N
+  primeiros teto 100. Sync escopado à pasta da coleção: diff
+  nominal, confirmação (`-y/--force/--every/--atalho` sem prompt),
+  órfã com `DEEZER_ID` p/ `_removidas/`+sidecars só após download
+  ok, sem ID nunca sai (ISRC/título+artista reconhece), idempotente.
+  Import ID/ISRC exato + fuzzy ≥75 aceita/60–75 pergunta ou
+  `--auto`/`<60` pula, menu, `--name` pasta, `--force` sem prompt
+  (dúvida só com `--auto`), `--dry-run` prévia; sem rota verificada
+  p/ criar playlist na conta, destino é pasta local. Export Ultra
+  Playlist v1, `--force` sobrescreve idempotente, `--dry-run`
+  prévia, `--json` puro. `--atalho` search/lucky/sync/import sem
+  painel/lista/prompt; mínimo compartilhado `atalho.registrar_aviso`
+  (aviso nomeado no resumo sem inflar contagem) e índice zero à
+  esquerda em `ui/retroativos._sem_marcador`.
+  Devin PR #21: identidade da pasta (sentinela/estado) protege
+  homônimas e legada sem dono; favoritos pede lista completa e
+  truncada não move; reuso do downloader decide sincronizada;
+  `caminhos_colecao` leva reconhecida ao M3U; chave Unicode;
+  `--listar` no Atalho só lê; import filtra data/gravadora/
+  `albums_only`; export local ignora `_removidas/_duplicatas`.
 
 ## Registro de alterações
 
@@ -134,7 +162,6 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   pre-commit, ci-colavel byte a byte (13), wiki expandida.
   Só arquivos locais; sem push/PR/merge/publicar e sem run no
   GitHub dos workflows novos.
-- 2026-12-26: pasta `skills/` do projeto (skill curta do deezer +
-  ponte para a compartilhada no ultra-core, sem duplicar regras
-  comuns); README/CHANGELOG/SKILL apontando para ela, links
-  validados por script local. Sem publicar/tag/wiki.
+- 2026-12-26: fatia B sync/import/search/lucky P1/P2 (ver desenho
+  acima), testes de regressão em `tests/unit/test_colecoes_p1.py`.
+  PR sem merge/publicar; conta real/iPhone/a-Shell pendentes.
