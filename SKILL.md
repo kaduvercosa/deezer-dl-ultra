@@ -62,7 +62,8 @@ de alterações a cada mudança; README só quando visível ao usuário.
   `USER.OPTIONS`); ausente/OAuth/sessão antiga = "não confirmado",
   nunca padrão/128 por default. Fallback de qualidade avisa.
 - Código/comentários/mensagens/testes/commits em pt-BR. Não inventar
-  endpoint/campo: API pública e OAuth documentados; resto degrada.
+  endpoint/campo: gateway só nos métodos provados; chart/prévia na
+  pública; resto degrada com fallback claro.
 - Merge só com tudo correto (CI verde, review resolvido); release só
   com decisão do Eduardo e notas do changelog automático.
 - Homônimos: destino reservado por faixa antes do lote (sufixo

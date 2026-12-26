@@ -1,6 +1,6 @@
 # Login
 
-O catálogo público, busca, metadados e prévias oficiais (`--preview`)
+Sem login, catálogo/busca/prévia pela API pública. Com ARL, catálogo pelo gateway primeiro (pública como fallback). Prévias (`--preview`)
 funcionam sem login. Para downloads completos (conforme o plano da
 sua conta) e recursos de conta (favoritos, playlists privadas,
 letras do Deezer), use uma sessão ARL.

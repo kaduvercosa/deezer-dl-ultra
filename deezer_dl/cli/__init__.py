@@ -768,6 +768,7 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
         arl=sessao.arl,
         proxy=settings.proxy,
         limite_taxa_bytes=settings_mod.limite_taxa_bytes(settings.limit_rate),
+        catalog_provider=settings.catalog_provider,
     )
 
 
@@ -2569,7 +2570,7 @@ def _cmd_auth(args: argparse.Namespace) -> int:
                 ap.painel(
                     "Conta Deezer",
                     linhas=[
-                        "Login: sem sessão guardada (catálogo público funciona sem login)",
+                        "Login: sem sessão guardada (catálogo pela API pública; com ARL, gateway primeiro)",
                         "Para baixar faixas completas: dzdl login --browser, --from-browser, --web ou --arl",
                     ],
                 )
@@ -2676,6 +2677,22 @@ def _cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _item_catalogo_doctor(pasta: str | None, settings: settings_mod.Settings) -> tuple[str, str, str]:
+    sessao = auth.ler_sessao(pasta)
+    ordem = settings.catalog_provider
+    if sessao.arl:
+        detalhe = {
+            "gateway,publica": "gateway (ARL) primeiro; API pública como fallback",
+            "publica,gateway": "API pública primeiro; gateway (ARL) como fallback",
+            "gateway": "só gateway (ARL); chart/prévia sem rota",
+            "publica": "só API pública (fim anunciado p/ 2027)",
+        }[ordem]
+        return ("ok" if ordem != "publica" else "aviso", "Catálogo", detalhe)
+    if sessao.access_token:
+        return ("aviso", "Catálogo", "API pública com OAuth; gateway só com ARL (fim anunciado p/ 2027)")
+    return ("aviso", "Catálogo", "API pública sem login; com ARL, gateway primeiro (fim anunciado p/ 2027)")
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     settings = _settings(args)
     pasta = _pasta_perfil(args)
@@ -2704,7 +2721,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "Login",
             f"sessão guardada ({estado.get('origem') or estado.get('metodo')})"
             if estado.get("logado")
-            else "sem login (catálogo público ok; downloads completos pedem dzdl login)",
+            else "sem login (catálogo pela API pública; com ARL, gateway primeiro)",
         ),
         (
             "ok" if backend_bf else "aviso",
@@ -2748,7 +2765,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             settings.directory + ("" if os.path.isdir(settings.directory) else " (ainda não existe)"),
         ),
         ("ok", "Qualidade pedida", f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})"),
-        ("ok", "Catálogo", "API pública oficial (api.deezer.com), sem login"),
+        _item_catalogo_doctor(pasta, settings),
     ]
     if estado.get("logado"):
         plano = str(estado.get("plano") or "não confirmado")
@@ -2771,13 +2788,6 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             itens.append(("aviso", "FFmpeg (avisos)", "; ".join(descoberta.avisos)))
     except Exception as exc:
         itens.append(("aviso", "FFmpeg", f"sonda indisponível: {exc}"))
-    itens.append(
-        (
-            "aviso",
-            "API pública",
-            "api.deezer.com sem login; a Deezer anunciou fim da API pública p/ 2027 — erro claro se desligar",
-        )
-    )
     # accent_color inválido não bloqueia nada (cai na cor padrão com
     # aviso), mas o doctor aponta; nome válido não é aviso.
     aviso_accent = settings_mod.aviso_accent(pasta)

@@ -2,7 +2,8 @@
 
 Contrato do núcleo: ``buscar_nome(link) -> "Artista — Título" | None``
 com prazo curto, motivo sanitizado em ``ultimo_erro()`` e nome nunca
-inventado. Catálogo público dispensa login. Também responde
+inventado. Com sessão ARL guardada, catálogo pelo gateway primeiro;
+sem login, API pública como fallback. Também responde
 ``python3 -m deezer_dl.fila nome LINK`` em texto puro (reserva p/
 instalação em ambiente separado).
 """
@@ -28,7 +29,7 @@ def ultimo_erro() -> str:
 
 
 def buscar_nome(link: str, timeout: float = 4.0, **_kwargs: object) -> str | None:
-    """Nome real do link pela API pública; None se não deu."""
+    """Nome real do link (gateway com ARL; pública fallback); None se não deu."""
     from deezer_dl.api.cliente import ClienteDeezer
     from deezer_dl.api.referencia import eh_link_curto, parse_referencia
     from deezer_dl.nucleo.exceptions import DeezerUltraError
@@ -37,7 +38,13 @@ def buscar_nome(link: str, timeout: float = 4.0, **_kwargs: object) -> str | Non
     if timeout <= 0:
         _registrar_erro("tempo esgotado ao consultar o Deezer")
         return None
-    cliente = ClienteDeezer()
+    try:
+        from deezer_dl.api.auth import ler_sessao
+
+        sessao = ler_sessao()
+        cliente = ClienteDeezer(sessao.access_token, arl=sessao.arl)
+    except Exception:
+        cliente = ClienteDeezer()
     try:
         alvo = cliente.resolver_link_curto(link) if eh_link_curto(link) else link
         ref = parse_referencia(alvo)

@@ -1,7 +1,7 @@
-"""Canário público da API do Deezer, sem conta nem segredo.
+"""Canário do fallback público do Deezer, sem conta nem segredo.
 
-Busca e chart pela API pública oficial; falha com erro claro se a
-API mudar/desligar (fim anunciado p/ 2027).
+Busca e chart pela API pública; falha avisa que sem login/fallback
+quebram. Com ARL o catálogo é gateway primeiro (sem segredo no CI).
 """
 
 from __future__ import annotations
@@ -18,12 +18,12 @@ def main() -> int:
         achados = cliente.buscar("daft punk", "track", 1)
         chart = cliente.chart(1)
     except DeezerUltraError as exc:
-        print(f"canário Deezer falhou: {exc}", file=sys.stderr)
+        print(f"canário fallback público falhou: {exc}", file=sys.stderr)
         return 1
     if not achados or not chart:
-        print("canário Deezer falhou: busca/chart vazios", file=sys.stderr)
+        print("canário fallback público falhou: busca/chart vazios", file=sys.stderr)
         return 1
-    print(f"canário Deezer ok: busca={achados[0].titulo!r} chart={chart[0].titulo!r}")
+    print(f"canário fallback público ok: busca={achados[0].titulo!r} chart={chart[0].titulo!r}")
     return 0
 
 

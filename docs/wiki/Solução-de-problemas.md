@@ -4,7 +4,7 @@ Comece pelo diagnóstico: `dzdl doctor` (login, config, ultra-core,
 FFmpeg, pasta, API) e `dzdl auth` (estado do login, sem expor
 segredo).
 
-- **Sem login**: catálogo público, busca e prévia (`--preview`)
+- **Sem login**: catálogo/busca/prévia pela API pública; com ARL, gateway primeiro
   funcionam; download completo e favoritos pedem `dzdl login`
   (ARL pelo navegador/terminal ou OAuth oficial — ver [[Login]]).
 - **Faixa sai em qualidade menor que a pedida**: é o fallback do

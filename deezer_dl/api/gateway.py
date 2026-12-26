@@ -130,10 +130,14 @@ class UsuarioGateway:
         )
 
 
-def _capa_gw(alb_picture: str, tamanho: int = 1200) -> str:
+def _capa_gw(alb_picture: str, tamanho: int = 1200, tipo: str = "cover") -> str:
     if not alb_picture:
         return ""
-    return f"https://e-cdns-images.dzcdn.net/images/cover/{alb_picture}/{tamanho}x{tamanho}-000000-80-0-0.jpg"
+    if alb_picture.startswith(("http://", "https://")):
+        return alb_picture
+    return (
+        f"https://e-cdns-images.dzcdn.net/images/{tipo}/{alb_picture}/{tamanho}x{tamanho}-000000-80-0-0.jpg"
+    )
 
 
 def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
@@ -165,6 +169,18 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     elif explicit_raw in ("0", "False", "false"):
         explicita = False
     duracao = _float_opc(dados.get("DURATION"))
+    compositores: list[str] = []
+    contribuidores = dados.get("SNG_CONTRIBUTORS")
+    if isinstance(contribuidores, dict):
+        for papel, nomes in contribuidores.items():
+            if not isinstance(nomes, list):
+                continue
+            limpos = [_texto(nome) for nome in nomes if _texto(nome)]
+            if str(papel).lower() in ("composer", "compositor"):
+                compositores.extend(limpos)
+            elif str(papel).lower() in ("main_artist", "featured_artist", "artist"):
+                artistas.extend(limpos)
+        artistas = list(dict.fromkeys(artistas))
     return Faixa(
         id=_texto(dados.get("SNG_ID")),
         titulo=titulo,
@@ -181,7 +197,16 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         isrc=_texto(dados.get("ISRC")),
         explicita=explicita,
         artistas=artistas,
+        compositores=list(dict.fromkeys(compositores)),
         capa_url=_capa_gw(_texto(dados.get("ALB_PICTURE"))),
+        rank=_inteiro(dados.get("SNG_RANK") or dados.get("RANK")),
+        link=f"https://www.deezer.com/track/{_texto(dados.get('SNG_ID'))}" if dados.get("SNG_ID") else "",
+        album_link=f"https://www.deezer.com/album/{_texto(dados.get('ALB_ID'))}"
+        if dados.get("ALB_ID")
+        else "",
+        artista_link=f"https://www.deezer.com/artist/{_texto(dados.get('ART_ID'))}"
+        if dados.get("ART_ID")
+        else "",
         track_token=_texto(dados.get("TRACK_TOKEN")),
         md5_origin=_texto(dados.get("MD5_ORIGIN")),
         media_version=_texto(dados.get("MEDIA_VERSION")),
@@ -505,6 +530,45 @@ class ClienteGateway:
         if not isinstance(res, dict):
             raise DeezerUltraError(f"faixa {sng_id} não retornada pelo gateway Deezer")
         return res
+
+    def search(self, query: str, *, start: int = 0, nb: int = 50) -> dict[str, Any]:
+        """Busca do player web (``deezer.pageSearch``), por tipo."""
+        self._garantir_usuario()
+        res = self._gw_call(
+            "deezer.pageSearch",
+            {"query": str(query), "start": max(0, int(start)), "nb": max(1, int(nb))},
+        )
+        return res if isinstance(res, dict) else {}
+
+    def get_album_page(self, alb_id: str) -> dict[str, Any]:
+        self._garantir_usuario()
+        res = self._gw_call(
+            "deezer.pageAlbum",
+            {"alb_id": str(alb_id), "header": True, "lang": "en"},
+        )
+        return res if isinstance(res, dict) else {}
+
+    def get_artist_page(self, art_id: str) -> dict[str, Any]:
+        self._garantir_usuario()
+        res = self._gw_call("deezer.pageArtist", {"art_id": str(art_id), "lang": "en"})
+        return res if isinstance(res, dict) else {}
+
+    def get_profile_tab(self, tab: str, *, limite: int = 100) -> list[dict[str, Any]]:
+        usuario = self._garantir_usuario()
+        res = self._gw_call(
+            "deezer.pageProfile",
+            {
+                "USER_ID": int(usuario.id) if usuario.id.isdigit() else usuario.id,
+                "tab": str(tab),
+                "nb": max(1, int(limite)),
+            },
+        )
+        if not isinstance(res, dict):
+            return []
+        pagina = res.get("TAB")
+        secao = pagina.get(tab) if isinstance(pagina, dict) else None
+        dados = secao.get("data") if isinstance(secao, dict) else None
+        return [item for item in dados if isinstance(item, dict)] if isinstance(dados, list) else []
 
     def get_tracks_by_ids(self, ids: list[str], *, lote: int = 50) -> list[dict[str, Any]]:
         self._garantir_usuario()

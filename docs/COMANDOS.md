@@ -32,7 +32,7 @@ clean, rename, add, artist-review, profile, profiles...).
   playlist-como-álbuns/retry em paralelo. `--segment-workers` e
   `--download-parts` foram removidos (stream completo é fronteira;
   chave antiga no config é ignorada).
-- `search [termo]` — busca interativa no catálogo público sobre o seletor do
+- `search [termo]` — busca interativa no catálogo (gateway com ARL; pública fallback) sobre o seletor do
   núcleo (`-t track|album|artist|playlist`, `-n/-l`, `--indice` paginação,
   `-sd` ordenar por data, `-sq/--skip-quality`, `--layout tabela|cartao|compacto`,
   `--multiplo`, `--enfileirar`, `--listar`, `--interativo` textual sem TTY/a-Shell).
@@ -113,7 +113,7 @@ usage: dzdl [-h] [--version] [--perfil PERFIL] [-r] [-v] [--quiet]
             [-sc]
             comando ...
 
-Terminal para o Deezer: catálogo público, conta ARL/OAuth, downloads completos
+Terminal para o Deezer: catálogo gateway→pública, conta ARL/OAuth, downloads completos
 e prévia oficial.
 
 positional arguments:

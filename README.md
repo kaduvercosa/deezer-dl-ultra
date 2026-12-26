@@ -27,8 +27,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   - `--arl` (padrão no terminal): colagem oculta compatível com iPhone/a-Shell.
   - `--oauth`: OAuth oficial de desenvolvedor.
   - Detalhes em `docs/LOGIN.md`.
-- **Catálogo e busca sem login** pela API pública oficial do Deezer
-  (`api.deezer.com`): busca interativa real sobre o seletor do núcleo
+- **Catálogo substituível** (`catalog_provider`, padrão
+  `gateway,publica`): com ARL, gateway do player primeiro e API
+  pública (`api.deezer.com`) só como fallback; sem login, pública.
+  Busca interativa real sobre o seletor do núcleo
   (tabela/cartão/compacto, seleção única/múltipla, drill-down
   artista→álbuns→faixas, baixar/enfileirar, histórico, paginação,
   `-sq/--skip-quality`, fallback textual sem TTY/tela estreita),
@@ -70,8 +72,9 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (sonda FFmpeg), `completion`, `update`, Atalho do iOS
   (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
-  motivo. API pública pode desligar em 2027 (anunciado): erro claro
-  e canário diário sem conta.
+  motivo. API pública pode desligar em 2027 (anunciado): com ARL o
+  catálogo segue pelo gateway; sem login, erro claro. Canário diário
+  vigia o fallback público. Chart/prévia seguem na pública.
 - Caminhos por plataforma: Config/credenciais na pasta nativa de cada sistema (mesma matriz do tidal/ultra-core): iOS/a-Shell `Documents/.deezer-dl-ultra`, Windows `%APPDATA%\deezer-dl-ultra`, macOS `~/Library/Application Support/deezer-dl-ultra`, Linux `$XDG_CONFIG_HOME/deezer-dl-ultra` ou `~/.config/deezer-dl-ultra`, Termux `~/.config/deezer-dl-ultra`; instalação antiga em `~/.config` continua descoberta sem perda. Downloads padrão: `Deezer Downloads` na base do sistema (Documents no iOS, `storage/shared/Download` no Termux com storage, Downloads no desktop); atalho `icloud:`/`~iCloud/` aponta p/ o iCloud do a-Shell.
 - iPhone/a-Shell: pasta padrão `Deezer Downloads`.
   Se o a-Shell for reinstalado e o container trocar de UUID, pasta
