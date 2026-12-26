@@ -174,7 +174,7 @@ class _Parser(argparse.ArgumentParser):
             # dezenas de flags numa linha só (ilegível no estreito).
             uso = f"{prog} [opções]"
         linhas = [_linha_texto(f"Uso: {uso}", largura=ap.largura), ""]
-        escolha = re.search(r"invalid choice: '([^']*)' \(choose from (.+)\)$", message)
+        escolha = re.search(r"^argument comando: invalid choice: '([^']*)' \(choose from (.+)\)$", message)
         if escolha:
             linhas += ap.conclusao(f"Comando desconhecido: '{escolha.group(1)}'.", status="erro")
             nomes: list[str] = []
@@ -199,6 +199,11 @@ class _Parser(argparse.ArgumentParser):
             texto = re.sub(r"^unrecognized arguments: (.+)$", r"argumentos não reconhecidos: \1", texto)
             texto = re.sub(
                 r"^argument (.+?): invalid (.+?) value: (.+)$", r"valor inválido para \1: \3", texto
+            )
+            texto = re.sub(
+                r"^argument (.+?): invalid choice: '([^']*)' \(choose from (.+)\)$",
+                r"valor inválido para \1: '\2' (use: \3)",
+                texto,
             )
             texto = re.sub(r"^argument (.+?): expected one argument$", r"falta o valor de \1", texto)
             linhas += ap.conclusao(
@@ -4550,9 +4555,16 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 codigo_nome = 1
                 continue
             nome, motivo = _nome_link_fila(link, dono)
-            _linha(_rotulo_link_fila(dono, tipo, ident, nome))
-            if not nome and motivo:
-                _linha(f"Sem o nome: {motivo}")
+            rotulo_nome = _rotulo_link_fila(dono, tipo, ident, nome)
+            if atalho:
+                # Atalho: nome em texto puro, uma linha, sem ANSI.
+                print(rotulo_nome)
+                if not nome and motivo:
+                    print(f"Sem o nome: {motivo}")
+            else:
+                _linha(rotulo_nome)
+                if not nome and motivo:
+                    _linha(f"Sem o nome: {motivo}")
         return codigo_nome
     if acao == "adicionar":
         try:

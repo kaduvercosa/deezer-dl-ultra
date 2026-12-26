@@ -147,3 +147,18 @@ def test_doctor_respiro_entre_painel_e_resumo(tmp_path, monkeypatch, capsys):
     linhas = _sem_ansi(capsys.readouterr().out).splitlines()
     indice = next(i for i, parte in enumerate(linhas) if "Doctor:" in parte)
     assert linhas[indice - 1] == ""  # respiro, nada agarrado no painel
+
+
+def test_linha_url_inteira_no_estreito(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "24")
+    texto = _sem_ansi(linha("Página local de login aberta em: http://127.0.0.1:11113/"))
+    assert "http://127.0.0.1:11113/" in [parte.strip() for parte in texto.splitlines()]
+
+
+def test_erro_valor_invalido_identifica_opcao(monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "40")
+    with pytest.raises(SystemExit):
+        cli.main(["search", "abba", "-t", "faixa"])
+    erro = _sem_ansi(capsys.readouterr().err)
+    assert "Valor inválido para -t" in " ".join(erro.split())
+    assert "Comando desconhecido" not in erro

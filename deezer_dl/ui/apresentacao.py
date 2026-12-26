@@ -139,7 +139,8 @@ def linha(
         bruto,
         width=max(10, limite - recuo),
         subsequent_indent=" " * max(0, recuo_cont - recuo),
-        break_long_words=True,
+        # URL/caminho longo fica inteiro (copiável), nunca partido.
+        break_long_words=False,
         break_on_hyphens=False,
     ) or [bruto]
     # Marcador/emoji antes do rótulo ("📂 Pasta: ...") fica fora da cor.
