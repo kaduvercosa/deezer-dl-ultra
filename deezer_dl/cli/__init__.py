@@ -6058,6 +6058,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_organize else 0
     elif args.comando == "lyrics":
+        # Config atual relida na hora: --force sobrescreve com o
+        # desenho vigente (formato/local/tradução), não o do início
+        # de uma sessão longa nem padrão desatualizado.
+        settings = _settings(args)
         # Retroativo pelo motor do núcleo, com workers reais
         # (--max-workers): cada arquivo é independente.
         if getattr(args, "formato", ""):
@@ -6112,7 +6116,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
             pulados_letra = len(arquivos) - len(a_processar_letra)
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
 
+        concluidas_letra = [0]
+
         def _checkpoint_letra(resultado) -> None:
+            concluidas_letra[0] += 1
+            caminho_c, estado_c, _fonte_c = resultado
+            largura = len(str(len(a_processar_letra)))
+            print(
+                f"[{concluidas_letra[0]:0{largura}d}/{len(a_processar_letra)}] "
+                f"{_nome_musica_artista(caminho_c)} — {estado_c}",
+                flush=True,
+            )
             # Marca já, por arquivo concluído (review devin PR #8):
             # gravada e já completa viram progresso; sem-letra/
             # sem-tags continua pendente p/ próxima execução.
