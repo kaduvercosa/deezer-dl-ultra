@@ -318,8 +318,19 @@ def _pasta_legada_existente(nova: str, legada: str) -> str:
         return nova  # agrupador (Playlist/Album) nunca é a coleção
     if os.path.basename(legada).casefold() in ("album", "single", "ep", "playlist"):
         # Nome igual ao agrupador: só é coleção legada com evidência
-        # no próprio diretório (sentinela/m3u), não áudio recursivo.
-        if not any(os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u")):
+        # no próprio diretório (sentinela/m3u ou áudio direto, p/
+        # playlist antiga baixada com --no-m3u), não áudio recursivo
+        # de subpastas do agrupador.
+        evidencia = any(
+            os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u")
+        ) or (
+            os.path.isdir(legada)
+            and any(
+                nome.lower().endswith(_EXTENSOES_CONHECIDAS) and os.path.isfile(os.path.join(legada, nome))
+                for nome in os.listdir(legada)
+            )
+        )
+        if not evidencia:
             return nova
     candidatas = [legada]
     pai, base = os.path.dirname(legada), os.path.basename(legada)
@@ -724,29 +735,44 @@ def _pastas_variantes_etiqueta(
     completo nunca reaproveita a prévia de 30s que mora lá.
     """
     marcador = "ZZETIQUETAZZ"
-    nome_marcador = os.path.basename(pasta_album(settings, faixa, quality_tag=marcador))
-    if marcador not in nome_marcador:
+    caminho_marcador = pasta_album(settings, faixa, quality_tag=marcador)
+    if marcador not in caminho_marcador:
         return []
-    prefixo, sufixo = nome_marcador.split(marcador, 1)
-    pai = os.path.dirname(pasta_base) or "."
-    base = os.path.basename(pasta_base)
+    # Etiqueta pode estar em segmento intermediário
+    # (Album/[{quality_tag}]/{album_title}): varre irmãs daquele
+    # segmento e reconstrói o resto do caminho.
+    antes, depois = caminho_marcador.split(marcador, 1)
+    pai_segmento = os.path.dirname(antes) or "."
+    prefixo = os.path.basename(antes)
+    resto = depois.split(os.sep, 1)
+    sufixo = resto[0]
+    cauda = resto[1] if len(resto) > 1 else ""
+    # Além do pai do segmento no modelo atual, varre o pai da base
+    # planejada e a raiz da biblioteca: entrega legada (álbum direto
+    # na raiz, antes do agrupador Album/) continua reconhecida.
+    pais: list[str] = []
+    for pai in (pai_segmento, os.path.dirname(pasta_base), settings.directory):
+        if pai and os.path.abspath(pai) not in {os.path.abspath(x) for x in pais}:
+            pais.append(pai)
     variantes: list[str] = []
-    try:
-        entradas = sorted(os.listdir(pai))
-    except OSError:
-        return []
-    nome_preview = _nome_pasta_preview(settings, faixa) if excluir_preview else ""
-    for entrada in entradas:
-        if entrada == base or entrada == nome_preview or not entrada.startswith(prefixo):
+    for pai in pais:
+        try:
+            entradas = sorted(os.listdir(pai))
+        except OSError:
             continue
-        if sufixo and not entrada.endswith(sufixo):
-            continue
-        meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
-        if meio in ("", "[]", "[ ]"):
-            continue
-        caminho = os.path.join(pai, entrada)
-        if os.path.isdir(caminho):
-            variantes.append(caminho)
+        for entrada in entradas:
+            if not entrada.startswith(prefixo):
+                continue
+            if sufixo and not entrada.endswith(sufixo):
+                continue
+            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+            if meio in ("", "[]", "[ ]") or (excluir_preview and "MP3 prévia" in entrada):
+                continue
+            caminho = os.path.join(pai, entrada, cauda) if cauda else os.path.join(pai, entrada)
+            if os.path.abspath(caminho) == os.path.abspath(pasta_base):
+                continue
+            if os.path.isdir(caminho) and caminho not in variantes:
+                variantes.append(caminho)
     return variantes
 
 
@@ -2499,7 +2525,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                         movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
             else:
                 os.makedirs(destino_pasta, exist_ok=True)
-                for raiz, _pastas, arquivos in os.walk(origem):
+                for raiz, pastas, arquivos in os.walk(origem):
+                    pastas[:] = [
+                        nome for nome in pastas if os.path.abspath(os.path.join(raiz, nome)) != destino_abs
+                    ]
                     if os.path.abspath(raiz).startswith(destino_abs + os.sep):
                         continue
                     for nome in arquivos:

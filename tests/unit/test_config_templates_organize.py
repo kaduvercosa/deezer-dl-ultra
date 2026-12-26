@@ -154,3 +154,35 @@ def test_devin_limitador_historico_compartilhado():
         assert len(dois._instantes) == 1
     finally:
         cliente_mod._INSTANTES_API.clear()
+
+
+def test_devin_etiqueta_pasta_pai_e_csv_duplicatas(tmp_path):
+    from deezer_dl.downloads.downloader import _pastas_variantes_etiqueta
+
+    settings = Settings(
+        directory=str(tmp_path), folder_format="Album/[{quality_tag}]/{album_title}", quality=3
+    )
+    entregue = tmp_path / "Album" / "[FLAC 24／96]" / "Álbum"
+    entregue.mkdir(parents=True)
+    (entregue / "03. Um.flac").write_bytes(MP3)
+    base = pasta_album(settings, _faixa())
+    assert str(entregue) in _pastas_variantes_etiqueta(settings, base, _faixa())
+
+    import csv
+    import io
+
+    from deezer_dl.biblioteca.catalogo import relatorio_review_csv
+
+    texto = relatorio_review_csv({"resumo": {}, "duplicatas": {"h": ["Mix; Vol. 1/01.mp3", "Backup/01.mp3"]}})
+    linhas = list(csv.reader(io.StringIO(texto), delimiter=";"))
+    assert all(len(linha) == 2 for linha in linhas)
+    assert ["duplicata_1", "Mix; Vol. 1/01.mp3"] in linhas
+
+
+def test_devin_playlist_ep_legada_sem_m3u(tmp_path):
+    settings = Settings(directory=str(tmp_path))
+    ep = tmp_path / "EP"
+    ep.mkdir()
+    (ep / "01. Um.mp3").write_bytes(MP3)
+    plano = planejar_playlist(settings, None, "EP", [_faixa()])
+    assert plano.pasta == str(ep)
