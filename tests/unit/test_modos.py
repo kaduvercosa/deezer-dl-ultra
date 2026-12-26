@@ -134,13 +134,20 @@ def test_export_import_retry(biblioteca, monkeypatch, tmp_path):
     rotas = {
         "/playlist/9": {"id": 9, "title": "Minha", "tracks": {"data": [FAIXA_JSON], "total": 1}},
         "/playlist/9/tracks": {"data": [FAIXA_JSON], "total": 1},
+        "/search": {"data": [FAIXA_JSON], "total": 1},
     }
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: cliente(rotas))
     manifesto = str(tmp_path / "playlist.json")
     assert cli.main(["export-playlist", "https://www.deezer.com/playlist/9", "-o", manifesto]) == 0
     dados = json.loads(open(manifesto).read())
-    assert dados["faixas"][0]["id"] == "3135556"
-    assert cli.main(["import-playlist", manifesto, "--dry-run"]) in (0, 1)
+    assert dados["format"] == "ultra-playlist"
+    assert dados["version"] == 1
+    assert dados["service"] == "deezer"
+    assert dados["name"] == "Minha"
+    assert dados["tracks"][0]["title"] == "One More Time"
+    assert dados["tracks"][0]["artist"] == "Daft Punk"
+    assert dados["tracks"][0]["isrc"] == "GBDUW0000059"
+    assert cli.main(["import-playlist", manifesto, "--dry-run"]) == 0
     pasta = tmp_path / "retry"
     pasta.mkdir()
     (pasta / ".missing.txt").write_text("#contexto:album:302127\n3135556\n")
