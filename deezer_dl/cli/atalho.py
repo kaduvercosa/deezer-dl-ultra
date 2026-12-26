@@ -89,6 +89,10 @@ class Emissor:
         mesmo com o arquivo baixado. Nunca manda menor que o já
         enviado (a-Shell rejeita e dá timeout).
         """
+        if feito == 0 and self._anel_feito > self._anel_base:
+            # Novo plano/item da fila: base avança p/ o já feito,
+            # senão o total da sessão subconta os planos anteriores.
+            self._anel_base = self._anel_feito
         total_unidades = self._anel_base + max(total, 1) * ESCALA_ANEL
         feito_unidades = self._anel_base + min(max(feito, 0), max(total, 1)) * ESCALA_ANEL
         if feito_unidades < self._anel_feito:
