@@ -195,6 +195,7 @@ def montar_tags(
     forcar_ordem_comentario: bool = False,
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
+    musicbrainz_ids: dict[str, Any] | None = None,
 ) -> dict[str, list[str]]:
     tags: dict[str, list[str]] = {}
 
@@ -257,6 +258,13 @@ def montar_tags(
     # "não explícita" e ``None`` (desconhecido) não inventa nem apaga.
     if faixa.explicita:
         por("EXPLICIT", "1")
+    if musicbrainz_ids:
+        # Só IDs conferidos pelo núcleo (título/versão/álbum/artista);
+        # ausente não apaga o que outro programa gravou.
+        por("MUSICBRAINZ_TRACKID", musicbrainz_ids.get("track"))
+        por("MUSICBRAINZ_ALBUMID", musicbrainz_ids.get("album"))
+        artistas_mb = musicbrainz_ids.get("artists") or []
+        lista("MUSICBRAINZ_ARTISTID", [str(a) for a in artistas_mb])
     if replaygain is not None:
         ganho_db, pico = replaygain
         por("REPLAYGAIN_TRACK_GAIN", f"{ganho_db:.2f} dB")
@@ -289,6 +297,7 @@ def gravar(
     dry_run: bool = False,
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
+    musicbrainz_ids: dict[str, Any] | None = None,
 ) -> list[str]:
     """Grava só o que mudou; devolve os campos alterados (diff real).
 
@@ -315,6 +324,7 @@ def gravar(
         forcar_ordem_comentario=forcar_ordem_comentario,
         omitir=omitir,
         replaygain=replaygain,
+        musicbrainz_ids=musicbrainz_ids,
     )
     removidas = list(chaves_removidas(omitir))
     if faixa.explicita is False and "EXPLICIT" not in removidas:
@@ -541,6 +551,18 @@ def _gravar_mp4(
             if list(audio.tags.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
                 audio.tags[atomo_livre] = [v.encode("utf-8") for v in valores]
                 mudancas.append(chave)
+    # MusicBrainz no M4A com os nomes do Picard (devin PR #10).
+    for chave, nome_picard in (
+        ("MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"),
+        ("MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"),
+        ("MUSICBRAINZ_ARTISTID", "MusicBrainz Artist Id"),
+    ):
+        valores_mb = tags.get(chave)
+        if valores_mb:
+            atomo_mb = f"----:com.apple.iTunes:{nome_picard}"
+            if list(audio.tags.get(atomo_mb, [])) != [v.encode("utf-8") for v in valores_mb]:
+                audio.tags[atomo_mb] = [v.encode("utf-8") for v in valores_mb]
+                mudancas.append(chave)
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
         if valores and list(audio.tags.get(atomo, [])) != valores:
@@ -593,6 +615,7 @@ def _gravar_mp3(
         TPUB,
         TRCK,
         TXXX,
+        UFID,
         USLT,
     )
     from mutagen.mp3 import MP3
@@ -659,6 +682,30 @@ def _gravar_mp3(
             id3.delall("TPOS")
             id3.add(TPOS(encoding=3, text=texto))
             mudancas.append("DISCNUMBER")
+    # MusicBrainz no padrão Picard (igual ao núcleo/qobuz): track
+    # em UFID http://musicbrainz.org, álbum/artista em TXXX.
+    if tags.get("MUSICBRAINZ_TRACKID"):
+        atuais_ufid = [
+            q.data.decode("ascii", "replace")
+            for q in id3.getall("UFID")
+            if q.owner == "http://musicbrainz.org"
+        ]
+        if atuais_ufid != tags["MUSICBRAINZ_TRACKID"]:
+            for quadro in list(id3.getall("UFID")):
+                if quadro.owner == "http://musicbrainz.org":
+                    del id3[quadro.HashKey]
+            id3.add(UFID(owner="http://musicbrainz.org", data=tags["MUSICBRAINZ_TRACKID"][0].encode()))
+            mudancas.append("MUSICBRAINZ_TRACKID")
+    for chave, descricao in (
+        ("MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"),
+        ("MUSICBRAINZ_ARTISTID", "MusicBrainz Artist Id"),
+    ):
+        if tags.get(chave):
+            atuais_mb = [str(v) for q in id3.getall(f"TXXX:{descricao}") for v in q.text]
+            if atuais_mb != tags[chave]:
+                id3.delall(f"TXXX:{descricao}")
+                id3.add(TXXX(encoding=3, desc=descricao, text=tags[chave]))
+                mudancas.append(chave)
     for chave in (
         "DEEZER_ID",
         "ISRC",

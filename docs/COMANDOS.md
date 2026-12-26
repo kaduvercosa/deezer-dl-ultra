@@ -1,13 +1,16 @@
 # Comandos do deezer-dl-ultra
 
 Comandos: `dzdl` e `deezer-dl` (mesmo programa). Sem comando, abre a
-home. `dzdl <comando> --help` detalha cada um. Aliases iguais aos
-irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
+home (logo DEEZER-DL/ULTRA, DZDL no estreito, painéis do núcleo,
+aviso de versão nova do PyPI; `DEEZER_DL_NO_UPDATE_CHECK=1` desliga).
+`dzdl <comando> --help` detalha cada um em painéis agrupados.
+Aliases iguais aos irmãos (i/interactive/fun, sp, sf, ip, dups,
+clean, rename, add, artist-review, profile, profiles...).
 
 ## Conta
 - `login` — sessão ARL (`--browser`, `--from-browser`, `--web`,
   `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
-- `auth` / `user` / `me` — estado do login, sem expor segredo
+- `auth` / `user` / `me` / `profile` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
 - `config` — show/set/reset/path; `config reset` é o assistente
 - `doctor` — diagnóstico (login, stream, ultra-core, pasta)
@@ -44,7 +47,21 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 - `watch [pasta]` — observa a pasta e completa letras de áudios novos/alterados
   (`--intervalo SEG`, `--every MIN`, `--uma-vez`, `--force`); não é alias de favoritos
 - `import-playlist <arquivo>` / `export-playlist <url>`
-- `artists`, `fila` (única udl/Qobuz/Tidal/Deezer: adicionar/listar/nome/repetir/retry/limpar/remover/baixar), `adicionar <url>`, `retry [pasta]`, `atalho`, `sync-db`
+- Discografia de artista: teto `default_limit` (500, paginado, não 100 fixo);
+  filtros `--since/--before DATA`, `--filter-label GRAVADORA`, `--eps` (só EPs),
+  `-s/--smart-discography` (tributo/feature/duplicado fora), cada corte avisado
+- Flags de download dos irmãos: `-e/--embed-art`, `--embedded-art-size`/
+  `--saved-art-size` (50..600/max/org, variante da URL da capa Apple/Deezer),
+  `--only-synced-lyrics`, `--no-embed-lyrics`, `--ffmpeg-location`,
+  `-fbff/--fallback-folder-format`, `--playlist-folder-format`,
+  `--multiple-disc-*`, `--no-progress`, `--progress-json`, `--abrir-pasta`,
+  `--notificar` (ou `notificar=true`), `--no-credits`/`--with-credits`
+  (Tracklist.txt de créditos por álbum), `--musicbrainz` (IDs conferidos)
+- `artists [--modo alfabetica|sorteio] [--sem-sincronizar]` (biblioteca +
+  favoritos da conta quando a sessão expõe), `fila` (única
+  udl/Qobuz/Tidal/Deezer: adicionar/add/listar/nome/repetir/retry/limpar/remover/baixar),
+  `adicionar`/`add <url>`, `retry [pasta]`, `atalho`, `sync-db`, `--purge`
+  (apaga o índice local `catalogo-local.json`)
 - `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
 
 ## Biblioteca local
@@ -58,7 +75,7 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
   --max-workers, --resume/--incremental)
-- `duplicates [--por-isrc]`, `cleanup`, `organize` (relacionados, --undo, --show-files),
+- `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
   `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
   `inspect <arquivo|pasta>` (`--resumo`/`--completo`)

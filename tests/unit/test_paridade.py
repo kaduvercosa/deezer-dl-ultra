@@ -239,8 +239,8 @@ def test_capa_playlist_agrupa_por_album(monkeypatch):
     chamadas = []
     monkeypatch.setattr(
         capa_mod,
-        "buscar_capa_album",
-        lambda settings, cliente, grupo: chamadas.append(grupo[0].album_id) or (b"x", "Deezer"),
+        "buscar_capas_album",
+        lambda settings, cliente, grupo: chamadas.append(grupo[0].album_id) or (b"x", b"x", "Deezer"),
     )
     faixas = [
         _faixa(id="1", album_id="a"),

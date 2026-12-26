@@ -97,6 +97,8 @@ def resultado_de(item: dict[str, Any], tipo: str) -> ResultadoBusca:
         capa_url=capa,
         link=_texto(item.get("link")),
         isrc=_texto(item.get("isrc")),
+        record_type=_texto(item.get("record_type")).lower(),
+        gravadora=_texto(_dict(item.get("label")).get("name")),
     )
 
 
@@ -511,6 +513,17 @@ class ClienteDeezer:
     def favoritos_albuns(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
         return [resultado_de(a, "album") for a in self._paginas("/user/me/albums", limite)]
+
+    def favoritos_artistas(self, limite: int = 500) -> list[ResultadoBusca]:
+        """Artistas favoritos da conta (OAuth); ARL não expõe a lista.
+
+        Sem access_token devolve ``[]`` -- quem chama avisa e mostra a
+        biblioteca local, sem inventar rota de gateway não provada.
+        """
+        self._exigir_login()
+        if not self.access_token:
+            return []
+        return [resultado_de(a, "artist") for a in self._paginas("/user/me/artists", limite)]
 
     def minhas_playlists(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()

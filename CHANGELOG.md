@@ -2,6 +2,25 @@
 
 ## Em desenvolvimento
 
+- Paridade (fatia 3): home pelo `render_home` do núcleo (logo
+  DEEZER-DL/ULTRA em 62+, DZDL em 40, versão em cinza, sessão,
+  probe de update do PyPI) e `--help` em painéis agrupados do
+  parser real; config que era morta agora vale
+  (`smart_discography`, `embedded_art_size`/`saved_art_size`,
+  `progress_bar`/`progress_json`, `no_credits` com Tracklist.txt
+  de créditos, `musicbrainz` com IDs conferidos); flags dos
+  irmãos (`--embed-art`, tamanhos de capa, `--only-synced-lyrics`,
+  `--ffmpeg-location`, `--fallback-folder-format`, `--abrir-pasta`,
+  `--notificar`, `--no-embed-lyrics`, `--no-progress`,
+  `--since`/`--before`, `--filter-label`, `--smart-discography`,
+  `--eps`, `--purge`); discografia sem teto fixo de 100
+  (`default_limit` paginado) com filtros avisados; aliases
+  `add`/`artist-review`/`profile`; `artists --modo sorteio` e
+  favoritos da conta, `duplicates --mover/--desfazer`, `stats`
+  com formatos. Fila única: campo `resultado` da `Adicao` do
+  núcleo (era `estado`, quebrava com o ultra-core que já delega
+  deezer).
+
 - Capa Apple HQ volta a encontrar em faixa avulsa/playlist parcial:
   a prova de identidade recebia o tamanho do grupo baixado como
   total do álbum (`Deezer 1, Apple 13`) e vetava todo candidato,
