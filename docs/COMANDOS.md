@@ -12,8 +12,10 @@ clean, rename, add, artist-review, profile, profiles...).
   `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
 - `auth` / `user` / `me` / `profile` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
-- `config` — show/set/reset/path; `config reset` é o assistente
-- `doctor` — diagnóstico (login, stream, ultra-core, pasta)
+- `config` — show/get/set/path/completar/backup/exportar/importar/validar/reset
+  (`reset -y` grava padrão com backup; sem terminal nunca trava esperando prompt)
+- `doctor` — diagnóstico (login, stream, ultra-core, origem pip/editável/clone;
+  `--json` sai 1 com falha, `--fix --dry-run` é prévia)
 - `perfil` / `perfis` — perfis de configuração
 
 ## Baixar e buscar
@@ -28,44 +30,30 @@ clean, rename, add, artist-review, profile, profiles...).
   `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
   apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
   capa do Deezer só como última opção se a Apple HQ não encontrar;
-  `--no-og-cover` desliga a Apple), planejamento de alvos/artista/
+  `--no-og-cover` desliga a Apple), `--force` rebaixa e sobrescreve
+  o existente pela config atual sem prompt; existente íntegro é
+  auditado/completado (capa Apple provada, letra sincronizada,
+  tags faltantes, COMMENT deduplicado) sem rebaixar, e
+  truncado/prévia/corrompido rebaixa mantendo o original se
+  falhar. Planejamento de alvos/artista/
   playlist-como-álbuns/retry em paralelo. `--segment-workers` e
   `--download-parts` foram removidos (stream completo é fronteira;
   chave antiga no config é ignorada).
 - `search [termo]` — busca interativa no catálogo (gateway com ARL; pública fallback) sobre o seletor do
-  núcleo (`-t track|album|artist|playlist|favorites`, `-n/-l`, `--indice` paginação,
+  núcleo (`-t track|album|artist|playlist`, `-n/-l`, `--indice` paginação,
   `-sd` ordenar por data, `-sq/--skip-quality`, `--layout tabela|cartao|compacto`,
   `--multiplo`, `--enfileirar`, `--listar`, `--interativo` textual sem TTY/a-Shell).
   No terminal: ↑↓ mover, espaço marcar, Enter baixar, `f` enfileirar, `→` abrir
   (artista→álbuns→faixas, álbum/playlist→faixas), `←` voltar, `m` mais resultados,
-  `s` data, `q` sair; histórico ↑↓ persistido. Sem termo abre menu de tipo
-  (faixas/álbuns/artistas/playlists/favoritos; favoritos abre submenu).
-  Com termo e sem `-t`, busca faixas. `--atalho` baixa/enfileira o 1º resultado.
-- `lucky <termo> [-n N] [-t tipo]` — baixa os N primeiros resultados
-  (padrão 1, teto 100), em ordem; falha de um não aborta os demais.
-  `--atalho` sem lista, com banner/resumo total.
-- `sync-playlist <url>` / `sync-favorites` — diff nominal conta x pasta da
-  coleção (`[03/16] Música - Artista [E]`, sem caminho): a baixar, já
-  sincronizadas e órfãs. Confirma no terminal; `-y/--yes`, `--force`,
-  `--every MIN` e `--atalho` não perguntam. `--download-new` (novos desde a
-  última sync), `--download-missing` (faltantes na pasta), `--dry-run` prévia.
-  Órfã com `DEEZER_ID` fora da coleção vai p/ `_removidas/` (com `.lrc`/`.ttml`,
-  sem sobrescrever/apagar) só após download ok; sem ID nunca sai e pode ser
-  reconhecida por ISRC ou título+artista. Repetir é idempotente.
-  Pasta de outra coleção homônima é recusada; legada sem dono e
-  lista truncada preservam órfãs. Prévia não dispensa download
-  completo. Repetir é idempotente.
+  `s` data, `q` sair; histórico ↑↓ persistido. Sem termo abre o prompt de pesquisa.
+- `lucky <termo>` — primeiro resultado da busca
+- `sync-playlist <url>` / `sync-favorites` — sincronizar com diff conta x disco:
+  `--download-new` (novos desde a última sync, estado guardado),
+  `--download-missing` (faltantes no disco por `DEEZER_ID`), `--every MIN`
+  repete até Ctrl+C; removidos da conta só são relatados, nunca apagados
 - `watch [pasta]` — observa a pasta e completa letras de áudios novos/alterados
   (`--intervalo SEG`, `--every MIN`, `--uma-vez`, `--force`); não é alias de favoritos
-- `import-playlist <arquivo> [--name NOME]` — TXT/CSV/JSON (Ultra Playlist v1,
-  legado, Spotify/Exportify/Last.fm/ListenBrainz) com matching ID/ISRC exato e
-  fuzzy: ≥75% aceita, 60–75% pergunta (ou `--auto`), <60% pula. Menu no
-  terminal; `--force` sem menu/prompt, `--dry-run` só prévia, `--atalho` sem
-  menu/lista. Baixa p/ pasta da playlist (`--name` nomeia); sem rota verificada
-  p/ criar playlist na conta Deezer.
-- `export-playlist <url|pasta> -o <arquivo>` — manifesto Ultra Playlist v1
-  (só metadados, sem caminho local). `--force` sobrescreve sem prompt e é
-  idempotente; `--dry-run` prévia sem gravar; `--json` JSON puro.
+- `import-playlist <arquivo>` / `export-playlist <url>`
 - Discografia de artista: teto `default_limit` (500, paginado, não 100 fixo);
   filtros `--since/--before DATA`, `--filter-label GRAVADORA`, `--eps` (só EPs),
   `-s/--smart-discography` (tributo/feature/duplicado fora), cada corte avisado
@@ -81,25 +69,36 @@ clean, rename, add, artist-review, profile, profiles...).
   udl/Qobuz/Tidal/Deezer: adicionar/add/listar/nome/repetir/retry/limpar/remover/baixar),
   `adicionar`/`add <url>`, `retry [pasta]`, `atalho`, `sync-db`, `--purge`
   (apaga o índice local `catalogo-local.json`)
-- `--atalho` em `dl`, `search`, `lucky`, `sync-playlist`, `sync-favorites`,
-  `import-playlist` e `retry`: Atalho do iOS, telas de 32 ordenadas e resumo
-  total em texto puro com nome nos avisos/falhas, sem painel/lista/prompt
+- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas por item
+  (Download/Capa/Letra/provedor + sincronia/Tags/Pronta, 1 s/tela) e resumo
+  total em texto puro com nome; `adicionar --atalho <url|@arquivo> [flags]`
+  guarda as flags no item e confirma com `Artista — Título`;
+  `fila baixar|retry [--atalho] [--simular] [N]` consome a ordem global
+  delegando qobuz/tidal ao dono; `config reset --force` grava os padrões
+  sem prompt (idempotente)
 
 ## Biblioteca local
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
   unificado, COMMENT 8 categorias, relatório; `--offline`, `--suggest-names`,
   `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
+  `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
+  deduplicado pela config atual, sem prompt e ignorando
+  resume/incremental (`--offline --force` só local),
   `--max-workers` reais, `--limit` corta só as gravações, cálculo sobre o álbum
   inteiro); `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
   R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --max-workers, --resume/--incremental)
+  --max-workers, --resume/--incremental); sem `--force` completa
+  faltante e sobe provedor sem sincronia p/ sincronizada (manual
+  sem origem fica), com `--force` rebusca tudo pela config atual
+  sem prompt e sem regredir sincronizada; motivo conciso por item
+  quando não dá
 - `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
+  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]`, `stats [--artistas|--generos|--anos]`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
-  `inspect <arquivo|pasta>` (`--resumo`/`--completo`)
+  `inspect <arquivo|pasta> [outro]` (`--resumo`/`--completo`/`--auditar`/`--comparar`/`--abrir`/`--espectro`/`--sem-espectro`)
 
 ## Automação e seleção (download)
 - `-b/--blacklist <arquivo>` — palavras-chave (uma por linha, `#` comenta) para pular
@@ -120,7 +119,9 @@ clean, rename, add, artist-review, profile, profiles...).
   `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
 
 ## Sistema
-- `completion`, `update`, `hooks`
+- `completion` (gerado do parser: comandos/aliases/flags), `update [-y|--force|--dry-run]`,
+  `hooks [--exemplos|--json]`; modos locais aceitam `--force` (config atual, sem
+  prompt, vence resume) e `tags`/`lyrics`/`organize`/`duplicates` têm `--undo`
 
 ## Ajuda completa (`dzdl --help`)
 
@@ -141,18 +142,17 @@ positional arguments:
   comando
     dl                  baixar faixa, álbum ou playlist
     search (i, interactive, fun)
-                        buscar no catálogo (sem termo: menu tipo/favoritos)
-    lucky               baixar os N primeiros resultados da busca
-    sync-playlist (sp)  sincronizar playlist com a pasta (diff nominal,
-                        órfãs p/ _removidas/)
+                        buscar no catálogo (interativo no terminal)
+    lucky               baixar o primeiro resultado da busca
+    sync-playlist (sp)  sincronizar playlist com a biblioteca (diff disco x
+                        conta)
     sync-favorites (sf)
-                        sincronizar favoritos com a pasta (diff nominal,
-                        órfãs p/ _removidas/)
+                        sincronizar favoritos da conta (diff disco x conta)
     watch               observar pasta e completar letras de áudios
                         novos/alterados
     import-playlist (ip)
-                        importar playlist de arquivo (matching ISRC/fuzzy)
-    export-playlist     exportar manifesto Ultra Playlist v1
+                        importar playlist de arquivo
+    export-playlist     exportar manifesto Ultra Playlist
     hooks               mostra eventos/hooks configurados (sem executar)
     fila                fila de links para baixar depois
     tags                retag retroativo local
