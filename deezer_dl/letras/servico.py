@@ -55,6 +55,7 @@ def buscar_e_gravar(
     engine: Any = None,
     etapa: Callable[[str], None] | None = None,
     tempo_maximo: float | None = None,
+    exigir_sincronizada: bool = False,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -68,6 +69,10 @@ def buscar_e_gravar(
     nativo entrar sem travar o download. O motor grava numa cópia
     temporária isolada: só publica no caminho real se chegar no
     prazo, então letra tardia nunca sobrescreve o fallback.
+    ``exigir_sincronizada`` (upgrade de letra sem sincronia ou
+    ``only_synced_lyrics``): resultado sem sincronia é descartado
+    sem publicar -- sincronizada nunca regride p/ sem sincronia e
+    sem-sincronia de provedor não troca por outra sem-sincronia.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
@@ -159,6 +164,19 @@ def buscar_e_gravar(
                 raise caixa["erro"]
             resultado = caixa.get("resultado")
             sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            if (
+                sucesso
+                and exigir_sincronizada
+                and not (isinstance(resultado, dict) and resultado.get("synchronized"))
+            ):
+                fonte = resultado.get("source") if isinstance(resultado, dict) else None
+                return {
+                    "success": False,
+                    "source": fonte,
+                    "synchronized": False,
+                    "descartada_sem_sincronia": True,
+                    "error": "provedor só entregou letra sem sincronia",
+                }
             if sucesso:
                 # Publica só o que o motor gravou na cópia: sidecars
                 # e o áudio com a letra embutida.
@@ -286,6 +304,76 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     return " · ".join(partes)
 
 
+def _combo_da_origem(parte: str) -> tuple[str, str]:
+    """(formato, local) registrados numa parte da origem."""
+    sufixo = parte.rsplit(" · ", 1)[-1].strip().lower()
+    if "/" in sufixo:
+        formato, _, local = sufixo.partition("/")
+        return formato, local
+    if sufixo in ("embutida", "arquivo"):
+        return "", sufixo
+    return "", ""
+
+
+def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
+    formatos = ("lrc", "ttml") if formato == "ambos" else (formato,)
+    locais = ("arquivo", "embutida") if local == "ambos" else (local,)
+    return {(fmt, loc) for fmt in formatos for loc in locais if fmt and loc}
+
+
+def provedor_sem_sync_saida(origem: str, formato: str, local: str) -> bool:
+    """Origem prova provedor sem sincronia p/ esta saída?
+
+    Origem pode ter uma parte por combinação formato×local
+    (``... · lrc/arquivo; ... · ttml/embutida``): parte de outra
+    combinação não prova nada sobre esta saída (manual não vira
+    provedor, e provedor sem sincronia não some atrás de outra
+    saída sincronizada). ``ambos`` vale só na dimensão registrada;
+    parte legada sem formato/local vale p/ todas.
+    """
+    for parte in origem.split("; "):
+        if "sem sincronização" not in parte.lower():
+            continue
+        formato_parte, local_parte = _combo_da_origem(parte)
+        if not formato_parte and not local_parte:
+            return True
+        if (formato, local) in _combos_expandidos(formato_parte or formato, local_parte or local):
+            # Dimensão ausente na parte legada não restringe.
+            if formato_parte and formato_parte not in (formato, "ambos"):
+                continue
+            if local_parte and local_parte not in (local, "ambos"):
+                continue
+            return True
+    return False
+
+
+def mesclar_origem_letra(atual: str, nova: str) -> str:
+    """Origem nova substitui só as combinações que ela cobre."""
+    if not atual:
+        return nova
+    formato_nova, local_nova = _combo_da_origem(nova)
+    if not formato_nova and not local_nova:
+        return nova
+    cobertos = _combos_expandidos(formato_nova or "ambos", local_nova or "ambos")
+    partes: list[str] = []
+    for parte in atual.split("; "):
+        formato_parte, local_parte = _combo_da_origem(parte)
+        if not formato_parte and not local_parte:
+            continue
+        combos = _combos_expandidos(formato_parte or "ambos", local_parte or "ambos")
+        restantes = combos - cobertos
+        if not restantes:
+            continue
+        if restantes == combos:
+            partes.append(parte)
+            continue
+        # Desdobra preservando só combinações não substituídas.
+        base = parte.rsplit(" · ", 1)[0]
+        for formato_restante, local_restante in sorted(restantes):
+            partes.append(f"{base} · {formato_restante}/{local_restante}")
+    return "; ".join([*partes, nova])
+
+
 def saidas_faltantes(settings: Settings, caminho: str) -> list[tuple[str, str]]:
     """(formato, local) da matriz configurada ainda sem saída no disco."""
     import os
@@ -309,8 +397,80 @@ def saidas_faltantes(settings: Settings, caminho: str) -> list[tuple[str, str]]:
     return faltantes
 
 
+def texto_sincronizado(texto: str, formato: str = "lrc") -> bool:
+    """Texto tem sincronia provada no próprio conteúdo?
+
+    LRC: linhas com timestamp ``[mm:ss.xx]`` (tradução intercalada
+    repete o mesmo timestamp e conta igual). TTML: ``begin=``.
+    Uma linha só com timestamp também prova (interlúdio curto).
+    """
+    import re
+
+    if not (texto or "").strip():
+        return False
+    if formato == "ttml":
+        return bool(re.search(r'\bbegin="[^"]+"', texto))
+    return bool(re.search(r"(?m)^\[\d+:\d{2}(?:\.\d+)?\]", texto))
+
+
+def saidas_letra(settings: Settings, caminho: str) -> list[dict[str, Any]]:
+    """Cada saída pedida (formato x local) com existe/sincronizada.
+
+    É a auditoria do existente: saída presente sem sincronia não é
+    "completa" quando a config pede sincronizada, e saída ausente
+    é faltante -- as duas coisas separadas, sem rebuscar à toa.
+    """
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+    tags = _tags(caminho)
+    locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
+    formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+    saidas: list[dict[str, Any]] = []
+    for formato in formatos:
+        for local in locais:
+            texto = ""
+            if local == "arquivo":
+                destino = os.path.splitext(caminho)[0] + f".{formato}"
+                if os.path.isfile(destino):
+                    try:
+                        with open(destino, encoding="utf-8", errors="replace") as fh:
+                            texto = fh.read()
+                    except OSError:
+                        texto = ""
+            elif formato == "ttml":
+                valores = tags.get("lyrics_ttml") or []
+                texto = valores[0] if valores else ""
+            else:
+                texto = letra_embutida(caminho)
+            saidas.append(
+                {
+                    "formato": formato,
+                    "local": local,
+                    "existe": bool(texto.strip()),
+                    "sincronizada": texto_sincronizado(texto, formato),
+                }
+            )
+    return saidas
+
+
+def origem_letra_registrada(caminho: str) -> str:
+    """Slot LETRA do COMMENT (provedor · sincronia), ``""`` se ausente."""
+    try:
+        from deezer_dl.tags import escrita as tags_escrita
+
+        return tags_escrita.origem_do_comentario(caminho, "letra")
+    except Exception:
+        return ""
+
+
 def gravar_letra_nativa(
-    settings: Settings, faixa: Faixa, caminho: str, texto: str, sincronizada: bool
+    settings: Settings,
+    faixa: Faixa,
+    caminho: str,
+    texto: str,
+    sincronizada: bool,
+    *,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Letra do próprio Deezer gravada na matriz formato x local.
 
@@ -340,19 +500,30 @@ def gravar_letra_nativa(
         for local in locais:
             if local == "arquivo":
                 destino = os.path.splitext(caminho)[0] + f".{formato}"
-                if not os.path.isfile(destino):
+                existente = ""
+                if os.path.isfile(destino):
+                    with open(destino, encoding="utf-8", errors="replace") as fh:
+                        existente = fh.read()
+                # Sidecar sem sincronia só é trocado por sincronizada
+                # (ou --force); sincronizado nunca regride.
+                if (
+                    not existente.strip()
+                    or force
+                    or (sincronizada and not texto_sincronizado(existente, formato))
+                ):
                     with open(destino, "w", encoding="utf-8") as fh:
                         fh.write(conteudo.rstrip("\n") + "\n")
-                gravou = True
+                    gravou = True
+                elif existente.strip() == conteudo.strip():
+                    gravou = True
             else:
                 from deezer_dl.tags import escrita as tags_escrita
 
-                tags_escrita.gravar(
+                # Só o campo da letra: retag completo trocava tag
+                # editada à mão ao completar a letra do existente.
+                tags_escrita.gravar_valores(
                     caminho,
-                    faixa,
-                    multi=settings.multi_value_tags,
-                    letra=texto if formato == "lrc" else "",
-                    letra_ttml=ttml if formato == "ttml" else "",
+                    {"LYRICS": [texto]} if formato == "lrc" else {"LYRICS_TTML": [ttml]},
                 )
                 gravou = True
     if not gravou:
@@ -373,65 +544,138 @@ def completar_letra(
     *,
     cliente: Any = None,
     etapa: Callable[[str], None] | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
-    """Completa só as saídas de letra faltantes (nova ou já existente).
+    """Completa faltantes e sobe letra de provedor sem sincronia.
 
-    Provedores do núcleo primeiro (tradução/word-sync/TTML); sem
-    resultado, a letra nativa do Deezer entra na mesma matriz.
-    Saída já completa não é tocada nem rebuscada.
+    Alvos: saída ausente sempre; saída presente sem sincronia só
+    quando a origem registrada no COMMENT prova que veio de
+    provedor (``... · sem sincronização``) ou com ``force`` -- letra
+    editada à mão/sem origem nunca é trocada sem ``force``.
+    Sincronizada vence sem sincronia: busca de upgrade exige
+    resultado sincronizado (descarta sem publicar o resto) e
+    ``only_synced_lyrics`` não grava sem sincronia nem em saída
+    ausente. ``force`` rebusca tudo com a config atual, mas também
+    nunca regride sincronizada para sem sincronia. Provedores do
+    núcleo primeiro; sem resultado, a nativa do Deezer entra nas
+    mesmas regras. Devolve ``alterada``/``ja_completa``/
+    ``sincronizada`` (estado final de todas as saídas) além do
+    resultado do motor.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
-    faltantes = saidas_faltantes(settings, caminho)
-    if not faltantes:
-        return {"success": True, "source": None, "ja_completa": True}
-    # Só as combinações (formato, local) faltantes recebem gravação:
-    # passar a matriz completa sobrescrevia saída existente (ex.:
-    # letra embutida editada à mão) ao completar só o .lrc -- mesmo
-    # defeito do watch sem --force (review devin PR #7). Matriz
-    # inteira faltando (download novo) é uma chamada só.
     import dataclasses
 
-    total_saidas = (2 if settings.lyrics_location == "ambos" else 1) * (
-        2 if settings.lyrics_format == "ambos" else 1
-    )
+    quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
+    origem_registrada = origem_letra_registrada(caminho)
+
+    def alvos_de(saidas: list[dict[str, Any]]) -> list[tuple[str, str, bool]]:
+        """(formato, local, exigir_sincronizada) a buscar agora."""
+        alvos: list[tuple[str, str, bool]] = []
+        for saida in saidas:
+            if force:
+                alvos.append((saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync)))
+            elif not saida["existe"]:
+                alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics)))
+            elif (
+                quer_sync
+                and not saida["sincronizada"]
+                and provedor_sem_sync_saida(origem_registrada, saida["formato"], saida["local"])
+            ):
+                alvos.append((saida["formato"], saida["local"], True))
+        return alvos
+
+    saidas_antes = saidas_letra(settings, caminho)
+    alvos = alvos_de(saidas_antes)
+    if not alvos:
+        return {
+            "success": True,
+            "source": None,
+            "ja_completa": True,
+            "alterada": False,
+            "synchronized": all(s["sincronizada"] for s in saidas_antes),
+        }
+    total_saidas = len(saidas_antes)
     # Teto total da faixa vale somando as saídas parciais, não por
     # combinação: 4 saídas não podem virar 4 tetos seguidos.
     prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
-    if len(faltantes) == total_saidas:
+    resultado: dict[str, Any] = {"success": False, "source": None}
+    exigir_uniforme = {exigir for _f, _l, exigir in alvos}
+    if len(alvos) == total_saidas and len(exigir_uniforme) == 1:
         resultado = buscar_e_gravar(
-            settings, faixa, caminho, etapa=etapa, tempo_maximo=max(0.0, prazo - time.monotonic())
+            settings,
+            faixa,
+            caminho,
+            etapa=etapa,
+            tempo_maximo=max(0.0, prazo - time.monotonic()),
+            exigir_sincronizada=exigir_uniforme.pop(),
         )
     else:
-        resultado = {"success": False, "source": None}
-        for formato_falta, local_falta in faltantes:
+        # Só as combinações alvo recebem gravação: passar a matriz
+        # completa sobrescrevia saída existente (ex.: letra embutida
+        # editada à mão) ao completar só o .lrc (review devin PR #7).
+        for formato_alvo, local_alvo, exigir in alvos:
             restante = prazo - time.monotonic()
             if restante <= 0:
                 break
-            parcial = dataclasses.replace(settings, lyrics_location=local_falta, lyrics_format=formato_falta)
-            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa, tempo_maximo=restante)
+            parcial = dataclasses.replace(settings, lyrics_location=local_alvo, lyrics_format=formato_alvo)
+            parcial_resultado = buscar_e_gravar(
+                parcial,
+                faixa,
+                caminho,
+                etapa=etapa,
+                tempo_maximo=restante,
+                exigir_sincronizada=exigir,
+            )
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
-    restantes = saidas_faltantes(settings, caminho)
-    if resultado.get("success") and not restantes:
-        return resultado
-    if restantes and cliente is not None and hasattr(cliente, "buscar_letra"):
+            elif parcial_resultado.get("descartada_sem_sincronia") and not resultado.get("success"):
+                resultado = parcial_resultado
+    # Fallback nativo nas mesmas regras: só alvo ainda pendente, e
+    # sem sincronia só entra em saída ausente sem only_synced.
+    pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
+    if force and not resultado.get("success"):
+        pendentes = alvos
+    if pendentes and cliente is not None and hasattr(cliente, "buscar_letra"):
         try:
             texto, sincronizada = cliente.buscar_letra(faixa.id)
         except Exception:
             texto, sincronizada = "", False
         if texto:
             nativo: dict[str, Any] = {"success": False, "source": None}
-            for formato_falta, local_falta in restantes:
+            for formato_alvo, local_alvo, exigir in pendentes:
+                if exigir and not sincronizada:
+                    continue
                 parcial = dataclasses.replace(
-                    settings, lyrics_location=local_falta, lyrics_format=formato_falta
+                    settings, lyrics_location=local_alvo, lyrics_format=formato_alvo
                 )
-                parcial_nativo = gravar_letra_nativa(parcial, faixa, caminho, texto, sincronizada)
+                parcial_nativo = gravar_letra_nativa(
+                    parcial, faixa, caminho, texto, sincronizada, force=force or exigir
+                )
                 if parcial_nativo.get("success"):
                     nativo = parcial_nativo
             if nativo.get("success"):
                 if etapa is not None:
                     sincronia = "sincronizada" if sincronizada else "sem-sync"
                     etapa(f"letra: Deezer|{sincronia}")
-                return nativo
+                resultado = nativo
+    saidas_depois = saidas_letra(settings, caminho)
+    resultado = dict(resultado)
+    resultado["alterada"] = bool(resultado.get("success"))
+    existentes = [s for s in saidas_depois if s["existe"]]
+    # Origem é do provedor que gravou agora: saída manual antiga
+    # sem sincronia em outro local não marca o resultado como
+    # "sem sincronização" (senão a próxima passada a sobrescreve).
+    if not resultado.get("success"):
+        resultado["synchronized"] = all(s["sincronizada"] for s in existentes) if existentes else False
+    resultado["ausente_restante"] = any(not s["existe"] for s in saidas_depois)
+    resultado["sem_sincronia_restante"] = any(s["existe"] and not s["sincronizada"] for s in saidas_depois)
+    if resultado.get("success"):
+        # Formato/local do resultado são os da config atual, não os
+        # da chamada parcial que por acaso venceu.
+        resultado.setdefault("lyrics_format", settings.lyrics_format)
+        resultado.setdefault("lyrics_location", settings.lyrics_location)
+        # Slot único com origem por local: parte de outro local
+        # (manual ou provedor sem sincronia) é preservada.
+        resultado["origem_mesclada"] = mesclar_origem_letra(origem_registrada, origem_letra(resultado))
     return resultado
