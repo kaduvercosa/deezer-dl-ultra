@@ -4127,6 +4127,25 @@ def _tags_catalogo_retroativas(
 
     trava_album = threading.Lock()
     albuns_cache: dict[str, object] = {}
+    pastas_playlist: dict[str, bool] = {}
+
+    def _pasta_e_playlist(pasta_arquivo: str) -> bool:
+        with trava_album:
+            if pasta_arquivo in pastas_playlist:
+                return pastas_playlist[pasta_arquivo]
+        resultado = False
+        try:
+            with open(os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+                for linha in fh:
+                    if linha.startswith("#contexto:playlist"):
+                        resultado = True
+                        break
+        except OSError:
+            resultado = False
+        with trava_album:
+            pastas_playlist[pasta_arquivo] = resultado
+        return resultado
+
     capas_cache: dict[str, tuple[bytes | None, str]] = {}
 
     def _album_info(album_id: str) -> tuple[object, str]:

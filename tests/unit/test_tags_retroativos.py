@@ -556,8 +556,8 @@ def test_tags_catalogo_preserva_numeracao_playlist(tmp_path):
 
 
 def test_tags_catalogo_preserva_numeracao_playlist_legada(tmp_path):
-    # Sem DEEZER_PLAYLIST_ID (baixado antes): total local 30 >
-    # total do álbum 10 denuncia coleção; numeração fica.
+    # Sem DEEZER_PLAYLIST_ID (baixado antes): sentinela da pasta
+    # com contexto de playlist é a evidência; numeração fica.
     importlib.reload(cli)
     raiz = tmp_path / "musica"
     _mp3(raiz / "a.mp3")
@@ -568,6 +568,7 @@ def test_tags_catalogo_preserva_numeracao_playlist_legada(tmp_path):
     audio = MutagenMP3(caminho)
     audio.tags.add(TRCK(encoding=3, text="8/30"))
     audio.save()
+    (raiz / ".missing.txt").write_text("#contexto:playlist-id:55|Minha Playlist\n", encoding="utf-8")
     alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
     assert alterados == 1 and not erros
     assert _tags(caminho)["tracknumber"] == ["8/30"]
