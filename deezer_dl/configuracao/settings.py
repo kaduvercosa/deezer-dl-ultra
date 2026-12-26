@@ -255,7 +255,7 @@ class Settings:
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False
     lyrics_translation_lang: str = "pt"
-    lyrics_auto_translation: bool = False
+    lyrics_auto_translation: bool = True
     lyrics_format: str = "lrc"
     lyrics_location: str = "embutida"
     lyrics_ttml: bool = False

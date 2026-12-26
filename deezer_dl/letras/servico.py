@@ -191,10 +191,78 @@ def buscar_e_gravar(
                 pass
     if not isinstance(resultado, dict):
         resultado = {"success": bool(resultado), "source": None}
+    if (
+        resultado.get("success")
+        and settings.lyrics_format in ("lrc", "ambos")
+        and settings.lyrics_location in ("embutida", "ambos")
+    ):
+        try:
+            if intercalar_traducao_no_campo_principal(caminho):
+                resultado["bilingual"] = True
+        except Exception:
+            pass
     if etapa is not None and resultado.get("success"):
         fonte = resultado.get("source") or "provedor"
         etapa(f"letra: {fonte}")
     return resultado
+
+
+def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
+    """Tradução no mesmo campo LYRICS, timestamps iguais (Neutron).
+
+    Campo separado ``LYRICS-EN`` é ignorado pelo Neutron (só
+    original aparece): padrão é original e tradução intercalados
+    no LYRICS com o mesmo timestamp de cada linha, igual irmãos.
+    O campo separado fica como extra; COMMENT nomeia o bilíngue.
+    """
+    import re
+
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+    from deezer_dl.tags.escrita import gravar_valores
+
+    tags = _tags(caminho)
+    principal = letra_embutida(caminho)
+    traducoes = [
+        valores[0]
+        for chave, valores in tags.items()
+        if re.fullmatch(r"lyrics-[a-z]{2,3}", chave) and valores and valores[0].strip()
+    ]
+    if not principal.strip() or not traducoes:
+        return False
+    padrao = re.compile(r"^\[(\d+):(\d+(?:\.\d+)?)\](.*)$")
+
+    def linhas(texto: str) -> list[tuple[float, int, str]]:
+        saida = []
+        for linha in texto.splitlines():
+            achado = padrao.match(linha.strip())
+            if achado:
+                tempo = int(achado.group(1)) * 60 + float(achado.group(2))
+                saida.append((tempo, 0, linha.strip()))
+        return saida
+
+    originais = linhas(principal)
+    if not originais:
+        return False
+
+    def chave(tempo: float, linha: str) -> tuple[int, str]:
+        texto = linha.split("]", 1)[-1].strip()
+        return round(tempo * 1000), texto
+
+    existentes = {chave(tempo, linha) for tempo, _o, linha in originais}
+    novas: list[tuple[float, int, str]] = []
+    for traducao in traducoes:
+        for tempo, _ordem, linha in linhas(traducao):
+            if chave(tempo, linha) not in existentes:
+                novas.append((tempo, 1, linha))
+    if not novas:
+        return False
+    mescladas = sorted([*originais, *novas], key=lambda item: (item[0], item[1]))
+    cabecalho = [
+        linha.strip() for linha in principal.splitlines() if linha.strip() and not padrao.match(linha.strip())
+    ]
+    texto_final = "\n".join([*cabecalho, *[linha for _t, _o, linha in mescladas]])
+    gravar_valores(caminho, {"LYRICS": [texto_final]})
+    return True
 
 
 def origem_letra(resultado: dict[str, Any]) -> str:
@@ -206,7 +274,7 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     partes.append("sincronizada" if resultado.get("synchronized") else "sem sincronização")
     if resultado.get("bilingual"):
         tipo = resultado.get("translation_kind") or "humana"
-        partes.append(f"tradução {tipo}")
+        partes.append(f"tradução {tipo} no mesmo campo LYRICS, timestamps iguais")
     formato = str(resultado.get("lyrics_format") or "")
     local = str(resultado.get("lyrics_location") or "")
     if formato or local:

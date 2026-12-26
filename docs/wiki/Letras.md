@@ -16,7 +16,7 @@ existente completa só as saídas de letra que faltam, sem rebaixar o
 - `lyrics_word_sync`: sincronização por palavra quando a fonte
   oferece.
 - Tradução humana de qualquer provedor vence; tradução automática
-  (Google web) é só opt-in (`lyrics_auto_translation`), com aviso
+  (Google web) vem ligada por padrão (`lyrics_auto_translation = true`; desligue no config), com aviso
   de que as linhas são enviadas ao Google, original e tradução no
   mesmo timestamp e COMMENT marcando "tradução automática".
 - O provedor vencedor aparece na tela do Atalho e no slot 07 do

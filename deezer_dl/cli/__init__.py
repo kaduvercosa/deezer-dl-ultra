@@ -179,8 +179,13 @@ def _data_lancamento(texto: str) -> str:
 
 
 def _flags_globais(p: argparse.ArgumentParser, *, suprimir: bool = False) -> None:
-    """--ui/--layout/--log-level, válidas antes e depois do comando."""
+    """Flags globais válidas antes e depois do comando, igual irmãos."""
     padrao = argparse.SUPPRESS if suprimir else None
+    p.add_argument("-v", "--verbose", action="store_true", default=padrao)
+    p.add_argument("--quiet", action="store_true", default=padrao)
+    p.add_argument("--no-color", action="store_true", default=padrao, help="sem cor (equivale a NO_COLOR)")
+    p.add_argument("--perfil", "--profile", default=padrao if suprimir else "", help="perfil de configuração")
+    p.add_argument("--proxy", default=padrao, help="proxy http(s):// ou socks5://")
     p.add_argument(
         "--ui",
         choices=["auto", "compact", "comfortable", "cartao", "compacto", "tabela"],
@@ -263,7 +268,6 @@ def _flags_download(p: argparse.ArgumentParser) -> None:
     p.add_argument("--no-cover", action="store_true")
     p.add_argument("--limit-rate", default="", help="limite de taxa da prévia/capa (ex.: 500K, 5M)")
     p.add_argument("--delay", type=float, default=None, help="pausa em segundos antes de cada faixa")
-    p.add_argument("--proxy", default="")
     p.add_argument("--events", default="", help="arquivo NDJSON de eventos")
     p.add_argument("--on-complete", default="", help="comando ao concluir cada lançamento (DEEZER_DL_*)")
     p.add_argument("--on-error", default="", help="comando quando um lançamento termina incompleto")
@@ -396,11 +400,7 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--version", action="version", version=f"deezer-dl-ultra {__version__}")
-    p.add_argument("--perfil", "--profile", default="", help="perfil de configuração")
     p.add_argument("-r", "--reset", action="store_true", help="assistente de configuração")
-    p.add_argument("-v", "--verbose", action="store_true")
-    p.add_argument("--quiet", action="store_true")
-    p.add_argument("--no-color", action="store_true", help="sem cor (equivale a NO_COLOR)")
     _flags_globais(p)
     p.add_argument("--sync-db", nargs="?", const="", default=None, metavar="PASTA")
     p.add_argument("--find-duplicates", nargs="?", const="", default=None, metavar="PASTA")
@@ -512,6 +512,8 @@ def _parser() -> argparse.ArgumentParser:
     fila_sub.add_parser("repetir", help="devolve à fila os que falharam")
     fila_retry = fila_sub.add_parser("retry", help="baixa de novo só o que falhou")
     _flags_download(fila_retry)
+    fila_retry.add_argument("--atalho", action="store_true")
+    fila_retry.add_argument("--atalho-json", action="store_true")
     fila_nome = fila_sub.add_parser("nome", help="nome real do link (Artista — Título)")
     fila_nome.add_argument("link")
     fila_remover = fila_sub.add_parser("remover", help="remove item da fila pelo número")
@@ -752,10 +754,20 @@ def _parser() -> argparse.ArgumentParser:
     adicionar.add_argument("--simular", action="store_true")
     sub.add_parser("atalho", help="atalho iOS/a-Shell")
     # Aliases apontam p/ o mesmo parser: deduplica por identidade.
-    for _sub in {id(s): s for s in sub.choices.values()}.values():
-        _flags_globais(_sub, suprimir=True)
-    for _sub in {id(s): s for s in fila_sub.choices.values()}.values():
-        _flags_globais(_sub, suprimir=True)
+    # Recursivo: fila/config têm subparsers próprios.
+    vistos: set[int] = set()
+
+    def _globais_recursivo(parser: argparse.ArgumentParser) -> None:
+        for acao in parser._actions:
+            escolhas = getattr(acao, "choices", None)
+            if isinstance(escolhas, dict):
+                for filho in {id(s): s for s in escolhas.values()}.values():
+                    if id(filho) not in vistos:
+                        vistos.add(id(filho))
+                        _flags_globais(filho, suprimir=True)
+                        _globais_recursivo(filho)
+
+    _globais_recursivo(p)
     return p
 
 
@@ -768,7 +780,10 @@ def _pasta_perfil(args: argparse.Namespace) -> str | None:
 def _settings(args: argparse.Namespace) -> settings_mod.Settings:
     # --dry-run simula sem gravar nada: nem a autocorreção de
     # container iOS antigo regrava o config (vale só em memória).
-    return settings_mod.carregar(_pasta_perfil(args), persistir=not getattr(args, "dry_run", False))
+    settings = settings_mod.carregar(_pasta_perfil(args), persistir=not getattr(args, "dry_run", False))
+    if getattr(args, "proxy", None):
+        settings.proxy = args.proxy
+    return settings
 
 
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
@@ -3109,8 +3124,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         from deezer_dl.cli import canario as canario_mod
 
         print("\n".join(canario_mod.linhas_relatorio(canario)))
-        return 0 if canario.get("ok") else 1
-    return 0
+        return 0 if canario.get("ok") and not falhas_doctor else 1
+    return 1 if falhas_doctor else 0
 
 
 def _cmd_perfis(args: argparse.Namespace) -> int:
@@ -4774,6 +4789,9 @@ def _desfazer_duplicatas(diario: str, *, dry_run: bool) -> int:
 
 
 def _cmd_local(args: argparse.Namespace) -> int:
+    if args.comando == "tags" and (getattr(args, "suggest_names", False) or getattr(args, "report", "")):
+        # Só leitura desde o início: nem config/checkpoint grava.
+        args.dry_run = True
     settings = _settings(args)
     _resolver_ui_layout(args, settings)
     if (
@@ -5382,7 +5400,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
             raise DeezerUltraError(
                 "tags: --tags-only e --covers-only juntos não fazem sentido (nada foi alterado)"
             )
-        _escolher_modo_tags(args)
+        if getattr(args, "suggest_names", False) or getattr(args, "report", ""):
+            # Igual qobuz: só olhar, nunca gravar nem perguntar.
+            args.dry_run = True
+        else:
+            _escolher_modo_tags(args)
         # Padrão igual qobuz/tidal: tags e capas. --tags-only não
         # pesquisa capa; --covers-only não regrava tag; --offline
         # fica só no retag local (capa preservada).
@@ -6036,6 +6058,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_organize else 0
     elif args.comando == "lyrics":
+        # Config atual relida na hora: --force sobrescreve com o
+        # desenho vigente (formato/local/tradução), não o do início
+        # de uma sessão longa nem padrão desatualizado.
+        settings = _settings(args)
         # Retroativo pelo motor do núcleo, com workers reais
         # (--max-workers): cada arquivo é independente.
         if getattr(args, "formato", ""):
@@ -6090,7 +6116,20 @@ def _cmd_local(args: argparse.Namespace) -> int:
             pulados_letra = len(arquivos) - len(a_processar_letra)
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
 
+        concluidas_letra = [0]
+
         def _checkpoint_letra(resultado) -> None:
+            concluidas_letra[0] += 1
+            caminho_c, estado_c, _fonte_c = resultado
+            largura = len(str(len(a_processar_letra)))
+            try:
+                print(
+                    f"[{concluidas_letra[0]:0{largura}d}/{len(a_processar_letra)}] "
+                    f"{_nome_musica_artista(caminho_c)} — {estado_c}",
+                    flush=True,
+                )
+            except (BrokenPipeError, OSError, UnicodeEncodeError):
+                pass  # progresso nunca derruba a gravação
             # Marca já, por arquivo concluído (review devin PR #8):
             # gravada e já completa viram progresso; sem-letra/
             # sem-tags continua pendente p/ próxima execução.

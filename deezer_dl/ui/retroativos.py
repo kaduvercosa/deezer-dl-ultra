@@ -79,7 +79,7 @@ def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado
         return f"{m.group(1)}{m.group(2)}{indice} {simbolo}{m.group(3) or ''}"
 
     primeira = re.sub(
-        r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
+        r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!i]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
         _trocar,
         linhas[0],
     )
@@ -222,7 +222,9 @@ def emitir(*blocos: Any) -> None:
     texto = juntar_blocos(*[b for b in blocos if b])
     if texto:
         # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.
+        texto = re.sub(r"(?m)^(\s*(?:\x1b\[31m))\[!\]", r"\1✖", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[\+\]", r"\1✓", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[-\]", r"\1•", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[!\]", r"\1⚠", texto)
+        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[i\]", r"\1•", texto)
         print(texto)
