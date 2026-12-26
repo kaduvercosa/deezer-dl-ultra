@@ -1390,10 +1390,6 @@ def gravar_capa_e_sentinela(
                 preview_final = plano.preview if plano.preview is not None else anterior["preview"]
             if preview_final is None:
                 preview_final = settings.preview
-            if preview_final and anterior["preview"] is False and faltantes:
-                # Prévia reaproveitando faixa completa não rebaixa as
-                # pendências de um download completo p/ 30s no retry.
-                preview_final = False
             # Ordem completa do lote (posição + nome reservado) para o
             # retry retomar no destino original e o M3U não encolher.
             atuais = [
@@ -1477,6 +1473,16 @@ def gravar_capa_e_sentinela(
                     else:
                         ordem.append(entrada)
                         conhecidos.add(entrada[0])
+            if (
+                preview_final
+                and anterior["preview"] is False
+                and any(a in anterior["ids"] for a in faltantes)
+            ):
+                # Modo escolhido depois da reconciliação: prévia não
+                # rebaixa pendência completa sobrevivente p/ 30s, mas
+                # falha nova de prévia não herda modo completo se a
+                # pendência completa saiu da coleção.
+                preview_final = False
             if faltantes:
                 os.makedirs(plano.pasta, exist_ok=True)
                 linhas = []

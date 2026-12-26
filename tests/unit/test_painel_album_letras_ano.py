@@ -472,3 +472,23 @@ def test_preview_nao_rebaixa_sentinela_completa(tmp_path):
     texto = (tmp_path / ".missing.txt").read_text(encoding="utf-8")
     assert "#preview:0" in texto
     assert "\n2" in texto
+
+
+def test_preview_falha_nova_nao_herda_modo_completo(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    (tmp_path / ".missing.txt").write_text("#contexto:playlist-id:5:Fav\n#preview:0\nA\n", encoding="utf-8")
+    faixa_b = _faixa(id="B")
+    plano = PlanoLote(
+        faixas=[faixa_b],
+        pasta=str(tmp_path),
+        destinos={0: str(tmp_path / "B.mp3")},
+        contexto="playlist-id:5:Fav",
+        colecao_completa=[faixa_b],
+    )
+    resultado = ResultadoItem(faixa=faixa_b, erro="sem prévia")
+    gravar_capa_e_sentinela(Settings(preview=True), plano, [resultado], None, preview=True)
+    texto = (tmp_path / ".missing.txt").read_text(encoding="utf-8")
+    assert "#preview:1" in texto
+    assert "\nB" in texto
+    assert "\nA" not in texto
