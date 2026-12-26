@@ -558,6 +558,12 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--suggest-names", action="store_true")
             sp.add_argument("--report", nargs="?", const="-", default="")
             sp.add_argument("--continuous-track-numbers", action="store_true")
+            sp.add_argument(
+                "--preserve-track-numbers",
+                "--preservar-numeracao",
+                action="store_true",
+                help="não troca posição/total locais (playlist legada sem sentinela)",
+            )
             sp.add_argument("--tags-only", action="store_true")
             sp.add_argument("--covers-only", action="store_true")
             sp.add_argument("--both", action="store_true")
@@ -4098,6 +4104,7 @@ def _tags_catalogo_retroativas(
     ao_processar: object = None,
     ao_falhar: object = None,
     continuo: bool = False,
+    preservar_numeracao: bool = False,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
@@ -4224,8 +4231,8 @@ def _tags_catalogo_retroativas(
             if total_album:
                 faixa.total_faixas_album = faixa.total_faixas_album or total_album
                 faixa.total_faixas = faixa.total_faixas or total_album
-        if continuo:
-            # Numeração contínua é do retag local; catálogo não
+        if continuo or preservar_numeracao:
+            # Numeração contínua/preservada é local; catálogo não
             # briga com ela (oscilava a cada execução).
             faixa.numero = None
             faixa.total_faixas = None
@@ -4915,6 +4922,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ao_processar=_ao_processar_catalogo,
                     ao_falhar=_ao_falhar_catalogo,
                     continuo=continuo,
+                    preservar_numeracao=bool(getattr(args, "preserve_track_numbers", False)),
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
