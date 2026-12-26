@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- Correções do review devin do PR #8: tipo de destino explícito
+  (álbum/playlist/retry) na etiqueta de qualidade real da pasta --
+  álbum inteiro com `--quality 3` ganha `[FLAC 24／192]`, playlist e
+  retry ficam na pasta da sentinela e repetir o download reconhece
+  a entrega etiquetada pelo `DEEZER_ID` sem deixar cópia extra;
+  retag incremental calcula grupo/gênero/numeração no catálogo
+  completo (nunca `1/1` na faixa alterada); `cover_priority`
+  inválido é recusado antes de gravar e `config set` corrige
+  arquivo já inválido; checkpoint por arquivo e por etapa
+  (tags x ReplayGain) no `--resume/--incremental`, com ReplayGain
+  pendente (sem FFmpeg) ou com erro fora do progresso; progresso
+  de letras amarrado a formato/local e demais requisitos, saída
+  externa ausente volta para a fila e `--force` ignora o
+  checkpoint; logs padrão sem HTTP de terceiros em INFO e com
+  URL/segredo redigidos (URL assinada e token de webhook fora do
+  stderr).
+
 - Qualidade 3 com erro certo e sem falso sucesso: recusa da Media
   API é classificada pelo que a resposta diz (entitlement/plano,
   formato indisponível, DRM/proteção, região/direitos, sessão/

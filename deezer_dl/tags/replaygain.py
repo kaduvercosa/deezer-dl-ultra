@@ -67,6 +67,42 @@ def _medir_padrao(caminho: str, *, ffmpeg_location: str, tolerante: bool) -> tup
     return analise, (motivos[0] if motivos else "")
 
 
+def completar_arquivo_estado(
+    caminho: str,
+    *,
+    dry_run: bool = False,
+    tolerante: bool = False,
+    ffmpeg_location: str = "",
+    medir: Callable[..., tuple[object, str]] | None = None,
+) -> tuple[list[str], str, str]:
+    """Como ``completar_arquivo``, mais o estado p/ o progresso.
+
+    Estado: ``valido`` (já tinha GAIN/PEAK), ``gravado`` (medição
+    gravada, ou que seria em dry-run) ou ``pendente`` (medição
+    indisponível, ex.: sem FFmpeg -- nada gravado). Só ``valido``/
+    ``gravado`` podem virar checkpoint: marcar ``pendente`` como
+    feito fazia o ``--incremental`` pular o arquivo para sempre,
+    mesmo depois de instalar o FFmpeg (review devin PR #8).
+    """
+    faltantes = pendentes(caminho)
+    if not faltantes:
+        return [], "já tinha GAIN/PEAK válidos", "valido"
+    analise, motivo = (medir or _medir_padrao)(caminho, ffmpeg_location=ffmpeg_location, tolerante=tolerante)
+    if analise is None:
+        return [], motivo or "não foi possível medir (FFmpeg indisponível?)", "pendente"
+    valores_todos = {
+        "REPLAYGAIN_TRACK_GAIN": [f"{analise.ganho_db:.2f} dB"],  # type: ignore[attr-defined]
+        "REPLAYGAIN_TRACK_PEAK": [f"{analise.pico:.8f}"],  # type: ignore[attr-defined]
+    }
+    valores = {chave: valores_todos[chave] for chave in faltantes}
+    gravados = tags_escrita.gravar_valores(caminho, valores, dry_run=dry_run)
+    nomes = " e ".join(chave.removeprefix("REPLAYGAIN_TRACK_") for chave in faltantes)
+    tolerante_marca = " (medição tolerante)" if getattr(analise, "medicao_tolerante", False) else ""
+    verbo = "seriam gravados" if dry_run else "gravado(s)"
+    detalhe = f"{nomes} {verbo}: {valores_todos['REPLAYGAIN_TRACK_GAIN'][0]}{tolerante_marca}"
+    return gravados, detalhe, "gravado"
+
+
 def completar_arquivo(
     caminho: str,
     *,
@@ -81,22 +117,14 @@ def completar_arquivo(
     pendente, nem mede. Falha de medição não grava nada e o detalhe
     traz o motivo (ex.: FFmpeg ausente).
     """
-    faltantes = pendentes(caminho)
-    if not faltantes:
-        return [], "já tinha GAIN/PEAK válidos"
-    analise, motivo = (medir or _medir_padrao)(caminho, ffmpeg_location=ffmpeg_location, tolerante=tolerante)
-    if analise is None:
-        return [], motivo or "não foi possível medir (FFmpeg indisponível?)"
-    valores_todos = {
-        "REPLAYGAIN_TRACK_GAIN": [f"{analise.ganho_db:.2f} dB"],  # type: ignore[attr-defined]
-        "REPLAYGAIN_TRACK_PEAK": [f"{analise.pico:.8f}"],  # type: ignore[attr-defined]
-    }
-    valores = {chave: valores_todos[chave] for chave in faltantes}
-    gravados = tags_escrita.gravar_valores(caminho, valores, dry_run=dry_run)
-    nomes = " e ".join(chave.removeprefix("REPLAYGAIN_TRACK_") for chave in faltantes)
-    tolerante_marca = " (medição tolerante)" if getattr(analise, "medicao_tolerante", False) else ""
-    verbo = "seriam gravados" if dry_run else "gravado(s)"
-    return gravados, f"{nomes} {verbo}: {valores_todos['REPLAYGAIN_TRACK_GAIN'][0]}{tolerante_marca}"
+    gravados, detalhe, _estado = completar_arquivo_estado(
+        caminho,
+        dry_run=dry_run,
+        tolerante=tolerante,
+        ffmpeg_location=ffmpeg_location,
+        medir=medir,
+    )
+    return gravados, detalhe
 
 
 def completar_pasta(
@@ -108,11 +136,16 @@ def completar_pasta(
     limite: int | None = None,
     arquivos: list[str] | None = None,
     medir: Callable[..., tuple[object, str]] | None = None,
+    ao_processar: Callable[[str, str], None] | None = None,
 ) -> tuple[int, list[str], list[str]]:
     """ReplayGain retroativo numa pasta: ``(alterados, erros, detalhes)``.
 
     Arquivo ilegível vira erro nomeado sem derrubar o lote; motivo de
     medição repetido (FFmpeg ausente) aparece uma vez só no detalhe.
+    ``ao_processar(caminho, estado)`` avisa cada arquivo assim que
+    ele conclui (``valido``/``gravado``/``pendente``/``erro``), p/ o
+    checkpoint por arquivo do resume/incremental (review devin
+    PR #8): pendente/erro nunca viram progresso.
     """
     candidatos = arquivos if arquivos is not None else listar_audio(raiz)
     if limite is not None:
@@ -123,7 +156,7 @@ def completar_pasta(
     motivos_vistos: set[str] = set()
     for caminho in candidatos:
         try:
-            gravados, detalhe = completar_arquivo(
+            gravados, detalhe, estado = completar_arquivo_estado(
                 caminho,
                 dry_run=dry_run,
                 tolerante=tolerante,
@@ -132,7 +165,11 @@ def completar_pasta(
             )
         except Exception as exc:  # arquivo ilegível não derruba o lote
             erros.append(f"{caminho}: {exc}")
+            if ao_processar is not None:
+                ao_processar(caminho, "erro")
             continue
+        if ao_processar is not None:
+            ao_processar(caminho, estado)
         if gravados:
             alterados += 1
             detalhes.append(f"{os.path.basename(caminho)}: {detalhe}")

@@ -499,6 +499,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     ext = _extensao_padrao(settings)
     elegivel = _elegivel_etiqueta_real(settings, plano)
     variantes_cache: dict[tuple[str, str, object], list[str]] = {}
+    ids_etiquetados_cache: dict[tuple[str, str, object], dict[str, str]] = {}
     for indice, faixa in enumerate(plano.faixas):
         destino = plano.destinos.get(indice, "")
         if destino:
@@ -533,6 +534,19 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             destino = _existente_etiquetado(
                 settings, faixa, subpasta_disco, usados, variantes_cache[chave_album]
             )
+            if not destino and variantes_cache[chave_album]:
+                # Nome esperado não achou: varre a variante por
+                # DEEZER_ID (arquivo renomeado à mão continua sendo
+                # a entrega anterior, não motivo p/ outra cópia).
+                if chave_album not in ids_etiquetados_cache:
+                    ids: dict[str, str] = {}
+                    for variante in variantes_cache[chave_album]:
+                        for faixa_id, relativo in _existentes_por_id(variante).items():
+                            ids.setdefault(faixa_id, os.path.join(variante, relativo))
+                    ids_etiquetados_cache[chave_album] = ids
+                achado = ids_etiquetados_cache[chave_album].get(faixa.id, "")
+                if achado and os.path.isfile(achado) and _chave_caminho(achado) not in usados:
+                    destino = achado
         if not destino:
             destino = _destino_livre(
                 pasta_faixa, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext

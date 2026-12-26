@@ -40,7 +40,14 @@ pasta completando letras de áudios novos/alterados.
 ausentes ou zerados; valor válido é preservado e sem FFmpeg nada é
 gravado. `tags`/`lyrics` aceitam `--resume` (continua execução
 interrompida) e `--incremental` (só novo/alterado); o progresso mora
-na pasta de config do perfil e dry-run nunca o grava. No download:
+na pasta de config do perfil, é marcado por arquivo e por etapa
+(tags x ReplayGain; ReplayGain pendente sem FFmpeg não vira
+"feito") e dry-run nunca o grava. Nas letras o progresso é por
+formato/local pedidos: trocar `--formato/--local` com
+`--incremental` processa a saída nova, arquivo externo apagado
+volta para a fila e `--force` ignora o checkpoint. O retag
+incremental calcula gênero e numeração contínua no álbum inteiro,
+não só nas faixas alteradas. No download:
 blacklist (`-b`), `--verify-download`, `--no-*-tag` e automação
 (`--on-complete/--on-error/--on-finish`, `--webhook`, `--ntfy`,
 `--rescan`) iguais aos irmãos; `dzdl hooks` mostra o estado sem

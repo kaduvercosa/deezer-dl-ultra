@@ -147,6 +147,22 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
 )
 
 
+def normalizar_cover_priority(valor: object) -> str:
+    """Valida/normaliza ``cover_priority`` ou levanta ``ConfigError``.
+
+    Fonte única da regra (``Settings.validate`` e ``config set``):
+    ``config set`` valida ANTES de gravar, senão o valor inválido
+    entrava no arquivo e bloqueava até o comando que o corrigiria
+    (review devin PR #8).
+    """
+    fontes = [f.strip().lower() for f in str(valor or "").split(",") if f.strip()]
+    if not fontes or any(f not in ("apple", "deezer") for f in fontes) or len(set(fontes)) != len(fontes):
+        raise ConfigError(
+            f"cover_priority inválido: {valor!r} (use apple,deezer | deezer,apple | apple | deezer)"
+        )
+    return ",".join(fontes)
+
+
 def _eh_ios() -> bool:
     return paths.eh_ios()
 
@@ -311,17 +327,7 @@ class Settings:
         limite_taxa_bytes(self.limit_rate)  # valida o formato (erro claro)
         if self.ui_density not in ("auto", "compact", "comfortable"):
             raise ConfigError(f"--ui inválido: {self.ui_density!r} (use auto, compact ou comfortable)")
-        fontes_capa = [f.strip().lower() for f in str(self.cover_priority or "").split(",") if f.strip()]
-        if (
-            not fontes_capa
-            or any(f not in ("apple", "deezer") for f in fontes_capa)
-            or len(set(fontes_capa)) != len(fontes_capa)
-        ):
-            raise ConfigError(
-                f"cover_priority inválido: {self.cover_priority!r} "
-                "(use apple,deezer | deezer,apple | apple | deezer)"
-            )
-        self.cover_priority = ",".join(fontes_capa)
+        self.cover_priority = normalizar_cover_priority(self.cover_priority)
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
@@ -567,6 +573,10 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
         raise ConfigError(f"quality inválida: {valor!r} (use 0, 1, 2 ou 3)")
     if chave == "directory":
         normalizar_pasta_download(valor, "directory")
+    if chave == "cover_priority":
+        # Normalizado (espaços/caixa) é o que grava; inválido é erro
+        # sem gravar nada (review devin PR #8).
+        valor = normalizar_cover_priority(valor)
     if chave == "accent_color":
         # Nome de cor básico vale: grava o R;G;B canônico (o núcleo só
         # valida/grava esse formato). Inválido aqui é erro claro sem

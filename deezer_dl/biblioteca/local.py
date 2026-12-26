@@ -887,6 +887,7 @@ def retag_agrupado(
     arquivos: list[str] | None = None,
     omitir: tuple[str, ...] = (),
     ao_processar: object = None,
+    catalogo: list[str] | None = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
 
@@ -904,24 +905,36 @@ def retag_agrupado(
     - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
       reais; nunca apaga valor com vazio; segunda passada sem
       mudança não regrava (diff real);
-    - ``arquivos`` limita o universo (resume/incremental já
-      filtrado), ``omitir`` são os toggles ``no_*_tag`` (não grava
-      o gênero votado e remove a tag existente) e ``ao_processar``
-      avisa cada arquivo concluído (``erro=True`` no que falhou;
-      sucesso em dry-run não avisa, progresso não grava).
+    - ``arquivos`` são os candidatos à gravação (resume/incremental
+      já filtrado) e ``catalogo`` o universo completo do cálculo:
+      grupo, voto de gênero e numeração contínua saem do catálogo,
+      nunca só dos candidatos -- senão o incremental renumerava a
+      única faixa alterada de um álbum de dez para ``1/1`` (review
+      devin PR #8). Sem ``catalogo``, ele é ``arquivos`` (ou a
+      varredura da raiz); candidato fora do catálogo entra no
+      universo para não ficar sem grupo.
+    - ``omitir`` são os toggles ``no_*_tag`` (não grava o gênero
+      votado e remove a tag existente) e ``ao_processar`` avisa
+      cada arquivo assim que ele conclui, dentro do worker
+      (``erro=True`` no que falhou; sucesso em dry-run não avisa,
+      progresso não grava) -- checkpoint por arquivo, interrupção
+      no meio do lote não perde os já gravados (review devin PR #8).
     Devolve ``(alterados, erros, {grupo: alterados})``.
     """
+    if catalogo is None:
+        catalogo = list(arquivos) if arquivos is not None else listar_audio(raiz)
     if arquivos is None:
-        arquivos = listar_audio(raiz)
+        arquivos = list(catalogo)
+    universo = list(dict.fromkeys([*catalogo, *arquivos]))
     selecionados = set(_limitar(arquivos, limite))
-    tags_lidas = _paralelo(arquivos, _tags, workers)
-    tags_por_arquivo = dict(zip(arquivos, tags_lidas, strict=True))
+    tags_lidas = _paralelo(universo, _tags, workers)
+    tags_por_arquivo = dict(zip(universo, tags_lidas, strict=True))
     # Identificador parcial (UPC só em parte das faixas) não parte a
     # edição: quem não tem herda o único identificador da sua pasta
     # de lançamento, quando ele é inequívoco.
     identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     dados_arquivo: dict[str, tuple[str, bool]] = {}
-    for caminho in arquivos:
+    for caminho in universo:
         tags = tags_por_arquivo[caminho]
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
@@ -932,7 +945,7 @@ def retag_agrupado(
             identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
     grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
     identidade_album: dict[tuple[str, ...], bool] = {}
-    for caminho in arquivos:
+    for caminho in universo:
         rotulo, tem_identidade = dados_arquivo[caminho]
         if _identificador_edicao(tags_por_arquivo[caminho]):
             grupo = _chave_edicao(caminho, tags_por_arquivo[caminho], rotulo)
@@ -1005,21 +1018,24 @@ def retag_agrupado(
                 removidas = list(_escrita.chaves_removidas(omitir))
                 if removidas and _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas):
                     mudou = True
-            return grupo, caminho, mudou, ""
         except Exception as exc:  # arquivo ilegível não derruba o lote
+            if ao_processar is not None:
+                ao_processar(caminho, True)  # type: ignore[operator]
             return grupo, caminho, False, f"{caminho}: {exc}"
+        # Checkpoint já, sem esperar o lote inteiro recolher
+        # (review devin PR #8): queda/interrupção depois daqui não
+        # faz o --resume reprocessar este arquivo.
+        if ao_processar is not None and not dry_run:
+            ao_processar(caminho, False)  # type: ignore[operator]
+        return grupo, caminho, mudou, ""
 
     resultados = _paralelo(tarefas, executar, workers)
     alterados = 0
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
-    for rotulo_resultado, caminho_resultado, mudou, erro in resultados:
+    for rotulo_resultado, _caminho_resultado, mudou, erro in resultados:
         if erro:
             erros.append(erro)
-            if ao_processar is not None:
-                ao_processar(caminho_resultado, True)  # type: ignore[operator]
-        elif ao_processar is not None and not dry_run:
-            ao_processar(caminho_resultado, False)  # type: ignore[operator]
         if mudou:
             alterados += 1
             por_grupo[rotulo_resultado] = por_grupo.get(rotulo_resultado, 0) + 1

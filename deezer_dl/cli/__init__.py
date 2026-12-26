@@ -16,8 +16,10 @@ import json
 import logging
 import os
 import platform
+import re
 import sys
 import time
+import traceback
 from collections.abc import Callable
 from typing import Any
 
@@ -1265,15 +1267,35 @@ def _filtrar_blacklist(
     return mantidas
 
 
-def _paralelo_limite(itens: list, funcao, trabalhadores: int) -> list:
-    """Mapa paralelo limitado preservando ordem (planejamento)."""
-    from concurrent.futures import ThreadPoolExecutor
+def _paralelo_limite(itens: list, funcao, trabalhadores: int, ao_concluir=None) -> list:
+    """Mapa paralelo limitado preservando ordem (planejamento).
+
+    ``ao_concluir(resultado)``, quando dado, roda assim que cada
+    item termina (na thread principal), sem esperar o lote inteiro
+    recolher: é o checkpoint por arquivo dos retroativos, p/
+    interrupção no meio não perder o já concluído (review devin
+    PR #8).
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
     limite = max(1, min(int(trabalhadores or 1), 8, len(itens) or 1))
     if limite == 1:
-        return [funcao(item) for item in itens]
+        resultados = []
+        for item in itens:
+            resultado = funcao(item)
+            if ao_concluir is not None:
+                ao_concluir(resultado)
+            resultados.append(resultado)
+        return resultados
+    resultados = [None] * len(itens)
     with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-plano") as pool:
-        return list(pool.map(funcao, itens))
+        futuros = {pool.submit(funcao, item): indice for indice, item in enumerate(itens)}
+        for futuro in as_completed(futuros):
+            resultado = futuro.result()
+            if ao_concluir is not None:
+                ao_concluir(resultado)
+            resultados[futuros[futuro]] = resultado
+    return resultados
 
 
 def _cache_catalogo(args: argparse.Namespace) -> dict:
@@ -2014,6 +2036,11 @@ def _cmd_retry(args: argparse.Namespace) -> int:
             contexto=contexto,
             preview=settings_grupo.preview,
             ordem_completa=False,
+            # Retry mora na pasta da sentinela (playlist ou álbum,
+            # onde ela estiver): nunca renomeia p/ pasta de álbum
+            # com etiqueta, mesmo recuperando faixa com quality=3
+            # (review devin PR #8).
+            tipo_destino="retry",
         )
         if contexto.startswith("playlist-id:"):
             subtitulo = contexto.split(":", 2)[2] if contexto.count(":") >= 2 else pasta
@@ -2179,6 +2206,16 @@ def _cmd_config(args: argparse.Namespace) -> int:
         return 0
     if args.acao == "preferencias":
         return assistente.executar(pasta)
+    if args.acao == "set":
+        # Set não carrega as preferências antes: valor inválido já no
+        # arquivo (ex.: cover_priority duplicado) não pode bloquear
+        # justamente o comando que o corrige (review devin PR #8).
+        # ``definir`` valida o novo valor antes de gravar.
+        if not args.chave or args.valor == "":
+            raise DeezerUltraError("uso: dzdl config set <chave> <valor>")
+        novo = settings_mod.definir(args.chave, args.valor, pasta)
+        print(f"{args.chave}: {getattr(novo, args.chave)}")
+        return 0
     settings = _settings(args)
     if args.acao == "get":
         if not args.chave:
@@ -2191,12 +2228,6 @@ def _cmd_config(args: argparse.Namespace) -> int:
         if not hasattr(settings, args.chave):
             raise DeezerUltraError(f"chave desconhecida: {args.chave}")
         print(getattr(settings, args.chave))
-        return 0
-    if args.acao == "set":
-        if not args.chave or args.valor == "":
-            raise DeezerUltraError("uso: dzdl config set <chave> <valor>")
-        novo = settings_mod.definir(args.chave, args.valor, pasta)
-        print(f"{args.chave}: {getattr(novo, args.chave)}")
         return 0
     dados = {
         nome: getattr(settings, nome)
@@ -3415,6 +3446,7 @@ def _capas_retroativas(
     trabalhadores: int,
     forcar: bool,
     dry_run: bool,
+    ao_processar=None,
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
@@ -3476,27 +3508,38 @@ def _capas_retroativas(
                 gravadas += 1
         except Exception as exc:
             erros.append(f"{caminho}: {exc}")
+            continue
+        # Embutir muda a assinatura do arquivo: quem chamou renova
+        # o checkpoint da etapa anterior já, por arquivo (review
+        # devin PR #8).
+        if ao_processar is not None and not dry_run:
+            ao_processar(caminho)
     return gravadas, erros
 
 
-def _progresso_retroativo(args: argparse.Namespace, pasta: str, modo: str, arquivos: list[str], *, dry: bool):
+def _progresso_retroativo(
+    args: argparse.Namespace, pasta: str, modo: str, arquivos: list[str], *, dry: bool, forcar: bool = False
+):
     """Abre o progresso do retroativo e filtra resume/incremental.
 
     Devolve ``(progresso, a_processar, pulados)``. Dry-run lê o
     estado (para mostrar o que pularia) mas nunca grava progresso.
     Sem --resume/--incremental, a execução completa zera a lista ao
     começar e marca cada arquivo: é a base do próximo resume.
+    ``forcar`` (--force) ignora os checkpoints na seleção -- eles
+    chegavam tarde demais, o filtro já tinha pulado o arquivo --
+    mas preserva os feitos ao começar (review devin PR #8).
     """
     from deezer_dl.biblioteca.progresso import Progresso
 
     base = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
     progresso = Progresso.abrir(base, pasta, modo)
-    retomar = bool(getattr(args, "resume", False) or getattr(args, "incremental", False))
+    retomar = bool(getattr(args, "resume", False) or getattr(args, "incremental", False)) and not forcar
     if retomar:
         progresso.ligar_pulo()
     a_processar, pulados = progresso.filtrar(arquivos)
     if not dry:
-        progresso.comecar(manter_feitos=retomar)
+        progresso.comecar(manter_feitos=retomar or forcar)
     return progresso, a_processar, pulados
 
 
@@ -3734,39 +3777,77 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             calcular_rg = False
-        # Progresso resume/incremental só quando retag ou ReplayGain
-        # rodam: --covers-only sozinho não zera o estado do retag.
-        arquivos_tags = listar_audio(pasta)
-        progresso = None
-        pulados = 0
-        if calcular_rg or not getattr(args, "covers_only", False):
-            modo_progresso = "tags+replaygain" if calcular_rg else "tags"
-            progresso, arquivos_tags, pulados = _progresso_retroativo(
-                args, pasta, modo_progresso, arquivos_tags, dry=dry
+        # Progresso resume/incremental com checkpoint SEPARADO por
+        # etapa (tags x replaygain), marcado por arquivo assim que
+        # a etapa conclui -- não no fim do lote inteiro (review
+        # devin PR #8): interrupção não perde o já gravado, e
+        # ReplayGain pendente (sem FFmpeg) ou com erro nunca vira
+        # "feito" só porque o retag deu certo. --covers-only
+        # sozinho não zera estado nenhum.
+        catalogo_tags = listar_audio(pasta)
+        quer_retag = not getattr(args, "covers_only", False)
+        progresso_tags = None
+        progresso_rg = None
+        arquivos_tags: list[str] = []
+        arquivos_rg: list[str] = []
+        if quer_retag:
+            progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
+                args, pasta, "tags", catalogo_tags, dry=dry
             )
-        processados: list[str] = []
+        if calcular_rg:
+            progresso_rg, arquivos_rg, _pulados_rg = _progresso_retroativo(
+                args, pasta, "replaygain", catalogo_tags, dry=dry
+            )
+        # Pulado = nenhuma etapa pedida precisa dele. --limit corta
+        # os arquivos tocados pelo comando (união das etapas, na
+        # ordem do catálogo); o cálculo do retag continua no
+        # catálogo inteiro (numeração/gênero, review devin PR #8).
+        candidatos = set(arquivos_tags) | set(arquivos_rg)
+        pulados = len(catalogo_tags) - len(candidatos) if (quer_retag or calcular_rg) else 0
+        # Quem o filtro pulou já tinha o retag feito: etapa posterior
+        # que regrava o arquivo (capa/ReplayGain) renova a assinatura
+        # do checkpoint dele sem refazer o retag. Candidato que
+        # falhou ou ficou fora do --limit nunca entra aqui (fora do
+        # limite continua candidato, só não é tocado agora).
+        tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
+        if limite_local is not None:
+            tocados = set([c for c in catalogo_tags if c in candidatos][: max(0, limite_local)])
+            arquivos_tags = [c for c in arquivos_tags if c in tocados]
+            arquivos_rg = [c for c in arquivos_rg if c in tocados]
+        import threading
+
+        trava_prontos = threading.Lock()
+
+        def _renovar_tags(caminho: str) -> None:
+            if progresso_tags is None or dry:
+                return
+            with trava_prontos:
+                pronto = caminho in tags_prontos
+            if pronto:
+                progresso_tags.marcar(caminho)
 
         def _ao_processar(caminho: str, erro: bool) -> None:
-            if not erro:
-                processados.append(caminho)
+            if erro or dry:
+                return
+            with trava_prontos:
+                tags_prontos.add(caminho)
+            if progresso_tags is not None:
+                progresso_tags.marcar(caminho)
 
         alterados = 0
         erros_tags: list[str] = []
         por_grupo: dict[str, int] = {}
-        if not getattr(args, "covers_only", False):
-            # --limit corta só as gravações (cálculo no álbum inteiro,
-            # review devin PR #7); arquivos_tags já veio filtrado
-            # pelo resume/incremental da fatia 1.
+        if quer_retag:
             alterados, erros_tags, por_grupo = retag_agrupado(
                 pasta,
                 dry_run=dry,
                 multi=multi,
-                limite=limite_local,
                 workers=trabalhadores,
                 continuo=bool(
                     getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers
                 ),
                 arquivos=arquivos_tags,
+                catalogo=catalogo_tags,
                 omitir=omitir,
                 ao_processar=_ao_processar,
             )
@@ -3780,6 +3861,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 trabalhadores=trabalhadores,
                 forcar=bool(getattr(args, "force_covers", False)),
                 dry_run=dry,
+                ao_processar=_renovar_tags,
             )
             erros_tags.extend(erros_capas)
         sugestoes: list[tuple[str, str]] = []
@@ -3790,26 +3872,30 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if calcular_rg:
             from deezer_dl.tags import replaygain as _rg
 
-            arquivos_rg = arquivos_tags
-            if limite_local is not None:
-                arquivos_rg = arquivos_rg[: max(0, limite_local)]
+            def _ao_processar_rg(caminho: str, estado: str) -> None:
+                # Só válido/gravado vira checkpoint; pendente (sem
+                # FFmpeg) e erro ficam p/ a próxima execução
+                # (review devin PR #8).
+                if dry or estado not in ("valido", "gravado"):
+                    return
+                if progresso_rg is not None:
+                    progresso_rg.marcar(caminho)
+                _renovar_tags(caminho)
+
             alterados_rg, erros_rg, detalhes_rg = _rg.completar_pasta(
                 pasta,
                 dry_run=dry,
                 tolerante=bool(getattr(args, "replaygain_tolerante", False)),
                 ffmpeg_location=settings.ffmpeg_location,
                 arquivos=arquivos_rg,
+                ao_processar=_ao_processar_rg,
             )
             erros_tags = [*erros_tags, *erros_rg]
-            if not dry:
-                com_erro = {erro.split(": ", 1)[0] for erro in erros_rg}
-                for caminho in arquivos_rg:
-                    if caminho not in com_erro and caminho not in processados:
-                        processados.append(caminho)
-        if progresso is not None and not dry:
-            for caminho in processados:
-                progresso.marcar(caminho)
-            progresso.terminar()
+        if not dry:
+            if progresso_tags is not None:
+                progresso_tags.terminar()
+            if progresso_rg is not None:
+                progresso_rg.terminar()
         relatorio = {
             "pasta": pasta,
             "alterados": alterados,
@@ -3949,19 +4035,61 @@ def _cmd_local(args: argparse.Namespace) -> int:
         arquivos = listar_audio(pasta)
         if getattr(args, "limit", None):
             arquivos = arquivos[: args.limit]
-        progresso_letra, arquivos, pulados_letra = _progresso_retroativo(
-            args, pasta, "lyrics", arquivos, dry=dry
+        # Progresso amarrado aos requisitos de saída (review devin
+        # PR #8): formato/local (e sincronia/tradução/provedores)
+        # diferentes são outro trabalho -- LRC embutido feito não
+        # pula o TTML externo pedido depois com --incremental.
+        modo_letra = ":".join(
+            [
+                "lyrics",
+                settings.lyrics_format,
+                settings.lyrics_location,
+                "word" if settings.lyrics_word_sync else "linha",
+                "trad:" + settings.lyrics_translation_lang
+                if settings.lyrics_auto_translation
+                else "sem-trad",
+                "sync" if settings.synced_lyrics else "livre",
+                "so-sync" if settings.only_synced_lyrics else "qualquer",
+                "ttml-legado" if settings.lyrics_ttml else "sem-ttml-legado",
+                settings.lyrics_providers or "padrao",
+            ]
         )
+        forcar_letra = bool(getattr(args, "force", False))
+        progresso_letra, a_processar_letra, pulados_letra = _progresso_retroativo(
+            args, pasta, modo_letra, arquivos, dry=dry, forcar=forcar_letra
+        )
+        if pulados_letra:
+            # Saída externa apagada não muda a assinatura do áudio:
+            # quem o progresso pularia mas está sem a saída pedida
+            # volta p/ a fila (review devin PR #8).
+            from deezer_dl.biblioteca.local import _tags as _tags_letra
+
+            na_fila = set(a_processar_letra)
+            for caminho in arquivos:
+                if caminho not in na_fila and _saidas_letra_faltantes(
+                    settings, caminho, _tags_letra(caminho)
+                ):
+                    na_fila.add(caminho)
+            a_processar_letra = [c for c in arquivos if c in na_fila]
+            pulados_letra = len(arquivos) - len(a_processar_letra)
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
+
+        def _checkpoint_letra(resultado) -> None:
+            # Marca já, por arquivo concluído (review devin PR #8):
+            # gravada e já completa viram progresso; sem-letra/
+            # sem-tags continua pendente p/ próxima execução.
+            caminho, estado, _fonte = resultado
+            if not dry and estado in ("gravada", "existente"):
+                progresso_letra.marcar(caminho)
+
         resultados_letra = _paralelo_limite(
-            arquivos,
+            a_processar_letra,
             lambda caminho: (
                 caminho,
-                *_processar_letra_arquivo(
-                    args, settings, caminho, force=bool(getattr(args, "force", False)), dry_run=dry
-                ),
+                *_processar_letra_arquivo(args, settings, caminho, force=forcar_letra, dry_run=dry),
             ),
             trabalhadores,
+            ao_concluir=_checkpoint_letra,
         )
         gravados = sum(1 for _c, estado, _f in resultados_letra if estado == "gravada")
         sem_letra = [
@@ -3972,11 +4100,6 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if estado == "gravada" and fonte:
                 provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
         if not dry:
-            # Resume: marca gravada e já completa; sem-letra/sem-tags
-            # continua pendente p/ próxima execução (fatia 1).
-            for caminho, estado, _f in resultados_letra:
-                if estado in ("gravada", "existente"):
-                    progresso_letra.marcar(caminho)
             progresso_letra.terminar()
         print(
             "\n".join(
@@ -4186,11 +4309,54 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
         pass  # aviso de demora nunca derruba o comando
 
 
+_RE_URL_LOG = re.compile(r"(?i)\b(https?://)([^\s/'\"<>@]+@)?([^\s/'\"<>?#]+)(?:[^\s'\"<>]*)")
+_RE_SEGREDO_LOG = re.compile(
+    r"(?i)\b(access_token|refresh_token|api[_-]?key|arl|authorization|cookie|password|passwd|secret|"
+    r"sig|signature|token|x-plex-token)\b(\s*[:=]\s*|\s+)([^\s&;,'\"<>]+)"
+)
+_RE_BEARER_LOG = re.compile(r"(?i)\bBearer\s+[^\s'\"<>]+")
+
+
+def _redigir_log(texto: str) -> str:
+    """URL vira só esquema+host; segredo nomeado vira ``<redacted>``.
+
+    URL assinada de download e URL de webhook com token no caminho/
+    query nunca vão ao stderr capturado (review devin PR #8).
+    """
+    texto = _RE_URL_LOG.sub(lambda m: f"{m.group(1)}{m.group(3)}/<redacted>", texto)
+    texto = _RE_BEARER_LOG.sub("Bearer <redacted>", texto)
+    return _RE_SEGREDO_LOG.sub(lambda m: f"{m.group(1)}{m.group(2)}<redacted>", texto)
+
+
+class _FiltroRedacaoLog(logging.Filter):
+    """Redige mensagem e traceback de todo registro que passa."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            record.msg = _redigir_log(record.getMessage())
+            record.args = ()
+        except Exception:
+            pass  # log nunca derruba o comando
+        if record.exc_info and not record.exc_text:
+            try:
+                record.exc_text = _redigir_log(
+                    "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                )
+            except Exception:
+                record.exc_text = "<traceback redigido>"
+        return True
+
+
 def _configurar_logging(argv: list[str]) -> None:
     """--log-level manda; senão -v=DEBUG, --quiet=WARNING, padrão INFO.
 
     Log vai para o stderr e nunca polui o resultado do Atalho
     (lá o nível sobe para WARNING, salvo --log-level explícito).
+    HTTP de terceiros (httpx/httpcore/...) não entra no INFO
+    padrão: o INFO do httpx imprime a URL inteira de cada pedido,
+    incluindo URL assinada e webhook com token (review devin
+    PR #8). Só DEBUG explícito libera, e mesmo assim todo registro
+    passa pelo filtro de redação de URL/segredo.
     """
     nivel = None
     for i, item in enumerate(argv):
@@ -4207,6 +4373,17 @@ def _configurar_logging(argv: list[str]) -> None:
             nivel = "INFO"
     logging.basicConfig(level=getattr(logging, nivel), format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("deezer_dl").setLevel(getattr(logging, nivel))
+    nivel_http = logging.DEBUG if nivel == "DEBUG" else max(getattr(logging, nivel), logging.WARNING)
+    for nome_http in ("httpx", "httpcore", "urllib3", "requests", "aiohttp", "hpack", "h2"):
+        logging.getLogger(nome_http).setLevel(nivel_http)
+    raiz = logging.getLogger()
+    if not raiz.handlers:
+        novo_manipulador = logging.StreamHandler()
+        novo_manipulador.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        raiz.addHandler(novo_manipulador)
+    for manipulador in raiz.handlers:
+        if not any(isinstance(filtro, _FiltroRedacaoLog) for filtro in manipulador.filters):
+            manipulador.addFilter(_FiltroRedacaoLog())
 
 
 def main(argv: list[str] | None = None) -> int:
