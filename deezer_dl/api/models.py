@@ -113,6 +113,8 @@ class ResultadoBusca:
     capa_url: str = ""
     link: str = ""
     isrc: str = ""
+    record_type: str = ""  # album | ep | single | compilation (API pública)
+    gravadora: str = ""
 
     @property
     def duracao_texto(self) -> str:

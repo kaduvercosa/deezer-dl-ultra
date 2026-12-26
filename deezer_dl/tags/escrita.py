@@ -195,6 +195,7 @@ def montar_tags(
     forcar_ordem_comentario: bool = False,
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
+    musicbrainz_ids: dict[str, Any] | None = None,
 ) -> dict[str, list[str]]:
     tags: dict[str, list[str]] = {}
 
@@ -257,6 +258,13 @@ def montar_tags(
     # "não explícita" e ``None`` (desconhecido) não inventa nem apaga.
     if faixa.explicita:
         por("EXPLICIT", "1")
+    if musicbrainz_ids:
+        # Só IDs conferidos pelo núcleo (título/versão/álbum/artista);
+        # ausente não apaga o que outro programa gravou.
+        por("MUSICBRAINZ_TRACKID", musicbrainz_ids.get("track"))
+        por("MUSICBRAINZ_ALBUMID", musicbrainz_ids.get("album"))
+        artistas_mb = musicbrainz_ids.get("artists") or []
+        lista("MUSICBRAINZ_ARTISTID", [str(a) for a in artistas_mb])
     if replaygain is not None:
         ganho_db, pico = replaygain
         por("REPLAYGAIN_TRACK_GAIN", f"{ganho_db:.2f} dB")
@@ -289,6 +297,7 @@ def gravar(
     dry_run: bool = False,
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
+    musicbrainz_ids: dict[str, Any] | None = None,
 ) -> list[str]:
     """Grava só o que mudou; devolve os campos alterados (diff real).
 
@@ -315,6 +324,7 @@ def gravar(
         forcar_ordem_comentario=forcar_ordem_comentario,
         omitir=omitir,
         replaygain=replaygain,
+        musicbrainz_ids=musicbrainz_ids,
     )
     removidas = list(chaves_removidas(omitir))
     if faixa.explicita is False and "EXPLICIT" not in removidas:

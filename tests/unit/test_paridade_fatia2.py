@@ -351,9 +351,9 @@ def test_capas_paralelas_limitadas(monkeypatch):
         pico = max(pico, simultaneas)
         time.sleep(0.05)
         simultaneas -= 1
-        return b"jpg", "Deezer"
+        return b"jpg", b"jpg", "Deezer"
 
-    monkeypatch.setattr(capa_mod, "buscar_capa_album", capa_fake)
+    monkeypatch.setattr(capa_mod, "buscar_capas_album", capa_fake)
     faixas = [Faixa(id=str(i), titulo="T", artista="A", album=f"Al{i}", album_id=str(i)) for i in range(8)]
     capas = capa_mod.capas_do_plano(Settings(), object(), faixas, trabalhadores=8)
     assert len(capas) == 8

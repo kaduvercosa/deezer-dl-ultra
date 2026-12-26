@@ -83,6 +83,19 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("no_m3u", "bool", "false", descricao="não gerar .m3u de playlist"),
     ChaveConfig("playlist_as_albums", "bool", "false", descricao="playlist como álbuns"),
     ChaveConfig("smart_discography", "bool", "false", descricao="discografia inteligente"),
+    ChaveConfig("eps", "bool", "false", descricao="discografia: baixar só os EPs"),
+    ChaveConfig(
+        "fallback_folder_format",
+        "texto",
+        "{album_artist} - {album}",
+        descricao="formato de pasta reserva quando folder_format falha",
+    ),
+    ChaveConfig(
+        "since_date", "texto", "", descricao="só lançamentos a partir desta data (YYYY-MM-DD ou YYYY)"
+    ),
+    ChaveConfig("before_date", "texto", "", descricao="só lançamentos até esta data (YYYY-MM-DD ou YYYY)"),
+    ChaveConfig("filter_label", "texto", "", descricao="só lançamentos desta gravadora (nome)"),
+    ChaveConfig("notificar", "bool", "false", descricao="notificação do sistema ao fim do download"),
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
     ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
     ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
@@ -242,6 +255,12 @@ class Settings:
     no_m3u: bool = False
     playlist_as_albums: bool = False
     smart_discography: bool = False
+    eps: bool = False
+    fallback_folder_format: str = "{album_artist} - {album}"
+    since_date: str = ""
+    before_date: str = ""
+    filter_label: str = ""
+    notificar: bool = False
     verify_after_download: bool = False
     adaptive_workers: bool = False
     pipeline: bool = True
@@ -328,6 +347,20 @@ class Settings:
         if self.ui_density not in ("auto", "compact", "comfortable"):
             raise ConfigError(f"--ui inválido: {self.ui_density!r} (use auto, compact ou comfortable)")
         self.cover_priority = normalizar_cover_priority(self.cover_priority)
+        for campo in ("embedded_art_size", "saved_art_size"):
+            valor = str(getattr(self, campo) or "org").strip().lower()
+            if valor not in ("50", "100", "150", "300", "600", "max", "org"):
+                raise ConfigError(f"{campo} inválido: {valor!r} (use 50, 100, 150, 300, 600, max ou org)")
+            setattr(self, campo, valor)
+        for campo in ("since_date", "before_date"):
+            valor = str(getattr(self, campo) or "").strip()
+            if valor and not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", valor):
+                raise ConfigError(f"{campo} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
+            setattr(self, campo, valor)
+        if self.since_date and self.before_date and self.since_date > self.before_date:
+            raise ConfigError(
+                f"since_date ({self.since_date}) depois de before_date ({self.before_date}): intervalo vazio"
+            )
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"

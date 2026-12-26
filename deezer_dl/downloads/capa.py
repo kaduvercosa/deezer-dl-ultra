@@ -26,6 +26,7 @@ vai junto da origem exibida (``Deezer (Apple: ...)``).
 from __future__ import annotations
 
 import asyncio
+import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -45,6 +46,24 @@ def ordem_fontes(settings: Settings) -> tuple[str, ...]:
     if not getattr(settings, "og_cover", True):
         fontes = tuple(f for f in fontes if f != "apple") or ("deezer",)
     return fontes
+
+
+_RE_TAMANHO_URL = re.compile(r"/(\d{2,5})x(\d{2,5})(?=[-./a-z])")
+
+
+def url_capa_tamanho(url: str, tamanho: str) -> str:
+    """URL da capa no tamanho pedido (``embedded_art_size``/``saved_art_size``).
+
+    Deezer (``.../1000x1000-000000-80-0-0.jpg``) e Apple
+    (``.../3000x3000bb.jpg``) servem o tamanho pelo segmento
+    ``<n>x<n>`` da URL: trocar o segmento pede a variante, sem
+    redimensionar bytes (sem Pillow no a-Shell). ``org``/``max`` e
+    URL sem segmento ficam como vieram (a maior que a fonte deu).
+    """
+    valor = str(tamanho or "org").strip().lower()
+    if valor in ("org", "max", "") or not url:
+        return url
+    return _RE_TAMANHO_URL.sub(f"/{valor}x{valor}", url, count=1)
 
 
 def _release_kind(faixa: Faixa, total_album: int | None, record_type: str = "") -> str | None:
@@ -205,19 +224,23 @@ async def _capa_apple(
     return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
 
-def buscar_capa_album(
+def buscar_capas_album(
     settings: Settings,
     cliente: Any,
     faixas_album: list[Faixa],
-) -> tuple[bytes | None, str]:
-    """Capa de um álbum (bytes, origem), buscada uma vez p/ o grupo.
+) -> tuple[bytes | None, bytes | None, str]:
+    """Capas de um álbum (embutida, salva, origem), buscadas uma vez.
+
+    ``embedded_art_size``/``saved_art_size`` pedem variantes da
+    mesma URL; iguais (padrão ``org``/``org``) baixam uma vez só e
+    os mesmos bytes servem embutida e ``cover.jpg``.
 
     Origem diz a fonte real; se a Apple foi tentada antes e perdeu,
     o motivo curto vai junto (``Deezer (Apple: ...)``) em vez de
     sumir -- era assim que o veto por contagem ficou invisível.
     """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
-        return None, ""
+        return None, None, ""
     faixa = faixas_album[0]
     fontes = ordem_fontes(settings)
     total_album = next((f.total_faixas for f in faixas_album if f.total_faixas), None)
@@ -237,18 +260,33 @@ def buscar_capa_album(
                 origem = f"Deezer (Apple: {_motivo_curto(motivo_apple)})"
         if not url:
             continue
+        tamanho_embutida = getattr(settings, "embedded_art_size", "org")
+        tamanho_salva = getattr(settings, "saved_art_size", "org")
         try:
             with vigiar("baixando capa", servico=origem, item=faixa.album):
-                conteudo = cliente.baixar_capa(url)
+                conteudo = cliente.baixar_capa(url_capa_tamanho(url, tamanho_embutida))
+                salva = conteudo
+                if settings.save_cover_file and str(tamanho_salva).lower() != str(tamanho_embutida).lower():
+                    salva = cliente.baixar_capa(url_capa_tamanho(url, tamanho_salva)) or conteudo
         except Exception:
             if fonte == "apple" and not motivo_apple:
                 motivo_apple = "download da capa Apple falhou"
             continue  # próxima fonte da prioridade (Deezer por último)
         if conteudo:
-            return conteudo, origem
+            return conteudo, salva, origem
         if fonte == "apple" and not motivo_apple:
             motivo_apple = "download da capa Apple veio vazio"
-    return None, ""
+    return None, None, ""
+
+
+def buscar_capa_album(
+    settings: Settings,
+    cliente: Any,
+    faixas_album: list[Faixa],
+) -> tuple[bytes | None, str]:
+    """Capa embutida de um álbum (bytes, origem); ver ``buscar_capas_album``."""
+    conteudo, _salva, origem = buscar_capas_album(settings, cliente, faixas_album)
+    return conteudo, origem
 
 
 def capas_do_plano(
@@ -257,6 +295,7 @@ def capas_do_plano(
     faixas: list[Faixa],
     *,
     trabalhadores: int = 4,
+    salvas: dict[str, bytes] | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     """Uma capa por álbum presente no lote (playlist agrupada).
 
@@ -273,12 +312,14 @@ def capas_do_plano(
         return {}
     limite = max(1, min(4, int(trabalhadores or 1), len(por_album)))
     if limite == 1:
-        resultados = {aid: buscar_capa_album(settings, cliente, grupo) for aid, grupo in por_album.items()}
+        resultados = {aid: buscar_capas_album(settings, cliente, grupo) for aid, grupo in por_album.items()}
     else:
         with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa") as pool:
             futuros = {
-                aid: pool.submit(buscar_capa_album, settings, cliente, grupo)
+                aid: pool.submit(buscar_capas_album, settings, cliente, grupo)
                 for aid, grupo in por_album.items()
             }
             resultados = {aid: futuro.result() for aid, futuro in futuros.items()}
-    return {aid: (conteudo, origem) for aid, (conteudo, origem) in resultados.items() if conteudo}
+    if salvas is not None:
+        salvas.update({aid: salva for aid, (_c, salva, _o) in resultados.items() if salva})
+    return {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in resultados.items() if conteudo}

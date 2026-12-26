@@ -92,6 +92,9 @@ class PlanoLote:
     # Capa por álbum (playlist agrupa por álbum; álbum/faixa uma vez):
     # album_id -> (bytes, origem). Reuso avisa uma vez no CLI.
     capas: dict[str, tuple[bytes, str]] = field(default_factory=dict)
+    # Variante saved_art_size da capa (cover.jpg) por álbum, quando
+    # difere da embutida; vazia = cover.jpg usa os mesmos bytes.
+    capas_salvas: dict[str, bytes] = field(default_factory=dict)
     capa_origem: str = ""
     apple_links: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Só coleção completa (playlist sincronizada, álbum inteiro)
@@ -159,13 +162,27 @@ def artista_principal(nome: str) -> str:
 
 
 def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> str:
-    pasta = settings.folder_format.format(
-        album_artist=artista_principal(faixa.artista_album or faixa.artista),
-        artist=faixa.artista,
-        album=faixa.album,
-        year=faixa.ano or "",
-        quality_tag=quality_tag,
-    ).strip()
+    valores = {
+        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "artist": faixa.artista,
+        "album": faixa.album,
+        "year": faixa.ano or "",
+        "quality_tag": quality_tag,
+    }
+    try:
+        pasta = settings.folder_format.format(**valores).strip()
+        if not pasta.strip("[] "):
+            raise ValueError("folder_format vazio")
+    except (KeyError, IndexError, ValueError):
+        # --fallback-folder-format: formato principal quebrado não
+        # derruba o download; a reserva (também quebrada) cai no
+        # "Artista - Álbum" fixo.
+        try:
+            pasta = settings.fallback_folder_format.format(**valores).strip()
+        except (KeyError, IndexError, ValueError):
+            pasta = ""
+        if not pasta:
+            pasta = f"{valores['album_artist']} - {faixa.album}".strip(" -")
     if not quality_tag:
         pasta = pasta.replace("[]", "").replace("[ ]", "").strip()
     return os.path.join(settings.directory, _limpar_nome(pasta))
@@ -890,6 +907,33 @@ def _aviso_entrega(
     return "; ".join(avisos)
 
 
+def ids_musicbrainz(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
+    """IDs do MusicBrainz conferidos (opt-in ``musicbrainz``/flag).
+
+    Correspondência estrita do núcleo por ISRC (título, álbum e
+    artista conferem); qualquer falha devolve ``None`` e a faixa é
+    tagueada normalmente, só sem os IDs. Nunca levanta.
+    """
+    if not getattr(settings, "musicbrainz", False) or not faixa.isrc:
+        return None
+    try:
+        from ultra_core.musicbrainz import lookup_matching
+
+        return asyncio.run(
+            lookup_matching(
+                isrc=faixa.isrc,
+                title=faixa.titulo,
+                album=faixa.album,
+                artists=tuple(faixa.artistas or [faixa.artista]),
+                artist_text=faixa.artista,
+                upc=faixa.upc,
+                duration=faixa.duracao_segundos,
+            )
+        )
+    except Exception:
+        return None
+
+
 def baixar_faixa(
     settings: Settings,
     cliente: Any,
@@ -1098,6 +1142,7 @@ def baixar_faixa(
             apple_faixa=apple_faixa,
             apple_album=apple_album,
             omitir=tags_escrita.toggles_ligados(settings),
+            musicbrainz_ids=ids_musicbrainz(settings, faixa),
         )
         os.replace(temporario, destino)
         temporario = ""
@@ -1139,6 +1184,54 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     return dados
 
 
+def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
+    """Tracklist.txt de créditos por álbum (``no_credits`` desliga).
+
+    Mesmo gerador do núcleo que o qobuz usa; só álbum (playlist
+    agrupa álbuns distintos e não ganha booklet misturado), só com
+    faixa baixada/existente de verdade e nunca sobrescreve o que já
+    existe. Extra: falha aqui não muda o resultado do download.
+    """
+    if getattr(settings, "no_credits", False) or plano.tipo_destino != "album":
+        return
+    prontas = [r for r in resultados if not r.erro and r.caminho]
+    if not prontas or not plano.faixas:
+        return
+    try:
+        from ultra_core.auxiliares import tracklist as _tracklist
+
+        primeira = plano.faixas[0]
+        qualidade = next((r.qualidade_real for r in prontas if r.qualidade_real), "")
+        album = {
+            "titulo": primeira.album or primeira.titulo,
+            "artista": primeira.artista_album or primeira.artista,
+            "compositor": ", ".join(dict.fromkeys(c for f in plano.faixas for c in f.compositores)),
+            "rotulo": primeira.gravadora or "Independent",
+            "genero": primeira.genero or ", ".join(primeira.generos),
+            "data_lancamento": primeira.data or (str(primeira.ano) if primeira.ano else ""),
+            "qualidade": qualidade,
+            "explicito": any(f.explicita for f in plano.faixas),
+            "total_discos": max((f.total_discos or 1) for f in plano.faixas),
+            "descricao": "",
+            "faixas": [
+                {
+                    "numero": f.numero or 0,
+                    "disco": f.disco or 1,
+                    "titulo": f.titulo,
+                    "explicito": bool(f.explicita),
+                    "duracao": int(f.duracao_segundos or 0),
+                    "creditos": list(f.compositores),
+                    "artista": f.artista,
+                }
+                for f in plano.faixas
+            ],
+        }
+        os.makedirs(plano.pasta, exist_ok=True)
+        _tracklist.gerar_tracklist(plano.pasta, album)
+    except Exception:
+        pass
+
+
 def gravar_capa_e_sentinela(
     settings: Settings,
     plano: PlanoLote,
@@ -1151,15 +1244,17 @@ def gravar_capa_e_sentinela(
 ) -> None:
     if not resultados and not _colecao_do_plano(plano):
         return
-    if capa and settings.save_cover_file:
+    capa_salva = next(iter(plano.capas_salvas.values()), None) or capa
+    if capa_salva and settings.save_cover_file:
         try:
             os.makedirs(plano.pasta, exist_ok=True)
             destino = os.path.join(plano.pasta, "cover.jpg")
             if not os.path.isfile(destino):
                 with open(destino, "wb") as fh:
-                    fh.write(capa)
+                    fh.write(capa_salva)
         except OSError:
             pass
+    _gerar_booklet(settings, plano, resultados)
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
