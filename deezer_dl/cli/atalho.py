@@ -152,7 +152,7 @@ class Emissor:
 EMISSOR = Emissor()
 
 # Acumulador da rodada: o resumo final é UM só, total da fila/lote.
-_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0}
+_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0, "completados": 0, "incompletos": 0}
 _ITENS: list[dict[str, str]] = []
 
 
@@ -160,15 +160,24 @@ def registrar(resultados: list) -> None:
     itens = _ITENS
     for resultado in resultados:
         nome = f"{resultado.faixa.artista} — {resultado.faixa.titulo}".strip(" —") or resultado.faixa.id
+        # Mínimo da fatia E (buffer/fila é outra fatia): existente
+        # completado/incompleto/corrompido entra no resumo total com
+        # nome e motivo, nunca como sucesso silencioso.
+        estado_existente = getattr(resultado, "estado", "") or ""
         if resultado.erro:
             _CONTAGEM["falhas"] += 1
             estado = "falha"
+        elif estado_existente in ("existente incompleto", "existente corrompido"):
+            _CONTAGEM["incompletos"] += 1
+            estado = estado_existente
         elif resultado.pulada:
             _CONTAGEM["existentes"] += 1
-            estado = "existente"
+            estado = estado_existente or "existente"
         else:
             _CONTAGEM["baixadas"] += 1
-            estado = "baixada"
+            estado = estado_existente or "baixada"
+        if estado_existente == "existente completado" and not resultado.erro:
+            _CONTAGEM["completados"] += 1
         itens.append(
             {
                 "nome": nome,
@@ -176,6 +185,7 @@ def registrar(resultados: list) -> None:
                 "qualidade_real": resultado.qualidade_real,
                 "aviso": getattr(resultado, "aviso", ""),
                 "erro": resultado.erro,
+                "detalhe_estado": getattr(resultado, "detalhe_estado", ""),
             }
         )
 
@@ -184,12 +194,26 @@ def resumo_texto() -> str:
     baixadas = _CONTAGEM["baixadas"]
     existentes = _CONTAGEM["existentes"]
     falhas = _CONTAGEM["falhas"]
-    total = baixadas + existentes + falhas
-    linhas = [f"Deezer: {baixadas} baixada(s), {existentes} existente(s), {falhas} falha(s) de {total}."]
-    itens = _ITENS
-    for item in itens:
+    completados = _CONTAGEM.get("completados", 0)
+    incompletos = _CONTAGEM.get("incompletos", 0)
+    total = baixadas + existentes + incompletos + falhas
+    linha = f"Deezer: {baixadas} baixada(s), {existentes} existente(s)"
+    if completados:
+        linha += f", {completados} completado(s)"
+    if incompletos:
+        linha += f", {incompletos} incompleto(s)"
+    linha += f", {falhas} falha(s) de {total}."
+    linhas = [linha]
+    rotulos = {
+        "existente completado": "Completado",
+        "existente incompleto": "Incompleto",
+        "existente corrompido": "Corrompido",
+    }
+    for item in _ITENS:
         if item["estado"] == "falha":
             linhas.append(f"Falha: {item['nome']} — {item['erro']}")
+        elif item["estado"] in rotulos and item.get("detalhe_estado"):
+            linhas.append(f"{rotulos[item['estado']]}: {item['nome']} — {item['detalhe_estado']}")
         elif item.get("aviso"):
             linhas.append(f"Aviso: {item['nome']} — {item['aviso']}")
     return "\n".join(linhas)
@@ -202,6 +226,8 @@ def resumo_json() -> str:
             "baixadas": _CONTAGEM["baixadas"],
             "existentes": _CONTAGEM["existentes"],
             "falhas": _CONTAGEM["falhas"],
+            "completados": _CONTAGEM.get("completados", 0),
+            "incompletos": _CONTAGEM.get("incompletos", 0),
             "itens": _ITENS,
             "anel": {
                 "feito": EMISSOR._anel_feito,

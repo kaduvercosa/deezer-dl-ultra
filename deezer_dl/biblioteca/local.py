@@ -673,7 +673,7 @@ def _normalizar_arquivo(
     ``numero_continuo``, numeração contínua entre discos. Nunca
     apaga valor existente com vazio; sem diff não regrava.
     """
-    from ultra_core.comentario import forcar_ordem_canonica_comentario
+    from deezer_dl.tags.escrita import comentarios_sem_duplicata, deduplicar_comentario
 
     genero_lista = genero_lista or []
     genero_album = ", ".join(genero_lista)
@@ -688,7 +688,8 @@ def _normalizar_arquivo(
             if chave.upper() in _CAMPOS_MULTI:
                 limpos = _ajustar_multi(limpos, multi)
             if chave.upper() in ("COMMENT", "DESCRIPTION") and limpos:
-                limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
+                # Canônico + deduplicado; nota 08 distinta fica.
+                limpos = comentarios_sem_duplicata(limpos, deduplicar_comentario(limpos[0]))
             if limpos != valores:
                 mudou = True
                 if diffs is not None:
@@ -728,15 +729,26 @@ def _normalizar_arquivo(
         audio_mp3 = MP3(caminho)
         if audio_mp3.tags is None:
             return False
-        for quadro in audio_mp3.tags.getall("COMM"):
-            if quadro.text:
-                canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
-                if canonico != str(quadro.text[0]):
-                    if diffs is not None:
-                        diffs.append("COMMENT: ordem canônica")
-                    quadro.text = [canonico, *[str(t) for t in quadro.text[1:]]]
+        quadros_comm = [q for q in audio_mp3.tags.getall("COMM") if q.text]
+        quadros_comm.sort(key=lambda q: bool(getattr(q, "desc", "")))
+        if quadros_comm:
+            gerenciado = quadros_comm[0]
+            canonico = deduplicar_comentario(str(gerenciado.text[0]))
+            extras = [
+                str(v) for v in gerenciado.text[1:] if str(v) not in (str(gerenciado.text[0]), canonico)
+            ]
+            if canonico != str(gerenciado.text[0]) or extras != [str(v) for v in gerenciado.text[1:]]:
+                if diffs is not None:
+                    diffs.append("COMMENT: ordem canônica/deduplicado")
+                gerenciado.text = [canonico, *extras]
+                mudou = True
+            for quadro in quadros_comm[1:]:
+                texto_quadro = str(quadro.text[0])
+                if texto_quadro == canonico or deduplicar_comentario(texto_quadro) == canonico:
+                    del audio_mp3.tags[quadro.HashKey]
+                    if diffs is not None and not any("COMMENT" in d for d in diffs):
+                        diffs.append("COMMENT: duplicado removido (notas 08 mantidas)")
                     mudou = True
-                break
         for quadro_id, classe in (("TPE1", TPE1), ("TPE2", TPE2), ("TCOM", TCOM), ("TCON", TCON)):
             atual_quadro = audio_mp3.tags.get(quadro_id)
             if atual_quadro is None:
@@ -804,11 +816,11 @@ def _normalizar_arquivo(
                 mudou = True
         comentarios = [str(v) for v in tags_mp4.get("\xa9cmt", [])]
         if comentarios:
-            canonico = forcar_ordem_canonica_comentario(comentarios[0])
-            if canonico != comentarios[0]:
+            limpos = comentarios_sem_duplicata(comentarios, deduplicar_comentario(comentarios[0]))
+            if limpos != comentarios:
                 if diffs is not None:
-                    diffs.append("COMMENT: ordem canônica")
-                tags_mp4["\xa9cmt"] = [canonico, *comentarios[1:]]
+                    diffs.append("COMMENT: ordem canônica/deduplicado")
+                tags_mp4["\xa9cmt"] = limpos
                 mudou = True
         if numero_continuo:
             par = [(numero_continuo, total_continuo or 0)]

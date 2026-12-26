@@ -122,11 +122,58 @@ def slots_comentario(
     if apple_album:
         slots["album_apple"] = apple_album
     if capa_origem:
+        # Só 06.1: gravar também 06.2 (``capa``) com a mesma origem
+        # duplicava a linha no COMMENT (relato do Eduardo).
         slots["capa_embutida"] = capa_origem
-        slots["capa"] = capa_origem
     if letra_origem:
         slots["letra"] = letra_origem
     return slots
+
+
+def deduplicar_comentario(comentario: str) -> str:
+    """COMMENT canônico sem duplicata, notas 08 preservadas.
+
+    Slot repetido cai pela mescla do núcleo (primeira ocorrência
+    vence, excedente de outro serviço desce p/ notas); ``Capa: X``
+    ao lado de ``Capa embutida: X`` é a mesma informação duas vezes
+    (o deezer gravava os dois slots com a mesma origem) e sai;
+    nota 08 repetida palavra por palavra também sai, nota distinta
+    fica na ordem do usuário. Idempotente: segunda passada não muda.
+    """
+    texto = (comentario or "").strip("\n")
+    if not texto.strip():
+        return ""
+    mesclado = mesclar_comentario(texto, {}, servico="Deezer")
+    linhas = [linha.rstrip() for linha in mesclado.splitlines() if linha.strip()]
+    capa_embutida = valor_do_slot_comentario(mesclado, "capa_embutida") or ""
+    saida: list[str] = []
+    vistas: set[str] = set()
+    for linha in linhas:
+        if capa_embutida and linha == f"Capa: {capa_embutida}":
+            continue
+        if linha in vistas:
+            continue
+        vistas.add(linha)
+        saida.append(linha)
+    return "\n".join(saida)
+
+
+def comentarios_sem_duplicata(comentarios: list[str], novo: str) -> list[str]:
+    """Valores COMMENT finais: gerenciado + notas distintas.
+
+    Valor adicional igual ao gerenciado (ou que deduplicado vira o
+    mesmo COMMENT) é duplicata e sai; nota de terceiro distinta
+    fica intacta, na ordem.
+    """
+    saida = [novo]
+    for valor in comentarios[1:]:
+        if not valor.strip():
+            continue
+        if valor == novo or deduplicar_comentario(valor) == deduplicar_comentario(novo):
+            continue
+        if valor not in saida:
+            saida.append(valor)
+    return saida
 
 
 def ler_comentarios(caminho: str) -> list[str]:
@@ -168,7 +215,11 @@ def origem_do_comentario(caminho: str, slot: str) -> str:
     e sincronia da letra e origem da capa vêm da tag gravada, nunca
     de promessa da execução atual.
     """
-    return valor_do_slot_comentario(ler_comentario(caminho), slot) or ""
+    comentario = ler_comentario(caminho)
+    valor = valor_do_slot_comentario(comentario, slot) or ""
+    if not valor and slot == "capa":
+        valor = valor_do_slot_comentario(comentario, "capa_embutida") or ""
+    return valor
 
 
 def qualidade_do_comentario(comentario: str) -> str:
@@ -258,6 +309,7 @@ def montar_tags(
         comentario = montar_comentario(slots, servico="Deezer")
     else:
         comentario = ""
+    comentario = deduplicar_comentario(comentario)
     if comentario and (comentario != comentario_atual or forcar_ordem_comentario):
         tags["COMMENT"] = [comentario]
     if letra:
@@ -345,10 +397,13 @@ def gravar(
         # Catálogo afirma "não explícita": resíduo de gravação
         # anterior sai (ausência é o valor, igual aos irmãos).
         removidas.extend(("EXPLICIT", "ITUNESADVISORY", "RATING"))
-    if tags.get("COMMENT") and len(comentarios) > 1 and extensao != ".mp3":
-        # Valores adicionais de comentário ficam (só o gerenciado,
-        # 1º, é mesclado); no MP3 o quadro alvo é trocado no lugar.
-        tags["COMMENT"] = [tags["COMMENT"][0], *comentarios[1:]]
+    if len(comentarios) > 1:
+        # Nota adicional distinta fica; duplicata do gerenciado sai
+        # mesmo quando o gerenciado já estava canônico.
+        base = tags["COMMENT"][0] if tags.get("COMMENT") else deduplicar_comentario(comentarios[0])
+        sem_duplicata = comentarios_sem_duplicata(comentarios, base)
+        if tags.get("COMMENT") or sem_duplicata != comentarios:
+            tags["COMMENT"] = sem_duplicata if extensao != ".mp3" else [base]
     if extensao == ".mp3":
         return _gravar_mp3(
             caminho,
@@ -394,6 +449,212 @@ def gravar_valores(
         return _gravar_opus(caminho, limpos, None, dry_run=dry_run, removidas=removidas or [])
     if extensao in (".mp4", ".m4a"):
         return _gravar_mp4(caminho, vazia, limpos, None, dry_run=dry_run, removidas=removidas or [])
+    return []
+
+
+def atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> list[str]:
+    """Atualiza um slot do COMMENT (deduplicado, notas 08 mantidas).
+
+    P/ origem nova de capa/letra que substituiu a antiga: completar
+    só faltantes não trocaria o slot já presente.
+    """
+    from ultra_core.comentario import mesclar_comentario
+
+    comentarios = ler_comentarios(caminho)
+    novo = deduplicar_comentario(mesclar_comentario(comentarios[0] if comentarios else "", {slot: origem}))
+    valores = comentarios_sem_duplicata(comentarios or [novo], novo)
+    if caminho.lower().endswith(".mp3"):
+        valores = [novo]
+    return gravar_valores(caminho, {"COMMENT": valores})
+
+
+ROTULOS_TAGS = {
+    "TITLE": "título",
+    "ARTIST": "artista",
+    "ALBUMARTIST": "artista do álbum",
+    "ALBUM": "álbum",
+    "DATE": "data",
+    "GENRE": "gênero",
+    "LABEL": "gravadora",
+    "COPYRIGHT": "copyright",
+    "ISRC": "ISRC",
+    "UPC": "UPC",
+    "DEEZER_ID": "DEEZER_ID",
+    "DEEZER_ALBUM_ID": "ID do álbum",
+    "DEEZER_ARTIST_ID": "ID do artista",
+    "DEEZER_TRACK_URL": "link da faixa",
+    "DEEZER_ALBUM_URL": "link do álbum",
+    "DEEZER_ARTIST_URL": "link do artista",
+    "TRACKNUMBER": "número da faixa",
+    "TRACKTOTAL": "total de faixas",
+    "DISCNUMBER": "número do disco",
+    "DISCTOTAL": "total de discos",
+    "COMPOSER": "compositor",
+    "COMMENT": "COMMENT",
+    "EXPLICIT": "explícita",
+    "BPM": "BPM",
+    "RELEASETYPE": "tipo de lançamento",
+}
+
+
+def _presentes_tags(caminho: str) -> dict[str, list[str]]:
+    from deezer_dl.biblioteca.local import _tags
+
+    presentes: dict[str, list[str]] = {}
+    for chave, valores in _tags(caminho).items():
+        limpos = [str(v).strip() for v in valores if str(v).strip()]
+        if limpos:
+            presentes[str(chave).upper()] = limpos
+    if "LABEL" not in presentes and presentes.get("ORGANIZATION"):
+        presentes["LABEL"] = presentes["ORGANIZATION"]
+    if "UPC" not in presentes and presentes.get("BARCODE"):
+        presentes["UPC"] = presentes["BARCODE"]
+    return presentes
+
+
+def tags_faltantes(
+    caminho: str,
+    faixa: Faixa,
+    *,
+    multi: bool = False,
+    qualidade_real: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    omitir: Collection[str] = (),
+) -> dict[str, list[str]]:
+    """Tags do catálogo que faltam no arquivo (só completar, nunca trocar).
+
+    Valor presente diferente do catálogo fica (edição do usuário ou
+    numeração de playlist não é "faltante"); vazio do catálogo nunca
+    apaga. Parciais que completam sem perder: data só com ano ganha
+    a data completa do mesmo ano, gênero ganha os gêneros do
+    catálogo que faltam (união, respeitando ``multi_tags``) e
+    número sem total ganha o total. COMMENT entra quando a mescla
+    das 8 categorias acrescenta slot (capa/letra/qualidade/links).
+    """
+    comentarios = ler_comentarios(caminho)
+    esperadas = montar_tags(
+        faixa,
+        multi=multi,
+        qualidade_real=qualidade_real,
+        comentario_atual=comentarios[0] if comentarios else "",
+        capa_origem=capa_origem,
+        letra_origem=letra_origem,
+        apple_faixa=apple_faixa,
+        apple_album=apple_album,
+        omitir=omitir,
+    )
+    presentes = _presentes_tags(caminho)
+    faltantes: dict[str, list[str]] = {}
+    for chave, valores in esperadas.items():
+        atuais = presentes.get(chave, [])
+        if chave == "COMMENT":
+            if valores and valores[0] != (comentarios[0] if comentarios else ""):
+                faltantes[chave] = valores
+            continue
+        if chave in ("TRACKNUMBER", "DISCNUMBER"):
+            if not atuais:
+                faltantes[chave] = valores
+            continue
+        if chave in ("TRACKTOTAL", "DISCTOTAL"):
+            numero_chave = "TRACKNUMBER" if chave == "TRACKTOTAL" else "DISCNUMBER"
+            atuais_numero = presentes.get(numero_chave, [""])
+            tem_total = bool(atuais) or "/" in atuais_numero[0]
+            if not tem_total:
+                faltantes[chave] = valores
+            continue
+        if chave == "DATE" and atuais:
+            atual, esperado = atuais[0], valores[0]
+            if len(atual) == 4 and atual.isdigit() and esperado.startswith(atual) and len(esperado) > 4:
+                faltantes[chave] = valores
+            continue
+        if chave == "GENRE" and atuais:
+            atuais_generos = [
+                parte.strip()
+                for valor in atuais
+                for parte in valor.replace(";", ",").split(",")
+                if parte.strip()
+            ]
+            esperados_generos = [
+                parte.strip()
+                for valor in valores
+                for parte in valor.replace(";", ",").split(",")
+                if parte.strip()
+            ]
+            faltam_generos = [
+                g for g in esperados_generos if g.casefold() not in {a.casefold() for a in atuais_generos}
+            ]
+            if faltam_generos:
+                uniao = list(dict.fromkeys([*atuais_generos, *faltam_generos]))
+                faltantes[chave] = uniao if multi else [", ".join(uniao)]
+            continue
+        if not atuais:
+            faltantes[chave] = valores
+    return faltantes
+
+
+def completar_tags_faltantes(
+    caminho: str,
+    faixa: Faixa,
+    *,
+    multi: bool = False,
+    qualidade_real: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    omitir: Collection[str] = (),
+) -> list[str]:
+    """Grava só as tags faltantes; devolve as chaves alteradas.
+
+    Mesmo caminho de escrita do ``gravar`` (diff real, COMMENT
+    mesclado, toggles ``no_*_tag`` removendo o que a config atual
+    manda tirar), mas valor existente diferente nunca é trocado e
+    segunda passada sem faltante não regrava nada.
+    """
+    faltantes = tags_faltantes(
+        caminho,
+        faixa,
+        multi=multi,
+        qualidade_real=qualidade_real,
+        capa_origem=capa_origem,
+        letra_origem=letra_origem,
+        apple_faixa=apple_faixa,
+        apple_album=apple_album,
+        omitir=omitir,
+    )
+    removidas = list(chaves_removidas(omitir))
+    if faixa.explicita is False:
+        for chave in ("EXPLICIT", "ITUNESADVISORY", "RATING"):
+            if chave not in removidas:
+                removidas.append(chave)
+    comentarios = ler_comentarios(caminho)
+    if len(comentarios) > 1:
+        base = faltantes["COMMENT"][0] if faltantes.get("COMMENT") else deduplicar_comentario(comentarios[0])
+        sem_duplicata = comentarios_sem_duplicata(comentarios, base)
+        if faltantes.get("COMMENT") or sem_duplicata != comentarios:
+            faltantes["COMMENT"] = sem_duplicata if not caminho.lower().endswith(".mp3") else [base]
+    if not faltantes and not removidas:
+        return []
+    extensao = os.path.splitext(caminho)[1].lower()
+    if extensao == ".mp3":
+        return _gravar_mp3(
+            caminho,
+            faixa,
+            faltantes,
+            None,
+            comentario_atual=comentarios[0] if comentarios else "",
+            removidas=removidas,
+            omitir=omitir,
+        )
+    if extensao == ".flac":
+        return _gravar_flac(caminho, faltantes, None, removidas=removidas)
+    if extensao in (".opus", ".ogg"):
+        return _gravar_opus(caminho, faltantes, None, removidas=removidas)
+    if extensao in (".mp4", ".m4a"):
+        return _gravar_mp4(caminho, faixa, faltantes, None, removidas=removidas, omitir=omitir)
     return []
 
 
@@ -794,11 +1055,29 @@ def _gravar_mp3(
             if alvo is None and not getattr(quadro, "desc", ""):
                 alvo = quadro
         if alvo is not None:
+            # Quadro adicional duplicado do gerenciado sai; nota
+            # distinta (descrição/texto próprios) fica intacta.
+            for quadro in list(id3.getall("COMM")):
+                if quadro is alvo or not quadro.text:
+                    continue
+                texto_quadro = str(quadro.text[0])
+                if texto_quadro in (comentario_atual, tags["COMMENT"][0]) or (
+                    deduplicar_comentario(texto_quadro) == tags["COMMENT"][0]
+                ):
+                    del id3[quadro.HashKey]
+                    if "COMMENT" not in mudancas:
+                        mudancas.append("COMMENT")
             # Só o primeiro valor é gerenciado; notas adicionais
-            # do mesmo quadro ficam intactas.
-            if not alvo.text or str(alvo.text[0]) != tags["COMMENT"][0]:
-                alvo.text = [tags["COMMENT"][0], *[str(v) for v in alvo.text[1:]]]
-                mudancas.append("COMMENT")
+            # do mesmo quadro ficam intactas (sem repetir o gerenciado).
+            extras = [str(v) for v in alvo.text[1:] if str(v) not in (comentario_atual, tags["COMMENT"][0])]
+            if (
+                not alvo.text
+                or str(alvo.text[0]) != tags["COMMENT"][0]
+                or extras != [str(v) for v in alvo.text[1:]]
+            ):
+                alvo.text = [tags["COMMENT"][0], *extras]
+                if "COMMENT" not in mudancas:
+                    mudancas.append("COMMENT")
         else:
             id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
             mudancas.append("COMMENT")

@@ -182,6 +182,6 @@ def test_existente_mostra_capa_letra_da_tag(tmp_path, monkeypatch, capsys, _letr
     _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2)
     # Segunda execução: tudo já existe; árvore lê capa/letra da tag.
     saida = _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2)
-    assert "Já existe:" in saida
+    assert "existente" in saida and "[E]" not in saida.split("existente")[0][-20:]
     assert "LRCLIB" in saida and "sincronizada" in saida
     assert "Deezer" in saida

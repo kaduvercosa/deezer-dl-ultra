@@ -26,7 +26,10 @@ download:
 
 `tags` cobre FLAC/MP3/M4A/Opus/Ogg, com `--offline`,
 `--suggest-names`, `--continuous-track-numbers` e capas
-retroativas (`--covers-only`/`--both`/`--force-covers`);
+retroativas (`--covers-only`/`--both`/`--force-covers`) e
+`--force` (tags+capa Apple provada+COMMENT deduplicado pela
+config atual, sem prompt, ignorando resume/incremental;
+`--offline --force` só local);
 `--max-workers` e `--limit` valem nos modos locais.
 `duplicates --por-isrc` agrupa a mesma gravação. `library`
 aceita ações (`listar`, `resumo`, `artistas`, `albuns`,

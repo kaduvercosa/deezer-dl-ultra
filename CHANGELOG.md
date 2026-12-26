@@ -2,6 +2,27 @@
 
 ## Em desenvolvimento
 
+- Existente incompleto é auditado e completado com certeza, sem
+  rebaixar áudio íntegro: integridade por tamanho/duração/codec/
+  bits/taxa (ffprobe e decode `ffmpeg -xerror` quando disponível,
+  degradando honesto sem eles), capa Deezer sobe p/ Apple HQ
+  provada (Deezer só última opção, motivo conciso do fallback),
+  letra de provedor sem sincronia sobe p/ sincronizada (nunca
+  regride, nem com `--force`), tags faltantes (gênero/data/...)
+  completam sem trocar valor presente nem apagar com vazio e
+  COMMENT duplicado deduplica os slots canônicos mantendo as
+  notas da categoria 08. Truncado/prévia de 30s fingindo completo
+  ou corrompido rebaixa e só substitui após download íntegro
+  (original mantido se falhar); incerto vira incompleto com
+  motivo e ação. Resumo por item `[03/16] Música - Artista [E]`
+  com estado existente completo/completado/incompleto, o que
+  faltava/foi completado/restante, sem caminho nem `[+]`; Atalho
+  resume completados/incompletos com nome e motivo, sem falso
+  sucesso. `--force` em `dl`/`tags`/`lyrics` completa/sobrescreve
+  pela config atual, sem prompt e ignorando resume/incremental
+  (`tags --offline --force` fica no retag local + COMMENT
+  deduplicado).
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e

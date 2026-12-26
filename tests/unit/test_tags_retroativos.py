@@ -489,10 +489,11 @@ def test_tags_catalogo_completo_idempotente_multi_on(tmp_path):
     from deezer_dl.biblioteca.local import tem_capa
 
     assert tem_capa(str(raiz / "a.mp3"))
-    # Segunda passada: nada muda, capa não é rebaixada.
+    # Segunda passada: nada muda. Capa Deezer procura Apple de
+    # novo (prioridade), mas a mesma capa não é regravada.
     alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=True)
     assert alterados2 == 0 and not erros2
-    assert cliente.capas_baixadas == 1
+    assert cliente.capas_baixadas == 2
 
 
 def test_tags_catalogo_completo_idempotente_multi_off(tmp_path):

@@ -1,0 +1,579 @@
+"""Fatia E: existente incompleto completado com certeza + ``--force``.
+
+Capa Deezer sobe p/ Apple provada (Deezer última opção, motivo
+conciso), letra de provedor sem sincronia sobe p/ sincronizada sem
+regressão, integridade (truncado/prévia/corrompido) rebaixa sem
+perder o original em falha, tags faltantes completam sem trocar
+valor presente, COMMENT duplicado deduplica mantendo notas 08 e
+``--force`` em dl/tags/lyrics sobrescreve pela config atual.
+"""
+
+from __future__ import annotations
+
+import argparse
+
+import pytest
+
+from deezer_dl import cli
+from deezer_dl.api.models import Faixa
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.downloader import ResultadoItem, baixar_faixa
+from deezer_dl.downloads.existente import auditar_audio, capa_embutida_bytes
+from deezer_dl.tags import escrita
+from tests.unit.test_modos import MP3
+
+LETRA_SYNC = "[00:01.00] verso sincronizado"
+LETRA_SEM_SYNC = "verso sem sincronia"
+
+
+def _jpeg(largura: int, altura: int, marca: bytes = b"") -> bytes:
+    """JPEG mínimo com SOF0 p/ dimensões legíveis sem Pillow."""
+    sof = (
+        b"\xff\xc0"
+        + (17).to_bytes(2, "big")
+        + b"\x08"
+        + altura.to_bytes(2, "big")
+        + largura.to_bytes(2, "big")
+        + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    )
+    return b"\xff\xd8" + sof + marca + b"\xff\xd9"
+
+
+CAPA_APPLE = _jpeg(3000, 3000, b"apple")
+CAPA_DEEZER = _jpeg(250, 250, b"deezer")
+CAPA_CUSTOM = _jpeg(500, 500, b"custom")
+
+
+def _faixa(**kwargs) -> Faixa:
+    base = dict(
+        id="42",
+        titulo="Música",
+        artista="Artista",
+        album="Álbum",
+        album_id="9",
+        numero=3,
+        total_faixas=16,
+        total_faixas_album=16,
+        ano=2026,
+        data="2026-01-02",
+        genero="Pop",
+        generos=["Pop"],
+        explicita=True,
+        capa_url="https://exemplo/capa.jpg",
+    )
+    base.update(kwargs)
+    return Faixa(**base)
+
+
+def _settings(tmp_path, **kwargs) -> Settings:
+    base = dict(directory=str(tmp_path), quality=1, max_workers=1, check_storage=False)
+    base.update(kwargs)
+    return Settings(**base)
+
+
+def _existente(
+    tmp_path,
+    faixa: Faixa | None = None,
+    *,
+    capa: bytes | None = CAPA_APPLE,
+    capa_origem: str = "Apple HQ 3000×3000",
+    letra: str = LETRA_SYNC,
+    letra_origem: str = "LRCLIB · sincronizada · lrc/embutida",
+    nome: str = "03. Música.mp3",
+) -> str:
+    faixa = faixa or _faixa()
+    caminho = str(tmp_path / nome)
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(
+        caminho,
+        faixa,
+        qualidade_real="MP3 128kbps",
+        capa=capa,
+        capa_origem=capa_origem,
+        letra=letra,
+        letra_origem=letra_origem,
+    )
+    return caminho
+
+
+class _Cliente:
+    tem_arl = True
+    ultimos_headers_stream: dict = {}
+
+    def __init__(self, *, erro_stream: str = ""):
+        self.streams = 0
+        self.erro_stream = erro_stream
+
+    def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+        self.streams += 1
+        if self.erro_stream:
+            raise RuntimeError(self.erro_stream)
+        return MP3, "MP3", ".mp3", "MP3 128kbps"
+
+    def baixar_capa(self, url):
+        return CAPA_DEEZER
+
+
+def _letra_fake(monkeypatch, *, sincronizada: bool = True, fonte: str = "LRCLIB"):
+    import deezer_dl.letras.servico as servico
+
+    def buscar(settings, faixa, caminho, **kwargs):
+        if kwargs.get("exigir_sincronizada") and not sincronizada:
+            return {"success": False, "source": fonte, "descartada_sem_sincronia": True}
+        escrita.gravar_valores(caminho, {"LYRICS": [LETRA_SYNC if sincronizada else LETRA_SEM_SYNC]})
+        return {
+            "success": True,
+            "source": fonte,
+            "synchronized": sincronizada,
+            "lyrics_format": "lrc",
+            "lyrics_location": "embutida",
+        }
+
+    monkeypatch.setattr(servico, "buscar_e_gravar", buscar)
+
+
+def test_existente_integro_completo_nao_rebaixa_e_idempotente(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    cliente = _Cliente(erro_stream="não devia rebaixar")
+    resultado = baixar_faixa(
+        settings,
+        cliente,
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente completo", resultado.detalhe_estado
+    assert cliente.streams == 0
+    antes = open(caminho, "rb").read()
+    de_novo = baixar_faixa(
+        settings,
+        cliente,
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert de_novo.estado == "existente completo"
+    assert open(caminho, "rb").read() == antes
+
+
+def test_capa_deezer_troca_por_apple_provada(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, capa=CAPA_DEEZER, capa_origem="Deezer 250×250")
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    assert "capa Deezer 250×250 → Apple HQ 3000×3000" in resultado.detalhe_estado
+    assert capa_embutida_bytes(caminho) == CAPA_APPLE
+    comentario = escrita.ler_comentario(caminho)
+    assert comentario.count("Capa embutida: Apple HQ") == 1
+    assert "\nCapa:" not in comentario
+
+
+def test_apple_sem_prova_mantem_deezer_e_resume_motivo(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, capa=CAPA_DEEZER, capa_origem="Deezer 250×250")
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_DEEZER,
+        capa_origem="Deezer (Apple: sem correspondência provada)",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente incompleto"
+    assert "sem correspondência provada" in resultado.detalhe_estado
+    assert "ação:" in resultado.detalhe_estado
+
+
+def test_capa_desconhecida_mantida_sem_force_e_trocada_com_force(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, capa=CAPA_CUSTOM, capa_origem="")
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente incompleto"
+    assert capa_embutida_bytes(caminho) == CAPA_CUSTOM
+    forcado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+        forcar=True,
+    )
+    assert forcado.estado in ("existente completado", "existente incompleto")
+    assert capa_embutida_bytes(caminho) == CAPA_APPLE
+
+
+def test_letra_provedor_sem_sincronia_troca_por_sincronizada(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=True)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/embutida",
+    )
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    assert "letra" in resultado.detalhe_estado
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)
+    assert "LRCLIB · sincronizada" in escrita.ler_comentario(caminho)
+
+
+def test_letra_sincronizada_nao_regride_nem_com_force(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=False, fonte="Genius")
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+        forcar=True,
+    )
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)
+    assert resultado.estado == "existente completado"
+    assert "letra sincronizada mantida" in resultado.detalhe_estado
+
+
+def test_letra_manual_mantida_sem_force_e_lyrics_force_troca(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=True)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, letra=LETRA_SEM_SYNC, letra_origem="")
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente incompleto"
+    assert "lyrics --force" in resultado.detalhe_estado
+    estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
+    assert estado == "gravada" and fonte == "LRCLIB"
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)
+
+
+def test_previa_sem_marca_e_truncado_rebaixam(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa(duracao_segundos=200)
+    caminho = _existente(tmp_path, faixa)
+    cliente = _Cliente()
+    resultado = baixar_faixa(
+        settings,
+        cliente,
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert cliente.streams == 1
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    assert "prévia/truncado" in resultado.detalhe_estado
+    # Tamanho do catálogo denuncia truncado mesmo sem duração.
+    faixa_tamanho = _faixa(filesize_mp3_128=10_000_000)
+    auditoria = auditar_audio(settings, faixa_tamanho, caminho)
+    assert auditoria.estado == "truncado"
+    assert "tamanho" in auditoria.motivo
+
+
+def test_corrompido_nao_completo_e_falha_mantem_original(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = str(tmp_path / "03. Música.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(b"isto nao e audio")
+    from deezer_dl.nucleo.exceptions import DownloadError
+
+    with pytest.raises(DownloadError, match="corrompido.*original mantido"):
+        baixar_faixa(
+            settings,
+            _Cliente(erro_stream="rede caiu"),
+            faixa,
+            str(tmp_path),
+            capa=CAPA_APPLE,
+            capa_origem="Apple HQ 3000×3000",
+            destino_reservado=caminho,
+        )
+    assert open(caminho, "rb").read() == b"isto nao e audio"
+    # Com rede, rebaixa e substitui.
+    ok = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert not ok.erro and ok.estado == "existente completado"
+
+
+def test_tags_faltantes_completam_sem_trocar_valor_presente(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa_sem = _faixa(genero="", generos=[], data="", ano=None, titulo="Título editado")
+    caminho = _existente(tmp_path, faixa_sem)
+    faixa = _faixa()
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+    )
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    from deezer_dl.biblioteca.local import _tags
+
+    tags = _tags(caminho)
+    assert tags["title"] == ["Título editado"]
+    assert tags["genre"] == ["Pop"]
+    assert tags["date"] == ["2026-01-02"]
+
+
+def test_comment_duplicado_deduplica_mantendo_notas_08(tmp_path):
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    from mutagen.id3 import COMM
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    quadro = audio.tags.getall("COMM")[0]
+    texto = str(quadro.text[0])
+    duplicado = texto + "\nCapa: Apple HQ 3000×3000\nNota minha\nNota minha"
+    quadro.text = [duplicado, duplicado]
+    audio.tags.add(COMM(encoding=3, lang="por", desc="outra", text=duplicado))
+    audio.save()
+    escrita.completar_tags_faltantes(caminho, faixa, qualidade_real="MP3 128kbps")
+    comentario = escrita.ler_comentario(caminho)
+    assert comentario.count("Capa embutida:") == 1
+    assert "\nCapa:" not in comentario
+    assert comentario.count("Nota minha") == 1
+    audio = MutagenMP3(caminho)
+    textos = [str(q.text[0]) for q in audio.tags.getall("COMM")]
+    assert len(textos) == 1
+    # Idempotente.
+    escrita.completar_tags_faltantes(caminho, faixa, qualidade_real="MP3 128kbps")
+    assert escrita.ler_comentario(caminho) == comentario
+
+
+def test_resumo_item_indice_nome_estado_sem_caminho(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("NO_COLOR", "1")
+    settings = _settings(tmp_path)
+    faixas = [_faixa(id=str(i), numero=i, titulo="Música" if i == 3 else f"Faixa {i}") for i in range(1, 17)]
+    resultados = [
+        ResultadoItem(
+            faixa=faixa,
+            caminho=str(tmp_path / "03. Música.mp3"),
+            pulada=True,
+            qualidade_real="MP3 128kbps",
+            estado="existente incompleto" if faixa.numero == 3 else "existente completo",
+            detalhe_estado=(
+                "restante capa Deezer (Apple: sem prova); ação: dl --force" if faixa.numero == 3 else ""
+            ),
+        )
+        for faixa in faixas
+    ]
+    cli._bloco_emitido = False
+    cli._resumo_lote(cli._apresentacao(settings), "Álbum", "", str(tmp_path), resultados)
+    saida = capsys.readouterr().out
+    plano_texto = " ".join(saida.replace("│", " ").split())
+    assert "[03/16] Música - Artista [E]" in plano_texto
+    assert "existente incompleto" in plano_texto
+    assert "sem prova" in plano_texto
+    assert "[+]" not in saida
+    assert str(tmp_path) not in plano_texto.split("Itens:")[-1]
+
+
+def test_atalho_completado_incompleto_sem_falso_sucesso():
+    from deezer_dl.cli import atalho
+
+    atalho._CONTAGEM.update({"baixadas": 0, "existentes": 0, "falhas": 0, "completados": 0, "incompletos": 0})
+    atalho._ITENS.clear()
+    atalho.registrar(
+        [
+            ResultadoItem(
+                faixa=_faixa(),
+                pulada=True,
+                estado="existente completado",
+                detalhe_estado="completado capa Apple HQ",
+            ),
+            ResultadoItem(
+                faixa=_faixa(id="43", titulo="Outra"),
+                pulada=True,
+                estado="existente incompleto",
+                detalhe_estado="restante letra sem sincronia; ação: lyrics --force",
+            ),
+        ]
+    )
+    texto = atalho.resumo_texto()
+    assert "1 completado(s)" in texto and "1 incompleto(s)" in texto
+    assert "Completado: Artista — Música" in texto
+    assert "Incompleto: Artista — Outra" in texto
+    assert "lyrics --force" in texto
+
+
+def test_dl_force_rebaixa_pela_config_atual(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, capa=CAPA_DEEZER, capa_origem="Deezer 250×250")
+    cliente = _Cliente()
+    resultado = baixar_faixa(
+        settings,
+        cliente,
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+        forcar=True,
+    )
+    assert cliente.streams == 1
+    assert resultado.estado == "existente completado", resultado.detalhe_estado
+    assert capa_embutida_bytes(caminho) == CAPA_APPLE
+    # Parser: --force existe nos três comandos.
+    parser = cli._parser()
+    for argv in (["dl", "42", "--force"], ["tags", "--force"], ["lyrics", "--force"]):
+        args = parser.parse_args(argv)
+        assert args.force is True
+
+
+def test_tags_force_completa_capa_comment_e_offline_deduplica(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    faixa_sem = _faixa(genero="", generos=[], data="", ano=None)
+    caminho = _existente(raiz, faixa_sem, capa=CAPA_DEEZER, capa_origem="Deezer 250×250")
+    from mutagen.id3 import COMM
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    quadro = audio.tags.getall("COMM")[0]
+    quadro.text = [str(quadro.text[0]) + "\nNota minha\nNota minha"]
+    audio.tags.add(COMM(encoding=3, lang="por", desc="outra", text=str(quadro.text[0])))
+    audio.save()
+
+    class ClienteTags(_Cliente):
+        def faixa(self, faixa_id):
+            return _faixa()
+
+        def album_info(self, album_id):
+            return None
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteTags())
+    # Capa Apple provada entra pelo caminho real de busca de capa.
+    import deezer_dl.downloads.capa as capa_mod
+
+    async def capa_apple(settings, faixa, faixas_album, total_album, upc, record_type=""):
+        return "https://exemplo/apple.jpg", "Apple HQ 3000×3000", ""
+
+    monkeypatch.setattr(capa_mod, "_capa_apple", capa_apple)
+    monkeypatch.setattr(ClienteTags, "baixar_capa", lambda self, url: CAPA_APPLE, raising=False)
+    assert cli.main(["tags", str(raiz), "--force"]) == 0
+    saida = capsys.readouterr().out
+    assert "COVER" in saida or "Capas" in saida
+    assert capa_embutida_bytes(caminho) == CAPA_APPLE
+    comentario = escrita.ler_comentario(caminho)
+    assert comentario.count("Nota minha") == 1
+    assert "Apple HQ" in comentario
+    from deezer_dl.biblioteca.local import _tags
+
+    assert _tags(caminho)["genre"] == ["Pop"]
+
+
+def test_lyrics_force_sem_sincronizado_mantem_e_resume_motivo(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=False, fonte="Genius")
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
+    assert estado == "existente"
+    assert "sincronizada" in motivo
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)
+    # Sem sincronia de provedor e nenhum sincronizado: motivo conciso.
+    caminho2 = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/embutida",
+        nome="04. Outra.mp3",
+    )
+    estado2, motivo2 = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho2, force=False)
+    assert estado2 == "sem-sincronia"
+    assert "nenhum provedor sincronizado" in motivo2
+
+
+@pytest.mark.parametrize("comando", ["tags", "lyrics"])
+def test_force_sem_prompt(comando, tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    _existente(raiz)
+    monkeypatch.setattr("builtins.input", lambda *a, **k: (_ for _ in ()).throw(AssertionError("prompt")))
+    if comando == "tags":
+        assert cli.main(["tags", str(raiz), "--force", "--offline"]) == 0
+    else:
+        _letra_fake(monkeypatch, sincronizada=True)
+        assert cli.main(["lyrics", str(raiz), "--force"]) == 0

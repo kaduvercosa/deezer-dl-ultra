@@ -28,7 +28,12 @@ clean, rename, add, artist-review, profile, profiles...).
   `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
   apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
   capa do Deezer só como última opção se a Apple HQ não encontrar;
-  `--no-og-cover` desliga a Apple), planejamento de alvos/artista/
+  `--no-og-cover` desliga a Apple), `--force` rebaixa e sobrescreve
+  o existente pela config atual sem prompt; existente íntegro é
+  auditado/completado (capa Apple provada, letra sincronizada,
+  tags faltantes, COMMENT deduplicado) sem rebaixar, e
+  truncado/prévia/corrompido rebaixa mantendo o original se
+  falhar. Planejamento de alvos/artista/
   playlist-como-álbuns/retry em paralelo. `--segment-workers` e
   `--download-parts` foram removidos (stream completo é fronteira;
   chave antiga no config é ignorada).
@@ -68,13 +73,20 @@ clean, rename, add, artist-review, profile, profiles...).
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
   unificado, COMMENT 8 categorias, relatório; `--offline`, `--suggest-names`,
   `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
+  `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
+  deduplicado pela config atual, sem prompt e ignorando
+  resume/incremental (`--offline --force` só local),
   `--max-workers` reais, `--limit` corta só as gravações, cálculo sobre o álbum
   inteiro); `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
   R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --max-workers, --resume/--incremental)
+  --max-workers, --resume/--incremental); sem `--force` completa
+  faltante e sobe provedor sem sincronia p/ sincronizada (manual
+  sem origem fica), com `--force` rebusca tudo pela config atual
+  sem prompt e sem regredir sincronizada; motivo conciso por item
+  quando não dá
 - `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
   `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
