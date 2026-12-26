@@ -100,6 +100,13 @@ def test_matriz_modos_basicos_largo_e_estreito(tmp_path, monkeypatch, capsys):
     musica = tmp_path / "Music"
     musica.mkdir()
     (musica / "lista.csv").write_text("Artista - Musica\n", encoding="utf-8")
+    # Import novo casa no catálogo: cliente falso, matriz sem rede.
+    from types import SimpleNamespace
+
+    from deezer_dl.api.models import ResultadoBusca
+
+    resultado = ResultadoBusca(id="1", titulo="Musica", tipo="track", artista="Artista")
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: SimpleNamespace(buscar=lambda *a, **k: [resultado]))
     casos = [
         (["auth"], 1),
         (["config", "show"], 0),
