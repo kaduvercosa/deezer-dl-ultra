@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Biblioteca/catálogo igual qobuz (sem publicar): `library missing`
+  (pendências de sentinela + sumidos do catálogo), `history`
+  (sincronizações registradas de sync-db/reconcile/download),
+  `review` (auditoria só leitura, `--report` HTML/CSV sem
+  sobrescrever, `--duplicates`) e `reconcile` (disco/sentinelas x
+  catálogo, `--fix` grava idempotente; aliases `status`/`list`);
+  checklist de artistas exportável/sincronizável
+  (`artists --checklist`/`--sincronizar-checklist`); download grava
+  `.report.json`/`report.html` na pasta e `collection_index.jsonl`
+  na raiz (formato do núcleo; `no_database` desliga só o índice).
+
 - Letra em pipeline igual qobuz/tidal (sem publicar): cascata de
   provedores em pré-busca junto do download do áudio (sequencial e
   paralelo), motor de letras único por lote (cache/token entre

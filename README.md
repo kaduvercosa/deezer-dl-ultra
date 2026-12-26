@@ -80,7 +80,8 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas),
   `lyrics`, `duplicates` (conteúdo ou `--por-isrc`), `cleanup`,
   `organize` (relacionados + diário/`--undo`), `library`
-  (listar/artistas/albuns/sem-letra/sem-tags), `stats`, `scan`
+  (listar/resumo/missing/history/review/reconcile/artistas/albuns/
+  sem-letra/sem-tags), `stats`, `scan`
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
   nominal e órfãs p/ `_removidas/`
   (`-y/--force/--download-new/--download-missing/--every`), `watch`
