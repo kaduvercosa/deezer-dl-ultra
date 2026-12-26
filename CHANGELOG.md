@@ -2,13 +2,34 @@
 
 ## Em desenvolvimento
 
-- Telas básicas/design igual qobuz/tidal em todos os modos:
-  comandos e rótulos antes de `:` em `accent_color`, explicações
-  na cor padrão, respiro entre painéis/etapas/blocos e quebra
-  alinhada na tela estreita — inclusive avisos de demora (com o
-  accent do usuário), fallback, erro, prompt e resumo. Erro de
-  uso em pt-BR com comandos quebrados; home respeita `COLUMNS`
-  (DZDL no estreito). JSON/completion/Atalho seguem texto puro.
+- Pasta `skills/` do projeto (sem mudança de comportamento nem de
+  versão): skill curta do deezer-dl-ultra com arquitetura/comandos e
+  ponte para a skill compartilhada dos programas ultra no ultra-core,
+  para acelerar atualizações sem duplicar as regras comuns. README e
+  SKILL apontam para ela; segue sem lançamento.
+
+- Sync/import/busca no desenho dos irmãos (sem publicar): `search`
+  sem termo abre menu tipo/favoritos (com submenu) e cartão com
+  `[01/02] Música - Artista [E]`; `lucky -n N` baixa os N primeiros
+  (teto 100, falha não aborta); `sync-playlist`/`sync-favorites`
+  com diff nominal `[03/16]`, confirmação (`-y/--force/--every`
+  sem prompt), `--dry-run`, órfãs com `DEEZER_ID` p/ `_removidas/`
+  com sidecars só após download ok, sem ID nunca removida
+  (reconhecida por ISRC/título+artista) e repetição idempotente;
+  `import-playlist` TXT/CSV/JSON com matching ID/ISRC exato e
+  fuzzy 75/60, menu, `--name` nomeando a pasta, `--auto/--force/
+  --dry-run`; `export-playlist` Ultra Playlist v1 com
+  `--force` idempotente, `--dry-run` e `--json` puro. `--atalho`
+  em search/lucky/sync/import sem painel/lista/prompt, resumo
+  total com nome. Sem rota verificada p/ criar playlist na conta
+  Deezer: import baixa p/ pasta local.
+  Review devin PR #21: pasta homônima de outra coleção recusada,
+  legada sem dono e lista truncada preservam órfãs, prévia não
+  dispensa download completo, reconhecida entra no M3U, matching
+  preserva alfabetos não latinos, `search --atalho --listar` só lê,
+  import respeita data/gravadora/`albums_only`, export ignora
+  `_removidas/`.
+
 - Existente incompleto é auditado e completado com certeza, sem
   rebaixar áudio íntegro: integridade por tamanho/duração/codec/
   bits/taxa (ffprobe e decode `ffmpeg -xerror` quando disponível,
