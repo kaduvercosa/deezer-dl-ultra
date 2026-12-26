@@ -2754,8 +2754,18 @@ async def baixar_plano(
     # Janela: pré-busca só das próximas faixas do download, não do
     # lote inteiro enfileirado antes das entregas.
     janela_prefetch = max(2, trabalhadores * 2)
-    maior_indice_audio = [-1]
-    condicao_janela = asyncio.Condition()
+    cursor_prefetch = [0]  # próxima faixa ainda não liberada p/ pré-busca
+
+    def _liberar_prefetch(ate_indice: int) -> None:
+        # Cursor: tarefa só nasce quando entra na janela (lote de
+        # 2.000 favoritos não acorda 2.000 tarefas por faixa).
+        if motor_letra is None:
+            return
+        limite = min(len(plano.faixas), ate_indice + janela_prefetch + 1)
+        while cursor_prefetch[0] < limite:
+            indice = cursor_prefetch[0]
+            cursor_prefetch[0] += 1
+            tarefas_prefetch.append(asyncio.ensure_future(_prefetch(indice, plano.faixas[indice])))
 
     def _precisa_prefetch(indice: int, faixa: Faixa) -> bool:
         if motor_letra is None or evento_cancelar.is_set():
@@ -2781,12 +2791,13 @@ async def baixar_plano(
     async def _prefetch(indice: int, faixa: Faixa) -> None:
         caixa = prefetch_caixas[indice]
         try:
-            async with condicao_janela:
-                await condicao_janela.wait_for(
-                    lambda: evento_cancelar.is_set() or indice <= maior_indice_audio[0] + janela_prefetch
-                )
             async with semaforo_prefetch:
-                if evento_cancelar.is_set() or not _precisa_prefetch(indice, faixa):
+                if (
+                    evento_cancelar.is_set()
+                    or caixa["abandonar"].is_set()
+                    or not _precisa_prefetch(indice, faixa)
+                ):
+                    caixa["consulta"].set()
                     return
                 from deezer_dl.letras import servico as _servico_letra
 
@@ -2807,7 +2818,13 @@ async def baixar_plano(
                     tempo_maximo=teto,
                     abandonar=caixa["abandonar"],
                     cliente=cliente,
+                    terminou=caixa["consulta"],
                 )
+                # Abandonada em curso: a vaga fica ocupada até a
+                # consulta terminar (sem travar o lote: esta tarefa
+                # é órfã e ninguém a aguarda na saída).
+                while not caixa["consulta"].is_set():
+                    await asyncio.sleep(0.05)
         except Exception:
             caixa["captura"] = None
         finally:
@@ -2871,9 +2888,7 @@ async def baixar_plano(
             )
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
-        maior_indice_audio[0] = max(maior_indice_audio[0], indice)
-        async with condicao_janela:
-            condicao_janela.notify_all()
+        _liberar_prefetch(indice)
         if dry_run:
             if inicio is not None:
                 inicio(indice, faixa)
@@ -2981,14 +2996,14 @@ async def baixar_plano(
     tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
     try:
         if motor_letra is not None:
-            for indice_prefetch, faixa_prefetch in enumerate(plano.faixas):
-                caixa_prefetch: dict[str, Any] = {
+            for indice_prefetch in range(len(plano.faixas)):
+                prefetch_caixas[indice_prefetch] = {
                     "pronta": threading.Event(),
                     "captura": None,
                     "abandonar": threading.Event(),
+                    "consulta": threading.Event(),
                 }
-                prefetch_caixas[indice_prefetch] = caixa_prefetch
-                tarefas_prefetch.append(asyncio.ensure_future(_prefetch(indice_prefetch, faixa_prefetch)))
+            _liberar_prefetch(0)
         try:
             resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
@@ -3062,10 +3077,9 @@ async def baixar_plano(
             # do lote (fios daemon não gravam nada).
             for caixa in prefetch_caixas.values():
                 caixa["abandonar"].set()
-            async with condicao_janela:
-                condicao_janela.notify_all()
-            for tarefa in tarefas_prefetch:
-                tarefa.cancel()
+            # Não cancela: quem está na fila vê o abandono e sai;
+            # quem segura vaga de consulta em curso solta ao fim
+            # dela. Ninguém aguarda essas tarefas na saída.
             try:
                 from deezer_dl.letras.servico import fechar_motor
 

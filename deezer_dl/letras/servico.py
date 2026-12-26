@@ -375,6 +375,7 @@ def prebuscar_letra(
     tempo_maximo: float | None = None,
     abandonar: Any = None,
     cliente: Any = None,
+    terminou: Any = None,
 ) -> dict[str, Any] | None:
     """Pré-busca da cascata junto do download; captura p/ entregar depois.
 
@@ -385,7 +386,13 @@ def prebuscar_letra(
     nativa), senão o teto honesto da faixa dobrava. ``abandonar``
     (áudio falhou/cancelou) solta a espera na hora.
     """
+    if abandonar is not None and abandonar.is_set():
+        if terminou is not None:
+            terminou.set()
+        return {"tipo": "abandonada"}  # nem cria a thread da consulta
     if not settings.lyrics or engine is None or not hasattr(engine, "buscar_prefetch"):
+        if terminou is not None:
+            terminou.set()
         return None
     teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
     if teto <= 0:
@@ -415,6 +422,9 @@ def prebuscar_letra(
             )
         except Exception:
             caixa["captura"] = None
+        finally:
+            if terminou is not None:
+                terminou.set()
 
     fio = threading.Thread(target=_buscar, name="dzdl-letra-prefetch", daemon=True)
     with vigiar(
