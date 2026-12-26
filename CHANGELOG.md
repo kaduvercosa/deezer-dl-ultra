@@ -2,6 +2,12 @@
 
 ## Em desenvolvimento
 
+- Pasta `skills/` do projeto (sem mudança de comportamento nem de
+  versão): skill curta do deezer-dl-ultra com arquitetura/comandos e
+  ponte para a skill compartilhada dos programas ultra no ultra-core,
+  para acelerar atualizações sem duplicar as regras comuns. README e
+  SKILL apontam para ela; segue sem lançamento.
+
 - Sync/import/busca no desenho dos irmãos (sem publicar): `search`
   sem termo abre menu tipo/favoritos (com submenu) e cartão com
   `[01/02] Música - Artista [E]`; `lucky -n N` baixa os N primeiros

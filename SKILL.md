@@ -2,6 +2,8 @@
 
 Memória oficial do projeto. Atualizar as seções afetadas e o registro
 de alterações a cada mudança; README só quando visível ao usuário.
+Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
+(skill deste programa + ponte para a compartilhada no ultra-core).
 
 ## Desenho
 
@@ -162,6 +164,11 @@ de alterações a cada mudança; README só quando visível ao usuário.
   pre-commit, ci-colavel byte a byte (13), wiki expandida.
   Só arquivos locais; sem push/PR/merge/publicar e sem run no
   GitHub dos workflows novos.
+- 2026-12-26: pasta `skills/` do projeto (skill curta do deezer +
+  ponte para a compartilhada no ultra-core, sem duplicar regras
+  comuns); README/CHANGELOG/SKILL apontando para ela, links
+  validados por script local. Sem publicar/tag/wiki.
+
 - 2026-12-26: fatia B sync/import/search/lucky P1/P2 (ver desenho
   acima), testes de regressão em `tests/unit/test_colecoes_p1.py`.
   PR sem merge/publicar; conta real/iPhone/a-Shell pendentes.
