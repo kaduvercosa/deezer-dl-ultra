@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import tempfile
 import time
 from typing import Any
 
@@ -499,6 +500,24 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
     return fechar
 
 
+def _gravar_bytes_atomico(caminho: str, dados: bytes) -> None:
+    """Publica via temporário+replace: hardlink fora do lote intacto."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-undo-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(dados)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporario, caminho)
+    except BaseException:
+        try:
+            os.remove(temporario)
+        except OSError:
+            pass
+        raise
+
+
 def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
     """Restaura lote antigo (snapshot easy, sem bruto)."""
     tags: dict[str, list[str]] = {
@@ -830,8 +849,7 @@ def desfazer(
                         chave_sc = _chave_caminho(alvo_sc)
                         if chave_sc in sidecars_vistos:
                             continue
-                        with open(alvo_sc, "wb") as fh:
-                            fh.write(base64.b64decode(str(item["b64"])))
+                        _gravar_bytes_atomico(alvo_sc, base64.b64decode(str(item["b64"])))
                         sidecars_vistos.add(chave_sc)
             else:
                 for ext, texto in (estado.get("sidecars") or {}).items():
@@ -843,8 +861,7 @@ def desfazer(
                         if os.path.isfile(alvo_sidecar):
                             os.remove(alvo_sidecar)
                     else:
-                        with open(alvo_sidecar, "w", encoding="utf-8") as fh:
-                            fh.write(str(texto))
+                        _gravar_bytes_atomico(alvo_sidecar, str(texto).encode("utf-8"))
         except Exception as exc:
             restaurados.pop()
             erros.append(f"{caminho}: {exc}")

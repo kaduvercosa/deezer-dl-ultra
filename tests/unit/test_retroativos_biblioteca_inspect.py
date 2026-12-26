@@ -345,3 +345,22 @@ def test_inspect_abrir_recusa_url_de_tag_maliciosa(tmp_path, monkeypatch, capsys
     assert cli.main(["inspect", str(arq), "--abrir", "deezer", "--json"]) == 1
     dados = json.loads(capsys.readouterr().out)
     assert not dados["abrir"] and dados["erro_abrir"]
+
+
+def test_undo_sidecar_hardlink_fora_do_lote_intacto(tmp_path):
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arq = raiz / "01. Faixa.mp3"
+    _mp3(arq)
+    (raiz / "01. Faixa.lrc").write_bytes(b"original")
+    antes = desfazer.snapshot_arquivos([str(arq)])
+    (raiz / "01. Faixa.lrc").write_bytes(b"nova")
+    diario = str(tmp_path / "undo.jsonl")
+    assert desfazer.gravar_lote(diario, str(raiz), antes) == 1
+    arquivo = tmp_path / "arquivo.lrc"
+    os.link(raiz / "01. Faixa.lrc", arquivo)
+    restaurados, erros = desfazer.desfazer(diario, str(raiz))
+    assert restaurados and not erros
+    assert (raiz / "01. Faixa.lrc").read_bytes() == b"original"
+    assert arquivo.read_bytes() == b"nova"
