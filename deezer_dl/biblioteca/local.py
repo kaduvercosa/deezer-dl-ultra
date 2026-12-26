@@ -226,7 +226,11 @@ def inspecionar(caminho: str) -> dict[str, object]:
         "bit_depth": getattr(info, "bits_per_sample", None),
         "bitrate": getattr(info, "bitrate", None),
         "duracao": getattr(info, "length", None),
+        "canais": getattr(info, "channels", None),
+        "tamanho_bytes": os.path.getsize(caminho),
+        "tem_capa": tem_capa(caminho),
         "tem_letra": bool(letra_embutida(caminho)),
+        "total_tags": len(tags),
     }
 
 

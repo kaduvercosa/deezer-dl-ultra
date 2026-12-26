@@ -4491,49 +4491,102 @@ def _cmd_local(args: argparse.Namespace) -> int:
     trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
     ap = _apresentacao(settings)
     if args.comando == "library":
+        from deezer_dl.ui import retroativos as _retro
+
         acao = getattr(args, "acao_library", "resumo")
         resumo_bib: dict[str, Any] = biblioteca_resumo(pasta, workers=trabalhadores, limite=limite_local)
         if quer_json:
             print(json.dumps(resumo_bib, ensure_ascii=False, indent=2, default=str))
             return 0
         if acao == "listar":
+            itens_bib = []
             for entrada in indice_local(pasta, workers=trabalhadores, limite=limite_local):
                 nome = " — ".join(x for x in (str(entrada["artista"]), str(entrada["titulo"])) if x)
-                print(f"{_curto(str(entrada['caminho']), pasta)}" + (f" · {nome}" if nome else ""))
+                itens_bib.append(
+                    (_curto(str(entrada["caminho"]), pasta), "inalterado", [("Faixa", nome or "-")])
+                )
+            _retro.emitir(
+                ap.painel("BIBLIOTECA", pares=[("Pasta", _curto(pasta)), ("Arquivos", len(itens_bib))]),
+                ap.legenda_cores(),
+                *_retro.blocos_itens_simples(ap, itens_bib),
+                ap.resumo(
+                    "Resumo",
+                    [("Arquivos", len(itens_bib), "faixa(s) na biblioteca")],
+                    conclusao=f"Biblioteca: {len(itens_bib)} arquivo(s)",
+                    status_conclusao="inalterado",
+                ),
+            )
             return 0
-        if acao == "artistas":
-            pares = [(nome, f"{total} faixa(s)") for nome, total in resumo_bib["artistas"]]
-            print("\n".join(ap.painel("Artistas", pares=pares or [("Artistas", "nenhum")])))
-            return 0
-        if acao == "albuns":
-            pares = [(nome, f"{total} faixa(s)") for nome, total in resumo_bib["albuns"]]
-            print("\n".join(ap.painel("Álbuns", pares=pares or [("Álbuns", "nenhum")])))
+        if acao in ("artistas", "albuns"):
+            fonte = resumo_bib["artistas"] if acao == "artistas" else resumo_bib["albuns"]
+            titulo_bib = "ARTISTAS" if acao == "artistas" else "ÁLBUNS"
+            _retro.emitir(
+                ap.painel(titulo_bib, pares=[("Pasta", _curto(pasta)), ("Total", len(fonte))]),
+                ap.legenda_cores(),
+                *_retro.blocos_itens_simples(
+                    ap,
+                    [(nome, "inalterado", [("Faixas", f"{total} faixa(s)")]) for nome, total in fonte],
+                ),
+                ap.resumo(
+                    "Resumo",
+                    [(titulo_bib.title(), len(fonte), "na biblioteca")],
+                    conclusao=f"{titulo_bib.title()}: {len(fonte)}",
+                    status_conclusao="inalterado",
+                ),
+            )
             return 0
         if acao in ("sem-letra", "sem-tags"):
-            lista = resumo_bib["sem_letra" if acao == "sem-letra" else "sem_tags"]
-            print(
-                "\n".join(
-                    ap.painel(
-                        "Sem letra" if acao == "sem-letra" else "Sem tags completas",
-                        linhas=[f"{len(lista)} arquivo(s) em {_curto(pasta)}"]
-                        + [f"  {_curto(caminho, pasta)}" for caminho in lista],
-                    )
-                )
+            lista_sem = resumo_bib["sem_letra" if acao == "sem-letra" else "sem_tags"]
+            titulo_sem = "SEM LETRA" if acao == "sem-letra" else "SEM TAGS COMPLETAS"
+            _retro.emitir(
+                ap.painel(titulo_sem, pares=[("Pasta", _curto(pasta)), ("Arquivos", len(lista_sem))]),
+                ap.legenda_cores(),
+                *_retro.blocos_itens_simples(
+                    ap,
+                    [
+                        (_curto(caminho, pasta), "atencao", [("Resultado", titulo_sem.lower())])
+                        for caminho in lista_sem
+                    ],
+                ),
+                ap.resumo(
+                    "Resumo",
+                    [("Arquivos", len(lista_sem), titulo_sem.lower())],
+                    conclusao=f"{titulo_sem.title()}: {len(lista_sem)} arquivo(s)",
+                    status_conclusao="atencao" if lista_sem else "inalterado",
+                    comando=f"dzdl {'lyrics' if acao == 'sem-letra' else 'tags'} {_curto(pasta)}"
+                    if lista_sem
+                    else "",
+                    rotulo_comando="Para corrigir",
+                ),
             )
             return 0
         dados = stats(pasta, limite=limite_local)
-        pares = [
-            ("Arquivos", str(dados["arquivos"])),
-            ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
-            ("Álbuns", str(len(resumo_bib["albuns"]))),
-            ("Artistas", str(len(resumo_bib["artistas"]))),
-            ("Sem letra", str(len(resumo_bib["sem_letra"]))),
-            ("Sem tags", str(len(resumo_bib["sem_tags"]))),
-            ("Pasta", _curto(pasta)),
-        ]
-        print("\n".join(ap.painel("Biblioteca", pares=pares)))
-        print("Ações: dzdl library [listar|artistas|albuns|sem-letra|sem-tags] [pasta]")
+        _retro.emitir(
+            ap.painel(
+                "BIBLIOTECA",
+                pares=[
+                    ("Pasta", _curto(pasta)),
+                    ("Arquivos", str(dados["arquivos"])),
+                    ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
+                    ("Álbuns", str(len(resumo_bib["albuns"]))),
+                    ("Artistas", str(len(resumo_bib["artistas"]))),
+                ],
+            ),
+            ap.resumo(
+                "Resumo",
+                [
+                    ("Sem letra", len(resumo_bib["sem_letra"]), "arquivo(s)"),
+                    ("Sem tags", len(resumo_bib["sem_tags"]), "arquivo(s)"),
+                ],
+                conclusao=f"Biblioteca: {dados['arquivos']} arquivo(s)",
+                status_conclusao="inalterado",
+                comando="dzdl library [listar|artistas|albuns|sem-letra|sem-tags]",
+                rotulo_comando="Ações",
+            ),
+        )
     elif args.comando == "stats":
+        from deezer_dl.ui import retroativos as _retro
+
         dados = stats(pasta, limite=limite_local)
         formatos_stats: dict[str, int] = {}
         for caminho in listar_audio(pasta):
@@ -4543,19 +4596,42 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_json:
             print(json.dumps(dados, ensure_ascii=False, indent=2))
         else:
-            pares = [
-                ("Arquivos", str(dados["arquivos"])),
-                ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
-                ("Formatos", ", ".join(f"{k} ×{v}" for k, v in formatos_stats.items()) or "-"),
-                ("Pasta", _curto(str(dados["pasta"]))),
+            blocos_stats: list = [
+                ap.painel(
+                    "ESTATÍSTICAS",
+                    pares=[
+                        ("Pasta", _curto(str(dados["pasta"]))),
+                        ("Arquivos", str(dados["arquivos"])),
+                        ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
+                        ("Formatos", ", ".join(f"{k} ×{v}" for k, v in formatos_stats.items()) or "-"),
+                    ],
+                )
             ]
             if getattr(args, "artistas", False):
-                pares += [
-                    (nome, f"{total} faixa(s)")
-                    for nome, total in artistas(pasta, workers=trabalhadores, limite=limite_local)[:20]
-                ]
-            print("\n".join(ap.painel("Biblioteca", pares=pares)))
+                blocos_stats.append(ap.legenda_cores())
+                blocos_stats.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (nome, "inalterado", [("Faixas", f"{total} faixa(s)")])
+                            for nome, total in artistas(pasta, workers=trabalhadores, limite=limite_local)[
+                                :20
+                            ]
+                        ],
+                    )
+                )
+            blocos_stats.append(
+                ap.resumo(
+                    "Resumo",
+                    [("Arquivos", dados["arquivos"], "na biblioteca")],
+                    conclusao=f"Estatísticas: {dados['arquivos']} arquivo(s)",
+                    status_conclusao="inalterado",
+                )
+            )
+            _retro.emitir(*blocos_stats)
     elif args.comando == "scan":
+        from deezer_dl.ui import retroativos as _retro
+
         catalogo_caminho = os.path.expanduser(getattr(args, "catalogo", "") or "") or os.path.join(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "catalogo-local.json"
         )
@@ -4575,24 +4651,65 @@ def _cmd_local(args: argparse.Namespace) -> int:
             saida_scan["arquivos_lista"] = [str(e["caminho"]) for e in comparacao["entradas"]]
             print(json.dumps(saida_scan, ensure_ascii=False, indent=2))
         else:
-            pares = [
-                ("Áudios", str(comparacao["arquivos"])),
-                ("Formatos", ", ".join(f"{k} ×{v}" for k, v in comparacao["formatos"].items()) or "-"),
-                ("Catálogo", f"{comparacao['catalogo']} entrada(s) em {_curto(catalogo_caminho)}"),
-                ("Pasta", _curto(pasta)),
+            blocos_scan: list = [
+                ap.painel(
+                    "SCAN DISCO X CATÁLOGO",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Áudios", str(comparacao["arquivos"])),
+                        (
+                            "Formatos",
+                            ", ".join(f"{k} ×{v}" for k, v in comparacao["formatos"].items()) or "-",
+                        ),
+                        ("Catálogo", f"{comparacao['catalogo']} entrada(s) em {_curto(catalogo_caminho)}"),
+                    ],
+                ),
+                ap.legenda_cores(),
             ]
-            linhas: list[str] = []
             if catalogo is None:
-                linhas.append("Sem catálogo local: rode dzdl sync-db para comparar disco x catálogo.")
+                blocos_scan.append(
+                    ap.resumo(
+                        "Resumo",
+                        [("Catálogo", 0, "sem catálogo local")],
+                        conclusao="Scan: sem catálogo local p/ comparar",
+                        status_conclusao="atencao",
+                        comando="dzdl sync-db",
+                        rotulo_comando="Para criar",
+                    )
+                )
             else:
-                linhas.append(f"Novos no disco: {len(comparacao['novos_no_disco'])}")
-                linhas += [f"  {_curto(str(c), pasta)}" for c in comparacao["novos_no_disco"][:20]]
-                linhas.append(f"Sumidos do disco: {len(comparacao['sumidos_do_disco'])}")
-                linhas += [f"  {_curto(str(c), pasta)}" for c in comparacao["sumidos_do_disco"][:20]]
-            linhas.append(
-                f"Sem DEEZER_ID: {len(comparacao['sem_id'])} · sem ISRC: {len(comparacao['sem_isrc'])}"
-            )
-            print("\n".join(ap.painel("Scan disco x catálogo", pares=pares, linhas=linhas)))
+                for titulo_scan, chave_scan in (
+                    ("NOVOS NO DISCO", "novos_no_disco"),
+                    ("SUMIDOS DO DISCO", "sumidos_do_disco"),
+                ):
+                    caminhos_scan = comparacao[chave_scan]
+                    if caminhos_scan:
+                        blocos_scan.append(ap.painel(titulo_scan, pares=[("Arquivos", len(caminhos_scan))]))
+                        blocos_scan.extend(
+                            _retro.blocos_itens_simples(
+                                ap,
+                                [
+                                    (_curto(str(c), pasta), "atencao", [("Resultado", titulo_scan.lower())])
+                                    for c in caminhos_scan[:20]
+                                ],
+                            )
+                        )
+                blocos_scan.append(
+                    ap.resumo(
+                        "Resumo",
+                        [
+                            ("Novos", len(comparacao["novos_no_disco"]), "no disco"),
+                            ("Sumidos", len(comparacao["sumidos_do_disco"]), "do disco"),
+                            ("Sem DEEZER_ID", len(comparacao["sem_id"]), "arquivo(s)"),
+                            ("Sem ISRC", len(comparacao["sem_isrc"]), "arquivo(s)"),
+                        ],
+                        conclusao=f"Scan: {comparacao['arquivos']} áudio(s) conferido(s)",
+                        status_conclusao="atencao"
+                        if comparacao["novos_no_disco"] or comparacao["sumidos_do_disco"]
+                        else "inalterado",
+                    )
+                )
+            _retro.emitir(*blocos_scan)
     elif args.comando == "duplicates":
         por_isrc = bool(getattr(args, "por_isrc", False))
         diario_dup = os.path.join(pasta, "_duplicatas", ".diario.jsonl")
@@ -4663,15 +4780,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
             )
             _retro.emitir(*blocos_dup)
     elif args.comando == "artists":
+        from deezer_dl.ui import retroativos as _retro
+
         lista = artistas(pasta, workers=trabalhadores, limite=limite_local)
         conta: list[str] = []
+        aviso_conta = ""
         if not getattr(args, "sem_sincronizar", False) and auth.tem_login(_pasta_perfil(args)):
             try:
                 conta = [a.titulo for a in _cliente(args, settings).favoritos_artistas() if a.titulo]
             except Exception:
-                conta = []  # conta é extra; biblioteca local manda
+                conta = []
             if not conta and not quer_json:
-                print("artists: favoritos da conta indisponíveis nesta sessão; só biblioteca local")
+                aviso_conta = "favoritos da conta indisponíveis nesta sessão; só biblioteca local"
         if getattr(args, "modo", "alfabetica") == "sorteio":
             import random
 
@@ -4679,31 +4799,69 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if quer_json:
                 print(json.dumps({"sorteado": random.choice(nomes) if nomes else None}, ensure_ascii=False))
             elif nomes:
-                print(f"Artista sorteado p/ conferir: {random.choice(nomes)}")
+                sorteado = random.choice(nomes)
+                _retro.emitir(
+                    ap.painel("ARTISTA SORTEADO", pares=[("Artista", sorteado)]),
+                    ap.resumo(
+                        "Resumo",
+                        [("Candidatos", len(nomes), "artista(s)")],
+                        conclusao=f"Artista sorteado p/ conferir: {sorteado}",
+                        status_conclusao="inalterado",
+                    ),
+                )
             else:
-                print("artists: nenhum artista na biblioteca/conta p/ sortear")
+                _retro.emitir(
+                    ap.resumo(
+                        "Resumo",
+                        [("Candidatos", 0, "artista(s)")],
+                        conclusao="Artists: nenhum artista na biblioteca/conta p/ sortear",
+                        status_conclusao="atencao",
+                    )
+                )
             return 0
         if quer_json:
             print(json.dumps({"biblioteca": lista, "conta": conta}, ensure_ascii=False, indent=2))
         else:
-            pares = [(nome, f"{total} faixa(s)") for nome, total in lista]
-            pares += [(nome, "favorito da conta") for nome in conta if nome not in dict(lista)]
-            print(
-                "\n".join(
-                    ap.painel(
-                        "Artistas",
-                        pares=pares or [("Artistas", "nenhum áudio com tag de artista")],
-                    )
+            itens_artistas = [
+                (nome, "inalterado", [("Faixas", f"{total} faixa(s)")]) for nome, total in lista
+            ] + [
+                (nome, "info", [("Origem", "favorito da conta")]) for nome in conta if nome not in dict(lista)
+            ]
+            blocos_artistas: list = [
+                ap.painel(
+                    "ARTISTAS",
+                    pares=[("Pasta", _curto(pasta)), ("Biblioteca", len(lista)), ("Conta", len(conta))],
+                ),
+                ap.legenda_cores(),
+                *_retro.blocos_itens_simples(ap, itens_artistas),
+                ap.resumo(
+                    "Resumo",
+                    [("Artistas", len(itens_artistas), "na biblioteca/conta")],
+                    conclusao=f"Artistas: {len(itens_artistas)}",
+                    status_conclusao="atencao" if aviso_conta else "inalterado",
+                ),
+            ]
+            if aviso_conta:
+                blocos_artistas.extend(
+                    _retro.blocos_itens_simples(ap, [("Conta Deezer", "atencao", [aviso_conta])])
                 )
-            )
+            _retro.emitir(*blocos_artistas)
     elif args.comando == "inspect":
         from deezer_dl.cli.navegador import caminho_curto
+        from deezer_dl.ui import retroativos as _retro
 
         alvos = listar_audio(pasta)
         if limite_local is not None:
             alvos = alvos[: max(0, limite_local)]
         if not alvos and os.path.isdir(pasta):
-            print(f"inspect: 0 arquivo(s) de áudio em {caminho_curto(pasta)}")
+            _retro.emitir(
+                ap.resumo(
+                    "Resumo",
+                    [("Arquivos", 0, "áudio(s) na pasta")],
+                    conclusao=f"Inspect: 0 arquivo(s) de áudio em {caminho_curto(pasta)}",
+                    status_conclusao="atencao",
+                )
+            )
             return 0
         alvos = alvos or [pasta]
 
@@ -4714,22 +4872,35 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 return caminho, None, str(exc)
 
         inspecionados = _paralelo_limite(alvos, _inspecionar_um, trabalhadores)
-        erros = 0
+        erros_inspect: list[tuple[str, str]] = []
         resultados: list[dict[str, object]] = []
+        blocos_inspect: list = [
+            ap.painel(
+                "INSPECT",
+                pares=[
+                    ("Pasta", _curto(pasta)),
+                    ("Arquivos", f"{len(alvos)} examinado(s)"),
+                    ("Modo", "completo" if getattr(args, "completo", False) else "resumo por arquivo"),
+                ],
+            ),
+            ap.legenda_cores(),
+        ]
+        itens_inspect = []
         for caminho, dados, erro in inspecionados:
+            exibido = os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
+            if exibido.startswith(".." + os.sep):
+                exibido = caminho_curto(caminho)
             if dados is None:
-                print(f"[!] {erro}", file=sys.stderr)
-                erros += 1
+                erros_inspect.append((exibido, erro))
                 continue
             resultados.append(dados)
             if quer_json or getattr(args, "resumo", False):
                 continue
-            qualidade = ""
+            qualidade = str(dados["formato"]).upper()
             if dados["bit_depth"] and dados["sample_rate"]:
-                qualidade = f" {dados['bit_depth']}bit/{int(str(dados['sample_rate'])) / 1000:g}kHz".replace(
+                qualidade += f" {dados['bit_depth']}bit/{int(str(dados['sample_rate'])) / 1000:g}kHz".replace(
                     ".", ","
                 )
-            nome = " - ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
             try:
                 from ultra_core.qualidade import sondar_qualidade
 
@@ -4738,39 +4909,104 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     qualidade += f" {sonda.bitrate_kbps}kbps"
             except Exception:
                 pass
-            # Relativo à pasta inspecionada: curto, mas distingue
-            # cópias em subpastas diferentes (nunca absoluto gigante).
-            exibido = os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
-            if exibido.startswith(".." + os.sep):
-                exibido = caminho_curto(caminho)
-            print(f"{exibido}: {dados['formato']}{qualidade} {nome}".rstrip())
+            nome = " — ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
+            detalhes_inspect = [
+                ("Faixa", nome or "-"),
+                ("Álbum", str(dados["album"]) or "-"),
+                ("Qualidade", qualidade),
+                ("Capa", "embutida" if dados.get("tem_capa") else "ausente"),
+                ("Letra", "embutida" if dados["tem_letra"] else "ausente"),
+                ("Tags", f"{dados.get('total_tags', 0)} campo(s)"),
+            ]
+            itens_inspect.append(
+                (
+                    exibido,
+                    "atencao" if not dados.get("tem_capa") or not dados["tem_letra"] else "inalterado",
+                    detalhes_inspect,
+                )
+            )
             if getattr(args, "completo", False):
                 from deezer_dl.biblioteca.local import _tags
 
-                for chave, valores in sorted(_tags(caminho).items()):
-                    print(f"    {chave}: {'; '.join(valores)}")
+                tags_arquivo = _tags(caminho)
+                duracao = dados.get("duracao")
+                blocos_inspect.append(
+                    ap.painel(
+                        "TÉCNICO",
+                        pares=[
+                            ("Arquivo", exibido),
+                            ("Formato", qualidade),
+                            ("Codec", str(dados.get("codec") or "-")),
+                            ("Canais", str(dados.get("canais") or "-")),
+                            ("Duração", f"{float(str(duracao)):.1f}s".replace(".", ",") if duracao else "-"),
+                            (
+                                "Tamanho",
+                                f"{int(str(dados.get('tamanho_bytes') or 0)) / 1e6:.2f} MB".replace(".", ","),
+                            ),
+                        ],
+                    )
+                )
+                blocos_inspect.append(
+                    ap.painel(
+                        f"TAGS ({len(tags_arquivo)} campos)",
+                        pares=[
+                            (chave.upper(), "; ".join(valores))
+                            for chave, valores in sorted(tags_arquivo.items())
+                            if chave != "comment"
+                        ],
+                    )
+                )
+                comentario = "; ".join(tags_arquivo.get("comment", []))
+                if comentario:
+                    blocos_inspect.append(
+                        ap.painel("COMMENT", linhas=ap.linhas_comentario(comentario, servico="Deezer"))
+                    )
+                links = [
+                    (chave.replace("_", " ").upper(), valores[0])
+                    for chave, valores in sorted(tags_arquivo.items())
+                    if chave.endswith("_url") and valores
+                ]
+                if links:
+                    blocos_inspect.append(ap.painel_links(links, titulo="LINKS"))
+                blocos_inspect.append(
+                    ap.painel(
+                        "CAPAS E LETRAS",
+                        pares=[
+                            ("Capa embutida", "sim" if dados.get("tem_capa") else "não"),
+                            ("Letra embutida", "sim" if dados["tem_letra"] else "não"),
+                        ],
+                    )
+                )
         if quer_json:
             print(json.dumps(resultados, ensure_ascii=False, indent=2, default=str))
-        elif getattr(args, "resumo", False):
+        else:
             formatos: dict[str, int] = {}
             for dados in resultados:
                 formatos[str(dados["formato"])] = formatos.get(str(dados["formato"]), 0) + 1
             com_letra = sum(1 for dados in resultados if dados["tem_letra"])
-            print(
-                "\n".join(
-                    ap.painel(
-                        "Inspect (resumo)",
-                        pares=[
-                            ("Arquivos", str(len(resultados))),
-                            ("Formatos", ", ".join(f"{k} ×{v}" for k, v in sorted(formatos.items()))),
-                            ("Com letra embutida", str(com_letra)),
-                            ("Erros", str(erros)),
-                            ("Pasta", _curto(pasta)),
-                        ],
-                    )
+            com_capa = sum(1 for dados in resultados if dados.get("tem_capa"))
+            if itens_inspect:
+                blocos_inspect.extend(_retro.blocos_itens_simples(ap, itens_inspect))
+            if erros_inspect:
+                blocos_inspect.extend(
+                    _retro.blocos_itens_simples(ap, [(nome, "erro", [erro]) for nome, erro in erros_inspect])
+                )
+            blocos_inspect.append(
+                ap.resumo(
+                    "Resumo",
+                    [
+                        ("Arquivos", len(resultados), "inspecionado(s)"),
+                        ("Formatos", ", ".join(f"{k} ×{v}" for k, v in sorted(formatos.items())) or "-", ""),
+                        ("Com capa", com_capa, "arquivo(s)"),
+                        ("Com letra", com_letra, "arquivo(s)"),
+                        ("Erros", len(erros_inspect), "arquivo(s) ilegível(is)"),
+                    ],
+                    conclusao=f"Inspect: {len(resultados)} arquivo(s), {len(erros_inspect)} erro(s)",
+                    status_conclusao="atencao" if erros_inspect else "inalterado",
                 )
             )
-        return 1 if erros else 0
+            _retro.emitir(*blocos_inspect)
+        return 1 if erros_inspect else 0
     elif args.comando == "tags":
         # --offline: retag 100% local (sem catálogo); capas do
         # catálogo (--covers-only/--both/--force-covers) pedem rede.
