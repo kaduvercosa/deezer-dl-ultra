@@ -143,12 +143,174 @@ _ALIASES = {
 
 def _linha(texto: Any, *, recuo: int = 0) -> None:
     """Linha solta no desenho único (rótulo/comando accent, resto padrão)."""
+    _limpar_linha_transitoria()
     print(_linha_texto(texto, recuo=recuo))
 
 
 def _aviso(texto: Any, *, erro: bool = False) -> None:
     """Aviso/erro conciso no desenho único, sempre no stderr."""
+    _limpar_linha_transitoria()
     print(_aviso_texto(texto, erro=erro), file=sys.stderr)
+
+
+_RE_ANSI_CLI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _terminal_vivo() -> bool:
+    """Terminal de verdade p/ linha transitória (nunca Atalho/JSON/pipe).
+
+    A linha vai p/ stderr: stderr redirecionado p/ arquivo/pipe
+    (``2>erros.log``) desliga a transitória, senão o log acumula
+    todos os redesenhos. No a-Shell stderr não é TTY, mas também
+    não é arquivo regular -- a exceção iOS fica, sem o log.
+    """
+    argv = sys.argv[1:]
+    if any(a in argv for a in ("--atalho", "--atalho-json", "--json", "--progress-json", "--quiet")):
+        return False
+    try:
+        import stat as _stat
+
+        modo = os.fstat(sys.stderr.fileno()).st_mode
+        if _stat.S_ISREG(modo):
+            return False
+        if _stat.S_ISFIFO(modo) and not paths_mod.eh_ios():
+            return False
+    except Exception:
+        pass
+    return bool(getattr(sys.stdout, "isatty", lambda: False)()) or paths_mod.eh_ios()
+
+
+def _largura_terminal() -> int:
+    import shutil
+
+    try:
+        return max(20, shutil.get_terminal_size().columns)
+    except Exception:
+        return 80
+
+
+def _celulas(caractere: str) -> int:
+    import unicodedata
+
+    if unicodedata.combining(caractere):
+        return 0
+    return 2 if unicodedata.east_asian_width(caractere) in {"W", "F"} else 1
+
+
+def _truncar_visivel(texto: str, limite: int) -> str:
+    """Trunca p/ ``limite`` colunas (células), preservando ANSI.
+
+    Linha transitória nunca ocupa a última coluna: no a-Shell ela
+    quebra, o "\r" seguinte cai na linha de baixo e cada redesenho
+    vira linha permanente repetida (foto do "Aguardando" 2026-12-26).
+    Título CJK conta 2 células. O corte derruba segmentos inteiros
+    do meio (``·``), nunca fatia um número: ``646 KiB/s`` não vira
+    ``…6 KiB/s``; %/velocidade/contagem do fim ficam intactos.
+    """
+    if limite <= 0:
+        return ""
+    if sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", texto)) <= limite:
+        return texto
+    # Cabeça com ANSI (rótulo em accent) fica intacta; corta o resto.
+    corte_reset = texto.find("\033[0m")
+    if corte_reset >= 0:
+        cabeca, resto = texto[: corte_reset + 4], texto[corte_reset + 4 :]
+    else:
+        cabeca, resto = "", texto
+    resto = _RE_ANSI_CLI.sub("", resto)
+    orcamento = limite - sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", cabeca))
+    if orcamento < 8:  # rótulo gigante em tela estreita: corta tudo
+        cabeca, resto, orcamento = "", _RE_ANSI_CLI.sub("", texto), limite
+    segmentos = resto.split(" · ")
+
+    def _largura(texto_seg: str) -> int:
+        return sum(_celulas(c) for c in texto_seg)
+
+    def _prioridade(seg: str) -> int:
+        if seg.startswith("aguardando"):
+            return 6
+        if seg.endswith("faixas") or seg.endswith("faixa"):
+            return 5
+        if seg.endswith("%"):
+            return 4
+        if "/s" in seg:
+            return 3
+        if seg.startswith("restam"):
+            return 2
+        return 1
+
+    # Título cede primeiro; %/velocidade/ETA/contagem ficam inteiros.
+    # Sem espaço nem assim, campo inteiro cai por prioridade (bytes e
+    # serviço primeiro) -- número nunca é fatiado (646 não vira 646 K…).
+    titulo, essenciais = segmentos[0], segmentos[1:]
+    while essenciais and _largura(" · ".join([titulo, *essenciais])) > orcamento:
+        cauda = " · ".join(essenciais)
+        cabe_titulo = orcamento - _largura(cauda) - 4
+        if cabe_titulo >= 1:
+            corte = []
+            largura = 0
+            for caractere in titulo:
+                if largura + _celulas(caractere) > cabe_titulo:
+                    break
+                corte.append(caractere)
+                largura += _celulas(caractere)
+            titulo = "".join(corte).rstrip() + "…"
+            break
+        if len(essenciais) == 1 and _largura(essenciais[0]) <= orcamento:
+            titulo = ""
+            break
+        pior = min(range(len(essenciais)), key=lambda i: _prioridade(essenciais[i]))
+        essenciais.pop(pior)
+    resto = " · ".join([seg for seg in [titulo, *essenciais] if seg])
+    if _largura(resto) > orcamento:
+        corte = []
+        largura = 0
+        for caractere in resto:
+            if largura + _celulas(caractere) > orcamento - 1:
+                break
+            corte.append(caractere)
+            largura += _celulas(caractere)
+        resto = "".join(corte).rstrip() + "…"
+    return cabeca + resto + "\033[0m"
+
+
+def _limpar_linha_transitoria() -> None:
+    """Apaga a linha viva (progresso/demora) antes de linha permanente.
+
+    Sem isto o print permanente cola no fim da transitória (sem
+    "\n") e as duas viram uma linha física só. Ela redesenha no
+    próximo callback/tick, abaixo: uma linha única, sem spam.
+    """
+    if not _terminal_vivo():
+        return
+    try:
+        # Núcleo publicado antigo pode não ter limpar_linha_viva:
+        # o "\r\033[K" abaixo cobre; com o novo, ele também zera o
+        # relógio do redesenho.
+        from ultra_core import demora as _demora
+
+        _limpar = getattr(_demora, "limpar_linha_viva", None)
+        if _limpar is not None:
+            _limpar()
+    except Exception:
+        pass
+    try:
+        sys.stderr.write("\r\033[K")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _escrever_linha_transitoria(texto: str) -> None:
+    """Uma linha transitória única: sobrescreve, flush, nunca quebra."""
+    if not _terminal_vivo():
+        return
+    linha = _truncar_visivel(texto, _largura_terminal() - 1)
+    try:
+        sys.stderr.write("\r\033[K" + linha)
+        sys.stderr.flush()
+    except Exception:
+        pass
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1321,6 +1483,7 @@ _COMANDO_ATUAL: tuple[str, str] = ("", "")
 
 def _respiro() -> None:
     global _bloco_emitido
+    _limpar_linha_transitoria()
     if _bloco_emitido:
         print()
     _bloco_emitido = True
@@ -1422,14 +1585,17 @@ def _emitir_arvore(
     rótulo no estreito, quebra dentro da largura); existente/dry-run
     sai como aviso amarelo com os mesmos ramos em detalhe. A árvore
     sai depois do estágio de letra: provedor/sincronia entram de
-    verdade, nunca somem por pipeline.
+    verdade, nunca somem por pipeline. Ordem é a do álbum/lote
+    (``posicao_lote``), nunca a de conclusão do paralelo -- terminal
+    atrapalhado com [09/20] antes de [03/20] não se lê.
     """
     if not resultados:
         return
     _respiro()
     terminal = ap.terminal
     total = len(plano.faixas) or len(resultados)
-    for ordem, resultado in enumerate(resultados, start=1):
+    ordenados = sorted(enumerate(resultados, start=1), key=lambda par: par[1].posicao_lote or par[0])
+    for ordem, resultado in ordenados:
         posicao = resultado.posicao_lote or ordem
         indice = _indice_faixa(posicao, total).strip("[]")
         nome = _nome_item_resumo(resultado, posicao)
@@ -1630,6 +1796,7 @@ def _executar_plano(
         if not iniciou:
             _respiro()
             iniciou = True
+        _limpar_linha_transitoria()
         terminal = ap.terminal
         posicao = indice + 1
         token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
@@ -1664,6 +1831,13 @@ def _executar_plano(
                 ),
                 flush=True,
             )
+        if not atalho and resultado.posicao_lote:
+            # Resultado fecha a faixa na linha de progresso mesmo em
+            # falha definitiva (sem evento concluido/aguardando):
+            # senão o percentual parado dela congela a linha do lote.
+            with _progresso_trava:
+                _progresso_ativos.pop(resultado.posicao_lote - 1, None)
+            _desenhar_progresso(force=True)
         if atalho:
             # Terminal (Pronta/Falha/Já existia) só depois do estágio
             # de letra, na ordem do plano -- nunca na ordem de
@@ -1696,6 +1870,7 @@ def _executar_plano(
             # é a linha viva transitória do vigia. Provedor/
             # sincronia finais saem na árvore, sem duplicar aqui.
             if texto == "letra:inicio" and settings.progress_bar and not dry_run:
+                _limpar_linha_transitoria()
                 terminal = ap.terminal
                 token = terminal.set_track_index(_indice_faixa(indice, total).strip("[]"))
                 try:
@@ -1732,12 +1907,42 @@ def _executar_plano(
             )
 
     # Progresso real da transferência (bytes/velocidade/ETA/tentativa).
-    # Terminal: a linha viva da demora já mostra (cliente vigia com o
-    # progresso no item); aqui só JSON estruturado e, no Atalho,
-    # marcos de 25% e espera de retry -- callback mínimo, sem tocar
-    # buffer/fila do Atalho (fatia própria) nem enfileirar tela a
-    # cada bloco (o emissor anda 1/s e não descarta etapa).
+    # Terminal: UMA linha transitória agregada, sobrescrita no lugar
+    # (igual à barra/árvore dos irmãos), nunca uma linha permanente
+    # por atualização nem "Aguardando" com bytes fluindo -- demora
+    # (stall/retry/letra/capa) é a linha viva do vigia, que só
+    # aparece sem progresso real. JSON estruturado e Atalho (marcos
+    # de 25% e espera de retry) seguem como antes.
     marcos_atalho: set[tuple[int, int]] = set()
+    import threading as _threading
+
+    _progresso_trava = _threading.Lock()
+    _progresso_ativos: dict[int, tuple[str, ProgressoTransferencia]] = {}
+    _progresso_ultimo = 0.0
+
+    def _desenhar_progresso(force: bool = False) -> None:
+        nonlocal _progresso_ultimo
+        if atalho or dry_run or not settings.progress_bar or settings.progress_json:
+            return
+        agora = time.monotonic()
+        with _progresso_trava:
+            if not force and agora - _progresso_ultimo < 0.4:
+                return
+            _progresso_ultimo = agora
+            ativos = sorted(_progresso_ativos.items())
+        if not ativos:
+            _limpar_linha_transitoria()
+            return
+        from deezer_dl.downloads.transferencia import formatar_progresso
+
+        indice0, (nome0, prog0) = ativos[0]
+        rotulo = f"[{indice0 + 1:02d}/{total:02d}] Baixando: "
+        extras = f" · {len(ativos)} faixas" if len(ativos) > 1 else ""
+        texto = f"{rotulo}{nome0} · {formatar_progresso(prog0)}{extras}"
+        escape = ap.terminal.accent.escape
+        if escape:
+            texto = f"{escape}{rotulo}\033[0m" + texto[len(rotulo) :]
+        _escrever_linha_transitoria(f"[*] {texto}")
 
     def progresso_download(indice: int, faixa: Faixa, prog: ProgressoTransferencia) -> None:
         if settings.progress_json and not atalho:
@@ -1764,6 +1969,15 @@ def _executar_plano(
             )
             return
         if not atalho:
+            with _progresso_trava:
+                if prog.estado == "concluido":
+                    _progresso_ativos.pop(indice, None)
+                elif prog.estado == "aguardando":
+                    # Stall/retry: quem fala é a linha de demora.
+                    _progresso_ativos.pop(indice, None)
+                else:
+                    _progresso_ativos[indice] = (faixa.titulo or faixa.id, prog)
+            _desenhar_progresso(force=prog.estado != "baixando")
             return
         nome = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
         if prog.estado == "aguardando":
@@ -1799,9 +2013,11 @@ def _executar_plano(
             )
         )
     except BaseException:
+        _limpar_linha_transitoria()
         if plano_atalho >= 0:
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
+    _limpar_linha_transitoria()
     if atalho and plano_atalho >= 0:
         for indice, resultado in enumerate(resultados, start=1):
             terminal = (
@@ -9447,7 +9663,21 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             accent_demora = settings_mod.carregar(persistir=False).accent_color
         except Exception:
             accent_demora = ""
+
+        def _escrever_demora(texto: str) -> None:
+            # Núcleo antigo truncava sem contar o prefixo "[*] ": a
+            # linha estourava a largura, quebrava no a-Shell e cada
+            # redesenho virava "Aguardando" permanente repetido.
+            if texto.startswith("\r") and not texto.endswith("\n"):
+                texto = "\r\033[K" + _truncar_visivel(
+                    texto[4:] if texto.startswith("\r\033[K") else texto[1:],
+                    _largura_terminal() - 1,
+                )
+            sys.stderr.write(texto)
+            sys.stderr.flush()
+
         configurar_demora(
+            escrever=_escrever_demora if viva else None,
             accent=accent_demora or None,
             quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
