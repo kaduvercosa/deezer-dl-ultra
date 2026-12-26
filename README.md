@@ -65,15 +65,20 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   `organize` (relacionados + diário/`--undo`), `library`
   (listar/artistas/albuns/sem-letra/sem-tags), `stats`, `scan`
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
-  (`--download-new/--download-missing/--every`), `watch` de letras
-  na pasta, `inspect` (qualidade sondada), `artists`, `fila` única
-  udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
-  `export-playlist`, `retry`, perfis (também `DEEZER_DL_PERFIL`),
-  hooks (`--exemplos`), `config` (backup/exportar/importar), `doctor`
+  nominal e órfãs p/ `_removidas/`
+  (`-y/--force/--download-new/--download-missing/--every`), `watch`
+  de letras na pasta, `inspect` (qualidade sondada), `artists`,
+  `fila` única udl/Qobuz/Tidal/Deezer, `adicionar`,
+  `import-playlist` (matching ISRC/fuzzy 75/60 p/ pasta local),
+  `export-playlist` Ultra Playlist v1 (`--force/--dry-run/--json`),
+  `search` sem termo com menu tipo/favoritos, `lucky -n N` com os N
+  primeiros, `retry`, perfis (também `DEEZER_DL_PERFIL`), hooks
+  (`--exemplos`), `config` (backup/exportar/importar), `doctor`
   (sonda FFmpeg e origem pip/clone), `completion` do parser,
-  `update -y`, Atalho do iOS; `tags`/`lyrics --undo` e `--force`
-  nos modos locais
-  (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
+  `update -y`, Atalho do iOS (`--atalho` em
+  dl/search/lucky/sync/import/retry, telas de 32 ordenadas, resumo
+  total em texto puro); `tags`/`lyrics --undo` e `--force` nos
+  modos locais.
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
   motivo. API pública pode desligar em 2027 (anunciado): com ARL o
   catálogo segue pelo gateway; sem login, erro claro. Canário diário
@@ -139,6 +144,8 @@ dzdl doctor --canario-qualidade "<URL ou ID da faixa>"
 pip install -e ".[dev-full]"   # pytest, "ruff>=0.17.8", mypy, vulture
 pre-commit install             # hooks do Ruff (.pre-commit-config.yaml)
 ```
+
+Para acelerar atualizações, as skills do projeto ficam em [`skills/`](skills/README.md): o específico deste programa aqui e as regras compartilhadas dos programas ultra no ultra-core.
 
 CI igual aos irmãos: testes Ubuntu Python 3.10–3.15 (cobertura só na
 perna 3.12), Windows 3.10/3.13 em push/PR e macOS só no semanal/manual,
