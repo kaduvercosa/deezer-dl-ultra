@@ -239,7 +239,9 @@ def test_dl_atalho_etapas_reais_e_resumo_com_nome(tmp_path, monkeypatch, capsys)
     telas = atalho_mod.EMISSOR.telas
     assert all(len(tela) <= 32 for tela in telas)
     etapas = [tela.rsplit(" - ", 1)[-1] for tela in telas]
-    assert etapas == ["Download", "Capa", "Letra", "Sem letra", "Tags", "Pronta ✓"]
+    # Integração com a fatia de download: marco real de 100% da
+    # transferência entra na ordem do item, entre Download e Capa.
+    assert etapas == ["Download", "baixando 100%", "Capa", "Letra", "Sem letra", "Tags", "Pronta ✓"]
     assert "1 baixada(s), 0 existente(s), 0 falha(s) de 1." in saida
     assert "Baixada: Daft Punk — One More Time" in saida
     # Texto final puro: sem caixa/ANSI/painel do terminal.

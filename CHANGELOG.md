@@ -18,6 +18,18 @@
   retry/repetir/remover/limpar; `config reset --force` sobrescreve
   a config pelos padrões sem prompt, idempotente.
 
+- Download não trava mais mudo em "Baixando": transferência
+  controlada do stream/prévia/capa com timeout por fase (conectar
+  10s, sem dados 20s), detecção de servidor pingando, retry limitado
+  com backoff/jitter respeitando `Retry-After` (429/5xx/rede/corpo
+  interrompido), retomada por `Range` validada dentro da chamada,
+  URL assinada expirada resolvida de novo, tamanho entregue
+  conferido (parcial nunca é sucesso nem vira arquivo), progresso
+  real (bytes/velocidade/ETA/tentativa) na linha viva, no
+  `--progress-json` e em marcos no Atalho, e Ctrl+C cancelando
+  entre blocos sem parcial no destino. Media API transitória repete
+  o mesmo formato antes de degradar a qualidade.
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e
