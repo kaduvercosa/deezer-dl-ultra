@@ -5462,6 +5462,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         arquivos_rg: list[str] = []
         arquivos_catalogo: list[str] = []
         progresso_capas = None
+        capas_concluidas: set[str] = set()
         quer_catalogo = quer_retag and not getattr(args, "offline", False)
         if quer_retag:
             progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
@@ -5503,9 +5504,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 # Capa forçada tem progresso próprio: retomada não
                 # recoloca no lote quem já teve a capa substituída
                 # nesta sequência (review devin PR #17).
+                _antes_capas = set(arquivos_capas)
                 progresso_capas, arquivos_capas, _pulados_capas = _progresso_retroativo(
                     args, pasta, modo_tags + ":capas-forcadas", arquivos_capas, dry=dry
                 )
+                capas_concluidas = _antes_capas - set(arquivos_capas)
         candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo) | set(arquivos_capas)
         candidatos_retag = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
         pulados = len(catalogo_tags) - len(candidatos_retag) if (quer_retag or calcular_rg) else 0
@@ -5556,8 +5559,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 progresso_tags.marcar(caminho)
             if pronto_cat and progresso_catalogo is not None:
                 progresso_catalogo.marcar(caminho)
+            # Só renova capa já concluída; quem conclui é
+            # _ao_gravar_capa (review devin PR #17).
+            if progresso_capas is not None and caminho in capas_concluidas:
+                progresso_capas.marcar(caminho)
+
+        def _ao_gravar_capa(caminho: str) -> None:
+            if dry:
+                return
             if progresso_capas is not None:
                 progresso_capas.marcar(caminho)
+            capas_concluidas.add(caminho)
+            _renovar_tags(caminho)
 
         def _ao_processar_catalogo(caminho: str) -> None:
             if dry:
@@ -5698,7 +5711,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 trabalhadores=trabalhadores,
                 forcar=bool(getattr(args, "force_covers", False)),
                 dry_run=dry,
-                ao_processar=_renovar_tags,
+                ao_processar=_ao_gravar_capa,
                 arquivos=arquivos_capas,
             )
             erros_tags.extend(erros_capas)
