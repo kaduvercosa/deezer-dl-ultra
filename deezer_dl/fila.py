@@ -3,9 +3,19 @@
 Contrato do núcleo: ``buscar_nome(link) -> "Artista — Título" | None``
 com prazo curto, motivo sanitizado em ``ultimo_erro()`` e nome nunca
 inventado. Com sessão ARL guardada, catálogo pelo gateway primeiro;
-sem login, API pública como fallback. Também responde
-``python3 -m deezer_dl.fila nome LINK`` em texto puro (reserva p/
-instalação em ambiente separado).
+sem login, API pública como fallback.
+
+Também responde em texto puro, reserva p/ instalação em ambiente
+separado, igual à porta leve dos irmãos::
+
+    python3 -m deezer_dl.fila nome LINK [LINK...]
+    python3 -m deezer_dl.fila adicionar LINK [flags de download]
+    python3 -m deezer_dl.fila listar|repetir|remover N|limpar
+    python3 -m deezer_dl.fila baixar|retry [N] [--atalho] [--simular]
+
+``nome`` não importa a CLI (leve de verdade); as demais ações
+delegam tardiamente ao ``dzdl fila`` -- mesma fila única, mesma
+ordem global, delegando qobuz/tidal ao programa dono.
 """
 
 from __future__ import annotations
@@ -71,16 +81,59 @@ def buscar_nome(link: str, timeout: float = 4.0, **_kwargs: object) -> str | Non
     return nome
 
 
+ACOES = ("adicionar", "add", "listar", "nome", "repetir", "retry", "baixar", "limpar", "remover")
+
+
+def _comando_nome(links: list[str]) -> int:
+    """``[ DEEZER · ÁLBUM ] Artista — Título`` por link, texto puro.
+
+    Sem nome degrada p/ tipo+id com ``Sem o nome: <motivo>`` e
+    código 0 (contrato da porta leve dos irmãos); link não
+    reconhecido é erro de uso do item, código 1.
+    """
+    from deezer_dl.api.referencia import parse_referencia
+
+    tipos = {"album": "ÁLBUM", "track": "FAIXA", "playlist": "PLAYLIST", "artist": "ARTISTA"}
+    codigo = 0
+    for link in links:
+        try:
+            ref = parse_referencia(link)
+        except Exception as exc:
+            print(f"Link não reconhecido: {link} ({exc})", file=sys.stderr)
+            codigo = 1
+            continue
+        nome = buscar_nome(link)
+        rotulo = tipos.get(ref.tipo, ref.tipo.upper() or "LINK")
+        print(f"[ DEEZER · {rotulo} ] {nome or ref.track_id or ref.id}")
+        if not nome and ultimo_erro():
+            print(f"Sem o nome: {ultimo_erro()}")
+    return codigo
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    # --dir PASTA: fila em outro lugar (ULTRA_DL_FILA_DIR do núcleo).
+    if len(args) >= 2 and args[0] == "--dir":
+        import os
+
+        os.environ["ULTRA_DL_FILA_DIR"] = args[1]
+        args = args[2:]
     if len(args) >= 2 and args[0] == "nome":
-        nome = buscar_nome(args[1])
-        if nome:
-            print(nome)
-            return 0
-        print(ultimo_erro() or "sem nome", file=sys.stderr)
-        return 1
-    print("uso: python3 -m deezer_dl.fila nome LINK", file=sys.stderr)
+        links = [arg for arg in args[1:] if arg != "--atalho"]
+        if links:
+            return _comando_nome(links)
+    if args and args[0] in ACOES and args[0] != "nome":
+        # Import tardio: adicionar/listar/baixar são o próprio
+        # `dzdl fila` (mesma ordem global e delegação), sem duplicar
+        # regra aqui; o `nome` acima continua leve sem a CLI.
+        from deezer_dl.cli import main as cli_main
+
+        acao = "adicionar" if args[0] == "add" else args[0]
+        return cli_main(["fila", acao, *args[1:]])
+    print(
+        "uso: python3 -m deezer_dl.fila nome|adicionar|listar|baixar|retry|repetir|remover|limpar ...",
+        file=sys.stderr,
+    )
     return 2
 
 

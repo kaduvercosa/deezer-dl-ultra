@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- Atalho igual qobuz/tidal: buffer ordenado por item na ordem total
+  do plano (paralelo baixa, exibição mostra Download/Capa/Letra/
+  provedor + sincronia real/Tags/Pronta ✓ de um item antes do
+  próximo, 1 s/tela, nome cortado com `…` e etapa inteira em até
+  32 caracteres), heartbeat só no banner, anel monotônico que só
+  fecha em 100% depois da última tela, resumo total em texto puro
+  com `Artista — Título` também no sucesso e erro antes do plano
+  como falha nomeada (nunca `0 de 0`). Fila/portas: `adicionar`
+  aceita `@arquivo`, flags de download guardadas no item e
+  `--atalho`, confirma com nome completo ou `Sem o nome: motivo`;
+  `fila baixar`/`retry` (e `dl @fila`) consomem a ordem global
+  delegando qobuz/tidal ao programa dono; porta leve
+  `python3 -m deezer_dl.fila` com nome/adicionar/listar/baixar/
+  retry/repetir/remover/limpar; `config reset --force` sobrescreve
+  a config pelos padrões sem prompt, idempotente.
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e
