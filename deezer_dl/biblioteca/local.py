@@ -752,7 +752,10 @@ def _normalizar_arquivo(
                         and str(v) not in [str(x) for x in gerenciado.text]
                     ]
                     if extras_distintos:
-                        gerenciado.text = [str(gerenciado.text[0]), *extras_distintos]
+                        gerenciado.text = [
+                            *[str(v) for v in gerenciado.text],
+                            *extras_distintos,
+                        ]
                     del audio_mp3.tags[quadro.HashKey]
                     if diffs is not None and not any("COMMENT" in d for d in diffs):
                         diffs.append("COMMENT: duplicado removido (notas 08 mantidas)")

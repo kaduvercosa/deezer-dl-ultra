@@ -1599,6 +1599,7 @@ def baixar_faixa(
                     f"incompleto ({auditoria_substituto.estado}: {auditoria_substituto.motivo}); "
                     "arquivo original mantido"
                 )
+        ids_mb_novos = ids_musicbrainz(settings, faixa)
         tags_escrita.gravar(
             temporario,
             faixa,
@@ -1610,7 +1611,7 @@ def baixar_faixa(
             apple_faixa=apple_faixa,
             apple_album=apple_album,
             omitir=tags_escrita.toggles_ligados(settings),
-            musicbrainz_ids=ids_musicbrainz(settings, faixa),
+            musicbrainz_ids=ids_mb_novos,
             comentario_anterior=comentario_antigo if (motivo_rebaixar or forcar_existente) else "",
         )
         if (motivo_rebaixar or forcar_existente) and tags_antigas:
@@ -1618,7 +1619,10 @@ def baixar_faixa(
             # volta p/ o substituto (sem ressuscitar omitida).
             omitidas = tags_escrita.chaves_removidas(tags_escrita.toggles_ligados(settings))
             fornecidas = tags_escrita.montar_tags(
-                faixa, multi=settings.multi_value_tags, qualidade_real=qualidade_real
+                faixa,
+                multi=settings.multi_value_tags,
+                qualidade_real=qualidade_real,
+                musicbrainz_ids=ids_mb_novos,
             )
             preservar = {
                 chave.upper(): valores
@@ -1644,13 +1648,23 @@ def baixar_faixa(
             }
             # Total local de faixa/disco (MP3 lê "3/16" junto) fica
             # quando o catálogo só fornece o número.
-            for chave_par, chave_total in (
-                ("tracknumber", "TRACKTOTAL"),
-                ("discnumber", "DISCTOTAL"),
+            for chave_par, chave_numero, chave_total in (
+                ("tracknumber", "TRACKNUMBER", "TRACKTOTAL"),
+                ("discnumber", "DISCNUMBER", "DISCTOTAL"),
             ):
                 antigo_par = (tags_antigas.get(chave_par) or [""])[0]
-                _num, _, total_antigo = antigo_par.partition("/")
-                if total_antigo.strip().isdigit() and chave_total not in fornecidas:
+                numero_antigo, _, total_antigo = antigo_par.partition("/")
+                if (
+                    numero_antigo.strip().isdigit()
+                    and chave_numero not in fornecidas
+                    and chave_numero not in omitidas
+                ):
+                    preservar[chave_numero] = [numero_antigo.strip()]
+                if (
+                    total_antigo.strip().isdigit()
+                    and chave_total not in fornecidas
+                    and chave_total not in omitidas
+                ):
                     preservar[chave_total] = [total_antigo.strip()]
             if preservar:
                 tags_escrita.gravar_valores(temporario, preservar)

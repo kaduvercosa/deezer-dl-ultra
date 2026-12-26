@@ -585,9 +585,11 @@ def completar_letra(
     resultado = dict(resultado)
     resultado["alterada"] = bool(resultado.get("success"))
     existentes = [s for s in saidas_depois if s["existe"]]
-    resultado["synchronized"] = (
-        all(s["sincronizada"] for s in existentes) if existentes else bool(resultado.get("synchronized"))
-    )
+    # Origem é do provedor que gravou agora: saída manual antiga
+    # sem sincronia em outro local não marca o resultado como
+    # "sem sincronização" (senão a próxima passada a sobrescreve).
+    if not resultado.get("success"):
+        resultado["synchronized"] = all(s["sincronizada"] for s in existentes) if existentes else False
     resultado["ausente_restante"] = any(not s["existe"] for s in saidas_depois)
     resultado["sem_sincronia_restante"] = any(s["existe"] and not s["sincronizada"] for s in saidas_depois)
     if resultado.get("success"):

@@ -758,3 +758,34 @@ def test_devin_letra_parcial_completa_outro_local(tmp_path, monkeypatch):
     )
     assert resultado.estado == "existente completado", resultado.detalhe_estado
     assert os.path.isfile(str(tmp_path / "03. Música.lrc"))
+
+
+def test_devin_manual_nao_vira_provedor_sem_sincronia(tmp_path, monkeypatch):
+    # Manual embutida + LRC externo sincronizado: origem gravada é
+    # sincronizada e a manual não vira alvo de upgrade depois.
+    import deezer_dl.letras.servico as servico
+
+    def buscar(settings, faixa, caminho, **kwargs):
+        base = caminho.rsplit(".", 1)[0]
+        with open(base + ".lrc", "w", encoding="utf-8") as fh:
+            fh.write(LETRA_SYNC)
+        return {
+            "success": True,
+            "source": "LRCLIB",
+            "synchronized": True,
+            "lyrics_format": "lrc",
+            "lyrics_location": "arquivo",
+        }
+
+    monkeypatch.setattr(servico, "buscar_e_gravar", buscar)
+    settings = _settings(tmp_path, lyrics_location="ambos")
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa, letra=LETRA_SEM_SYNC, letra_origem="")
+    estado, _fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "gravada"
+    comentario = escrita.ler_comentario(caminho)
+    assert "LRCLIB · sincronizada" in comentario
+    assert "sem sincronização" not in comentario
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SEM_SYNC in letra_embutida(caminho)
