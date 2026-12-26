@@ -780,7 +780,10 @@ def _pasta_perfil(args: argparse.Namespace) -> str | None:
 def _settings(args: argparse.Namespace) -> settings_mod.Settings:
     # --dry-run simula sem gravar nada: nem a autocorreção de
     # container iOS antigo regrava o config (vale só em memória).
-    return settings_mod.carregar(_pasta_perfil(args), persistir=not getattr(args, "dry_run", False))
+    settings = settings_mod.carregar(_pasta_perfil(args), persistir=not getattr(args, "dry_run", False))
+    if getattr(args, "proxy", None):
+        settings.proxy = args.proxy
+    return settings
 
 
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
@@ -4786,6 +4789,9 @@ def _desfazer_duplicatas(diario: str, *, dry_run: bool) -> int:
 
 
 def _cmd_local(args: argparse.Namespace) -> int:
+    if args.comando == "tags" and (getattr(args, "suggest_names", False) or getattr(args, "report", "")):
+        # Só leitura desde o início: nem config/checkpoint grava.
+        args.dry_run = True
     settings = _settings(args)
     _resolver_ui_layout(args, settings)
     if (
