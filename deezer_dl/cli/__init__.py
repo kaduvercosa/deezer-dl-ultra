@@ -215,9 +215,14 @@ def _limpar_linha_transitoria() -> None:
     if not _terminal_vivo():
         return
     try:
-        from ultra_core.demora import limpar_linha_viva
+        # Núcleo publicado antigo pode não ter limpar_linha_viva:
+        # o "\r\033[K" abaixo cobre; com o novo, ele também zera o
+        # relógio do redesenho.
+        from ultra_core import demora as _demora
 
-        limpar_linha_viva()
+        _limpar = getattr(_demora, "limpar_linha_viva", None)
+        if _limpar is not None:
+            _limpar()
     except Exception:
         pass
     try:
