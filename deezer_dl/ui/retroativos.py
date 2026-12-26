@@ -53,9 +53,16 @@ _SIMBOLOS = {
     "erro": "✖",
     "info": "•",
 }
+_SIMBOLOS_ASCII = {
+    "alterado": "v",
+    "inalterado": "-",
+    "atencao": "!",
+    "erro": "x",
+    "info": "*",
+}
 
 
-def _sem_marcador(linhas: list[str], status: str = "alterado") -> list[str]:
+def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado: bool = True) -> list[str]:
     """``[+] [01/N]`` vira ``[01/N] ✓``: símbolo explícito, sem marcador.
 
     Igual qobuz download/resumo/Atalho: alterado ``✓``, inalterado
@@ -64,7 +71,7 @@ def _sem_marcador(linhas: list[str], status: str = "alterado") -> list[str]:
     """
     if not linhas:
         return linhas
-    simbolo = _SIMBOLOS.get(status, "•")
+    simbolo = (_SIMBOLOS if unicode_ligado else _SIMBOLOS_ASCII).get(status, "•" if unicode_ligado else "-")
     primeira = re.sub(
         r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
         lambda m: f"{m.group(1)}{m.group(2)}{m.group(4)} {simbolo}{m.group(3) or ''}",
@@ -121,7 +128,9 @@ def blocos_tags(
                             detalhes=textos,
                             diffs=estruturados,
                         )
-                    )
+                    ),
+                    "alterado",
+                    unicode_ligado=ap.terminal.unicode_ligado,
                 )
             )
     return blocos
@@ -152,6 +161,7 @@ def blocos_itens_simples(
                 )
             ),
             status,
+            unicode_ligado=ap.terminal.unicode_ligado,
         )
         for i, (titulo, status, detalhes) in enumerate(itens)
     ]
