@@ -58,8 +58,10 @@ def buscar_e_gravar(
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
-    ``etapa`` recebe o provedor vencedor (``letra: LRCLIB``) p/ a tela
-    do Atalho/árvore; sem letra, devolve ``success=False`` sem erro.
+    ``etapa`` recebe o provedor vencedor com a sincronia real
+    (``letra: LRCLIB|sincronizada``, ``|sem-sync``, ``|traducao``
+    quando bilíngue) p/ a tela do Atalho mostrar provedor +
+    sincronia numa tela só; sem letra, devolve ``success=False``.
     Orçamento por fonte (``network_budget``, igual qobuz) e teto
     total por faixa: vencido, fecha a sessão (cancela requisições
     em voo), ignora resultado tardio e devolve falha p/ o fallback
@@ -203,7 +205,9 @@ def buscar_e_gravar(
             pass
     if etapa is not None and resultado.get("success"):
         fonte = resultado.get("source") or "provedor"
-        etapa(f"letra: {fonte}")
+        sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
+        traducao = "|traducao" if resultado.get("bilingual") else ""
+        etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado
 
 
@@ -427,6 +431,7 @@ def completar_letra(
                     nativo = parcial_nativo
             if nativo.get("success"):
                 if etapa is not None:
-                    etapa("letra: Deezer")
+                    sincronia = "sincronizada" if sincronizada else "sem-sync"
+                    etapa(f"letra: Deezer|{sincronia}")
                 return nativo
     return resultado

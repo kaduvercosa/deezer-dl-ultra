@@ -62,7 +62,13 @@ clean, rename, add, artist-review, profile, profiles...).
   udl/Qobuz/Tidal/Deezer: adicionar/add/listar/nome/repetir/retry/limpar/remover/baixar),
   `adicionar`/`add <url>`, `retry [pasta]`, `atalho`, `sync-db`, `--purge`
   (apaga o índice local `catalogo-local.json`)
-- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
+- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas por item
+  (Download/Capa/Letra/provedor + sincronia/Tags/Pronta, 1 s/tela) e resumo
+  total em texto puro com nome; `adicionar --atalho <url|@arquivo> [flags]`
+  guarda as flags no item e confirma com `Artista — Título`;
+  `fila baixar|retry [--atalho] [--simular] [N]` consome a ordem global
+  delegando qobuz/tidal ao dono; `config reset --force` grava os padrões
+  sem prompt (idempotente)
 
 ## Biblioteca local
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
