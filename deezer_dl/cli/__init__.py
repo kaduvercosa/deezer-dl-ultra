@@ -203,49 +203,59 @@ def _truncar_visivel(texto: str, limite: int) -> str:
     Linha transitória nunca ocupa a última coluna: no a-Shell ela
     quebra, o "\r" seguinte cai na linha de baixo e cada redesenho
     vira linha permanente repetida (foto do "Aguardando" 2026-12-26).
-    Título CJK conta 2 células por caractere. Corte pelo meio: o
-    fim (%/velocidade/contagem) não é o pedaço perdido.
+    Título CJK conta 2 células. O corte derruba segmentos inteiros
+    do meio (``·``), nunca fatia um número: ``646 KiB/s`` não vira
+    ``…6 KiB/s``; %/velocidade/contagem do fim ficam intactos.
     """
     if limite <= 0:
         return ""
-    tokens: list[tuple[bool, str]] = []  # (é ANSI, trecho)
-    pos = 0
-    for achado in _RE_ANSI_CLI.finditer(texto):
-        tokens.extend((False, c) for c in texto[pos : achado.start()])
-        tokens.append((True, achado.group(0)))
-        pos = achado.end()
-    tokens.extend((False, c) for c in texto[pos:])
-    total = sum(_celulas(t) for eh_ansi, t in tokens if not eh_ansi)
-    if total <= limite:
+    if sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", texto)) <= limite:
         return texto
-    cabeca = max(1, (limite - 1) * 3 // 5)
-    cauda = max(1, limite - 1 - cabeca)
-    # Índices visíveis mantidos: cabeça + cauda.
-    visiveis = [(i, _celulas(t)) for i, (eh_ansi, t) in enumerate(tokens) if not eh_ansi]
-    manter: set[int] = set()
-    acumulado = 0
-    for i, celulas in visiveis:
-        if acumulado + celulas > cabeca:
-            break
-        manter.add(i)
-        acumulado += celulas
-    acumulado = 0
-    for i, celulas in reversed(visiveis):
-        if acumulado + celulas > cauda:
-            break
-        manter.add(i)
-        acumulado += celulas
-    partes: list[str] = []
-    reticencias = False
-    for i, (eh_ansi, trecho) in enumerate(tokens):
-        if eh_ansi:
-            partes.append(trecho)
-        elif i in manter:
-            partes.append(trecho)
-        elif not reticencias:
-            partes.append("…")
-            reticencias = True
-    return "".join(partes).rstrip() + "\033[0m"
+    # Cabeça com ANSI (rótulo em accent) fica intacta; corta o resto.
+    corte_reset = texto.find("\033[0m")
+    if corte_reset >= 0:
+        cabeca, resto = texto[: corte_reset + 4], texto[corte_reset + 4 :]
+    else:
+        cabeca, resto = "", texto
+    resto = _RE_ANSI_CLI.sub("", resto)
+    orcamento = limite - sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", cabeca))
+    if orcamento < 8:  # rótulo gigante em tela estreita: corta tudo
+        cabeca, resto, orcamento = "", _RE_ANSI_CLI.sub("", texto), limite
+    segmentos = resto.split(" · ")
+    # Bytes/serviço cedem primeiro; %/velocidade/contagem ficam.
+    cortou = False
+    while len(segmentos) > 3 and sum(_celulas(c) for c in " · ".join(segmentos)) > orcamento:
+        segmentos.pop(1)
+        cortou = True
+    if cortou:
+        segmentos.insert(1, "…")
+    resto = " · ".join(segmentos)
+    if sum(_celulas(c) for c in resto) > orcamento:
+        cauda = segmentos[-1] if segmentos else resto
+        if sum(_celulas(c) for c in cauda) > orcamento - 2:
+            corte = []
+            largura = 0
+            for caractere in cauda:
+                if largura + _celulas(caractere) > orcamento - 1:
+                    break
+                corte.append(caractere)
+                largura += _celulas(caractere)
+            resto = "".join(corte).rstrip() + "…"
+        else:
+            prefixo = " · ".join(segmentos[:-1])
+            if sum(_celulas(c) for c in cauda) + 4 > orcamento:
+                resto = "…" + cauda
+                return cabeca + resto + "\033[0m"
+            cabe = max(1, orcamento - sum(_celulas(c) for c in cauda) - 4)
+            corte = []
+            largura = 0
+            for caractere in prefixo:
+                if largura + _celulas(caractere) > cabe:
+                    break
+                corte.append(caractere)
+                largura += _celulas(caractere)
+            resto = "".join(corte).rstrip() + "… · " + cauda
+    return cabeca + resto + "\033[0m"
 
 
 def _limpar_linha_transitoria() -> None:

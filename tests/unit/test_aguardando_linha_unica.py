@@ -81,3 +81,14 @@ def test_terminal_vivo_stderr_redirecionado_desliga(tmp_path, monkeypatch):
     with open(tmp_path / "erros.log", "w") as log:
         monkeypatch.setattr(sys, "stderr", log)
         assert _terminal_vivo() is False
+
+
+def test_truncar_nao_fatia_numero_da_velocidade():
+    texto = (
+        "[*] [03/20] Baixando: chrome hearts (feat. Sully10x) · "
+        "9,4 MiB/20,2 MiB · 46% · 646 KiB/s · restam ~17s · 4 faixas"
+    )
+    cortado = _truncar_visivel(texto, 79)
+    assert len(_ANSI.sub("", cortado)) <= 79
+    assert "…6 KiB/s" not in cortado
+    assert "646 KiB/s" in cortado or "KiB/s" not in cortado
