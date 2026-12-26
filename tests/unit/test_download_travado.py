@@ -604,6 +604,10 @@ def test_cli_progresso_json_e_marcos_do_atalho(tmp_path, monkeypatch, capsys):
     assert progresso[1]["estado"] == "aguardando" and progresso[1]["tentativa"] == 2
 
     # Atalho: só marcos de 25% e espera, telas de até 32 caracteres.
+    # O acumulador do resumo é global da rodada: isola e restaura
+    # p/ não poluir outro teste conforme a ordem (pytest-randomly).
+    contagem_antes = dict(cli.atalho_mod._CONTAGEM)
+    itens_antes = list(cli.atalho_mod._ITENS)
     telas: list[str] = []
     monkeypatch.setattr(cli.atalho_mod.EMISSOR, "tela", lambda n, t, nome, etapa: telas.append(etapa))
     settings2 = Settings(directory=str(tmp_path / "atalho"), quality=2, lyrics=False, check_storage=False)
@@ -617,3 +621,6 @@ def test_cli_progresso_json_e_marcos_do_atalho(tmp_path, monkeypatch, capsys):
     )
     assert "baixando 50%" in telas
     assert "aguardando 2/4" in telas
+    cli.atalho_mod._CONTAGEM.clear()
+    cli.atalho_mod._CONTAGEM.update(contagem_antes)
+    cli.atalho_mod._ITENS[:] = itens_antes
