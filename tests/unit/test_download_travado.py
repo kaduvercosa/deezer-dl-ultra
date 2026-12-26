@@ -465,3 +465,155 @@ def test_resposta_codificada_nao_confia_no_tamanho_nem_retoma():
     # não pode fingir corpo maior/incompleto pelo tamanho errado.
     assert _baixar(handler) == corpo
     assert pedidos[0].headers["accept-encoding"] == "identity"
+
+
+def test_retomada_206_sem_total_nao_aceita_trecho_como_completo():
+    # Review devin PR #22: Content-Range "bytes 1024-2047/*" com
+    # content-length do trecho não prova o fim; só o 416 com
+    # "bytes */total" confirma. Trecho intermediário nunca conclui.
+    corpo = b"z" * 3000
+    pedidos: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pedidos.append(request)
+        if len(pedidos) == 1:
+            # Sem tamanho declarado e conexão cai com 1024 bytes.
+            return httpx.Response(200, stream=_CaiApos(corpo[:1024]))
+        if len(pedidos) == 2:
+            assert request.headers["range"] == "bytes=1024-"
+            return httpx.Response(
+                206,
+                headers={"content-range": "bytes 1024-2047/*", "content-length": "1024"},
+                content=corpo[1024:2048],
+            )
+        if len(pedidos) == 3:
+            assert request.headers["range"] == "bytes=2048-"
+            return httpx.Response(
+                206,
+                headers={
+                    "content-range": f"bytes 2048-2999/{len(corpo)}",
+                    "content-length": "952",
+                },
+                content=corpo[2048:],
+            )
+        raise AssertionError("pedido inesperado")
+
+    assert _baixar(handler) == corpo
+    assert len(pedidos) == 3
+
+
+class _CaiApos(httpx.SyncByteStream):
+    def __init__(self, dados: bytes) -> None:
+        self._dados = dados
+
+    def __iter__(self):
+        yield self._dados
+        raise httpx.RemoteProtocolError("caiu")
+
+
+def test_416_com_total_confirma_fim_sem_inferir():
+    corpo = b"w" * 2048
+    pedidos: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pedidos.append(request)
+        if len(pedidos) == 1:
+            return httpx.Response(200, stream=_CaiApos(corpo))
+        return httpx.Response(416, headers={"content-range": f"bytes */{len(corpo)}"}, content=b"")
+
+    assert _baixar(handler) == corpo
+    assert pedidos[1].headers["range"] == f"bytes={len(corpo)}-"
+
+
+def test_media_api_falha_de_rede_repete_mesmo_formato(monkeypatch):
+    pedidos = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pedidos
+        pedidos += 1
+        if pedidos == 1:
+            raise httpx.ConnectError("sem rede", request=request)
+        return httpx.Response(
+            200,
+            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/y"}]}]}]},
+        )
+
+    gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
+    gw._usuario = UsuarioGateway(id="1", name="Teste", license_token="licenca")
+    gw._api_token = "token-de-teste"
+    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", lambda _s: None)
+    assert gw.get_track_url("token", "MP3_320", faixa_id="123") == "https://cdn.exemplo/y"
+    assert pedidos == 2
+
+
+class _ClienteProgresso:
+    tem_arl = True
+    ultimos_headers_stream: dict = {}
+
+    def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback, progresso=None, cancelar=None):
+        if progresso is not None:
+            progresso(
+                ProgressoTransferencia(
+                    baixados=50,
+                    total=100,
+                    velocidade_bps=1024.0,
+                    eta_s=1.0,
+                    tentativa=1,
+                    total_tentativas=4,
+                )
+            )
+            progresso(
+                ProgressoTransferencia(
+                    baixados=50,
+                    total=100,
+                    velocidade_bps=0.0,
+                    eta_s=None,
+                    tentativa=2,
+                    total_tentativas=4,
+                    estado="aguardando",
+                    motivo="HTTP 429 · nova tentativa em 2s",
+                )
+            )
+        return _flac_valido(), "FLAC", ".flac", "FLAC"
+
+    def baixar_capa(self, url):
+        return b"\xff\xd8\xff\xe0capa"
+
+
+def test_cli_progresso_json_e_marcos_do_atalho(tmp_path, monkeypatch, capsys):
+    import argparse
+    import json as json_mod
+
+    from deezer_dl import cli
+
+    faixa = Faixa(id="1", titulo="Faixa", artista="Artista", album="Álbum", album_id="a1", numero=1)
+    settings = Settings(
+        directory=str(tmp_path), quality=2, lyrics=False, progress_json=True, check_storage=False
+    )
+    plano = downloader.planejar_album(settings, None, [faixa])
+    args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=False, no_m3u=False)
+    assert (
+        cli._executar_plano(args, settings, _ClienteProgresso(), plano, titulo="Álbum", subtitulo="Artista")
+        == 0
+    )
+    eventos = [
+        json_mod.loads(linha) for linha in capsys.readouterr().out.splitlines() if linha.startswith("{")
+    ]
+    progresso = [e for e in eventos if e["evento"] == "download_progresso"]
+    assert progresso and progresso[0]["baixados"] == 50 and progresso[0]["total_bytes"] == 100
+    assert progresso[1]["estado"] == "aguardando" and progresso[1]["tentativa"] == 2
+
+    # Atalho: só marcos de 25% e espera, telas de até 32 caracteres.
+    telas: list[str] = []
+    monkeypatch.setattr(cli.atalho_mod.EMISSOR, "tela", lambda n, t, nome, etapa: telas.append(etapa))
+    settings2 = Settings(directory=str(tmp_path / "atalho"), quality=2, lyrics=False, check_storage=False)
+    plano2 = downloader.planejar_album(settings2, None, [faixa])
+    args2 = argparse.Namespace(dry_run=False, atalho=True, no_sentinel=False, no_m3u=False)
+    assert (
+        cli._executar_plano(
+            args2, settings2, _ClienteProgresso(), plano2, titulo="Álbum", subtitulo="Artista"
+        )
+        == 0
+    )
+    assert "baixando 50%" in telas
+    assert "aguardando 2/4" in telas

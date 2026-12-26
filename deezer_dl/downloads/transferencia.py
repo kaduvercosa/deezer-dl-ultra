@@ -465,6 +465,7 @@ def _tentativa(
     """Uma tentativa: GET (com Range se há parcial) até completar."""
     # Identity: Range/total valem sobre os bytes que guardamos.
     headers: dict[str, str] = {"Accept-Encoding": "identity"}
+    _ultimo_status = [0]
     if codificado and buffer:
         # Resposta anterior veio codificada apesar do pedido: o
         # parcial é decodificado e Range emendaria representação
@@ -481,6 +482,7 @@ def _tentativa(
     try:
         with cliente.stream("GET", url, headers=headers, timeout=pol.timeout_httpx()) as resposta:
             status = resposta.status_code
+            _ultimo_status[0] = status
             if status in _STATUS_RETENTAVEIS:
                 raise _FalhaTentativa(
                     "limite" if status == 429 else "servidor",
@@ -489,9 +491,19 @@ def _tentativa(
                     status=status,
                 )
             if status == 416 and retomando:
-                total_conhecido = estado_total()
-                if total_conhecido and len(buffer) == total_conhecido:
-                    return  # já estava completo; o Range só confirmou
+                # Content-Range: bytes */TOTAL prova o tamanho: igual
+                # ao buffer = completo confirmado; maior = falta
+                # trecho (retoma dele); menor = parcial inválido.
+                faixa_416 = re.search(
+                    r"bytes\s+\*/(\d+)", resposta.headers.get("content-range", ""), re.IGNORECASE
+                )
+                total_416 = int(faixa_416.group(1)) if faixa_416 else estado_total()
+                if total_416 is not None and len(buffer) == total_416:
+                    definir_total(total_416)
+                    return  # completo provado, não inferido
+                if total_416 is not None and len(buffer) < total_416:
+                    definir_total(total_416)
+                    raise _FalhaTentativa("interrompido", "confirmado que falta trecho, retomando")
                 buffer.clear()
                 definir_total(None)
                 definir_etag("")
@@ -526,9 +538,11 @@ def _tentativa(
                     raise _FalhaTentativa("interrompido", "tamanho mudou na retomada, recomeçando")
                 if total_resposta is not None:
                     total = total_resposta
-                elif total is None:
-                    restante = _inteiro_header(resposta.headers, "content-length")
-                    total = len(buffer) + restante if restante is not None else None
+                # Content-Range com total "*": o content-length é só
+                # do trecho e NÃO prova o fim do arquivo (review
+                # devin PR #22). Total segue desconhecido e, ao fim
+                # do trecho, a próxima tentativa confirma com Range
+                # do novo offset (416 com */total prova o fim).
             else:
                 # 200: corpo inteiro (Range ignorado reinicia do zero).
                 if retomando:
@@ -630,6 +644,8 @@ def _tentativa(
         ) from exc
 
     total = estado_total()
+    if total is None and _ultimo_status[0] == 206:
+        raise _FalhaTentativa("interrompido", "trecho retomado sem tamanho total; confirmando o fim")
     if total is not None and len(buffer) < total:
         # Corpo terminou antes do declarado: incompleto retoma, nunca
         # é aceito como completo (o parcial de 10/1000 bytes passava).
