@@ -565,7 +565,7 @@ def test_tags_flags_offline_suggest_continuous_covers(tmp_path, monkeypatch, cap
         == 0
     )
     saida = capsys.readouterr().out
-    assert "Nomes sugeridos" in saida
+    assert "NOMES SUGERIDOS" in saida
     from mutagen.mp3 import MP3 as MutagenMP3
 
     assert str(MutagenMP3(str(raiz / "disco2.mp3")).tags["TRCK"]) == "2/2"

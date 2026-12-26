@@ -778,6 +778,25 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
     )
 
 
+def _comando_sem_dry_run() -> str:
+    """Comando sugerido = argv original sem --dry-run (devin PR #15).
+
+    Reproduz perfil, pasta real e todas as opções do lote revisado;
+    sem argv reconhecível, não sugere comando de gravação.
+    """
+    import shlex
+
+    argv = list(sys.argv[1:])
+    if not {"tags", "cleanup", "clean"} & set(argv):
+        return ""
+    argv = [a for a in argv if a != "--dry-run"]
+    if os.name == "nt":
+        import subprocess
+
+        return "dzdl " + subprocess.list2cmdline(argv)
+    return "dzdl " + " ".join(shlex.quote(a) for a in argv)
+
+
 def _apresentacao(settings: settings_mod.Settings):
     """Painel no accent + densidade/layout resolvidos das flags/config."""
     return apresentacao(
@@ -4577,27 +4596,72 @@ def _cmd_local(args: argparse.Namespace) -> int:
     elif args.comando == "duplicates":
         por_isrc = bool(getattr(args, "por_isrc", False))
         diario_dup = os.path.join(pasta, "_duplicatas", ".diario.jsonl")
+        from deezer_dl.ui import retroativos as _retro
+
         if getattr(args, "desfazer", False):
             devolvidos_dup = _desfazer_duplicatas(diario_dup, dry_run=dry)
-            print(f"duplicates: {devolvidos_dup} arquivo(s) {'seriam devolvidos' if dry else 'devolvido(s)'}")
+            _retro.emitir(
+                ap.resumo(
+                    "Resumo",
+                    [("Devolvidos", devolvidos_dup, "arquivo(s)")],
+                    conclusao=f"Duplicatas: {devolvidos_dup} arquivo(s) {'seriam devolvidos' if dry else 'devolvido(s)'}",
+                )
+            )
             return 0
         dups = duplicatas(pasta, por_isrc=por_isrc, workers=trabalhadores, limite=limite_local)
         if quer_json:
             print(json.dumps(dups, ensure_ascii=False, indent=2))
         else:
-            linhas = [
-                f"{len(dups)} grupo(s) de duplicatas {'por ISRC' if por_isrc else 'por conteúdo'} em {_curto(pasta)}"
-            ]
-            for chave, caminhos in dups.items():
-                linhas.append(f"  {chave}:")
-                linhas.extend(f"    {_curto(caminho, pasta)}" for caminho in caminhos)
+            movidos_dup = 0
             if getattr(args, "mover", False):
                 movidos_dup = _mover_duplicatas(pasta, dups, diario_dup, dry_run=dry)
-                linhas.append(
-                    f"{movidos_dup} sobra(s) {'seriam movidas' if dry else 'movida(s)'} "
-                    "p/ _duplicatas (desfazer: dzdl duplicates --desfazer)"
+            blocos_dup: list = [
+                ap.painel(
+                    "DUPLICATAS",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Critério", "ISRC" if por_isrc else "conteúdo"),
+                        ("Grupos", f"{len(dups)} grupo(s)"),
+                        ("Modo", "simulação (nada movido)" if dry else "conferência"),
+                    ],
+                ),
+                ap.legenda_cores(),
+            ]
+            for chave, caminhos in sorted(dups.items()):
+                blocos_dup.append(ap.painel("GRUPO", pares=[("Chave", chave), ("Arquivos", len(caminhos))]))
+                mantido = next(
+                    (c for c in caminhos if "_duplicatas" not in c.split(os.sep)),
+                    caminhos[0] if caminhos else "",
                 )
-            print("\n".join(ap.painel("Duplicatas", linhas=linhas)))
+                itens_dup = []
+                for caminho in caminhos:
+                    if "_duplicatas" in caminho.split(os.sep):
+                        itens_dup.append(
+                            (_curto(caminho, pasta), "inalterado", [("Resultado", "já em _duplicatas")])
+                        )
+                    elif caminho == mantido:
+                        itens_dup.append((_curto(caminho, pasta), "inalterado", [("Resultado", "mantido")]))
+                    else:
+                        itens_dup.append((_curto(caminho, pasta), "atencao", [("Resultado", "sobra")]))
+                blocos_dup.extend(_retro.blocos_itens_simples(ap, itens_dup))
+            blocos_dup.append(
+                ap.resumo(
+                    "Resumo",
+                    [
+                        ("Grupos", len(dups), "grupo(s) de duplicatas"),
+                        (
+                            "Sobras",
+                            sum(max(0, len(c) - 1) for c in dups.values()),
+                            "arquivo(s) além do mantido",
+                        ),
+                        ("Movidas", movidos_dup, "sobra(s) p/ _duplicatas"),
+                    ],
+                    conclusao=f"Duplicatas: {len(dups)} grupo(s) encontrado(s)",
+                    comando="dzdl duplicates --desfazer" if movidos_dup and not dry else "",
+                    rotulo_comando="Para desfazer",
+                )
+            )
+            _retro.emitir(*blocos_dup)
     elif args.comando == "artists":
         lista = artistas(pasta, workers=trabalhadores, limite=limite_local)
         conta: list[str] = []
@@ -5065,47 +5129,86 @@ def _cmd_local(args: argparse.Namespace) -> int:
         elif quer_json:
             print(json.dumps(relatorio, ensure_ascii=False, indent=2))
         else:
-            linhas_grupo = []
-            for grupo in sorted(set(por_grupo) | set(detalhes_tags)):
-                itens_grupo = detalhes_tags.get(grupo, [])
-                total_grupo = len({rel for rel, _d in itens_grupo}) or por_grupo.get(grupo, 0)
-                linhas_grupo.append(f"{grupo}: {total_grupo} arquivo(s)")
-                for rel, diffs in itens_grupo:
-                    for diff in diffs:
-                        linhas_grupo.append(f"  {rel}: {diff}")
+            from deezer_dl.ui import retroativos as _retro
+
+            blocos_tags: list = [
+                ap.painel(
+                    "TAGS RETROATIVAS",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Examinados", f"{len(catalogo_tags)} arquivo(s)"),
+                        ("Multi-tags", "sim" if multi else "não"),
+                        (
+                            "Fonte",
+                            "local (--offline)" if getattr(args, "offline", False) else "catálogo + local",
+                        ),
+                        ("Modo", "simulação (nada gravado)" if dry else "gravação"),
+                    ],
+                ),
+                ap.legenda_cores(),
+                *_retro.blocos_tags(ap, detalhes_tags),
+            ]
             if sugestoes:
-                linhas_grupo.append("Nomes sugeridos (nada renomeado):")
-                linhas_grupo += [f"  {_curto(c, pasta)} -> {n}" for c, n in sugestoes]
-            if pulados:
-                linhas_grupo.append(f"Pulados (--resume/--incremental): {pulados} arquivo(s) já feitos")
-            linhas_grupo.extend(detalhes_rg)
-            print(
-                "\n".join(
+                blocos_tags.append(
                     ap.painel(
-                        "Tags (agrupado por álbum)",
-                        pares=[
-                            ("Examinados", f"{len(catalogo_tags)} arquivo(s)"),
-                            ("Arquivos", f"{alterados} {'seriam alterados' if dry else 'alterado(s)'}"),
-                            (
-                                "Sem alteração",
-                                f"{max(0, len(arquivos_tags) - alterados) if quer_retag else 0} arquivo(s)",
-                            ),
-                            ("Capas", f"{capas_gravadas} {'seriam embutidas' if dry else 'embutida(s)'}"),
-                            ("Pasta", _curto(pasta)),
-                            ("Multi-tags", "sim" if multi else "não"),
-                            (
-                                "Fonte",
-                                "local (--offline)"
-                                if getattr(args, "offline", False)
-                                else "catálogo + local",
-                            ),
-                        ],
-                        linhas=linhas_grupo,
+                        "NOMES SUGERIDOS",
+                        linhas=[f"{_curto(c, pasta)} -> {n}" for c, n in sugestoes],
                     )
                 )
+            if detalhes_rg:
+                blocos_tags.append(ap.painel("REPLAYGAIN", linhas=detalhes_rg))
+            campos: dict[str, int] = {}
+            for itens in detalhes_tags.values():
+                for _rel, diffs in itens:
+                    for diff in diffs:
+                        campo = diff.split(":", 1)[0].strip()
+                        campos[campo] = campos.get(campo, 0) + 1
+            linhas_resumo: list[tuple[str, Any, str]] = [
+                ("Alterados", alterados, "arquivo(s) " + ("seriam alterados" if dry else "alterados")),
+                (
+                    "Sem alteração",
+                    max(0, len(arquivos_tags) - alterados) if quer_retag else 0,
+                    "arquivo(s) já corretos",
+                ),
+                ("Capas", capas_gravadas, "capa(s) " + ("seriam embutidas" if dry else "embutidas")),
+            ]
+            if pulados:
+                linhas_resumo.append(("Pulados", pulados, "já feitos (--resume/--incremental)"))
+            if campos:
+                top = ", ".join(f"{c} ({n})" for c, n in sorted(campos.items(), key=lambda kv: -kv[1])[:10])
+                linhas_resumo.append(("Campos", top, "mais alterados"))
+            if erros_tags:
+                linhas_resumo.append(("Erros", len(erros_tags), "ver abaixo; retomada tenta de novo"))
+            blocos_tags.append(
+                ap.resumo(
+                    "Resumo",
+                    linhas_resumo,
+                    conclusao=(
+                        f"Tags: {alterados} arquivo(s) {'seriam alterados' if dry else 'alterado(s)'}"
+                    ),
+                    status_conclusao="atencao" if erros_tags else "alterado",
+                    comando=_comando_sem_dry_run() if dry and alterados else "",
+                    rotulo_comando="Para aplicar",
+                )
             )
-        for erro in erros_tags:
-            print(f"[!] {erro}", file=sys.stderr)
+            if erros_tags:
+                blocos_tags.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (
+                                _curto(erro.split(": ", 1)[0], pasta) if ": " in erro else "Erro",
+                                "erro",
+                                [erro.split(": ", 1)[-1]],
+                            )
+                            for erro in erros_tags
+                        ],
+                    )
+                )
+            _retro.emitir(*blocos_tags)
+        if quer_json or bool(getattr(args, "report", False)):
+            for erro in erros_tags:
+                print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_tags else 0
     elif args.comando == "cleanup":
         apagar = bool(getattr(args, "apagar", False)) and not dry
@@ -5116,12 +5219,40 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_json:
             print(json.dumps(resultado, ensure_ascii=False, indent=2))
         else:
-            linhas = [f"  {_curto(c, pasta)}" for c in resultado["temporarios"] + resultado["pastas_vazias"]]
-            linhas.append(
-                f"cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}"
-                + ("" if apagar else " (use --apagar)")
+            from deezer_dl.ui import retroativos as _retro
+
+            itens_limpeza = [
+                (_curto(c, pasta), "alterado" if apagar else "atencao", [("Tipo", "temporário")])
+                for c in resultado["temporarios"]
+            ] + [
+                (_curto(c, pasta), "alterado" if apagar else "atencao", [("Tipo", "pasta vazia")])
+                for c in resultado["pastas_vazias"]
+            ]
+            _retro.emitir(
+                ap.painel(
+                    "CLEANUP",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Modo", "apagando" if apagar else "simulação (nada apagado)"),
+                    ],
+                ),
+                ap.legenda_cores(),
+                *_retro.blocos_itens_simples(ap, itens_limpeza),
+                ap.resumo(
+                    "Resumo",
+                    [
+                        ("Temporários", len(resultado["temporarios"]), "arquivo(s)"),
+                        ("Pastas vazias", len(resultado["pastas_vazias"]), "pasta(s)"),
+                    ],
+                    conclusao=f"Cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}",
+                    comando=(
+                        ""
+                        if apagar or not total
+                        else (_comando_sem_dry_run() + " --apagar" if _comando_sem_dry_run() else "")
+                    ),
+                    rotulo_comando="Para apagar",
+                ),
             )
-            print("\n".join(ap.painel("Cleanup", linhas=linhas)))
     elif args.comando == "organize":
         journal = getattr(args, "journal", "") or os.path.join(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "organize-journal.jsonl"
@@ -5143,30 +5274,64 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_json:
             print(json.dumps({"movidos": movidos, "erros": erros_organize}, ensure_ascii=False, indent=2))
         else:
-            # Diff agrupado por pasta de destino (revisão tipo beets).
+            from deezer_dl.ui import retroativos as _retro
+
             por_destino: dict[str, list[tuple[str, str]]] = {}
             for origem, destino in movidos:
                 por_destino.setdefault(os.path.dirname(destino), []).append((origem, destino))
-            linhas = []
+            blocos_org: list = [
+                ap.painel(
+                    "ORGANIZAÇÃO DA BIBLIOTECA",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        (
+                            "Modo",
+                            "simulação (nada movido)"
+                            if dry
+                            else ("desfazer" if getattr(args, "undo", False) else "organizando"),
+                        ),
+                        ("Arquivos", f"{len(movidos)} {verbo}"),
+                    ],
+                ),
+                ap.legenda_cores(),
+            ]
             for destino_pasta in sorted(por_destino):
-                linhas.append(f"{_curto(destino_pasta, pasta)}:")
-                linhas.extend(
-                    f"  {os.path.basename(origem)} -> {os.path.basename(destino)}"
-                    for origem, destino in por_destino[destino_pasta]
+                blocos_org.append(
+                    ap.painel(
+                        "DESTINO",
+                        pares=[("Pasta", _curto(destino_pasta, pasta) or ".")],
+                    )
+                )
+                blocos_org.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (
+                                os.path.basename(origem),
+                                "atencao" if dry else "alterado",
+                                [("Destino", os.path.basename(destino))],
+                            )
+                            for origem, destino in por_destino[destino_pasta]
+                        ],
+                    )
                 )
             if getattr(args, "show_files", False):
                 movidos_origem = {origem for origem, _destino in movidos}
-                linhas.append("Arquivos conferidos:")
-                linhas += [
-                    f"  {_curto(caminho, pasta)}" + (" (move)" if caminho in movidos_origem else " (fica)")
-                    for caminho in listar_audio(pasta)
-                ]
-            linhas.append(f"organize: {len(movidos)} arquivo(s) {verbo}")
-            print("\n".join(ap.painel("Organize", linhas=linhas)))
+                blocos_org.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (
+                                _curto(caminho, pasta),
+                                "atencao" if caminho in movidos_origem else "inalterado",
+                                [("Resultado", "move" if caminho in movidos_origem else "fica")],
+                            )
+                            for caminho in listar_audio(pasta)
+                        ],
+                    )
+                )
+            comando_undo = ""
             if not dry and movidos and not getattr(args, "undo", False):
-                # Fora do painel, numa linha só copiável, com a pasta
-                # (e perfil/diário) usados: sem isso o undo procurava
-                # a biblioteca padrão e não devolvia nada (devin).
                 import shlex
 
                 comando_undo = f"dzdl organize {shlex.quote(pasta)} --undo"
@@ -5176,10 +5341,35 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 if getattr(args, "journal", ""):
                     comando_undo += f" --journal {shlex.quote(journal)}"
-                print(f"Desfazer: {comando_undo}")
-                print(f"Diário: {_curto(journal)}")
-        for erro in erros_organize:
-            print(f"[!] {erro}", file=sys.stderr)
+            blocos_org.append(
+                ap.resumo(
+                    "Resumo",
+                    [
+                        ("Movidos", len(movidos), f"arquivo(s) {verbo}"),
+                        ("Destinos", len(por_destino), "pasta(s) de destino"),
+                        ("Erros", len(erros_organize), "arquivo(s) com falha"),
+                    ],
+                    conclusao=f"Organize: {len(movidos)} arquivo(s) {verbo}",
+                    status_conclusao="atencao" if erros_organize else "alterado",
+                    comando=comando_undo,
+                    rotulo_comando="Para desfazer",
+                    sufixo_comando=f"(diário: {_curto(journal)})" if comando_undo else "",
+                )
+            )
+            if erros_organize:
+                blocos_org.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (_curto(e.split(": ", 1)[0], pasta), "erro", [e.split(": ", 1)[-1]])
+                            for e in erros_organize
+                        ],
+                    )
+                )
+            _retro.emitir(*blocos_org)
+        if quer_json:
+            for erro in erros_organize:
+                print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_organize else 0
     elif args.comando == "lyrics":
         # Retroativo pelo motor do núcleo, com workers reais
@@ -5263,20 +5453,54 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
         if not dry:
             progresso_letra.terminar()
-        print(
-            "\n".join(
-                ap.painel(
-                    "Letras",
-                    pares=[
-                        ("Gravados", f"{gravados} letra(s)" + (" (dry-run: nada gravado)" if dry else "")),
-                        ("Sem letra", str(len(sem_letra))),
-                        ("Pulados (resume)", str(pulados_letra)),
-                        ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
-                        ("Pasta", _curto(pasta)),
-                    ],
-                    linhas=[f"{fonte}: {total}" for fonte, total in sorted(provedores_usados.items())],
+        from deezer_dl.ui import retroativos as _retro
+
+        itens_letra = []
+        for caminho, estado, fonte in resultados_letra:
+            if estado == "gravada":
+                itens_letra.append(
+                    (
+                        _curto(caminho, pasta),
+                        "alterado",
+                        [("Resultado", "letra gravada"), ("Fonte", fonte or "-")],
+                    )
                 )
-            )
+            elif estado in ("sem-letra", "sem-tags"):
+                itens_letra.append(
+                    (
+                        _curto(caminho, pasta),
+                        "atencao",
+                        [("Resultado", "sem letra" if estado == "sem-letra" else "sem tags p/ buscar")],
+                    )
+                )
+            elif estado == "existente":
+                itens_letra.append((_curto(caminho, pasta), "inalterado", [("Resultado", "já completa")]))
+        _retro.emitir(
+            ap.painel(
+                "LETRAS RETROATIVAS",
+                pares=[
+                    ("Pasta", _curto(pasta)),
+                    ("Arquivos", f"{len(arquivos)} examinado(s)"),
+                    ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
+                    ("Modo", "simulação (nada gravado)" if dry else "gravação"),
+                ],
+            ),
+            ap.legenda_cores(),
+            *_retro.blocos_itens_simples(ap, itens_letra),
+            ap.resumo(
+                "Resumo",
+                [
+                    ("Gravadas", gravados, "letra(s)"),
+                    ("Sem letra", len(sem_letra), "faixa(s) sem letra nos provedores"),
+                    ("Pulados", pulados_letra, "já feitos (--resume/--incremental)"),
+                    *[
+                        (fonte, total, "letra(s) deste provedor")
+                        for fonte, total in sorted(provedores_usados.items())
+                    ],
+                ],
+                conclusao=f"Letras: {gravados} gravada(s), {len(sem_letra)} sem letra",
+                status_conclusao="atencao" if sem_letra else "alterado",
+            ),
         )
         if sem_letra and not dry:
             raise DeezerUltraError(

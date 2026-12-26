@@ -180,7 +180,7 @@ def test_devin_undo_sugerido_com_pasta_explicita(tmp_path, monkeypatch, capsys):
     assert cli.main(["organize", str(raiz)]) == 0
     saida = capsys.readouterr().out
     # Painel pode quebrar/truncar o caminho longo (Windows).
-    assert "Desfazer: dzdl organize" in saida and "--undo" in saida
+    assert "Para desfazer:" in saida and "dzdl organize" in saida and "--undo" in saida
     # E o comando sugerido funciona de verdade.
     assert cli.main(["organize", str(raiz), "--undo"]) == 0
     assert (raiz / "bagunca" / "Um.mp3").is_file()
