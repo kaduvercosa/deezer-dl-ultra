@@ -4211,6 +4211,14 @@ def _tags_catalogo_retroativas(
             faixa.numero = None
             faixa.total_faixas = None
         tags_locais = _tags(caminho)
+        # Legado sem DEEZER_PLAYLIST_ID: total local maior que o
+        # do álbum denuncia numeração de coleção (playlist).
+        numero_local = _primeira(tags_locais, "tracknumber")
+        _num_loc, _, _tot_loc = numero_local.partition("/")
+        total_album_catalogo = faixa.total_faixas_album or faixa.total_faixas or 0
+        if _tot_loc.strip().isdigit() and total_album_catalogo and int(_tot_loc) > total_album_catalogo:
+            faixa.numero = None
+            faixa.total_faixas = None
         playlist_id_local = _primeira(tags_locais, "deezer_playlist_id")
         if playlist_id_local:
             # Playlist baixada: posição/total são da coleção,
