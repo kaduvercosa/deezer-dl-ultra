@@ -11,7 +11,10 @@
   `release_kind` single x álbum, edição estrita e fallback de
   países como o qobuz, lista de faixas só com o álbum inteiro e
   exibe o motivo quando a Apple perde
-  (`Deezer (Apple sem prova: ...)`).
+  (`Deezer (Apple: ...)`). Textos de fallback concisos
+  como o qobuz: aviso de qualidade, motivo da capa e rótulos
+  do painel curtos, sem perder a verdade (causa não provada
+  continua dita).
 
 - Correções do review devin do PR #8: tipo de destino explícito
   (álbum/playlist/retry) na etiqueta de qualidade real da pasta --

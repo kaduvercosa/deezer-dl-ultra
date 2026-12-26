@@ -165,7 +165,7 @@ def test_render_album_playlist_sequencial_paralelo(
     # fallback do teto Hi-Res, nunca prometido como Hi-Res.
     assert "FLAC 24bit/96kHz" in saida
     assert "FLAC 16bit/44,1kHz" in saida
-    assert "fallback de qualidade" in saida
+    assert "fallback:" in saida
     if largura >= 60:
         assert "Arquivo" in saida and "Letras" in saida and "Capa" in saida and "Qualidade" in saida
 

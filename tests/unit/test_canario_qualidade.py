@@ -67,7 +67,7 @@ def test_canario_hq_tenta_320_e_sonda_entregue_com_fallback():
     assert relatorio["formato_entregue"] == "MP3 128 kbps"
     assert relatorio["sondado"] == "MP3 128 kbps"
     assert relatorio["bitrate_kbps"] == 128
-    assert "fallback de qualidade" in str(relatorio["aviso"])
+    assert "fallback:" in str(relatorio["aviso"])
     linhas = "\n".join(canario.linhas_relatorio(relatorio))
     assert "arl" not in linhas.lower()
 

@@ -263,7 +263,7 @@ def test_capa_fallback_deezer(monkeypatch):
     faixa = _faixa(capa_url="https://x/y.jpg")
     dados, origem = capa_mod.buscar_capa_album(Settings(og_cover=True), Cliente(), [faixa])
     assert dados == b"jpg"
-    assert origem == "Deezer (Apple sem prova: sem rede nos testes)"
+    assert origem == "Deezer (Apple: sem rede nos testes)"
 
 
 def test_letra_servico_motor_falso(tmp_path):

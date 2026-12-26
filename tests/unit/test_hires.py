@@ -178,7 +178,7 @@ def test_canario_cd_fallback_e_hires_negado_limita_flac():
     relatorio = canario.executar_canario(cliente, _estado(), "1")
     assert relatorio["ok"] is True
     assert relatorio["hires_veredito"] == "cd_ou_abaixo"
-    assert "fallback de qualidade" in str(relatorio["aviso"])
+    assert "fallback:" in str(relatorio["aviso"])
 
     cliente2 = _ClienteFlac({"1": (16, 44100)})
     relatorio2 = canario.executar_canario(cliente2, _estado(hires=False), "1")
@@ -230,7 +230,7 @@ def test_pasta_hires_uniforme_qualidade_real(tmp_path):
 def test_pasta_cd_e_mista_sem_prometer_teto(tmp_path):
     _s, plano, _c, resultados = _baixar_album(tmp_path, {"1": (16, 44100)})
     assert os.path.basename(plano.pasta).endswith("[FLAC 16／44.1]")
-    assert "fallback de qualidade" in resultados[0].aviso
+    assert "fallback:" in resultados[0].aviso
 
     _s2, plano2, _c2, resultados2 = _baixar_album(tmp_path / "misto", {"1": (24, 192000), "2": (16, 44100)})
     assert os.path.basename(plano2.pasta).endswith("[FLAC 24／192 · 16／44.1]")

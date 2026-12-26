@@ -255,9 +255,9 @@ def test_download_qualidade3_fallback_mp3_avisa_motivo_regiao(tmp_path):
     faixa = Faixa(id="3135556", titulo="Um", artista="Artista", album="Álbum", numero=1)
     resultado = baixar_faixa(settings, cliente, faixa, str(tmp_path / "dl"))
     assert resultado.caminho.endswith(".mp3") and os.path.isfile(resultado.caminho)
-    assert "fallback de qualidade" in resultado.aviso
+    assert "fallback:" in resultado.aviso
     assert "região/direitos territoriais" in resultado.aviso
-    assert "Motivo registrado: FLAC" in resultado.aviso
+    assert "motivo: FLAC" in resultado.aviso
     assert "Hi-Res" in resultado.aviso  # pedido era o teto, não sucesso silencioso
 
 
@@ -337,15 +337,14 @@ def test_cliente_assinatura_divergente_sem_falso_sucesso():
 
 def test_aviso_qualidade3_cd_e_desconhecida_sem_falso_sucesso():
     aviso_cd = aviso_fallback(3, "FLAC 16bit/44,1kHz", "FLAC")
-    assert "formato FLAC foi entregue, mas sem Hi-Res provado" in aviso_cd
-    assert "não prova se o limite é entitlement, catálogo/formato ou região" in aviso_cd
+    assert "sem Hi-Res provado" in aviso_cd
+    assert "causa não provada" in aviso_cd
     assert aviso_fallback(3, "FLAC 24bit/192kHz", "FLAC") == ""
     aviso_desc = aviso_fallback(3, "FLAC", "FLAC")
     # Rótulo FLAC sem bits/taxa = posto FLAC comum, abaixo do teto.
-    assert "fallback de qualidade" in aviso_desc
+    assert "fallback:" in aviso_desc
     aviso_sem_prova = aviso_fallback(3, "qualidade desconhecida", "")
-    assert "qualidade real não provada" in aviso_sem_prova
-    assert "sem falso sucesso" in aviso_sem_prova
+    assert "qualidade não provada" in aviso_sem_prova
 
 
 def test_canario_fallback_regiao_nao_e_sucesso_hires():
@@ -390,4 +389,4 @@ def test_canario_fallback_regiao_nao_e_sucesso_hires():
     assert "região/direitos territoriais" in str(relatorio["aviso"])
     linhas = "\n".join(canario.linhas_relatorio(relatorio))
     assert "tentativas recusadas antes do fallback" in linhas
-    assert "não é sucesso na qualidade pedida (Hi-Res não confirmado)" in linhas
+    assert "resultado: fallback (não é a qualidade pedida)" in linhas

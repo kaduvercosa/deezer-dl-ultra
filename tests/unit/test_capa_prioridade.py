@@ -64,13 +64,13 @@ def test_deezer_ultima_opcao_se_apple_nao_encontrar(monkeypatch):
     conteudo, origem = capa_mod.buscar_capa_album(Settings(), cliente, [_faixa()])
     # Motivo da Apple vai junto: fallback silencioso escondia o veto.
     assert conteudo == b"capa:https://deezer/capa.jpg"
-    assert origem == "Deezer (Apple sem prova: número de faixas do álbum diferente (Deezer 1, Apple 13))"
+    assert origem == "Deezer (Apple: contagem de faixas diferente)"
 
 
 def test_deezer_ultima_opcao_se_download_apple_falhar(_apple):
     cliente = _Cliente(falhas={"https://apple/capa.jpg"})
     _conteudo, origem = capa_mod.buscar_capa_album(Settings(), cliente, [_faixa()])
-    assert origem == "Deezer (Apple sem prova: download da capa Apple falhou)"
+    assert origem == "Deezer (Apple: download da capa Apple falhou)"
     assert cliente.baixadas == ["https://apple/capa.jpg", "https://deezer/capa.jpg"]
 
 
@@ -225,4 +225,4 @@ def test_erro_na_busca_apple_vira_motivo_exibido(monkeypatch):
     faixa.total_faixas = 13
     faixa.upc = "00602400000000"
     _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
-    assert origem == "Deezer (Apple sem prova: erro na busca Apple (RuntimeError))"
+    assert origem == "Deezer (Apple: erro na busca Apple (RuntimeError))"

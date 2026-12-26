@@ -11,10 +11,10 @@ QUALITY_MAP = {0: "MP3_128", 1: "MP3_320", 2: "FLAC", 3: "FLAC"}
 # FLAC continua nomeando o 2: o 3 é teto sobre o mesmo formato.
 QUALITY_BY_NAME = {"MP3_128": 0, "MP3_320": 1, "FLAC": 2}
 QUALITY_LABELS = {
-    0: "MP3 128 kbps (ARL para completo; --preview para 30s)",
-    1: "MP3 320 kbps (ARL para completo; --preview para 30s)",
-    2: "FLAC (ARL para completo; --preview para 30s)",
-    3: "FLAC Hi-Res, teto 24bit/192kHz (pede o FLAC conhecido; entregue sondado, fallback avisa)",
+    0: "MP3 128 kbps",
+    1: "MP3 320 kbps",
+    2: "FLAC",
+    3: "FLAC Hi-Res (teto 24/192)",
 }
 QUALITY_NAMES = {0: "MP3 128", 1: "MP3 320", 2: "FLAC", 3: "FLAC Hi-Res (teto 24/192)"}
 DEFAULT_QUALITY = 2

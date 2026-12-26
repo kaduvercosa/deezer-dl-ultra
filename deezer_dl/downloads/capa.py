@@ -20,7 +20,7 @@ Apple era vetado (``Deezer 1, Apple 13``), sobrando a capa do Deezer
 sem motivo exibido. Total/UPC que faltam (rota gateway, faixa
 avulsa, playlist) são enriquecidos pela API pública uma vez por
 álbum, sem apagar valor existente; quando a Apple perde, o motivo
-vai junto da origem exibida (``Deezer (Apple sem prova: ...)``).
+vai junto da origem exibida (``Deezer (Apple: ...)``).
 """
 
 from __future__ import annotations
@@ -103,6 +103,29 @@ def _enriquecer_album(
     return total_album, upc
 
 
+def _motivo_curto(motivo: str) -> str:
+    """Motivo da Apple em poucas palavras, sem perder a verdade.
+
+    Terminal conciso como o qobuz: categoria curta em vez do texto
+    inteiro da prova (que continua no trace do núcleo).
+    """
+    limpo = " ".join(motivo.split())
+    baixo = limpo.lower()
+    if "número de faixas" in baixo or "contagem" in baixo:
+        return "contagem de faixas diferente"
+    if "artista" in baixo:
+        return "artista não confere"
+    if "título" in baixo or "titulo" in baixo:
+        return "título não confere"
+    if "edição" in baixo or "edicao" in baixo:
+        return "edição diferente"
+    if "mesma arte" in baixo or "imagem" in baixo:
+        return "arte diferente da referência"
+    if "sem prova" in baixo or "identidade" in baixo:
+        return "sem prova de identidade"
+    return limpo[:80]
+
+
 async def _capa_apple(
     settings: Settings,
     faixa: Faixa,
@@ -141,7 +164,7 @@ async def _capa_apple(
         return "", "", f"erro na busca Apple ({type(exc).__name__})"
     if url:
         return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
-    return "", "", " ".join(str(motivo or "sem prova de identidade").split())[:200]
+    return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
 
 def buscar_capa_album(
@@ -152,7 +175,7 @@ def buscar_capa_album(
     """Capa de um álbum (bytes, origem), buscada uma vez p/ o grupo.
 
     Origem diz a fonte real; se a Apple foi tentada antes e perdeu,
-    o motivo vai junto (``Deezer (Apple sem prova: ...)``) em vez de
+    o motivo curto vai junto (``Deezer (Apple: ...)``) em vez de
     sumir -- era assim que o veto por contagem ficou invisível.
     """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
@@ -172,7 +195,7 @@ def buscar_capa_album(
         else:
             url, origem = faixa.capa_url, "Deezer"
             if motivo_apple:
-                origem = f"Deezer (Apple sem prova: {motivo_apple})"
+                origem = f"Deezer (Apple: {_motivo_curto(motivo_apple)})"
         if not url:
             continue
         try:
