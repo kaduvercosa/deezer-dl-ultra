@@ -15,10 +15,12 @@
 - Reconhecimento do deezer no roteador do `udl` do ultra-core
   publicado (0.10.6 ainda sem deezer): até lá o deezer grava/lê os
   itens dele no mesmo diretório/formato da fila única, com nome
-  `Artista — Título`, Atalho de 32 caracteres ordenado (1 tela/s) e
-  resumo total em texto puro; itens dos irmãos ficam intactos com
-  aviso. Contrato de sessão externa `ULTRA_DL_FILA_SESSAO`/resumo
-  JSON do Atalho entra com esse reconhecimento.
+  `Artista — Título`, flags guardadas, Atalho de 32 caracteres
+  ordenado por item (1 tela/s) e resumo total em texto puro.
+  `fila baixar`/`retry` do deezer já consomem a ordem global
+  delegando qobuz/tidal ao programa dono (sessão/posição/anel no
+  ambiente, JSON interno agregado); o reconhecimento no `udl`
+  publicado fecha o caminho inverso.
 - Validar na conta real e no iPhone/a-Shell (ver
   `docs/maintenance/todo.md`).
 

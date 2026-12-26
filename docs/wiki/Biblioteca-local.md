@@ -17,9 +17,11 @@ download:
 - `lyrics [pasta]` — letras retroativas (ver [[Letras]]).
 - `duplicates` — duplicatas por conteúdo ou `--por-isrc`;
   `cleanup` — limpeza (simula; `--apagar` remove).
-- `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags),
+- `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/sem-id/formatos/generos/anos),
   `stats`, `scan` (disco x catálogo)/`sync-db` — catálogo/índice local.
-- `inspect <arquivo|pasta>` — qualidade real sondada do arquivo.
+- `inspect <arquivo|pasta> [outro]` — qualidade real sondada;
+  `--auditar` aponta faltas, `--comparar` difere do outro lado,
+  `--espectro/--sem-espectro` e `--abrir` (fora do iOS).
 - `artists` — artistas da biblioteca.
 - `doctor` — diagnóstico: login, config, ultra-core, FFmpeg
   (`ffmpeg_location`), pasta e API.

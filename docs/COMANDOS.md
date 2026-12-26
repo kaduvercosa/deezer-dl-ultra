@@ -12,8 +12,10 @@ clean, rename, add, artist-review, profile, profiles...).
   `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
 - `auth` / `user` / `me` / `profile` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
-- `config` — show/set/reset/path; `config reset` é o assistente
-- `doctor` — diagnóstico (login, stream, ultra-core, pasta)
+- `config` — show/get/set/path/completar/backup/exportar/importar/validar/reset
+  (`reset -y` grava padrão com backup; sem terminal nunca trava esperando prompt)
+- `doctor` — diagnóstico (login, stream, ultra-core, origem pip/editável/clone;
+  `--json` sai 1 com falha, `--fix --dry-run` é prévia)
 - `perfil` / `perfis` — perfis de configuração
 
 ## Baixar e buscar
@@ -67,7 +69,13 @@ clean, rename, add, artist-review, profile, profiles...).
   udl/Qobuz/Tidal/Deezer: adicionar/add/listar/nome/repetir/retry/limpar/remover/baixar),
   `adicionar`/`add <url>`, `retry [pasta]`, `atalho`, `sync-db`, `--purge`
   (apaga o índice local `catalogo-local.json`)
-- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas e resumo total em texto puro
+- `dl --atalho <url|@fila>`: Atalho do iOS, telas de 32 ordenadas por item
+  (Download/Capa/Letra/provedor + sincronia/Tags/Pronta, 1 s/tela) e resumo
+  total em texto puro com nome; `adicionar --atalho <url|@arquivo> [flags]`
+  guarda as flags no item e confirma com `Artista — Título`;
+  `fila baixar|retry [--atalho] [--simular] [N]` consome a ordem global
+  delegando qobuz/tidal ao dono; `config reset --force` grava os padrões
+  sem prompt (idempotente)
 
 ## Biblioteca local
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
@@ -88,9 +96,9 @@ clean, rename, add, artist-review, profile, profiles...).
   sem prompt e sem regredir sincronizada; motivo conciso por item
   quando não dá
 - `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
+  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]`, `stats [--artistas|--generos|--anos]`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
-  `inspect <arquivo|pasta>` (`--resumo`/`--completo`)
+  `inspect <arquivo|pasta> [outro]` (`--resumo`/`--completo`/`--auditar`/`--comparar`/`--abrir`/`--espectro`/`--sem-espectro`)
 
 ## Automação e seleção (download)
 - `-b/--blacklist <arquivo>` — palavras-chave (uma por linha, `#` comenta) para pular
@@ -111,7 +119,9 @@ clean, rename, add, artist-review, profile, profiles...).
   `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
 
 ## Sistema
-- `completion`, `update`, `hooks`
+- `completion` (gerado do parser: comandos/aliases/flags), `update [-y|--force|--dry-run]`,
+  `hooks [--exemplos|--json]`; modos locais aceitam `--force` (config atual, sem
+  prompt, vence resume) e `tags`/`lyrics`/`organize`/`duplicates` têm `--undo`
 
 ## Ajuda completa (`dzdl --help`)
 

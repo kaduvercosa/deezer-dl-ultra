@@ -75,7 +75,8 @@ def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado
 
     def _trocar(m: re.Match[str]) -> str:
         numero, total = m.group(4)[1:-1].split("/")
-        indice = f"[{int(numero):0{len(total)}d}/{total}]"
+        largura = max(2, len(total))
+        indice = f"[{int(numero):0{largura}d}/{int(total):0{largura}d}]"
         return f"{m.group(1)}{m.group(2)}{indice} {simbolo}{m.group(3) or ''}"
 
     primeira = re.sub(

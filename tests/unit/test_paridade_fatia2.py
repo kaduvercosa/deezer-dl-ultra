@@ -520,7 +520,7 @@ def test_scan_dispara_comparacao_e_library_acoes(tmp_path, monkeypatch, capsys):
     assert cli.main(["library", "albuns", str(raiz)]) == 0
     assert "Artista — Álbum" in capsys.readouterr().out
     assert cli.main(["library", "sem-tags", str(raiz)]) == 0
-    assert "[1/1] ⚠ Dois" in capsys.readouterr().out
+    assert "[02/02] ⚠ Dois"  # posição real no total verificado in capsys.readouterr().out
     assert cli.main(["library", str(raiz)]) == 0  # forma antiga segue valendo
 
 

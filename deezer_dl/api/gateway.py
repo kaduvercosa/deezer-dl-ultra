@@ -13,18 +13,26 @@ clientes de plataforma do ``tidal-dl-ultra`` / ``qobuz-dl-ultra``:
 
 from __future__ import annotations
 
+import random
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from ultra_core.demora import vigiar
 from ultra_core.http_cliente import make_sync_client
 
 from deezer_dl.api.models import Faixa
+from deezer_dl.downloads.transferencia import TransferenciaCancelada, retry_after_segundos
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 GW_URL = "https://www.deezer.com/ajax/gw-light.php"
+# Timeout por fase (antes escalar 30 s p/ tudo): conectar 10 s, ler
+# sem dados 20 s -- resolução do stream não fica muda meio minuto.
+_TIMEOUT_GATEWAY = httpx.Timeout(20.0, connect=10.0, read=20.0, write=10.0, pool=10.0)
+_STATUS_MEDIA_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 MEDIA_URL = "https://media.deezer.com/v1/get_url"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -412,6 +420,10 @@ class ClienteGateway:
         # paralelo compartilham o cliente e o motivo de uma faixa
         # nunca pode colar no aviso de outra.
         self._local_stream = threading.local()
+        # Cooldown da Media API (Retry-After) vale p/ a próxima
+        # requisição, inclusive outro formato/faixa (devin PR #22).
+        self._media_cooldown_ate = 0.0
+        self._media_cooldown_trava = threading.Lock()
         self._cookies: dict[str, str] = {"arl": valor}
 
     def __repr__(self) -> str:
@@ -440,7 +452,7 @@ class ClienteGateway:
             with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
-                timeout=30,
+                timeout=_TIMEOUT_GATEWAY,
                 follow_redirects=True,
                 cookies=cookies_snapshot,
             ) as cliente:
@@ -726,7 +738,53 @@ class ClienteGateway:
             }
         )
 
-    def get_track_url(self, track_token: str, formato: str, *, faixa_id: str = "") -> str | None:
+    def _esperar_cooldown_media(self, cancelar: threading.Event | None) -> None:
+        # Relê o prazo compartilhado após cada espera: outra faixa em
+        # paralelo pode estender o cooldown enquanto esta aguarda
+        # (devin PR #22); só sai quando o prazo vigente passou.
+        while True:
+            with self._media_cooldown_trava:
+                espera = self._media_cooldown_ate - time.monotonic()
+            if espera <= 0:
+                return
+            espera = min(espera, 30.0)
+            if espera >= 4:
+                with vigiar(
+                    "aguardando a Media API do Deezer",
+                    servico="Deezer",
+                    espera_conhecida=espera,
+                    motivo="cooldown",
+                ):
+                    self._dormir_cancelavel(espera, cancelar)
+            else:
+                self._dormir_cancelavel(espera, cancelar)
+
+    @staticmethod
+    def _dormir_cancelavel(segundos: float, cancelar: threading.Event | None) -> None:
+        restante = max(0.0, segundos)
+        while restante > 0:
+            if cancelar is not None and cancelar.is_set():
+                raise TransferenciaCancelada(
+                    "download cancelado; nada foi gravado nesta faixa",
+                    categoria="cancelado",
+                )
+            fatia = min(restante, 0.25)
+            time.sleep(fatia)
+            restante -= fatia
+        if cancelar is not None and cancelar.is_set():
+            raise TransferenciaCancelada(
+                "download cancelado; nada foi gravado nesta faixa",
+                categoria="cancelado",
+            )
+
+    def get_track_url(
+        self,
+        track_token: str,
+        formato: str,
+        *,
+        faixa_id: str = "",
+        cancelar: threading.Event | None = None,
+    ) -> str | None:
         """Obtém URL de stream assinada via ``media.deezer.com/v1/get_url``.
 
         Recusa da Media API (``errors`` no corpo, HTTP de erro, rede)
@@ -749,53 +807,92 @@ class ClienteGateway:
                 faixa_id=faixa_id,
             )
             return None
-        try:
-            with make_sync_client(
-                transport=self._transporte,
-                proxy=self._proxy,
-                timeout=30,
-                follow_redirects=True,
-            ) as cliente:
-                resposta = cliente.post(
-                    MEDIA_URL,
-                    headers={"User-Agent": _USER_AGENT},
-                    json={
-                        "license_token": usuario.license_token,
-                        "media": [
-                            {
-                                "type": "FULL",
-                                "formats": [{"cipher": "BF_CBC_STRIPE", "format": formato}],
-                            }
-                        ],
-                        "track_tokens": [track_token],
-                    },
+        # Transitório (rede/429/5xx) repete o MESMO formato com
+        # backoff + Retry-After antes de degradar p/ o formato menor:
+        # um 503 passageiro não vira fallback silencioso de qualidade.
+        corpo: Any = None
+        for tentativa in range(3):
+            espera: float | None = None
+            self._esperar_cooldown_media(cancelar)
+            if cancelar is not None and cancelar.is_set():
+                raise TransferenciaCancelada(
+                    "download cancelado; nada foi gravado nesta faixa",
+                    categoria="cancelado",
                 )
-                status = resposta.status_code
-                if status >= 400:
+            try:
+                with make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_TIMEOUT_GATEWAY,
+                    follow_redirects=True,
+                ) as cliente:
+                    resposta = cliente.post(
+                        MEDIA_URL,
+                        headers={"User-Agent": _USER_AGENT},
+                        json={
+                            "license_token": usuario.license_token,
+                            "media": [
+                                {
+                                    "type": "FULL",
+                                    "formats": [{"cipher": "BF_CBC_STRIPE", "format": formato}],
+                                }
+                            ],
+                            "track_tokens": [track_token],
+                        },
+                    )
+                    status = resposta.status_code
+                    if status in _STATUS_MEDIA_RETENTAVEIS:
+                        # Retry-After (segundos ou data) vira cooldown
+                        # da próxima requisição, mesmo se este formato
+                        # esgotar e o seguinte for consultado.
+                        pausa = retry_after_segundos(resposta.headers, 30.0)
+                        if pausa is not None:
+                            with self._media_cooldown_trava:
+                                self._media_cooldown_ate = max(
+                                    self._media_cooldown_ate, time.monotonic() + pausa
+                                )
+                            espera = pausa
+                    if status in _STATUS_MEDIA_RETENTAVEIS and tentativa < 2:
+                        pass  # espera/cooldown tratados abaixo
+                    elif status >= 400:
+                        self._registrar_tentativa(
+                            formato,
+                            f"Media API respondeu HTTP {status} para {formato}",
+                            categoria=classificar_erro_stream("", http_status=status),
+                            faixa_id=faixa_id,
+                        )
+                        return None
+                    else:
+                        corpo = resposta.json()
+            except httpx.HTTPError as exc:
+                if tentativa < 2 and isinstance(
+                    exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+                ):
+                    espera = None
+                else:
                     self._registrar_tentativa(
                         formato,
-                        f"Media API respondeu HTTP {status} para {formato}",
-                        categoria=classificar_erro_stream("", http_status=status),
+                        f"falha de rede na Media API do Deezer ({type(exc).__name__})",
+                        categoria="rede",
                         faixa_id=faixa_id,
                     )
                     return None
-                corpo = resposta.json()
-        except httpx.HTTPError as exc:
-            self._registrar_tentativa(
-                formato,
-                f"falha de rede na Media API do Deezer ({type(exc).__name__})",
-                categoria="rede",
-                faixa_id=faixa_id,
-            )
-            return None
-        except ValueError:
-            self._registrar_tentativa(
-                formato,
-                "resposta JSON inválida da Media API do Deezer",
-                categoria="resposta inválida do Deezer",
-                faixa_id=faixa_id,
-            )
-            return None
+            except ValueError:
+                self._registrar_tentativa(
+                    formato,
+                    "resposta JSON inválida da Media API do Deezer",
+                    categoria="resposta inválida do Deezer",
+                    faixa_id=faixa_id,
+                )
+                return None
+            if corpo is not None:
+                break
+            if espera is None:
+                # Sem Retry-After: backoff próprio, cancelável. Com
+                # Retry-After o cooldown registrado é esperado no
+                # topo da próxima tentativa (ou do próximo formato).
+                base = min(8.0, 0.5 * (2**tentativa))
+                self._dormir_cancelavel(base + random.uniform(0.0, base * 0.2), cancelar)
 
         if not isinstance(corpo, dict) or not isinstance(corpo.get("data"), list):
             self._registrar_tentativa(
@@ -840,6 +937,7 @@ class ClienteGateway:
         qualidade: int,
         *,
         allow_fallback: bool = True,
+        cancelar: threading.Event | None = None,
     ) -> tuple[str, str, str, str, str]:
         """Resolve ``(url, formato_api, extensao, rotulo_qualidade, track_id_efetivo)``.
 
@@ -876,7 +974,7 @@ class ClienteGateway:
 
         for id_faixa, track_token in candidatos_faixa:
             for formato_api, extensao, rotulo in formatos:
-                url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa)
+                url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar)
                 if url:
                     self._local_stream.resolucao = {
                         "qualidade_pedida": qualidade,
