@@ -17,6 +17,12 @@
   em search/lucky/sync/import sem painel/lista/prompt, resumo
   total com nome. Sem rota verificada p/ criar playlist na conta
   Deezer: import baixa p/ pasta local.
+  Review devin PR #21: pasta homônima de outra coleção recusada,
+  legada sem dono e lista truncada preservam órfãs, prévia não
+  dispensa download completo, reconhecida entra no M3U, matching
+  preserva alfabetos não latinos, `search --atalho --listar` só lê,
+  import respeita data/gravadora/`albums_only`, export ignora
+  `_removidas/`.
 
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava

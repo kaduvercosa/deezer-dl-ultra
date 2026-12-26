@@ -108,6 +108,10 @@ class PlanoLote:
     # faixa já baixada sai do M3U e pendência não selecionada some do
     # retry (review devin PR #7). Vazia = ``faixas`` é a coleção.
     colecao_completa: list[Faixa] = field(default_factory=list)
+    # Caminhos relativos já conhecidos da coleção (sync: arquivo sem
+    # DEEZER_ID reconhecido por ISRC/título+artista). Sem isso o M3U
+    # perdia a faixa reconhecida com nome fora do padrão (devin #21).
+    caminhos_colecao: dict[str, str] = field(default_factory=dict)
     # Tipo do destino, explícito (review devin PR #8): ``album``
     # (álbum inteiro ou faixa avulsa, pasta do álbum), ``playlist``
     # ou ``retry`` (pasta da sentinela, onde quer que ela esteja).
@@ -456,7 +460,12 @@ def nomes_m3u_colecao(
     existentes = _existentes_por_id(plano.pasta) if any(f.id not in esperados for f in faltam) else {}
     nomes: list[str] = []
     for faixa in colecao:
-        nome = por_id_resultado.get(faixa.id) or esperados.get(faixa.id) or existentes.get(faixa.id, "")
+        nome = (
+            por_id_resultado.get(faixa.id)
+            or plano.caminhos_colecao.get(faixa.id)
+            or esperados.get(faixa.id)
+            or existentes.get(faixa.id, "")
+        )
         if nome and nome not in nomes and os.path.isfile(os.path.join(plano.pasta, nome)):
             nomes.append(nome)
     return nomes

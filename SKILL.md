@@ -119,6 +119,12 @@ de alterações a cada mudança; README só quando visível ao usuário.
   painel/lista/prompt; mínimo compartilhado `atalho.registrar_aviso`
   (aviso nomeado no resumo sem inflar contagem) e índice zero à
   esquerda em `ui/retroativos._sem_marcador`.
+  Devin PR #21: identidade da pasta (sentinela/estado) protege
+  homônimas e legada sem dono; favoritos pede lista completa e
+  truncada não move; reuso do downloader decide sincronizada;
+  `caminhos_colecao` leva reconhecida ao M3U; chave Unicode;
+  `--listar` no Atalho só lê; import filtra data/gravadora/
+  `albums_only`; export local ignora `_removidas/_duplicatas`.
 
 ## Registro de alterações
 

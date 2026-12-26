@@ -36,10 +36,10 @@ def _resultado(rid: str, titulo: str, **kw) -> ResultadoBusca:
     return ResultadoBusca(id=rid, titulo=titulo, **kw)
 
 
-def _mp3(caminho, faixa: Faixa) -> str:
+def _mp3(caminho, faixa: Faixa, qualidade: str = "MP3 320 kbps") -> str:
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_bytes(MP3)
-    escrita.gravar(str(caminho), faixa, qualidade_real="MP3 prévia 30s")
+    escrita.gravar(str(caminho), faixa, qualidade_real=qualidade)
     return str(caminho)
 
 
@@ -168,6 +168,7 @@ def ambiente(tmp_path, monkeypatch):
                 "numeros": [f.numero for f in plano.faixas],
                 "totais": [f.total_faixas for f in plano.faixas],
                 "colecao": [f.id for f in plano.colecao_completa],
+                "caminhos": dict(plano.caminhos_colecao),
                 **kw,
             }
         )
@@ -651,6 +652,8 @@ def _preparar_sync(ambiente, *, estado=None, completo=True):
     cliente.playlist_obj = Playlist(id="99", titulo="Mix", faixas=list(colecao))
     pasta = ambiente["downloads"] / "Mix"
     _mp3(pasta / "01. Um.mp3", colecao[0])
+    # Dono comprovado da pasta (sentinela da playlist 99).
+    (pasta / ".missing.txt").write_text("#contexto:playlist-id:99:Mix\n", encoding="utf-8")
     if completo:
         _mp3(pasta / "03. Tres sem id.mp3", _faixa("", "Três", isrc="ABC123"))
         orfa = pasta / "99. Orfa.mp3"
@@ -686,6 +689,8 @@ def test_sync_diff_nominal_orfa_estado_e_idempotente(ambiente, capsys):
     assert chamada["numeros"] == [2]
     assert chamada["totais"] == [3]
     assert chamada["colecao"] == ["1", "2", "3"]
+    assert chamada["caminhos"]["3"] == "03. Tres sem id.mp3"
+    assert "03. Tres sem id.mp3" in (pasta / "playlist.m3u").read_text(encoding="utf-8")
     removidas = pasta / "_removidas"
     assert (removidas / "99. Orfa.mp3").read_bytes() == b"antigo"
     assert (removidas / "99. Orfa (2).mp3").exists()
@@ -693,7 +698,8 @@ def test_sync_diff_nominal_orfa_estado_e_idempotente(ambiente, capsys):
     assert (removidas / "99. Orfa (2).ttml").read_text() == "ttml novo"
     assert (pasta / "03. Tres sem id.mp3").exists()
     estado = json.loads((ambiente["cfg"] / "sync-estado.json").read_text())
-    assert estado == {"playlist:99": ["1", "2", "3"]}
+    assert estado["playlist:99"]["ids"] == ["1", "2", "3"]
+    assert estado["playlist:99"]["pasta"] == str(pasta)
 
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 0
     assert len(ambiente["executar_chamadas"]) == 1
@@ -729,7 +735,7 @@ def test_sync_dry_run_nao_baixa_move_nem_grava_estado(ambiente, capsys):
     assert ambiente["executar_chamadas"] == []
     assert (pasta / "99. Orfa.mp3").exists()
     assert not (ambiente["cfg"] / "sync-estado.json").exists()
-    assert not (pasta / ".missing.txt").exists()
+    assert (pasta / ".missing.txt").read_text() == "#contexto:playlist-id:99:Mix\n"
     assert not (pasta / "playlist.m3u").exists()
 
 
@@ -1038,3 +1044,125 @@ def test_export_force_dry_run_json_puro_e_idempotente(ambiente, capsys):
     )
     assert json.loads(capsys.readouterr().out)["name"] == "Mix"
     assert not outro.exists()
+
+
+# ------------------------------------------------------- devin PR #21
+
+
+def test_chave_texto_preserva_alfabetos_nao_latinos():
+    assert col.chave_texto("宇多田ヒカル") == "宇多田ヒカル"
+    assert col.chave_texto("Земфира") == "земфира"
+    assert col.similaridade("", "") == 0.0
+    cliente = ClienteFake()
+    cliente.resultados = [
+        _resultado("1", "First Love", artista="別の歌手"),
+        _resultado("2", "First Love", artista="宇多田ヒカル"),
+    ]
+    match = col.casar_entrada(cliente, col.EntradaImport(titulo="First Love", artista="宇多田ヒカル"), 1)
+    assert match.via == "fuzzy" and match.deezer_id() == "2"
+
+
+def test_diff_sync_previa_nao_dispensa_download_completo():
+    colecao = [_faixa("1", "Um"), _faixa("2", "Dois")]
+    locais = [
+        col.ArquivoLocal("/x/01.mp3", deezer_id="1", titulo="Um", artista="Artista"),
+        col.ArquivoLocal("/x/02.mp3", deezer_id="2", titulo="Dois", artista="Artista"),
+    ]
+    diff = col.diff_sync(colecao, locais, satisfaz=lambda caminho: caminho.endswith("02.mp3"))
+    assert [f.id for f in diff.a_baixar] == ["1"]  # prévia: baixa completo
+    assert [f.id for f in diff.sincronizadas] == ["2"]
+    assert diff.orfas == []  # presença do ID nunca arquiva
+
+
+def test_sync_homonima_recusa_e_legada_preserva_na_primeira(ambiente, capsys):
+    import deezer_dl.cli as cli
+
+    pasta, _colecao = _preparar_sync(ambiente)
+    # Sentinela diz que a pasta é de outra playlist homônima.
+    (pasta / ".missing.txt").write_text("#contexto:playlist-id:77:Mix\n", encoding="utf-8")
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 1
+    assert ambiente["executar_chamadas"] == []
+    assert (pasta / "99. Orfa.mp3").exists()
+    assert "outra coleção homônima" in capsys.readouterr().err
+
+    # Sem dono comprovado: 1ª sync baixa e preserva; 2ª move.
+    (pasta / ".missing.txt").unlink()
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 0
+    assert (pasta / "99. Orfa.mp3").exists()
+    assert "órfãs preservadas" in capsys.readouterr().out
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 0
+    assert not (pasta / "99. Orfa.mp3").exists()
+
+
+def test_sync_favoritos_pede_lista_completa_e_truncada_preserva(ambiente, capsys):
+    import deezer_dl.cli as cli
+
+    faixa = _faixa("1", "Um")
+    pasta = ambiente["downloads"] / "Favoritos"
+    _mp3(pasta / "01. Um.mp3", faixa)
+    _mp3(pasta / "99. Orfa.mp3", _faixa("99", "Orfa"))
+    (pasta / ".missing.txt").write_text("#contexto:playlist-id:favoritos:Favoritos\n", encoding="utf-8")
+    limites = []
+
+    def favoritos(limite=1000):
+        limites.append(limite)
+        return [faixa]
+
+    ambiente["cliente"].favoritos_faixas = favoritos
+    assert cli.main(["sync-favorites", "-y"]) == 0
+    assert limites == [100000]
+    assert not (pasta / "99. Orfa.mp3").exists()  # lista completa: move
+    capsys.readouterr()
+
+    # Lista exatamente no teto pode estar truncada: não move.
+    _mp3(pasta / "98. Orfa.mp3", _faixa("98", "Orfa"))
+    ambiente["cliente"].favoritos_faixas = lambda limite=1000: [faixa] * limite
+    assert cli.main(["sync-favorites", "-y"]) == 0
+    assert (pasta / "98. Orfa.mp3").exists()
+    assert "truncada" in capsys.readouterr().out
+
+
+def test_search_atalho_listar_nao_baixa_nem_enfileira(ambiente, capsys):
+    import deezer_dl.cli as cli
+
+    ambiente["cliente"].resultados = [_resultado("1", "Um")]
+    assert cli.main(["search", "amor", "--atalho", "--listar", "--enfileirar"]) == 0
+    assert ambiente["baixar_chamadas"] == []
+    saida = capsys.readouterr().out
+    assert "listar: 1 resultado(s); nada baixado" in saida
+
+
+def test_import_respeita_filtros_data_gravadora_e_albums_only(ambiente, monkeypatch, capsys):
+    import deezer_dl.cli as cli
+
+    arquivo = _preparar_import(ambiente, monkeypatch, ["Artista - Um"])
+    faixa = ambiente["cliente"].faixas["1"]
+    faixa.data, faixa.ano, faixa.gravadora = "2010-01-01", 2010, "Selo A"
+    assert cli.main(["import-playlist", str(arquivo), "--force", "--since", "2020"]) == 3
+    assert ambiente["executar_chamadas"] == []
+    assert "filtros de data/gravadora" in capsys.readouterr().out
+
+    assert cli.main(["import-playlist", str(arquivo), "--force", "--filter-label", "Selo B"]) == 3
+    assert ambiente["executar_chamadas"] == []
+    capsys.readouterr()
+
+    assert cli.main(["import-playlist", str(arquivo), "--force", "--albums-only"]) == 3
+    assert ambiente["executar_chamadas"] == []
+    assert "albums_only" in capsys.readouterr().out
+
+
+def test_export_pasta_ignora_removidas_mas_exporta_arquivo_explicito(ambiente):
+    import deezer_dl.cli as cli
+
+    pasta = ambiente["tmp"] / "Mix"
+    _mp3(pasta / "01. Um.mp3", _faixa("1", "Um"))
+    _mp3(pasta / "_removidas" / "02. Dois.mp3", _faixa("2", "Dois"))
+    destino = ambiente["tmp"] / "mix.json"
+    assert cli.main(["export-playlist", str(pasta), "-o", str(destino)]) == 0
+    dados = json.loads(destino.read_text(encoding="utf-8"))
+    assert [t["title"] for t in dados["tracks"]] == ["Um"]
+
+    arquivo = ambiente["tmp"] / "arquivo.json"
+    assert cli.main(["export-playlist", str(pasta / "_removidas"), "-o", str(arquivo)]) == 0
+    dados = json.loads(arquivo.read_text(encoding="utf-8"))
+    assert [t["title"] for t in dados["tracks"]] == ["Dois"]

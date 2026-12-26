@@ -52,6 +52,9 @@ clean, rename, add, artist-review, profile, profiles...).
   Órfã com `DEEZER_ID` fora da coleção vai p/ `_removidas/` (com `.lrc`/`.ttml`,
   sem sobrescrever/apagar) só após download ok; sem ID nunca sai e pode ser
   reconhecida por ISRC ou título+artista. Repetir é idempotente.
+  Pasta de outra coleção homônima é recusada; legada sem dono e
+  lista truncada preservam órfãs. Prévia não dispensa download
+  completo. Repetir é idempotente.
 - `watch [pasta]` — observa a pasta e completa letras de áudios novos/alterados
   (`--intervalo SEG`, `--every MIN`, `--uma-vez`, `--force`); não é alias de favoritos
 - `import-playlist <arquivo> [--name NOME]` — TXT/CSV/JSON (Ultra Playlist v1,

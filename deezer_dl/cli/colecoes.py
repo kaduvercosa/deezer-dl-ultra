@@ -43,10 +43,15 @@ VERSAO_MANIFESTO = 1
 
 
 def chave_texto(texto: str) -> str:
-    """Chave de comparação: sem acento/caixa/pontuação, espaços únicos."""
+    """Chave de comparação: sem acento/caixa/pontuação, espaços únicos.
+
+    Letras/dígitos Unicode são preservados (cirílico, japonês etc.):
+    apagar alfabetos não latinos confundia artistas diferentes com o
+    mesmo título em inglês no matching (review devin PR #21).
+    """
     sem_acento = unicodedata.normalize("NFKD", texto or "")
-    limpo = "".join(c for c in sem_acento if not unicodedata.combining(c)).lower()
-    limpo = re.sub(r"[^0-9a-z]+", " ", limpo)
+    limpo = "".join(c for c in sem_acento if not unicodedata.combining(c)).casefold()
+    limpo = re.sub(r"[^\w]+|_+", " ", limpo, flags=re.UNICODE)
     return " ".join(limpo.split())
 
 
@@ -127,10 +132,11 @@ def escanear_pasta(pasta: str) -> list[ArquivoLocal]:
 
 
 def _artista_confere(artista_local: str, aceitos: set[str]) -> bool:
-    if chave_texto(artista_local) in aceitos:
+    chave = chave_texto(artista_local)
+    if chave and chave in aceitos:
         return True
     partes = re.split(r"[,;/&]|\bfeat\.?|\bft\.?", artista_local or "", flags=re.I)
-    return any(chave_texto(parte) in aceitos for parte in partes)
+    return any((parte_chave := chave_texto(parte)) and parte_chave in aceitos for parte in partes)
 
 
 def _reconhecer_sem_id(sem_id: list[ArquivoLocal], pendentes: list[Faixa]) -> dict[str, str]:
@@ -179,8 +185,19 @@ def _reconhecer_sem_id(sem_id: list[ArquivoLocal], pendentes: list[Faixa]) -> di
     return casados
 
 
-def diff_sync(colecao: list[Faixa], locais: list[ArquivoLocal]) -> DiffSync:
-    """A baixar (faltantes na pasta), órfãs e já sincronizadas."""
+def diff_sync(
+    colecao: list[Faixa],
+    locais: list[ArquivoLocal],
+    *,
+    satisfaz: Any = None,
+) -> DiffSync:
+    """A baixar (faltantes na pasta), órfãs e já sincronizadas.
+
+    ``satisfaz(caminho)`` é a política de reuso do downloader:
+    presença do ID evita arquivamento, mas prévia de 30s (ou MP3 de
+    fallback com ``--no-fallback``) não dispensa o download completo
+    (review devin PR #21). Sem a função, presença basta.
+    """
     ids_colecao = {f.id for f in colecao}
     com_id: dict[str, list[ArquivoLocal]] = {}
     sem_id: list[ArquivoLocal] = []
@@ -189,11 +206,22 @@ def diff_sync(colecao: list[Faixa], locais: list[ArquivoLocal]) -> DiffSync:
             com_id.setdefault(arquivo.deezer_id, []).append(arquivo)
         else:
             sem_id.append(arquivo)
-    pendentes = [f for f in colecao if f.id not in com_id]
+
+    def _satisfaz(caminho: str) -> bool:
+        if satisfaz is None:
+            return True
+        try:
+            return bool(satisfaz(caminho))
+        except Exception:
+            return False
+
+    pendentes = [f for f in colecao if not any(_satisfaz(a.caminho) for a in com_id.get(f.id, []))]
     reconhecidas = _reconhecer_sem_id(sem_id, pendentes)
     diff = DiffSync(reconhecidas=reconhecidas, sem_id=sem_id)
     for faixa in colecao:
-        if faixa.id in com_id or faixa.id in reconhecidas:
+        presente_ok = any(_satisfaz(a.caminho) for a in com_id.get(faixa.id, []))
+        reconhecida_ok = faixa.id in reconhecidas and _satisfaz(reconhecidas[faixa.id])
+        if presente_ok or reconhecida_ok:
             diff.sincronizadas.append(faixa)
         else:
             diff.a_baixar.append(faixa)
@@ -587,6 +615,8 @@ def ler_playlist_import(caminho: str) -> ResultadoImport:
 
 def similaridade(a: str, b: str) -> float:
     """0..1: rapidfuzz se instalado (extra speed), senão difflib."""
+    if not a or not b:
+        return 0.0  # chave vazia nunca é correspondência
     try:
         from rapidfuzz import fuzz  # type: ignore[import-not-found]
 

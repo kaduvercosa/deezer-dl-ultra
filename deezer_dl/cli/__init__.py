@@ -2582,6 +2582,14 @@ def _cmd_search(args: argparse.Namespace) -> int:
         return 1
     if atalho:
         item = resultados[0]
+        if getattr(args, "listar", False):
+            # --listar é somente leitura também no Atalho: não baixa
+            # nem enfileira (review devin PR #21).
+            atalho_mod.registrar_aviso(
+                _nome_resultado(item),
+                f"listar: {len(resultados)} resultado(s); nada baixado",
+            )
+            return 0
         for atributo in ("tag_only", "no_sentinel", "atalho_json"):
             if not hasattr(args, atributo):
                 setattr(args, atributo, False)
@@ -3943,24 +3951,68 @@ def _caminho_estado_sync(args: argparse.Namespace) -> str:
     return os.path.join(pasta, "sync-estado.json")
 
 
-def _ler_estado_sync(args: argparse.Namespace) -> dict[str, list[str]]:
+def _ler_estado_sync_bruto(args: argparse.Namespace) -> dict[str, Any]:
     try:
         with open(_caminho_estado_sync(args), encoding="utf-8") as fh:
             dados = json.load(fh)
         if isinstance(dados, dict):
-            return {str(k): [str(i) for i in v] for k, v in dados.items() if isinstance(v, list)}
+            return dados
     except (OSError, ValueError):
         pass
     return {}
 
 
-def _gravar_estado_sync(args: argparse.Namespace, chave: str, ids: list[str]) -> None:
+def _ler_estado_sync(args: argparse.Namespace) -> dict[str, list[str]]:
+    """IDs por coleção; aceita o formato antigo (lista) e o novo.
+
+    Novo: ``{"ids": [...], "pasta": "..."}`` — a pasta associada à
+    identidade estável impede duas playlists homônimas de moverem
+    faixas uma da outra (review devin PR #21).
+    """
+    saida: dict[str, list[str]] = {}
+    for chave, valor in _ler_estado_sync_bruto(args).items():
+        if isinstance(valor, list):
+            saida[str(chave)] = [str(i) for i in valor]
+        elif isinstance(valor, dict) and isinstance(valor.get("ids"), list):
+            saida[str(chave)] = [str(i) for i in valor["ids"]]
+    return saida
+
+
+def _pastas_estado_sync(args: argparse.Namespace) -> dict[str, str]:
+    return {
+        str(chave): os.path.abspath(str(valor["pasta"]))
+        for chave, valor in _ler_estado_sync_bruto(args).items()
+        if isinstance(valor, dict) and valor.get("pasta")
+    }
+
+
+def _gravar_estado_sync(args: argparse.Namespace, chave: str, ids: list[str], pasta: str = "") -> None:
     caminho = _caminho_estado_sync(args)
-    estado = _ler_estado_sync(args)
-    estado[chave] = ids
+    estado = _ler_estado_sync_bruto(args)
+    anterior = estado.get(chave)
+    pasta_final = pasta or (anterior.get("pasta", "") if isinstance(anterior, dict) else "")
+    estado[chave] = {"ids": ids, "pasta": os.path.abspath(pasta_final) if pasta_final else ""}
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     with open(caminho, "w", encoding="utf-8") as fh:
         json.dump(estado, fh, ensure_ascii=False, indent=2)
+
+
+def _dono_pasta_sync(pasta: str, args: argparse.Namespace) -> str:
+    """Identidade dona da pasta: sentinela, senão estado do sync."""
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            for linha in fh:
+                if linha.startswith("#contexto:playlist-id:"):
+                    resto = linha[len("#contexto:playlist-id:") :].strip()
+                    identidade = resto.split(":", 1)[0]
+                    return "favoritos" if identidade == "favoritos" else f"playlist:{identidade}"
+    except OSError:
+        pass
+    alvo = os.path.abspath(pasta)
+    for chave, pasta_estado in _pastas_estado_sync(args).items():
+        if pasta_estado == alvo:
+            return chave
+    return ""
 
 
 def _sync_colecao(
@@ -3974,6 +4026,7 @@ def _sync_colecao(
     rotulo: str,
     contexto: str,
     capa_url: str = "",
+    lista_completa: bool = True,
 ) -> int:
     """Espelha a coleção da conta na pasta dela, igual aos irmãos.
 
@@ -4006,8 +4059,29 @@ def _sync_colecao(
         faixa.total_faixas = len(colecao)
     plano_vazio = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao)
     pasta = plano_vazio.pasta
-    diff = col.diff_sync(colecao, col.escanear_pasta(pasta))
-    anteriores = _ler_estado_sync(args).get(chave_estado, [])
+    from deezer_dl.downloads.downloader import _reutilizavel
+
+    locais = col.escanear_pasta(pasta)
+    diff = col.diff_sync(colecao, locais, satisfaz=lambda caminho: _reutilizavel(settings, caminho))
+    estado_sync = _ler_estado_sync(args)
+    anteriores = estado_sync.get(chave_estado, [])
+    # Pasta homônima de outra coleção nunca é mexida; pasta legada
+    # sem dono comprovado preserva órfãs na 1ª sync (adota e grava
+    # a associação; da 2ª em diante move). Lista truncada idem.
+    dono = _dono_pasta_sync(pasta, args)
+    colisao = bool(dono and dono != chave_estado)
+    dono_desconhecido = bool(not dono and locais and diff.orfas and chave_estado not in estado_sync)
+    orfas_bloqueadas = bool(diff.orfas and (colisao or dono_desconhecido or not lista_completa))
+    motivo_orfas = (
+        "pasta de outra coleção homônima"
+        if colisao
+        else "pasta sem dono comprovado (1ª sync preserva)"
+        if dono_desconhecido
+        else "lista da conta pode estar truncada"
+        if not lista_completa
+        else ""
+    )
+    orfas_a_mover = [] if orfas_bloqueadas else list(diff.orfas)
     removidos_conta = [i for i in anteriores if i not in vistos]
     quer_new = bool(getattr(args, "download_new", False))
     quer_missing = bool(getattr(args, "download_missing", False))
@@ -4026,7 +4100,7 @@ def _sync_colecao(
             ("Faixas", len(colecao)),
             ("Pasta", destino_curto(pasta)),
             ("A baixar", len(selecionadas)),
-            ("A remover", f"{len(diff.orfas)} p/ {col.PASTA_REMOVIDAS}/"),
+            ("A remover", f"{len(orfas_a_mover)} p/ {col.PASTA_REMOVIDAS}/"),
             ("Já sincronizadas", len(diff.sincronizadas)),
         ]
         if quer_new:
@@ -4037,6 +4111,8 @@ def _sync_colecao(
             pares.append(("Sem DEEZER_ID (nunca removidos)", len(diff.sem_id)))
         if diff.reconhecidas:
             pares.append(("Reconhecidos sem ID", len(diff.reconhecidas)))
+        if orfas_bloqueadas:
+            pares.append(("Órfãs preservadas", f"{len(diff.orfas)} ({motivo_orfas})"))
         blocos: list[Any] = [ap.painel("SINCRONIZAÇÃO", pares=pares)]
         if selecionadas:
             blocos.append(ap.titulo_secao("Faixas a baixar"))
@@ -4056,12 +4132,28 @@ def _sync_colecao(
                 )
             )
         if diff.orfas:
-            blocos.append(ap.titulo_secao(f"Órfãs a remover (p/ {col.PASTA_REMOVIDAS}/, sem apagar)"))
+            titulo_orfas = (
+                "Órfãs preservadas (sem mover)"
+                if orfas_bloqueadas
+                else f"Órfãs a remover (p/ {col.PASTA_REMOVIDAS}/, sem apagar)"
+            )
+            blocos.append(ap.titulo_secao(titulo_orfas))
             blocos.extend(
                 _retro.blocos_itens_simples(
                     ap,
                     [
-                        (orfa.nome(), "atencao", [("Resultado", f"mover p/ {col.PASTA_REMOVIDAS}/")])
+                        (
+                            orfa.nome(),
+                            "atencao",
+                            [
+                                (
+                                    "Resultado",
+                                    "preservada: " + motivo_orfas
+                                    if orfas_bloqueadas
+                                    else f"mover p/ {col.PASTA_REMOVIDAS}/",
+                                )
+                            ],
+                        )
                         for orfa in diff.orfas
                     ],
                     total_verificados=len(diff.orfas),
@@ -4074,7 +4166,18 @@ def _sync_colecao(
         else:
             atalho_mod.registrar_aviso(nome, "prévia: nada baixado ou movido")
         return 0
-    precisa_confirmar = bool(selecionadas or diff.orfas) and not (
+    if colisao:
+        # Baixar misturaria as coleções e sobrescreveria M3U/sentinela
+        # da outra: recusa concisa, nada mexido.
+        if atalho:
+            atalho_mod.registrar_aviso(nome, "pasta de outra coleção homônima; nada mexido")
+        else:
+            print(
+                f"{rotulo}: pasta já é de outra coleção homônima; nada baixado ou movido",
+                file=sys.stderr,
+            )
+        return 1
+    precisa_confirmar = bool(selecionadas or orfas_a_mover) and not (
         getattr(args, "yes", False)
         or getattr(args, "force", False)
         or atalho
@@ -4092,6 +4195,9 @@ def _sync_colecao(
     codigo = 0
     if selecionadas:
         plano = planejar_playlist(settings, cliente, nome, selecionadas, colecao_completa=colecao)
+        plano.caminhos_colecao = {
+            faixa_id: os.path.relpath(caminho, pasta) for faixa_id, caminho in diff.reconhecidas.items()
+        }
         codigo = _executar_plano(
             args,
             settings,
@@ -4104,14 +4210,19 @@ def _sync_colecao(
             contexto=contexto,
         )
     removidas = 0
-    if diff.orfas and codigo != 0:
+    if orfas_bloqueadas and codigo == 0:
+        if atalho:
+            atalho_mod.registrar_aviso(nome, f"órfãs preservadas: {motivo_orfas}")
+        else:
+            print(f"{rotulo}: órfãs preservadas ({motivo_orfas})")
+    if orfas_a_mover and codigo != 0:
         if atalho:
             atalho_mod.registrar_aviso(nome, "remoções canceladas: download incompleto")
         else:
             print(f"{rotulo}: remoções canceladas (download incompleto); órfãs intactas")
-    elif diff.orfas:
+    elif orfas_a_mover:
         ocupados = col.ocupados_removidas(pasta)
-        for orfa in diff.orfas:
+        for orfa in orfas_a_mover:
             if col.mover_orfa(pasta, orfa.caminho, ocupados):
                 removidas += 1
                 if atalho:
@@ -4126,10 +4237,12 @@ def _sync_colecao(
     if not selecionadas or removidas:
         # M3U/sentinela reconciliam com a coleção final (órfã fora,
         # reconhecida dentro), mesmo sem lote novo.
-        _reconciliar_colecao_sync(args, settings, cliente, nome, colecao, contexto)
+        _reconciliar_colecao_sync(
+            args, settings, cliente, nome, colecao, contexto, reconhecidas=diff.reconhecidas
+        )
     if codigo == 0:
-        _gravar_estado_sync(args, chave_estado, [f.id for f in colecao])
-        if not selecionadas and not diff.orfas:
+        _gravar_estado_sync(args, chave_estado, [f.id for f in colecao], pasta)
+        if not selecionadas and not orfas_a_mover:
             if atalho:
                 atalho_mod.registrar_aviso(nome, "já sincronizada")
             else:
@@ -4161,6 +4274,7 @@ def _reconciliar_colecao_sync(
     nome: str,
     colecao: list[Faixa],
     contexto: str,
+    reconhecidas: dict[str, str] | None = None,
 ) -> None:
     """Sync sem lote: M3U/sentinela ainda reconciliam com a coleção.
 
@@ -4170,6 +4284,9 @@ def _reconciliar_colecao_sync(
     if getattr(args, "dry_run", False):
         return
     plano = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao)
+    plano.caminhos_colecao = {
+        faixa_id: os.path.relpath(caminho, plano.pasta) for faixa_id, caminho in (reconhecidas or {}).items()
+    }
     gravar_capa_e_sentinela(
         settings,
         plano,
@@ -4187,7 +4304,11 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
     settings = _settings(args)
     _aplicar_flags(args, settings)
     cliente = _cliente(args, settings)
-    faixas = cliente.favoritos_faixas()
+    # Sync decide remoção pela lista: pede a completa (gateway já
+    # aceita 100 mil), não o teto de exibição de 1.000. Se vier
+    # exatamente o teto, pode estar truncada e órfã não move.
+    limite_favoritos = 100000
+    faixas = cliente.favoritos_faixas(limite_favoritos)
     if not faixas:
         if _eh_atalho(args):
             atalho_mod.registrar_aviso("Favoritos", "nenhum favorito na conta")
@@ -4203,6 +4324,7 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
         chave_estado="favoritos",
         rotulo="sync-favorites",
         contexto="playlist-id:favoritos:Favoritos",
+        lista_completa=len(faixas) < limite_favoritos,
     )
 
 
@@ -4301,6 +4423,50 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             return 0
         print(f"watch: observando {pasta} a cada {intervalo:g}s (Ctrl+C para parar)")
         time.sleep(max(0.1, intervalo))
+
+
+def _filtrar_importacao(
+    cliente: ClienteDeezer, settings: settings_mod.Settings, faixas: list[Faixa]
+) -> tuple[list[Faixa], int]:
+    """Filtros do perfil na importação, igual ao ``dl`` de faixa.
+
+    ``albums_only`` recusa faixa avulsa; data/gravadora cortam com
+    enriquecimento quando a faixa casada não traz o dado (sem prova,
+    fora do filtro). Devolve (mantidas, cortadas) — nunca ignora a
+    preferência em silêncio (review devin PR #21).
+    """
+    if settings.albums_only:
+        return [], len(faixas)
+    if settings.since_date or settings.before_date:
+        sem_data = [f for f in faixas if not f.data and not f.ano]
+        if sem_data:
+
+            def _enriquecer_data(faixa: Faixa) -> Faixa:
+                try:
+                    completa = cliente.faixa(faixa.id)
+                    faixa.data, faixa.ano = completa.data, completa.ano
+                except Exception:
+                    pass
+                return faixa
+
+            _paralelo_limite(sem_data, _enriquecer_data, settings.max_workers)
+        mantidas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
+    else:
+        mantidas = list(faixas)
+    if settings.filter_label:
+        sem_gravadora = [f for f in mantidas if not f.gravadora and f.album_id]
+        if sem_gravadora:
+
+            def _enriquecer_gravadora(faixa: Faixa) -> Faixa:
+                try:
+                    faixa.gravadora = cliente.album_info(faixa.album_id).gravadora
+                except Exception:
+                    pass
+                return faixa
+
+            _paralelo_limite(sem_gravadora, _enriquecer_gravadora, settings.max_workers)
+        mantidas = [f for f in mantidas if _gravadora_confere(f.gravadora, settings)]
+    return mantidas, len(faixas) - len(mantidas)
 
 
 def _cmd_import_playlist(args: argparse.Namespace) -> int:
@@ -4497,11 +4663,25 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         faixas.append(buscada)
     if not faixas:
         return 1
+    faixas, cortadas_filtro = _filtrar_importacao(cliente, settings, faixas)
+    if cortadas_filtro:
+        motivo_filtro = (
+            "albums_only ligado: faixa avulsa recusada"
+            if settings.albums_only
+            else "fora dos filtros de data/gravadora do perfil"
+        )
+        if atalho:
+            atalho_mod.registrar_aviso(nome, f"{cortadas_filtro} faixa(s) {motivo_filtro}")
+        else:
+            print(f"import-playlist: {cortadas_filtro} faixa(s) {motivo_filtro}")
+        codigo |= 3
+    if not faixas:
+        return codigo or 3
     faixas = _filtrar_blacklist(args, settings, faixas)
     if not faixas:
         if atalho:
             atalho_mod.registrar_aviso(nome, "todas as faixas na blacklist")
-        return 0
+        return codigo
     plano = planejar_playlist(settings, cliente, nome, faixas, colecao_completa=faixas)
     codigo |= _executar_plano(
         args,
@@ -4531,6 +4711,15 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
     if os.path.isdir(os.path.expanduser(args.alvo)):
         pasta = os.path.expanduser(args.alvo)
         nome = os.path.basename(os.path.normpath(pasta)) or "Playlist"
+
+        def _arquivada(item: dict[str, object]) -> bool:
+            # _removidas/_duplicatas dentro da pasta são arquivo, não
+            # coleção atual; apontar direto p/ elas exporta o arquivo.
+            if nome in (col.PASTA_REMOVIDAS, "_duplicatas"):
+                return False
+            relativo = os.path.relpath(str(item.get("caminho") or ""), pasta)
+            return any(parte in (col.PASTA_REMOVIDAS, "_duplicatas") for parte in relativo.split(os.sep)[:-1])
+
         faixas = [
             {
                 "title": str(item.get("titulo") or "")
@@ -4540,6 +4729,7 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
                 "isrc": str(item.get("isrc") or ""),
             }
             for item in indice_local(pasta)
+            if not _arquivada(item)
         ]
     else:
         settings = _settings(args)
