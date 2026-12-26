@@ -291,8 +291,8 @@ def test_tags_sem_id_nao_bloqueia_lote_incremental(tmp_path, monkeypatch):
     _mp3(raiz / "b.mp3", deezer_id="2")
     monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(cli, "_cliente", lambda *a, **k: _ClienteFake())
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
     # b.mp3 chegou ao catálogo no segundo lote (a.mp3 sem ID não
     # ocupou a vaga de novo).
     assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]
@@ -335,13 +335,13 @@ def test_tags_falha_album_nao_bloqueia_proximo_lote(tmp_path, monkeypatch):
 
     monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(cli, "_cliente", lambda *a, **k: ClienteAlbumQuebrado())
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
     assert _tags(str(raiz / "a.mp3"))["isrc"] == ["BRXXX2600001"]
     # Segundo lote avança p/ b.mp3 em vez de repetir a.mp3.
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
     assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]
     # Terceiro lote tenta a.mp3 de novo (elegível, sem checkpoint).
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
 
 
 class _ClienteAlbumQuebrado:
@@ -380,7 +380,7 @@ def test_tags_replaygain_pendente_nao_bloqueia_catalogo(tmp_path, monkeypatch):
         "_medir_padrao",
         lambda c, *, ffmpeg_location="", tolerante=False: (None, "FFmpeg não encontrado"),
     )
-    comando = ["tags", str(raiz), "--incremental", "--limit", "1", "--calcular-replaygain"]
+    comando = ["tags", str(raiz), "--incremental", "--limit", "1", "--calcular-replaygain", "--tags-only"]
     assert cli.main(comando) == 0  # a.mp3: catálogo falha, RG pendente
     assert cliente.consultas_album == 1
     assert cli.main(comando) == 0  # b.mp3: sem ID, RG pendente
@@ -398,13 +398,13 @@ def test_tags_dry_run_sem_retomada_escolhe_mesmo_lote(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
     monkeypatch.setattr(cli, "_cliente", lambda *a, **k: cliente)
     # Deixa tentativa registrada em a.mp3.
-    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1", "--tags-only"]) == 0
     cliente.faixas_consultadas.clear()
     # Sem retomada, simulação e real começam do zero: mesmo lote.
-    assert cli.main(["tags", str(raiz), "--limit", "1", "--dry-run"]) == 0
+    assert cli.main(["tags", str(raiz), "--limit", "1", "--dry-run", "--tags-only"]) == 0
     assert cliente.faixas_consultadas == ["1"]
     cliente.faixas_consultadas.clear()
-    assert cli.main(["tags", str(raiz), "--limit", "1"]) == 0
+    assert cli.main(["tags", str(raiz), "--limit", "1", "--tags-only"]) == 0
     assert cliente.faixas_consultadas == ["1"]
 
 

@@ -36,6 +36,21 @@ def _sem_rede_externa(monkeypatch, tmp_path):
         return 0, [], {}
 
     monkeypatch.setattr(cli_mod, "_tags_catalogo_retroativas", _catalogo_fake)
+    # Padrão tags+capas igual qobuz: capa retroativa é rede, fora
+    # dos unitários; --covers-only/--both/--force-covers explícito
+    # usa a implementação real com cliente falso do teste.
+    _capas_real = cli_mod._capas_retroativas
+
+    def _capas_fake(args, *a, **k):
+        if (
+            getattr(args, "covers_only", False)
+            or getattr(args, "both", False)
+            or getattr(args, "force_covers", False)
+        ):
+            return _capas_real(args, *a, **k)
+        return 0, []
+
+    monkeypatch.setattr(cli_mod, "_capas_retroativas", _capas_fake)
     monkeypatch.setenv("ULTRA_DL_FILA_DIR", str(tmp_path / "fila-unica"))
     # Teste unitário não toca rede externa (só 127.0.0.1): proxy do
     # ambiente não pode quebrar nem desviar o cliente HTTP local.
