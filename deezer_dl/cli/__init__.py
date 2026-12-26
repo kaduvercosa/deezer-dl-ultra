@@ -3795,7 +3795,7 @@ _GRUPOS_CONFLITANTES: tuple[tuple[str, ...], ...] = (
     ("--multi-tags", "--no-multi-tags"),
     ("--check-storage", "--no-check-storage"),
     ("--og-cover", "--no-og-cover"),
-    ("-e", "--embed-art", "--no-embed-art", "--no-cover"),
+    ("-e", "--embed-art", "--no-embed-art"),
     ("--no-credits", "--with-credits"),
 )
 
@@ -3804,9 +3804,14 @@ def _sem_grupos_da_rodada(flags_item: list[str], flags_rodada: list[str]) -> lis
     """Tira do item os grupos conflitantes definidos na rodada."""
     nomes_rodada = {flag.partition("=")[0] for flag in flags_rodada}
     grupos = [g for g in _GRUPOS_CONFLITANTES if nomes_rodada.intersection(g)]
-    if not grupos:
-        return flags_item
     proibidas = {flag for grupo in grupos for flag in grupo}
+    # --no-cover desliga embutida E arquivo separado: rodada com
+    # ele apaga o embed guardado; rodada só de embed preserva o
+    # --no-cover guardado (arquivo separado continua desligado).
+    if "--no-cover" in nomes_rodada:
+        proibidas.update(("-e", "--embed-art", "--no-embed-art"))
+    if not proibidas:
+        return flags_item
     return [flag for flag in flags_item if flag.partition("=")[0] not in proibidas]
 
 

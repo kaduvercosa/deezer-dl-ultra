@@ -365,3 +365,34 @@ def test_atalho_resumo_com_perfil_global(tmp_path, monkeypatch, capsys):
     assert codigo == 1
     assert "1 falha(s) de 1." in saida
     assert '"ok": false' in saida
+
+
+def test_no_cover_guardado_sobrevive_a_rodada_embed():
+    """Devin integração: --no-embed-art não reativa cover.jpg."""
+    import argparse
+
+    from deezer_dl.cli import _args_item_deezer, _sem_grupos_da_rodada
+
+    assert _sem_grupos_da_rodada(["--no-cover"], ["--no-embed-art"]) == ["--no-cover"]
+    assert _sem_grupos_da_rodada(["--embed-art"], ["--no-cover"]) == []
+    item = {"link": "https://www.deezer.com/track/1", "perfil": "", "flags": ["--no-cover"]}
+    args_item = _args_item_deezer(argparse.Namespace(perfil=""), item, ["--no-embed-art"])
+    assert args_item.no_cover and args_item.no_embed_art
+
+
+def test_http_do_lancamento_usa_prazo_do_item(monkeypatch):
+    """Devin integração: webhook do item usa o timeout do perfil dele."""
+    from deezer_dl import automacao
+
+    prazos = []
+    sessao = automacao.Sessao(
+        automacao.ConfigHooks(webhook_url="https://exemplo.invalid/hook", timeout_http=1.0),
+        cliente_factory=lambda prazo: prazos.append(prazo) or object(),
+    )
+    monkeypatch.setattr(automacao, "enviar_webhook", lambda *a, **kw: None)
+    sessao.registrar_lancamento({"completo": True, "resumo": {}})
+    sessao.registrar_lancamento(
+        {"completo": True, "resumo": {}},
+        cfg=automacao.ConfigHooks(webhook_url="https://exemplo.invalid/hook", timeout_http=10.0),
+    )
+    assert prazos == [1.0, 10.0]

@@ -473,21 +473,24 @@ class Sessao:
     faixas_novas: int = 0
     faixas_falhas: int = 0
     _inicio: float = field(default_factory=time.monotonic)
-    _cliente: Any = None
+    _clientes: dict[float, Any] = field(default_factory=dict)
     _finalizada: bool = False
 
-    def _http(self) -> Any:
-        if self._cliente is None:
-            self._cliente = (self.cliente_factory or criar_cliente_http)(self.cfg.timeout_http)
-        return self._cliente
+    def _http(self, timeout: float | None = None) -> Any:
+        """Cliente HTTP com o prazo do lançamento (perfil do item)."""
+        prazo = self.cfg.timeout_http if timeout is None else timeout
+        if prazo not in self._clientes:
+            self._clientes[prazo] = (self.cliente_factory or criar_cliente_http)(prazo)
+        return self._clientes[prazo]
 
     def _fechar_http(self) -> None:
-        cliente, self._cliente = self._cliente, None
-        if cliente is not None and hasattr(cliente, "close"):
-            try:
-                cliente.close()
-            except Exception as exc:
-                logger.debug("Falha ao fechar o cliente HTTP: %s", exc)
+        clientes, self._clientes = self._clientes, {}
+        for cliente in clientes.values():
+            if cliente is not None and hasattr(cliente, "close"):
+                try:
+                    cliente.close()
+                except Exception as exc:
+                    logger.debug("Falha ao fechar o cliente HTTP: %s", exc)
 
     def registrar_lancamento(
         self, ev: dict[str, Any] | None = None, *, cfg: ConfigHooks | None = None
@@ -510,9 +513,11 @@ class Sessao:
             if comando:
                 executar_comando(comando, ev, timeout=cfg.timeout_comando, avisar=self.avisar)
             if cfg.webhook_url and "lancamento_concluido" in cfg.webhook_eventos:
-                enviar_webhook(self._http(), cfg.webhook_url, ev, cfg.webhook_segredo, avisar=self.avisar)
+                enviar_webhook(
+                    self._http(cfg.timeout_http), cfg.webhook_url, ev, cfg.webhook_segredo, avisar=self.avisar
+                )
             if cfg.ntfy and "lancamento_concluido" in cfg.ntfy_eventos:
-                enviar_ntfy(self._http(), cfg.ntfy, ev, cfg.ntfy_token, avisar=self.avisar)
+                enviar_ntfy(self._http(cfg.timeout_http), cfg.ntfy, ev, cfg.ntfy_token, avisar=self.avisar)
         except Exception as exc:  # hook com defeito não derruba o download
             logger.warning("Hook falhou: %s", exc, exc_info=True)
 
