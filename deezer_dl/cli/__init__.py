@@ -1346,6 +1346,11 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--undo", action="store_true", help="desfaz pelo diário do organize")
             sp.add_argument("--desfazer", action="store_true", help="alias de --undo")
             sp.add_argument("--journal", default="", help="arquivo diário (undo)")
+            sp.add_argument(
+                "--include-playlists",
+                action="store_true",
+                help="inclui a pasta Playlist/ (preservada por padrão)",
+            )
         if nome == "inspect":
             sp.add_argument("comparar_com", nargs="?", default="", help="segundo arquivo/pasta p/ --comparar")
             sp.add_argument("--resumo", action="store_true")
@@ -1644,6 +1649,8 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
         proxy=settings.proxy,
         limite_taxa_bytes=settings_mod.limite_taxa_bytes(settings.limit_rate),
         catalog_provider=settings.catalog_provider,
+        retries=settings.retries,
+        requests_per_minute=settings.requests_per_minute,
     )
 
 
@@ -8845,10 +8852,10 @@ def _comando_undo(args: argparse.Namespace, pasta: str, modo: str) -> str:
 
 def _validar_provedores_letra(settings: settings_mod.Settings) -> tuple[str, ...]:
     """Normaliza provedores antes do lote; inválido é erro de uso."""
-    from ultra_core.letras.provedores import normalizar_provedores_de_letra
+    from deezer_dl.letras.servico import normalizar_provedores_deezer
 
     try:
-        provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+        provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     except ValueError as exc:
         raise _ErroUso(f"uso: {exc}") from exc
     settings.lyrics_providers = ",".join(provedores)
@@ -11443,6 +11450,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 limite=limite_local,
                 forcar=bool(getattr(args, "force", False)),
                 detalhes=detalhes_org,
+                include_playlists=bool(getattr(args, "include_playlists", False)),
             )
             verbo = "seriam movidos" if dry else "movido(s)"
         erros_organize = [*erros_varredura_org, *erros_organize]

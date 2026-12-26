@@ -36,12 +36,14 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
     motores_entrega: list[object] = []
     capturas_entrega: list[object] = []
 
-    def criar_motor_fake(settings):
+    def criar_motor_fake(settings, cliente=None):
         motor = object()
         motores_criados.append(motor)
         return motor, None
 
-    def prebuscar_fake(settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None):
+    def prebuscar_fake(
+        settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None, cliente=None
+    ):
         ordem.append(f"prefetch:{faixa.id}")
         assert tempo_maximo and tempo_maximo <= servico.TEMPO_MAXIMO_LETRA_S
         return {"tipo": "entrega", "faixa": faixa.id}
@@ -364,3 +366,78 @@ def test_deadline_exceeded_sem_letra_limita_nativa_a_reserva(tmp_path, monkeypat
     )
     assert time.monotonic() - inicio < 1.0
     assert resultado["success"] is False
+
+
+def test_ordem_cascata_igual_qobuz_tidal():
+    """Fonte da casa primeiro, restante na ordem do núcleo."""
+    import importlib
+
+    real = importlib.reload(servico)
+    assert real.PROVEDORES_DEEZER == (
+        "deezer",
+        "lrcred",
+        "betterlyrics",
+        "binilyrics",
+        "musixmatch",
+        "unison",
+        "lyricsplus",
+        "simpmusic",
+        "lrclib",
+        "kugou",
+        "megalobiz",
+    )
+    # Ordem escrita não manda; apelidos dos irmãos = fonte da casa.
+    assert real.normalizar_provedores_deezer("lrclib, qobuz, musixmatch") == (
+        "deezer",
+        "musixmatch",
+        "lrclib",
+    )
+    assert real.normalizar_provedores_deezer("tidal") == ("deezer",)
+    assert real.normalizar_provedores_deezer("") == ()
+    try:
+        real.normalizar_provedores_deezer("inexistente")
+        raise AssertionError("devia recusar")
+    except ValueError as exc:
+        assert "deezer" in str(exc)
+    motor = object.__new__(real.MotorLetras)
+    assert motor.PROVIDERS[0] == "_provider_deezer"
+    assert "_provider_qobuz" not in motor.PROVIDERS
+    assert motor.PROVIDER_RANKS["_provider_deezer"] == 2
+    assert motor.PROVIDER_LABELS["_provider_deezer"] == "Deezer"
+    assert motor.TRANSLATION_SEEKERS[0] == "_provider_deezer"
+    # Restrição do usuário filtra mantendo a ordem da cascata.
+    motor.settings = real.opcoes(Settings(lyrics_providers="lrclib,deezer"))
+    assert motor._provedores_ativos() == ("_provider_deezer", "_provider_lrclib")
+
+
+def test_provedor_deezer_primeiro_sincronizada_e_cache():
+    import importlib
+
+    real = importlib.reload(servico)
+    motor = object.__new__(real.MotorLetras)
+    chamadas = []
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            chamadas.append(faixa_id)
+            return "[00:01.00]linha", True
+
+    motor.definir_nativa(Cliente(), "42")
+    candidata = motor._provider_deezer(None)
+    assert candidata.source == "Deezer" and candidata.synchronized is True
+    assert motor._provider_deezer(None) is not None
+    assert chamadas == ["42"]  # cache: uma chamada por faixa no lote
+    assert motor.nativa_em_cache("42") == ("[00:01.00]linha", True)
+
+    class ClientePlano:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            return "linha plana", False
+
+    motor.definir_nativa(ClientePlano(), "43")
+    assert motor._provider_deezer(None) is None  # plana só na reserva
+    motor.definir_nativa(None, "44")
+    assert motor._provider_deezer(None) is None  # sem login: cascata segue
