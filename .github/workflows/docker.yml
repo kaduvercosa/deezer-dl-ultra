@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -29,7 +30,7 @@ jobs:
 
       # Sem cache de layers de propósito: este build fresco é o que
       # valida hoje a imagem base (python:3.13-slim) e o
-      # pip install . do Dockerfile. Cache de layers baixaria quase
+      # pip install ".[crypto]" do Dockerfile. Cache de layers baixaria quase
       # os mesmos bytes do cache do GitHub, mascararia quebra de
       # PyPI e consumiria a quota de cache expulsando os caches pip.
       # E sem filtro `paths:`: o check
@@ -38,3 +39,9 @@ jobs:
       # por paths não posta check e o PR fica Pending.
       - name: Build image without publishing
         run: docker build --tag deezer-dl-ultra:ci .
+
+      # Smoke: a imagem abre, diz a versão e não roda como root.
+      - name: Smoke run image
+        run: |
+          docker run --rm deezer-dl-ultra:ci --version
+          test "$(docker run --rm --entrypoint id deezer-dl-ultra:ci -u)" != "0"
