@@ -373,3 +373,52 @@ def test_devin_lote_interrompido_fecha_diario(tmp_path, monkeypatch):
     assert fechar() == 1  # idempotente, não duplica lote
     linhas = open(diario, encoding="utf-8").read().strip().splitlines()
     assert len(linhas) == 1
+
+
+def test_devin2_diario_sem_escrita_falha_antes(tmp_path):
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arquivo = raiz / "faixa.mp3"
+    _mp3(arquivo)
+    antes = desfazer.snapshot_arquivos([str(arquivo)])
+    diario = tmp_path / "pasta-diario"
+    diario.mkdir()  # diário é pasta: pré-voo falha antes de gravar
+    try:
+        desfazer.registrar_fechamento(str(diario), str(raiz), antes)
+        raise AssertionError("devia falhar no pré-voo")
+    except OSError:
+        pass
+
+
+def test_devin2_sidecar_compartilhado_e_tipo_zero(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    from mutagen.id3 import APIC
+    from mutagen.mp3 import MP3
+
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    mp3 = raiz / "faixa.mp3"
+    flac = raiz / "faixa.MP3"
+    _mp3(mp3)
+    _mp3(flac)  # mesmo nome base: sidecar .lrc compartilhado
+    audio = MP3(str(mp3))
+    audio.tags.add(APIC(encoding=3, mime="image/jpeg", type=0, desc="outra", data=b"\xff\xd8outra"))
+    audio.save()
+    antes = desfazer.snapshot_arquivos([str(mp3), str(flac)])
+    (raiz / "faixa.lrc").write_text("[00:01.00] verso\n", encoding="utf-8")
+    diario = str(tmp_path / "undo.jsonl")
+    assert desfazer.gravar_lote(diario, str(raiz), antes) == 2
+    restaurados, erros = desfazer.desfazer(diario, str(raiz))
+    assert len(restaurados) == 2 and not erros
+    assert not (raiz / "faixa.lrc").exists()
+    audio = MP3(str(mp3))
+    tipos = {q.desc: q.type for q in audio.tags.getall("APIC")}
+    assert tipos["outra"] == 0
+    # proxy IPv6 exportado mantém colchetes
+    assert cli.main(["config", "set", "proxy", "http://u:s@[2001:db8::1]:8080"]) == 0
+    capsys.readouterr()
+    assert cli.main(["config", "exportar", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    assert dados["config"]["proxy"] == "http://[2001:db8::1]:8080"

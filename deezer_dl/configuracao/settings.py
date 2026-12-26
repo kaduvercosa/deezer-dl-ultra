@@ -841,9 +841,7 @@ def exportar_config(pasta: str | None = None) -> dict[str, object]:
         from urllib.parse import urlsplit, urlunsplit
 
         partes = urlsplit(proxy if "://" in proxy else f"//{proxy}")
-        host = partes.hostname or ""
-        if partes.port:
-            host = f"{host}:{partes.port}"
+        host = partes.netloc.rsplit("@", 1)[-1]  # mantém colchetes IPv6
         dados["proxy"] = urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
     return {"programa": "deezer-dl-ultra", "secao": SECAO, "config": dados}
 

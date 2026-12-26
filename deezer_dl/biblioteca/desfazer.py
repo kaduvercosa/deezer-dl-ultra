@@ -48,7 +48,7 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
                     {
                         "dados_b64": base64.b64encode(foto.data).decode("ascii"),
                         "mime": foto.mime or "image/jpeg",
-                        "tipo": int(foto.type or 3),
+                        "tipo": int(foto.type) if foto.type is not None else 3,
                         "desc": foto.desc or "",
                     }
                 )
@@ -62,7 +62,7 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
                     {
                         "dados_b64": base64.b64encode(quadro.data).decode("ascii"),
                         "mime": quadro.mime or "image/jpeg",
-                        "tipo": int(quadro.type or 3),
+                        "tipo": int(quadro.type) if quadro.type is not None else 3,
                         "desc": quadro.desc or "",
                     }
                 )
@@ -163,18 +163,26 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
     Devolve ``fechar()`` idempotente; registrado no atexit para o
     diário não ficar sem o que já foi gravado quando o lote aborta.
     """
+    # Pré-voo: diário gravável ANTES de alterar arquivo; se não der,
+    # o comando falha sem tocar na biblioteca (undo garantido).
+    os.makedirs(os.path.dirname(os.path.abspath(diario)), exist_ok=True)
+    with open(diario, "a", encoding="utf-8"):
+        pass
     estado = {"fechado": False, "gravados": 0}
 
     def fechar() -> int:
         if not estado["fechado"]:
             estado["fechado"] = True
-            try:
-                estado["gravados"] = gravar_lote(diario, raiz, antes)
-            except Exception:
-                estado["gravados"] = 0
+            estado["gravados"] = gravar_lote(diario, raiz, antes)
         return int(estado["gravados"])
 
-    atexit.register(fechar)
+    def _fechar_no_atexit() -> None:
+        try:
+            fechar()
+        except Exception as exc:  # lote interrompido: avisa, não some
+            print(f"aviso: diário de undo não gravado ({diario}): {exc}")
+
+    atexit.register(_fechar_no_atexit)
     return fechar
 
 
@@ -205,7 +213,7 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
             for item in capas_estado:
                 dados = base64.b64decode(str(item["dados_b64"]))
                 foto = Picture()
-                foto.type = int(item.get("tipo") or 3)
+                foto.type = int(item["tipo"]) if item.get("tipo") is not None else 3
                 foto.mime = str(
                     item.get("mime") or ("image/png" if dados.startswith(b"\x89PNG") else "image/jpeg")
                 )
@@ -301,7 +309,7 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
                     mime=str(
                         item.get("mime") or ("image/png" if dados.startswith(b"\x89PNG") else "image/jpeg")
                     ),
-                    type=int(item.get("tipo") or 3),
+                    type=int(item["tipo"]) if item.get("tipo") is not None else 3,
                     desc=str(item.get("desc") or ""),
                     data=dados,
                 )
@@ -381,6 +389,7 @@ def desfazer(
         return [], ["nenhum lote de undo para esta pasta (nada para desfazer)"]
     restaurados: list[str] = []
     erros: list[str] = []
+    sidecars_vistos: set[str] = set()  # .lrc compartilhado (mp3+flac): uma vez só
     for estado in alvo["arquivos"]:
         caminho = str(estado.get("caminho") or "")
         if not caminho or not os.path.isfile(caminho):
@@ -394,6 +403,8 @@ def desfazer(
         if not forcar:
             for ext, hash_depois in (estado.get("sidecars_depois") or {}).items():
                 alvo_sc = os.path.splitext(caminho)[0] + str(ext)
+                if alvo_sc in sidecars_vistos:
+                    continue
                 atual_sc = _hash_arquivo(alvo_sc) or None
                 if atual_sc != (hash_depois or None):
                     sidecar_editado = alvo_sc
@@ -410,6 +421,9 @@ def desfazer(
             _restaurar_tags(caminho, estado)
             for ext, texto in (estado.get("sidecars") or {}).items():
                 alvo_sidecar = os.path.splitext(caminho)[0] + str(ext)
+                if alvo_sidecar in sidecars_vistos:
+                    continue
+                sidecars_vistos.add(alvo_sidecar)
                 if texto is None:
                     if os.path.isfile(alvo_sidecar):
                         os.remove(alvo_sidecar)
