@@ -4394,7 +4394,11 @@ def _processar_letra_arquivo(
         return "existente", origem_registrada or "já sincronizada"
     if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
         return "existente", origem_registrada or "já completa"
-    if estado_letra == "sem_sincronia" and not (settings.only_synced_lyrics or settings.synced_lyrics):
+    if (
+        estado_letra == "sem_sincronia"
+        and not force
+        and not (settings.only_synced_lyrics or settings.synced_lyrics)
+    ):
         # Sem preferência por sincronia, letra sem sincronia é
         # completa p/ a config atual: não é falha.
         return "existente", origem_registrada or "sem sincronização (config atual aceita)"

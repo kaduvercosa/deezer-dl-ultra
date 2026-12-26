@@ -874,3 +874,24 @@ def test_devin_lyrics_sem_exigir_sincronia_nao_falha(tmp_path, monkeypatch):
     settings = _settings(tmp_path, synced_lyrics=False, only_synced_lyrics=False)
     estado, _motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
     assert estado == "existente"
+
+
+def test_devin_lyrics_force_sem_resultado_nao_conclui(tmp_path, monkeypatch):
+    import deezer_dl.letras.servico as servico
+
+    monkeypatch.setattr(
+        servico,
+        "buscar_e_gravar",
+        lambda settings, faixa, caminho, **kwargs: {"success": False, "source": None},
+    )
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/embutida",
+    )
+    settings = _settings(tmp_path, synced_lyrics=False, only_synced_lyrics=False)
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
+    assert estado == "sem-sincronia"
+    assert "nenhum provedor sincronizado" in motivo
