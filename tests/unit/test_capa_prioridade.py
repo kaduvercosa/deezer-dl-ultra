@@ -42,7 +42,7 @@ def _faixa() -> Faixa:
 
 @pytest.fixture()
 def _apple(monkeypatch):
-    async def _com_prova(settings, faixa, faixas_album, total_album, upc):
+    async def _com_prova(settings, faixa, faixas_album, total_album, upc, record_type=""):
         return "https://apple/capa.jpg", "Apple Music HQ (teste)", ""
 
     monkeypatch.setattr(capa_mod, "_capa_apple", _com_prova)
@@ -56,7 +56,7 @@ def test_padrao_apple_primeiro_deezer_nem_tenta(_apple):
 
 
 def test_deezer_ultima_opcao_se_apple_nao_encontrar(monkeypatch):
-    async def _sem_prova(settings, faixa, faixas_album, total_album, upc):
+    async def _sem_prova(settings, faixa, faixas_album, total_album, upc, record_type=""):
         return "", "", "número de faixas do álbum diferente (Deezer 1, Apple 13)"
 
     monkeypatch.setattr(capa_mod, "_capa_apple", _sem_prova)
@@ -165,6 +165,12 @@ def test_album_inteiro_lista_faixas_e_busca_profunda(monkeypatch):
     assert pedido["album_track_count"] == 13
     assert pedido["album_tracks"] == [f"Faixa {n}" for n in range(1, 14)]
     assert pedido["deep_album_search"] is True
+    # Modo álbum: sem faixa representativa, senão o núcleo não
+    # confirma pela lista (verify_mode exige track_title vazio).
+    assert pedido["track_title"] is None
+    assert pedido["duration"] is None
+    assert pedido["track_number"] is None
+    assert pedido["disc_number"] is None
 
 
 def test_single_release_kind_single(monkeypatch):
@@ -226,3 +232,45 @@ def test_erro_na_busca_apple_vira_motivo_exibido(monkeypatch):
     faixa.upc = "00602400000000"
     _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert origem == "Deezer (Apple: erro na busca Apple (RuntimeError))"
+
+
+def test_album_curto_record_type_manda(monkeypatch):
+    from deezer_dl.api.models import Album
+
+    pedidos = _capturar_apple(monkeypatch)
+
+    class _ClienteAlbum(_Cliente):
+        def album_info(self, album_id):
+            return Album(id="a1", titulo="Álbum", total_faixas=2, upc="00602400000000", record_type="album")
+
+    faixa = _faixa()
+    faixa.total_faixas = 2
+    faixa.upc = "00602400000000"
+    capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), [faixa])
+    assert pedidos[0]["release_kind"] == "full"  # 2 faixas != single
+
+
+def test_album_curto_sem_record_type_nao_veta(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixa = _faixa()
+    faixa.total_faixas = 3
+    faixa.upc = "00602400000000"
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
+    assert pedidos[0]["release_kind"] is None
+
+
+def test_enriquecimento_preenche_grupo_inteiro(monkeypatch):
+    from deezer_dl.api.models import Album
+
+    _capturar_apple(monkeypatch)
+
+    class _ClienteAlbum(_Cliente):
+        def album_info(self, album_id):
+            return Album(id="a1", titulo="Álbum", total_faixas=13, upc="00602400000000", record_type="album")
+
+    faixas = [_faixa(), _faixa(), _faixa()]
+    for numero, faixa in enumerate(faixas, 1):
+        faixa.id = str(numero)
+        faixa.numero = numero
+    capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), faixas)
+    assert all(f.total_faixas == 13 and f.upc == "00602400000000" for f in faixas)

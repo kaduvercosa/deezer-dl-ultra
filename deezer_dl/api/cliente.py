@@ -427,6 +427,7 @@ class ClienteDeezer:
             link=_texto(dados.get("link")),
             artista_link=_texto(artista.get("link")),
             duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
+            record_type=_texto(dados.get("record_type")).lower(),
         )
         return album
 

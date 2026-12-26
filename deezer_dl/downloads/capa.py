@@ -47,27 +47,36 @@ def ordem_fontes(settings: Settings) -> tuple[str, ...]:
     return fontes
 
 
-def _release_kind(faixa: Faixa, total_album: int | None) -> str | None:
+def _release_kind(faixa: Faixa, total_album: int | None, record_type: str = "") -> str | None:
     """'single' x 'full' (EP/álbum) p/ a prova Apple, como no qobuz.
 
-    Single só casa com "X - Single" da Apple e álbum/EP nunca recebe
-    capa de single. Sem total conhecido, None (não cobra o que não
-    sabe), salvo título que já diz o tipo.
+    ``record_type`` da API pública manda quando existe. Sem ele,
+    contagem só prova nos extremos: 1 faixa = single, 4+ = full;
+    álbum curto de 2-3 faixas não vira single por heurística
+    (vetava a edição certa sem UPC, devin PR #9) -- fica None e a
+    prova não cobra o que não sabe.
     """
+    tipo = (record_type or "").strip().lower()
+    if tipo == "single":
+        return "single"
+    if tipo in ("album", "ep", "compilation", "live"):
+        return "full"
     try:
         kind = classify_release_type(title=faixa.album, track_count=total_album)
     except Exception:
-        return None
-    if kind == "single":
+        kind = ""
+    if kind == "single" and (total_album == 1 or "single" in faixa.album.lower()):
         return "single"
-    if kind in ("ep", "album", "compilation", "live"):
+    if total_album is not None and total_album >= 4:
         return "full"
+    if total_album == 1:
+        return "single"
     return None
 
 
 def _enriquecer_album(
-    cliente: Any, faixa: Faixa, total_album: int | None, upc: str
-) -> tuple[int | None, str]:
+    cliente: Any, faixas_album: list[Faixa], total_album: int | None, upc: str
+) -> tuple[int | None, str, str]:
     """Total/UPC do álbum pela API pública, uma vez, sem apagar nada.
 
     Rota gateway e faixa avulsa/playlist chegam sem UPC e às vezes
@@ -77,30 +86,35 @@ def _enriquecer_album(
     Campos vazios da faixa são preenchidos (tags ganham o total/UPC
     reais); valor existente nunca é apagado nem trocado.
     """
-    if upc and total_album:
-        return total_album, upc
+    faixa = faixas_album[0]
+    if upc and total_album and total_album != 2 and total_album != 3:
+        return total_album, upc, ""
     album_id = faixa.album_id
     buscar = getattr(cliente, "album_info", None) or getattr(cliente, "album", None)
     if not album_id or not callable(buscar):
-        return total_album, upc
+        return total_album, upc, ""
     try:
         with vigiar("buscando dados do álbum no Deezer", servico="Deezer", item=faixa.album):
             album = buscar(album_id)
     except Exception:
-        return total_album, upc
+        return total_album, upc, ""
     total_publico = getattr(album, "total_faixas", None)
     if total_publico:
         # Total público é o do álbum; o que veio pode ser o tamanho
         # da playlist/lote, que vetava a prova Apple.
         total_album = int(total_publico)
-        if not faixa.total_faixas:
-            faixa.total_faixas = total_album
     upc_publico = str(getattr(album, "upc", "") or "")
     if upc_publico and not upc:
         upc = upc_publico
-        if not faixa.upc:
-            faixa.upc = upc
-    return total_album, upc
+    # Preenche TODAS as faixas do grupo (favoritos do mesmo álbum
+    # gravavam total/UPC só na primeira, devin PR #9); existente
+    # nunca é apagado nem trocado.
+    for item in faixas_album:
+        if total_album and not item.total_faixas:
+            item.total_faixas = total_album
+        if upc and not item.upc:
+            item.upc = upc
+    return total_album, upc, str(getattr(album, "record_type", "") or "")
 
 
 def _motivo_curto(motivo: str) -> str:
@@ -132,6 +146,7 @@ async def _capa_apple(
     faixas_album: list[Faixa],
     total_album: int | None,
     upc: str,
+    record_type: str = "",
 ) -> tuple[str, str, str]:
     """(url, origem, motivo) da capa Apple HQ; motivo explica a perda."""
     if not settings.og_cover:
@@ -146,8 +161,11 @@ async def _capa_apple(
                 isrc=faixa.isrc or None,
                 artist=faixa.artista_album or faixa.artista,
                 album=faixa.album,
-                track_title=faixa.titulo,
-                release_kind=_release_kind(faixa, total_album),
+                # Grupo completo busca em modo álbum (sem faixa):
+                # verify_mode/deep do núcleo exigem track_title vazio
+                # p/ confirmar pela lista de faixas (devin PR #9).
+                track_title=None if grupo_completo else faixa.titulo,
+                release_kind=_release_kind(faixa, total_album, record_type),
                 deep_album_search=grupo_completo,
                 # Lista só quando é o álbum inteiro; parcial engana a
                 # prova (grupo baixado != álbum).
@@ -156,9 +174,9 @@ async def _capa_apple(
                 strict_edition=True,
                 album_track_count=total_album,
                 reference_cover_url=faixa.capa_url or None,
-                duration=faixa.duracao_segundos,
-                track_number=faixa.numero,
-                disc_number=faixa.disco,
+                duration=None if grupo_completo else faixa.duracao_segundos,
+                track_number=None if grupo_completo else faixa.numero,
+                disc_number=None if grupo_completo else faixa.disco,
             )
     except Exception as exc:
         return "", "", f"erro na busca Apple ({type(exc).__name__})"
@@ -184,13 +202,14 @@ def buscar_capa_album(
     fontes = ordem_fontes(settings)
     total_album = next((f.total_faixas for f in faixas_album if f.total_faixas), None)
     upc = next((f.upc for f in faixas_album if f.upc), "")
+    record_type = ""
     if "apple" in fontes:
-        total_album, upc = _enriquecer_album(cliente, faixa, total_album, upc)
+        total_album, upc, record_type = _enriquecer_album(cliente, faixas_album, total_album, upc)
     motivo_apple = ""
     for fonte in fontes:
         if fonte == "apple":
             url, origem, motivo_apple = asyncio.run(
-                _capa_apple(settings, faixa, faixas_album, total_album, upc)
+                _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
             )
         else:
             url, origem = faixa.capa_url, "Deezer"
