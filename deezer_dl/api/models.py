@@ -33,7 +33,15 @@ class Faixa:
     explicita: bool | None = None
     capa_url: str = ""
     compositores: list[str] = field(default_factory=list)
+    # Créditos por papel (LYRICIST/PRODUCER/MIXER/ENGINEER/
+    # ARRANGER/CONDUCTOR) quando o catálogo entrega; ausente fica
+    # fora, nunca inventado.
+    creditos: dict[str, list[str]] = field(default_factory=dict)
     artistas: list[str] = field(default_factory=list)  # principal + featured
+    artistas_album: list[str] = field(default_factory=list)
+    record_type: str = ""  # album | ep | single | compilation
+    playlist_id: str = ""  # coleção de origem (numeração é dela)
+    playlist_titulo: str = ""
     generos: list[str] = field(default_factory=list)
     genero: str = ""
     gravadora: str = ""
@@ -64,6 +72,7 @@ class Album:
     id: str
     titulo: str
     artista: str = ""
+    artistas: list[str] = field(default_factory=list)
     artista_id: str = ""
     ano: int | None = None
     data: str = ""

@@ -108,6 +108,15 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
     contribuidores = dados.get("contributors")
     compositores: list[str] = []
     artistas: list[str] = []
+    creditos: dict[str, list[str]] = {}
+    _papeis_credito = {
+        "lyricist": "LYRICIST",
+        "producer": "PRODUCER",
+        "mixer": "MIXER",
+        "engineer": "ENGINEER",
+        "arranger": "ARRANGER",
+        "conductor": "CONDUCTOR",
+    }
     if isinstance(contribuidores, list):
         for c in contribuidores:
             if not isinstance(c, dict) or not _texto(c.get("name")):
@@ -115,6 +124,8 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
             papel = _texto(c.get("role")).lower()
             if papel in ("composer", "compositor"):
                 compositores.append(_texto(c.get("name")))
+            elif papel in _papeis_credito:
+                creditos.setdefault(_papeis_credito[papel], []).append(_texto(c.get("name")))
             elif papel in ("main", "featured", "artist", ""):
                 artistas.append(_texto(c.get("name")))
     principal = _texto(artista.get("name"))
@@ -146,7 +157,10 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         explicita=bool(dados["explicit_lyrics"]) if "explicit_lyrics" in dados else None,
         capa_url=capa,
         compositores=compositores,
+        creditos={k: list(dict.fromkeys(v)) for k, v in creditos.items()},
         artistas=artistas,
+        artistas_album=list(album.artistas) if album and album.artistas else [],
+        record_type=album.record_type if album else "",
         generos=list(album.generos) if album else [],
         genero=album.genero if album else "",
         gravadora=album.gravadora if album else "",
@@ -688,6 +702,8 @@ class ClienteDeezer:
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
             faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("id"))
+            faixa.playlist_titulo = _texto(dados.get("title"))
         return Playlist(
             id=_texto(dados.get("id")),
             titulo=_texto(dados.get("title")),
@@ -922,6 +938,8 @@ class ClienteDeezer:
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
             faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("PLAYLIST_ID")) or str(playlist_id)
+            faixa.playlist_titulo = _texto(dados.get("TITLE"))
         return Playlist(
             id=_texto(dados.get("PLAYLIST_ID")) or str(playlist_id),
             titulo=_texto(dados.get("TITLE")),

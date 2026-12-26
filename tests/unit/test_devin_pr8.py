@@ -183,10 +183,10 @@ def test_devin_retag_incremental_nao_corrompe_numeracao_nem_genero(tmp_path, mon
         _mp3(raiz / f"{n:02d}. Faixa {n}.mp3", _faixa(str(n), f"Faixa {n}", n, total_faixas=10))
         for n in range(1, 11)
     ]
-    assert cli.main(["tags", str(raiz), "--continuous-track-numbers"]) == 0
+    assert cli.main(["tags", str(raiz), "--offline", "--continuous-track-numbers"]) == 0
     # Edita uma tag da faixa 6: só ela vira candidata do incremental.
     escrita.gravar_valores(caminhos[5], {"GENRE": ["Outro"]})
-    assert cli.main(["tags", str(raiz), "--incremental", "--continuous-track-numbers"]) == 0
+    assert cli.main(["tags", str(raiz), "--offline", "--incremental", "--continuous-track-numbers"]) == 0
     from mutagen.mp3 import MP3 as MutagenMP3
 
     assert str(MutagenMP3(caminhos[5]).tags["TRCK"]) == "6/10"  # nunca 1/1

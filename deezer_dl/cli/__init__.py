@@ -558,6 +558,12 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--suggest-names", action="store_true")
             sp.add_argument("--report", nargs="?", const="-", default="")
             sp.add_argument("--continuous-track-numbers", action="store_true")
+            sp.add_argument(
+                "--preserve-track-numbers",
+                "--preservar-numeracao",
+                action="store_true",
+                help="não troca posição/total locais (playlist legada sem sentinela)",
+            )
             sp.add_argument("--tags-only", action="store_true")
             sp.add_argument("--covers-only", action="store_true")
             sp.add_argument("--both", action="store_true")
@@ -4097,15 +4103,23 @@ def _tags_catalogo_retroativas(
     cliente: object = None,
     ao_processar: object = None,
     ao_falhar: object = None,
+    continuo: bool = False,
+    preservar_numeracao: bool = False,
 ) -> tuple[int, list[str], dict[str, int]]:
-    """Retag pelo catálogo Deezer, agrupado por álbum (igual irmãos).
+    """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
-    Só arquivo com DEEZER_ID; uma busca por faixa, álbum reaproveitado
-    p/ gênero/data/gravadora/UPC. Grava só valor real do catálogo
-    (nunca apaga com vazio): GENRE/DATE/LABEL/UPC/ISRC, respeitando
-    multi_tags e toggles no_*_tag. Diff por arquivo em ``detalhes``.
+    Só arquivo com DEEZER_ID; uma busca por faixa e álbum
+    reaproveitado (1 consulta/álbum). Grava o conjunto completo
+    via ``montar_tags``/``gravar`` (título, artistas, álbum,
+    número/disco, gênero, data, gravadora, copyright, tipo,
+    créditos, ISRC, UPC, BPM, explícita, IDs/links, COMMENT
+    mesclado preservando qualidade/capa/letra/notas) e capa
+    embutida só quando ausente (Apple primeiro, Deezer último).
+    Valor ausente nunca apaga existente; segunda passada sem
+    diff não regrava nada (idempotente). Diff por arquivo em
+    ``detalhes``, nome uma vez por arquivo no painel.
     """
-    from deezer_dl.biblioteca.local import _primeira, _tags
+    from deezer_dl.biblioteca.local import _primeira, _tags, tem_capa
     from deezer_dl.tags import escrita as _escrita
 
     candidatos: list[tuple[str, str]] = []
@@ -4116,11 +4130,30 @@ def _tags_catalogo_retroativas(
     if not candidatos:
         return 0, [], {}
     cliente_real = cliente or _cliente(args, settings)
-    removidas = set(_escrita.chaves_removidas(omitir))
     import threading
 
     trava_album = threading.Lock()
     albuns_cache: dict[str, object] = {}
+    pastas_playlist: dict[str, bool] = {}
+
+    def _pasta_e_playlist(pasta_arquivo: str) -> bool:
+        with trava_album:
+            if pasta_arquivo in pastas_playlist:
+                return pastas_playlist[pasta_arquivo]
+        resultado = False
+        try:
+            with open(os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+                for linha in fh:
+                    if linha.startswith("#contexto:playlist"):
+                        resultado = True
+                        break
+        except OSError:
+            resultado = False
+        with trava_album:
+            pastas_playlist[pasta_arquivo] = resultado
+        return resultado
+
+    capas_cache: dict[str, tuple[bytes | None, str]] = {}
 
     def _album_info(album_id: str) -> tuple[object, str]:
         """``(info, erro)``: falha de consulta ≠ álbum sem metadados.
@@ -4143,74 +4176,128 @@ def _tags_catalogo_retroativas(
             albuns_cache[album_id] = (info, erro)
         return info, erro
 
-    def buscar(
-        candidato: tuple[str, str],
-    ) -> tuple[str, dict[str, list[str]], str, str, str]:
+    def _capa_album(faixa: object) -> tuple[bytes | None, str]:
+        chave = str(getattr(faixa, "album_id", "") or getattr(faixa, "id", ""))
+        with trava_album:
+            if chave in capas_cache:
+                return capas_cache[chave]
+        capa: bytes | None = None
+        origem = ""
+        try:
+            import dataclasses
+
+            from deezer_dl.downloads.capa import buscar_capa_album
+
+            capa, origem = buscar_capa_album(
+                dataclasses.replace(settings, embed_art=True),
+                cliente_real,
+                [faixa],  # type: ignore[list-item]
+            )
+        except Exception:
+            capa, origem = None, ""
+        with trava_album:
+            capas_cache[chave] = (capa, origem)
+        return capa, origem
+
+    def buscar(candidato: tuple[str, str]) -> tuple[str, object, str, str, str]:
         caminho, faixa_id = candidato
         try:
             faixa = cliente_real.faixa(faixa_id)  # type: ignore[attr-defined]
         except Exception as exc:
-            return caminho, {}, "", f"{caminho}: catálogo: {exc}", ""
-        # Faixa pública vem sem gênero/gravadora/UPC do álbum:
-        # completa uma vez por album_id via album_info.
+            return caminho, None, "", f"{caminho}: catálogo: {exc}", ""
+        # Completa pelo álbum (1 consulta reaproveitada): título,
+        # artista do álbum, gênero, data, gravadora, UPC, total,
+        # copyright, tipo e capa. Só preenche o que falta.
         incompleto = ""
-        if not (faixa.genero and faixa.gravadora and faixa.upc):
-            info, erro_album = _album_info(str(faixa.album_id or ""))
-            if erro_album:
-                incompleto = f"{caminho}: catálogo (álbum): {erro_album}"
-            if info is not None:
-                faixa.genero = faixa.genero or str(getattr(info, "genero", "") or "")
-                if not getattr(faixa, "generos", None):
-                    faixa.generos = list(getattr(info, "generos", []) or [])
-                faixa.gravadora = faixa.gravadora or str(getattr(info, "gravadora", "") or "")
-                faixa.upc = faixa.upc or str(getattr(info, "upc", "") or "")
-                faixa.data = faixa.data or str(getattr(info, "data", "") or "")
-                faixa.ano = faixa.ano or getattr(info, "ano", None)
-        # Lista estruturada primeiro: o texto do álbum já vem unido
-        # por vírgula e multi-tags gravaria tudo num valor só
-        # (review devin PR #13). Sem lista, divide só por ";".
-        generos = [str(g).strip() for g in (getattr(faixa, "generos", None) or []) if str(g).strip()]
-        if not generos:
-            generos = [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()]
-        valores: dict[str, list[str]] = {}
-        if generos:
-            valores["GENRE"] = generos if multi else [", ".join(generos)]
-        data = str(faixa.data or (str(faixa.ano) if faixa.ano else ""))
-        if data:
-            valores["DATE"] = [data]
-        if faixa.gravadora:
-            valores["LABEL"] = [str(faixa.gravadora)]
-        if faixa.upc:
-            valores["UPC"] = [str(faixa.upc)]
-        if faixa.isrc:
-            valores["ISRC"] = [str(faixa.isrc)]
-        valores = {k: v for k, v in valores.items() if k not in removidas}
+        info, erro_album = _album_info(str(faixa.album_id or ""))
+        if erro_album and not (faixa.genero and faixa.gravadora and faixa.upc):
+            incompleto = f"{caminho}: catálogo (álbum): {erro_album}"
+        if info is not None:
+            faixa.album = faixa.album or str(getattr(info, "titulo", "") or "")
+            faixa.artista_album = faixa.artista_album or str(getattr(info, "artista", "") or "")
+            if not faixa.artistas_album:
+                faixa.artistas_album = list(getattr(info, "artistas", []) or [])
+            faixa.genero = faixa.genero or str(getattr(info, "genero", "") or "")
+            if not faixa.generos:
+                faixa.generos = list(getattr(info, "generos", []) or [])
+            faixa.gravadora = faixa.gravadora or str(getattr(info, "gravadora", "") or "")
+            faixa.copyright = faixa.copyright or str(getattr(info, "copyright", "") or "")
+            faixa.upc = faixa.upc or str(getattr(info, "upc", "") or "")
+            faixa.data = faixa.data or str(getattr(info, "data", "") or "")
+            faixa.ano = faixa.ano or getattr(info, "ano", None)
+            faixa.record_type = faixa.record_type or str(getattr(info, "record_type", "") or "")
+            faixa.capa_url = faixa.capa_url or str(getattr(info, "capa_url", "") or "")
+            total_album = getattr(info, "total_faixas", None)
+            if total_album:
+                faixa.total_faixas_album = faixa.total_faixas_album or total_album
+                faixa.total_faixas = faixa.total_faixas or total_album
+        if continuo or preservar_numeracao:
+            # Numeração contínua/preservada é local; catálogo não
+            # briga com ela (oscilava a cada execução).
+            faixa.numero = None
+            faixa.total_faixas = None
+        tags_locais = _tags(caminho)
+        # Legado sem DEEZER_PLAYLIST_ID: total local maior que o
+        # do álbum denuncia numeração de coleção (playlist).
+        numero_local = _primeira(tags_locais, "tracknumber")
+        _num_loc, _, _tot_loc = numero_local.partition("/")
+        total_album_catalogo = faixa.total_faixas_album or faixa.total_faixas or 0
+        if _tot_loc.strip().isdigit() and total_album_catalogo and int(_tot_loc) > total_album_catalogo:
+            faixa.numero = None
+            faixa.total_faixas = None
+        playlist_id_local = _primeira(tags_locais, "deezer_playlist_id")
+        if playlist_id_local:
+            # Playlist baixada: posição/total são da coleção,
+            # não do álbum; retag preserva e regrava a origem.
+            faixa.numero = None
+            faixa.total_faixas = None
+            faixa.playlist_id = playlist_id_local
+            faixa.playlist_titulo = _primeira(tags_locais, "deezer_playlist_title")
         grupo = f"{faixa.artista_album or faixa.artista} — {faixa.album}".strip(" —")
-        return caminho, valores, grupo, "", incompleto
+        return caminho, faixa, grupo, "", incompleto
 
     alterados = 0
     erros: list[str] = []
     falhas_catalogo: list[str] = []
     por_grupo: dict[str, int] = {}
-    for caminho, valores, grupo, erro, incompleto in _paralelo_limite(candidatos, buscar, trabalhadores):
-        if erro:
+    for caminho, faixa, grupo, erro, incompleto in _paralelo_limite(candidatos, buscar, trabalhadores):
+        if erro or faixa is None:
             falhas_catalogo.append(erro)
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
             continue
         if incompleto:
             # Grava o que veio, mas sem checkpoint: a retomada
-            # tenta completar gênero/gravadora/UPC do álbum.
+            # tenta completar pelo álbum.
             falhas_catalogo.append(incompleto)
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
-        if not valores:
-            if ao_processar is not None and not dry_run and not incompleto:
-                ao_processar(caminho)  # type: ignore[operator]
-            continue
         antes = _tags(caminho)
+        # Capa só quando ausente: existente nunca é refeita no
+        # retag comum (--force-covers é o caminho p/ refazer).
+        capa: bytes | None = None
+        capa_origem = _escrita.origem_do_comentario(caminho, "capa")
+        if (
+            settings.embed_art
+            and callable(getattr(cliente_real, "baixar_capa", None))
+            and not tem_capa(caminho)
+        ):
+            capa, origem_capa = _capa_album(faixa)
+            if capa and origem_capa:
+                capa_origem = origem_capa
         try:
-            mudancas = _escrita.gravar_valores(caminho, valores, dry_run=dry_run)
+            mudancas = _escrita.gravar(
+                caminho,
+                faixa,
+                multi=multi,
+                qualidade_real=_escrita.origem_do_comentario(caminho, "qualidade"),
+                capa=capa,
+                capa_origem=capa_origem,
+                letra_origem=_escrita.origem_do_comentario(caminho, "letra"),
+                forcar_ordem_comentario=True,
+                dry_run=dry_run,
+                omitir=omitir,
+            )
         except Exception as exc:
             erros.append(f"{caminho}: {exc}")
             if ao_falhar is not None and not dry_run:
@@ -4222,11 +4309,23 @@ def _tags_catalogo_retroativas(
             continue
         alterados += 1
         por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+        depois = _tags(caminho) if not dry_run else antes
+        valores = _escrita.montar_tags(
+            faixa,
+            multi=multi,
+            omitir=omitir,
+        )
         diffs = []
         for chave in mudancas:
+            if chave == "COVER":
+                diffs.append(f"COVER: (ausente) -> {capa_origem or 'embutida'}")
+                continue
             antigo = "; ".join(antes.get(chave.lower(), [])) or "(vazio)"
-            novo = "; ".join(valores.get(chave, []))
-            diffs.append(f"{chave}: {antigo} -> {novo}")
+            novo = "; ".join(depois.get(chave.lower(), valores.get(chave, []))) or "(vazio)"
+            if chave == "COMMENT" and antigo != "(vazio)":
+                diffs.append("COMMENT: slots atualizados (ordem canônica)")
+            else:
+                diffs.append(f"{chave}: {antigo} -> {novo}")
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
         if ao_processar is not None and not dry_run and not incompleto:
             ao_processar(caminho)  # type: ignore[operator]
@@ -4654,7 +4753,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # sozinho não zera estado nenhum.
         catalogo_tags = listar_audio(pasta)
         quer_retag = not getattr(args, "covers_only", False)
-        continuo = bool(getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers)
+        preservar_numeracao = bool(getattr(args, "preserve_track_numbers", False))
+        # Preservação explícita vence a preferência persistida de
+        # numeração contínua (devin PR #14).
+        continuo = bool(
+            (getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers)
+            and not preservar_numeracao
+        )
         # Chave do retag amarrada às opções efetivas que mudam a
         # saída (multi, numeração contínua, toggles omitir): com a
         # chave única, `tags --calcular-replaygain` renovava o
@@ -4667,7 +4772,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             [
                 "tags",
                 "multi" if multi else "single",
-                "continuo" if continuo else "por-disco",
+                "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
             ]
         )
@@ -4760,7 +4865,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if progresso_tags is not None:
                 progresso_tags.marcar(caminho)
 
+        falhos_catalogo: set[str] = set()
+
         def _ao_falhar_catalogo(caminho: str) -> None:
+            falhos_catalogo.add(caminho)
             if dry:
                 return
             if progresso_catalogo is not None:
@@ -4801,10 +4909,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 omitir=omitir,
                 ao_processar=_ao_processar,
                 detalhes=detalhes_tags,
+                arquivos_sem_voto=set(arquivos_catalogo) if quer_catalogo else None,
             )
             if quer_catalogo:
-                # Igual qobuz/tidal: retag também pelo catálogo
-                # (gênero/data/gravadora/UPC/ISRC por DEEZER_ID),
+                # Igual qobuz/tidal: retag completo pelo catálogo
+                # (todas as tags + capa ausente + COMMENT),
                 # agrupado por álbum; --offline fica só local.
                 alterados_cat, erros_cat, grupos_cat = _tags_catalogo_retroativas(
                     args,
@@ -4818,6 +4927,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     detalhes=detalhes_tags,
                     ao_processar=_ao_processar_catalogo,
                     ao_falhar=_ao_falhar_catalogo,
+                    continuo=continuo,
+                    preservar_numeracao=preservar_numeracao,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
@@ -4829,6 +4940,23 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     print(f"[!] {aviso_cat}", file=sys.stderr)
                 for grupo_cat, total_cat in grupos_cat.items():
                     por_grupo[grupo_cat] = max(por_grupo.get(grupo_cat, 0), total_cat)
+                if falhos_catalogo and not dry:
+                    # Catálogo falhou p/ estes: voto local de
+                    # gênero volta a valer como fallback.
+                    _alt_voto, _erros_voto, _grupos_voto = retag_agrupado(
+                        pasta,
+                        dry_run=dry,
+                        multi=multi,
+                        workers=trabalhadores,
+                        continuo=continuo,
+                        arquivos=sorted(falhos_catalogo),
+                        catalogo=catalogo_tags,
+                        omitir=omitir,
+                        ao_processar=_ao_processar,
+                        detalhes=detalhes_tags,
+                    )
+                    ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
+                    alterados = len(ja_contados) if detalhes_tags else alterados + _alt_voto
         if settings.musicbrainz and quer_retag and not dry:
             from deezer_dl.biblioteca.local import _tags as _tags_mb
             from deezer_dl.downloads.downloader import ids_musicbrainz

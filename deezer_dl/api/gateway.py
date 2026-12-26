@@ -170,6 +170,15 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         explicita = False
     duracao = _float_opc(dados.get("DURATION"))
     compositores: list[str] = []
+    creditos: dict[str, list[str]] = {}
+    _papeis_credito = {
+        "lyricist": "LYRICIST",
+        "producer": "PRODUCER",
+        "mixer": "MIXER",
+        "engineer": "ENGINEER",
+        "arranger": "ARRANGER",
+        "conductor": "CONDUCTOR",
+    }
     contribuidores = dados.get("SNG_CONTRIBUTORS")
     if isinstance(contribuidores, dict):
         for papel, nomes in contribuidores.items():
@@ -178,6 +187,8 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
             limpos = [_texto(nome) for nome in nomes if _texto(nome)]
             if str(papel).lower() in ("composer", "compositor"):
                 compositores.extend(limpos)
+            elif str(papel).lower() in _papeis_credito:
+                creditos.setdefault(_papeis_credito[str(papel).lower()], []).extend(limpos)
             elif str(papel).lower() in ("main_artist", "featured_artist", "artist"):
                 artistas.extend(limpos)
         artistas = list(dict.fromkeys(artistas))
@@ -199,6 +210,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         explicita=explicita,
         artistas=artistas,
         compositores=list(dict.fromkeys(compositores)),
+        creditos={k: list(dict.fromkeys(v)) for k, v in creditos.items()},
         capa_url=_capa_gw(_texto(dados.get("ALB_PICTURE"))),
         rank=_inteiro(dados.get("SNG_RANK") or dados.get("RANK")),
         link=f"https://www.deezer.com/track/{_texto(dados.get('SNG_ID'))}" if dados.get("SNG_ID") else "",
