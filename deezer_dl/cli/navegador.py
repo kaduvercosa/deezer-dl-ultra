@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from deezer_dl.biblioteca.local import EXTENSOES
+from deezer_dl.ui.apresentacao import comando as _comando_texto
+from deezer_dl.ui.apresentacao import linha as _linha_pasta
 
 
 def caminho_curto(caminho: str, *, largura: int = 48) -> str:
@@ -150,17 +152,24 @@ class EstadoNavegador:
 def renderizar(estado: EstadoNavegador, *, largura: int = 80) -> list[str]:
     """Texto da tela (fallback/teste): caminho curto + nomes só."""
     linhas = [
-        "=== Escolha um arquivo de áudio ===",
-        f"📂 {caminho_curto(estado.diretorio, largura=max(24, largura - 4))}",
+        _comando_texto("Escolha um arquivo de áudio"),
+        f"📂 Pasta: {caminho_curto(estado.diretorio, largura=max(24, largura - 10))}",
         "",
     ]
+    linhas[1] = _linha_pasta(linhas[1], largura=largura)
     if not estado.entradas:
         linhas.append("   (pasta vazia ou sem arquivos de áudio)")
     for i, item in enumerate(estado.entradas):
         prefixo = "▶ " if i == estado.cursor else "  "
         linhas.append(f" {prefixo}{item.rotulo}"[:largura])
+    import textwrap
+
+    legenda = "[↑↓/jk] Mover · [→/l/Enter] Entrar/Escolher · [←/h] Voltar · [1-9] Ir para · [Esc] Cancelar"
     linhas.append("")
-    linhas.append("[↑↓/jk] Mover  [→/l/Enter] Entrar/Escolher  [←/h] Voltar  [1-9] Ir para  [Esc] Cancelar")
+    for parte in textwrap.wrap(legenda, width=max(20, largura), break_on_hyphens=False):
+        for tecla in ("[↑↓/jk]", "[→/l/Enter]", "[←/h]", "[1-9]", "[Esc]"):
+            parte = parte.replace(tecla, _comando_texto(tecla), 1)
+        linhas.append(parte)
     return linhas
 
 

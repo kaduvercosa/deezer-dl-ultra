@@ -22,6 +22,8 @@ from typing import Any
 from ultra_core.ffmpeg import argv_ffmpeg, descobrir_ffmpeg, executar_ffmpeg
 from ultra_core.qualidade import sondar_qualidade
 
+from deezer_dl.ui.apresentacao import emitir_aviso
+
 # Prazo da decodificação de uma faixa (irmãos: mesmo teto).
 TIMEOUT_VERIFICACAO = 300.0
 
@@ -32,7 +34,9 @@ def _avisar_uma_vez(motivo: str) -> None:
     global _avisou_sem_ffmpeg
     if not _avisou_sem_ffmpeg:
         _avisou_sem_ffmpeg = True
-        print(f"--verify-download indisponível: {motivo}; arquivos mantidos sem verificação de decode.")
+        emitir_aviso(
+            f"Verificação: --verify-download indisponível ({motivo}); arquivos mantidos sem verificação de decode."
+        )
 
 
 def verificar_audio(
@@ -61,7 +65,9 @@ def verificar_audio(
     try:
         resultado = executar_ffmpeg(comando, timeout=timeout)
     except subprocess.TimeoutExpired:
-        print(f"verificação passou do prazo ({timeout:g}s); arquivo mantido: {os.path.basename(caminho)}")
+        emitir_aviso(
+            f"Verificação: passou do prazo ({timeout:g}s); arquivo mantido: {os.path.basename(caminho)}"
+        )
         return True, "timeout da verificação; arquivo mantido"
     except OSError as exc:
         _avisar_uma_vez(f"não foi possível executar o FFmpeg ({type(exc).__name__})")

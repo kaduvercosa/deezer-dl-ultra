@@ -67,7 +67,16 @@ from deezer_dl.downloads.downloader import (
 )
 from deezer_dl.downloads.transferencia import ProgressoTransferencia
 from deezer_dl.nucleo.exceptions import DeezerUltraError
-from deezer_dl.ui.apresentacao import Apresentacao, apresentacao, destino_curto, terminal
+from deezer_dl.ui.apresentacao import (
+    Apresentacao,
+    apresentacao,
+    destino_curto,
+    terminal,
+)
+from deezer_dl.ui.apresentacao import aviso as _aviso_texto
+from deezer_dl.ui.apresentacao import comando as _comando_texto
+from deezer_dl.ui.apresentacao import linha as _linha_texto
+from deezer_dl.ui.apresentacao import prompt as _prompt_texto
 from deezer_dl.ui.home import home_texto, probe_update
 
 COMANDOS = [
@@ -132,12 +141,76 @@ _ALIASES = {
 }
 
 
+def _linha(texto: Any, *, recuo: int = 0) -> None:
+    """Linha solta no desenho único (rótulo/comando accent, resto padrão)."""
+    print(_linha_texto(texto, recuo=recuo))
+
+
+def _aviso(texto: Any, *, erro: bool = False) -> None:
+    """Aviso/erro conciso no desenho único, sempre no stderr."""
+    print(_aviso_texto(texto, erro=erro), file=sys.stderr)
+
+
 class _Parser(argparse.ArgumentParser):
-    """Erro de uso em pt-BR, saída 2, sem despejar a ajuda inteira."""
+    """Erro de uso no desenho único, igual qobuz/tidal, saída 2.
+
+    Uso curto com rótulo em accent, conclusão com símbolo, lista de
+    comandos quebrada na largura estreita (não uma linha de centenas
+    de colunas em inglês) e comando sugerido em accent.
+    """
 
     def error(self, message: str) -> None:  # type: ignore[override]
-        print(f"[!] uso incorreto: {message}", file=sys.stderr)
-        print("Veja: dzdl --help (ou dzdl <comando> --help)", file=sys.stderr)
+        import textwrap
+
+        from ultra_core.ui.apresentacao import colorir_rotulo
+
+        ap = apresentacao()
+        prog = self.prog.strip()
+        if " " not in prog:
+            uso = f"{prog} [FLAGS] COMANDO [ARGUMENTOS]..."
+        else:
+            # Uso curto do subcomando: o format_usage completo despeja
+            # dezenas de flags numa linha só (ilegível no estreito).
+            uso = f"{prog} [opções]"
+        linhas = [_linha_texto(f"Uso: {uso}", largura=ap.largura), ""]
+        escolha = re.search(r"^argument comando: invalid choice: '([^']*)' \(choose from (.+)\)$", message)
+        if escolha:
+            linhas += ap.conclusao(f"Comando desconhecido: '{escolha.group(1)}'.", status="erro")
+            nomes: list[str] = []
+            for acao in self._actions:
+                if isinstance(acao, argparse._SubParsersAction):
+                    nomes = [sub.dest for sub in acao._choices_actions]
+            if nomes:
+                linhas += ["", colorir_rotulo("Comandos:", ap.terminal)]
+                for trecho in textwrap.wrap(
+                    ", ".join(nomes), width=max(20, ap.largura - 2), break_on_hyphens=False
+                ):
+                    linhas.append(
+                        "  "
+                        + " ".join(
+                            _comando_texto(nome.strip(",")) + ("," if nome.endswith(",") else "")
+                            for nome in trecho.split(" ")
+                        )
+                    )
+        else:
+            texto = message
+            texto = re.sub(r"^the following arguments are required: (.+)$", r"faltam argumentos: \1", texto)
+            texto = re.sub(r"^unrecognized arguments: (.+)$", r"argumentos não reconhecidos: \1", texto)
+            texto = re.sub(
+                r"^argument (.+?): invalid (.+?) value: (.+)$", r"valor inválido para \1: \3", texto
+            )
+            texto = re.sub(
+                r"^argument (.+?): invalid choice: '([^']*)' \(choose from (.+)\)$",
+                r"valor inválido para \1: '\2' (use: \3)",
+                texto,
+            )
+            texto = re.sub(r"^argument (.+?): expected one argument$", r"falta o valor de \1", texto)
+            linhas += ap.conclusao(
+                texto[:1].upper() + texto[1:] + ("" if texto.endswith(".") else "."),
+                status="erro",
+            )
+        linhas += ["", *ap.comando_sugerido(f"{prog.split()[0]} --help", rotulo="Para ver a ajuda")]
+        sys.stderr.write("\n".join(linhas) + "\n")
         raise SystemExit(2)
 
 
@@ -997,19 +1070,19 @@ def _escolher_modo_tags(args: argparse.Namespace) -> None:
     if not interativo:
         return
     print()
-    print("O que atualizar?")
-    print("  1) tags e capas   (padrão)")
-    print("  2) só tags        (a capa não é pesquisada nem alterada)")
-    print("  3) só capas       (nenhuma tag é regravada)")
+    _linha("O que atualizar?")
+    _linha("1) tags e capas (padrão)", recuo=2)
+    _linha("2) só tags (a capa não é pesquisada nem alterada)", recuo=2)
+    _linha("3) só capas (nenhuma tag é regravada)", recuo=2)
     # Ctrl+C/EOF cancelam de verdade (CLI retorna 130); Enter é
     # a única resposta vazia que escolhe o padrão.
-    resposta = input("Escolha [1-3, Enter = 1]: ").strip()
+    resposta = input(_prompt_texto("Escolha [1-3, Enter = 1]")).strip()
     if resposta == "2":
         args.tags_only = True
     elif resposta == "3":
         args.covers_only = True
     elif resposta not in ("", "1"):
-        print(f"[!] Opção '{resposta}' não reconhecida: usando tags e capas.", file=sys.stderr)
+        _aviso(f"Opção '{resposta}' não reconhecida: usando tags e capas.")
 
 
 def _comando_sem_dry_run() -> str:
@@ -1727,7 +1800,7 @@ def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pa
     """
     if getattr(args, "abrir_pasta", False):
         if not _abrir_pasta(pasta):
-            print(f"Não consegui abrir a pasta neste sistema; ela é: {pasta}", file=sys.stderr)
+            _aviso(f"Pasta: não consegui abrir neste sistema; ela é {pasta}")
     if getattr(args, "notificar", False) or settings.notificar:
         try:
             from ultra_core.plataforma import notificar
@@ -1805,7 +1878,10 @@ def _avisar_hook(mensagem: str, *, info: bool = False) -> None:
     # hook não vaza para a tela de 32 nem para o resumo.
     if atalho_mod.ativo():
         return
-    print(mensagem if info else f"[!] {mensagem}", file=sys.stderr if not info else sys.stdout)
+    if info:
+        _linha(mensagem)
+    else:
+        _aviso(mensagem)
 
 
 _AVISOS_AUTOMACAO: set[str] = set()
@@ -1939,7 +2015,7 @@ def _palavras_blacklist(args: argparse.Namespace, settings: settings_mod.Setting
     elif palavras and not getattr(args, "_blacklist_avisada", False):
         args._blacklist_avisada = True
         if not atalho_mod.ativo():
-            print(f"Blacklist: {len(palavras)} palavra(s) de {caminho}")
+            _linha(f"Blacklist: {len(palavras)} palavra(s) de {destino_curto(caminho)}")
     return palavras
 
 
@@ -1951,7 +2027,7 @@ def _filtrar_blacklist(
     mantidas, puladas = selecao_mod.filtrar_faixas(faixas, palavras)
     if puladas and not atalho_mod.ativo():
         for faixa, palavra in puladas:
-            print(f"Pulado (blacklist '{palavra}'): {faixa.artista} — {faixa.titulo}".strip(" —"))
+            _linha(f"Pulado: {faixa.artista} — {faixa.titulo} (blacklist '{palavra}')".strip(" —"))
     return mantidas
 
 
@@ -2206,9 +2282,9 @@ def _baixar_ref(
             antes = len(faixas)
             faixas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
             if len(faixas) < antes:
-                print(f"playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
+                _linha(f"Playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
         if not faixas:
-            print(f"playlist {playlist.titulo}: nada a baixar após os filtros")
+            _linha(f"Playlist: {playlist.titulo} — nada a baixar após os filtros")
             # Bloqueio total é decisão permanente (0); filtro de
             # data é temporário, a fila mantém o link (3).
             return 3 if (settings.since_date or settings.before_date) else 0
@@ -2227,7 +2303,7 @@ def _baixar_ref(
     if ref.tipo == "track" or ref.track_id:
         faixa = _buscar_catalogo(args, cliente, "track", ref.track_id or ref.id)
         if not _data_no_intervalo(faixa.data, faixa.ano, settings):
-            print(f"faixa fora do intervalo de datas ({faixa.data or 'sem data'}); nada a baixar")
+            _linha(f"Faixa: fora do intervalo de datas ({faixa.data or 'sem data'}); nada a baixar")
             return 3  # filtrado: fila mantém o link
         if settings.filter_label and not faixa.gravadora and faixa.album_id:
             try:
@@ -2235,7 +2311,7 @@ def _baixar_ref(
             except Exception:
                 pass
         if not _gravadora_confere(faixa.gravadora, settings):
-            print(f"faixa fora da gravadora {settings.filter_label}; nada a baixar")
+            _linha(f"Faixa: fora da gravadora {settings.filter_label}; nada a baixar")
             return 3  # filtrado: fila mantém o link
         if not _filtrar_blacklist(args, settings, [faixa]):
             return 0
@@ -2254,19 +2330,19 @@ def _baixar_ref(
     if ref.tipo == "album":
         album = _buscar_catalogo(args, cliente, "album", ref.id)
         if not _data_no_intervalo(album.data, album.ano, settings):
-            print(f"álbum fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar")
+            _linha(f"Álbum: fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar")
             return 3  # filtrado: fila mantém o link
         if not _gravadora_confere(album.gravadora, settings):
-            print(f"álbum fora da gravadora {settings.filter_label}; nada a baixar")
+            _linha(f"Álbum: fora da gravadora {settings.filter_label}; nada a baixar")
             return 3  # filtrado: fila mantém o link
         if settings.eps and album.record_type and album.record_type != "ep":
-            print(f"--eps: {album.titulo} é {album.record_type}, não EP; nada a baixar")
+            _linha(f"Álbum: {album.titulo} é {album.record_type}, não EP; nada a baixar (--eps)")
             return 3  # filtrado: fila mantém o link
         if not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
         faixas_album = _filtrar_blacklist(args, settings, album.faixas)
         if not faixas_album:
-            print(f"álbum {album.titulo}: todas as faixas na blacklist; nada a baixar")
+            _linha(f"Álbum: {album.titulo} — todas as faixas na blacklist; nada a baixar")
             return 0
         plano = planejar_album(
             settings, cliente, faixas_album, completo=len(faixas_album) == len(album.faixas)
@@ -2342,7 +2418,7 @@ def _filtrar_discografia(albuns: list, settings: settings_mod.Settings, nome_art
     def _cortar(mantidos: list, motivo: str) -> list:
         cortados = total - len(mantidos)
         if cortados:
-            print(f"discografia: {cortados} lançamento(s) fora ({motivo})")
+            _linha(f"Discografia: {cortados} lançamento(s) fora ({motivo})")
         return mantidos
 
     if settings.eps:
@@ -2419,13 +2495,13 @@ def _baixar_artista(
             palavra = selecao_mod.na_blacklist(resultado.titulo, palavras)
             if palavra:
                 if not atalho_mod.ativo():
-                    print(f"Pulado (blacklist '{palavra}'): {resultado.titulo}")
+                    _linha(f"Pulado: {resultado.titulo} (blacklist '{palavra}')")
             else:
                 mantidos.append(resultado)
         albuns = mantidos
     if not albuns:
         raise DeezerUltraError(f"nenhum lançamento de {nome} após os filtros da discografia")
-    print(f"Artista: {nome} -- {len(albuns)} álbum(ns)")
+    _linha(f"Artista: {nome} — {len(albuns)} álbum(ns)")
     _prefetch_alvos(
         args,
         settings,
@@ -2496,7 +2572,7 @@ def _cmd_dl(
     perfil_atual = getattr(args, "perfil", "") or ""
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     if settings.preview and not atalho:
-        print(
+        _linha(
             "Aviso: a prévia oficial de 30s será salva com tags/capa. "
             "Confira os termos do Deezer para o uso que você fará dela; "
             "nesta rodada (--preview) só a prévia de 30s é baixada."
@@ -2533,7 +2609,7 @@ def _cmd_dl(
             if atalho:
                 atalho_mod.registrar_falha(bruto, str(exc))
             else:
-                print(f"[!] {bruto}: {exc}", file=sys.stderr)
+                _aviso(exc, erro=True)
             if codigos_por_alvo is not None:
                 codigos_por_alvo[bruto] = 1
             _registrar_item_fila(item_fila, 1)
@@ -2547,7 +2623,7 @@ def _cmd_dl(
                 if atalho:
                     atalho_mod.registrar_falha(alvo, str(exc))
                 else:
-                    print(f"[!] {alvo}: {exc}", file=sys.stderr)
+                    _aviso(exc, erro=True)
                 codigo_bruto |= 1
                 continue
             if not atalho:
@@ -2627,7 +2703,7 @@ def _cmd_dl(
                         nome_erro = ""
                     atalho_mod.registrar_falha(nome_erro or alvo, str(exc))
                 else:
-                    print(f"[!] {exc}", file=sys.stderr)
+                    _aviso(exc, erro=True)
                 codigo_alvo = 1
             if codigo_alvo == 3:
                 codigo_bruto = 3 if codigo_bruto == 0 else codigo_bruto
@@ -2690,7 +2766,7 @@ def _retag_ref(
             alterados += 1
     verbo = "seriam retagados" if getattr(args, "dry_run", False) else "retagado(s)"
     pastas = sorted(set(raizes.values())) or [plano.pasta]
-    print(f"tag-only: {alterados} arquivo(s) {verbo} em {', '.join(pastas)}")
+    _linha(f"Tags: {alterados} arquivo(s) {verbo} em {', '.join(destino_curto(x) for x in pastas)}")
     return 0
 
 
@@ -2706,12 +2782,12 @@ def _perguntar_qualidade(args: argparse.Namespace, settings: settings_mod.Settin
         return
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
-    print(
+    _linha(
         "Qualidade: 0=MP3 128 · 1=MP3 320 · 2=FLAC · "
         f"3=FLAC Hi-Res (teto 24/192) · p=prévia 30s [atual: {QUALITY_NAMES[settings.quality]}]"
     )
     try:
-        resposta = input("- ").strip().lower()
+        resposta = input(_prompt_texto("Escolha")).strip().lower()
     except EOFError:
         return
     if resposta in ("0", "1", "2", "3"):
@@ -2874,7 +2950,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
         if atalho:
             atalho_mod.registrar_aviso(termo, "nada encontrado")
             return 1
-        print(f"search: nada encontrado para {termo!r} ({tipo})")
+        _linha(f"Busca: nada encontrado para {termo!r} ({tipo})")
         return 1
     if atalho:
         item = resultados[0]
@@ -2917,7 +2993,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             estado_lista, largura=busca_mod.largura_terminal(), preferencia=layout, janela=limite
         ):
             print(linha)
-        print("Baixar: dzdl dl <ID> [--preview] · interativo: dzdl search <termo> --interativo")
+        _linha("Baixar: dzdl dl <ID> [--preview] · interativo: dzdl search <termo> --interativo")
         return 0
 
     multiplo = bool(getattr(args, "multiplo", False))
@@ -2948,7 +3024,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             continue
         if acao == "mais":
             if paginar is None or not paginar(estado):
-                print("search: sem mais resultados")
+                _linha("Busca: sem mais resultados")
             continue
         if acao == "abrir" and selecionados:
             alvo = selecionados[0]
@@ -3004,7 +3080,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
                     )
                 )
             else:
-                print("search: faixa não abre; Enter baixa, f enfileira")
+                _linha("Busca: faixa não abre; Enter baixa, f enfileira")
             continue
         if acao in ("baixar", "enfileirar") and selecionados:
             if getattr(args, "enfileirar", False):
@@ -3013,13 +3089,13 @@ def _cmd_search(args: argparse.Namespace) -> int:
                 for item in selecionados:
                     link = item.link or f"https://www.deezer.com/{item.tipo}/{item.id}"
                     if dry_run:
-                        print(
-                            f"[dry-run] fila: seria adicionado "
+                        _linha(
+                            f"Simulação: seria adicionado à fila "
                             f"[ DEEZER · {item.tipo.upper()} ] {_nome_resultado(item)}"
                         )
                         continue
                     _gravar_item_deezer(link, perfil=getattr(args, "perfil", "") or "", nome=item.rotulo())
-                    print(f"fila: adicionado [ DEEZER · {item.tipo.upper()} ] {_nome_resultado(item)}")
+                    _linha(f"Fila: adicionado [ DEEZER · {item.tipo.upper()} ] {_nome_resultado(item)}")
                 return 0
             _perguntar_qualidade(args, settings)
             for atributo in ("tag_only", "no_sentinel", "atalho", "atalho_json"):
@@ -3030,11 +3106,11 @@ def _cmd_search(args: argparse.Namespace) -> int:
             for posicao, item in enumerate(selecionados, 1):
                 from deezer_dl.cli.colecoes import indice_texto
 
-                print(f"{indice_texto(posicao, total_sel)} Baixando: {_nome_resultado(item)}")
+                _linha(f"{indice_texto(posicao, total_sel)} Baixando: {_nome_resultado(item)}")
                 try:
                     codigo |= _baixar_ref(args, settings, cliente, Referencia(tipo=item.tipo, id=item.id))
                 except DeezerUltraError as exc:
-                    print(f"[!] {exc}", file=sys.stderr)
+                    _aviso(exc, erro=True)
                     codigo |= 1
             return codigo
     return 0
@@ -3059,7 +3135,7 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
         if atalho:
             atalho_mod.registrar_aviso(termo, f"-n {numero} acima do teto de 100; baixando 100")
         else:
-            print(f"lucky: -n {numero} acima do teto de 100; baixando os 100 primeiros")
+            _linha(f"Lucky: -n {numero} acima do teto de 100; baixando os 100 primeiros")
         numero = 100
     cliente = _cliente(args, settings)
     resultados = cliente.buscar(termo, tipo, numero)
@@ -3186,7 +3262,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 if atalho_mod.ativo() or getattr(args, "atalho", False):
                     atalho_mod.registrar_falha(fid, str(buscada))
                 else:
-                    print(f"[!] retry {fid}: {buscada}", file=sys.stderr)
+                    _aviso(f"Retry: faixa {fid} — {buscada}", erro=True)
                 codigo |= 1
                 continue
             faixa = buscada
@@ -3399,7 +3475,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             if quer_json:
                 print(json.dumps({"acao": "reset", "dry_run": True, "backup": destino}, ensure_ascii=False))
             else:
-                print(f"config reset (simulação): backup em {destino}; nada gravado")
+                _linha(f"Config: reset (simulação), backup em {destino_curto(destino)}; nada gravado")
             return 0
         if forcar:
             destino = settings_mod.backup_config("", pasta)
@@ -3407,7 +3483,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             if quer_json:
                 print(json.dumps({"acao": "reset", "backup": destino, "gravado": True}, ensure_ascii=False))
             else:
-                print(f"config reset: padrão gravado (backup: {destino})")
+                _linha(f"Config: reset, padrão gravado (backup: {destino_curto(destino)})")
             return 0
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise DeezerUltraError(
@@ -3430,14 +3506,14 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     )
                 )
             else:
-                print(f"config válida; {len(faltantes)} chave(s) faltante(s) (config completar)")
+                _linha(f"Config: válida; {len(faltantes)} chave(s) faltante(s) (dzdl config completar)")
             return 0
         if args.acao == "backup":
             destino = settings_mod.backup_config(getattr(args, "saida", "") or args.chave, pasta, dry_run=dry)
             if quer_json:
                 print(json.dumps({"backup": destino, "dry_run": dry}, ensure_ascii=False))
             else:
-                print(f"config backup{' (simulação)' if dry else ''}: {destino}")
+                _linha(f"Config: backup{' (simulação)' if dry else ''} em {destino_curto(destino)}")
             return 0
         if args.acao == "exportar":
             dados_export = settings_mod.exportar_config(pasta)
@@ -3455,12 +3531,12 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 if quer_json:
                     print(json.dumps({"exportado": caminho_export}, ensure_ascii=False))
                 else:
-                    print(f"config exportada: {caminho_export} (sem segredos)")
+                    _linha(f"Config: exportada para {destino_curto(caminho_export)} (sem segredos)")
             elif destino_export and dry:
                 if quer_json:
                     print(json.dumps({"exportaria": destino_export, "dry_run": True}, ensure_ascii=False))
                 else:
-                    print(f"config exportar (simulação): {destino_export}; nada gravado")
+                    _linha(f"Config: exportar (simulação) para {destino_curto(destino_export)}; nada gravado")
             else:
                 print(json.dumps(dados_export, ensure_ascii=False, indent=2))
             return 0
@@ -3470,9 +3546,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
             raise DeezerUltraError("uso: dzdl config importar <arquivo.ini|.json> [-y|--force|--dry-run]")
         if not dry and not forcar:
             if sys.stdin.isatty() and sys.stdout.isatty():
-                resposta = input("Importar sobrescreve a config atual (backup antes). Continuar? [s/N]:\n- ")
+                resposta = input(
+                    _prompt_texto("Importar sobrescreve a config atual (backup antes). Continuar? [s/N]")
+                )
                 if resposta.strip().lower() not in ("s", "sim", "y", "yes"):
-                    print("importação cancelada; config mantida")
+                    _linha("Config: importação cancelada; config mantida")
                     return 0
             else:
                 raise DeezerUltraError(
@@ -3491,8 +3569,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 )
             )
         else:
-            print(
-                f"config importar{' (simulação)' if dry else ''}: "
+            _linha(
+                f"Config: importar{' (simulação)' if dry else ''}, "
                 f"{len(chaves_import)} chave(s){' entrariam' if dry else ' importada(s)'}"
             )
         return 0
@@ -3579,7 +3657,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     )
                 )
             else:
-                print(f"config set (simulação): {args.chave} {antigo_valor!r} -> {args.valor!r}")
+                _linha(f"Config: set (simulação), {args.chave} {antigo_valor!r} -> {args.valor!r}")
             return 0
         novo = settings_mod.definir(args.chave, args.valor, pasta)
         if quer_json:
@@ -3840,18 +3918,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from deezer_dl.ui.apresentacao import terminal
 
     term_doctor = terminal(settings.accent_color)
-    print(
-        render_doctor(
-            "Doctor · saúde do ambiente",
-            itens,
-            acoes=[
-                ("dzdl login --browser", "abrir navegador e capturar ARL automaticamente"),
-                ("dzdl login --web", "página local 127.0.0.1:11113 (sem Playwright)"),
-                ("dzdl dl <url>", "baixar completo (ARL) ou --preview para 30s"),
-            ],
-            largura=term_doctor.width(max_width=110),
-            terminal=term_doctor,
-        )
+    painel_doctor = render_doctor(
+        "Doctor · saúde do ambiente",
+        itens,
+        acoes=[
+            ("dzdl login --browser", "abrir navegador e capturar ARL automaticamente"),
+            ("dzdl login --web", "página local 127.0.0.1:11113 (sem Playwright)"),
+            ("dzdl dl <url>", "baixar completo (ARL) ou --preview para 30s"),
+        ],
+        largura=term_doctor.width(max_width=110),
+        terminal=term_doctor,
     )
     ap_doctor = _apresentacao(settings)
     from deezer_dl.ui import retroativos as _retro
@@ -3859,6 +3935,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     falhas_doctor = sum(1 for nivel, _n, _d in itens if nivel == "FALHA")
     avisos_doctor = sum(1 for nivel, _n, _d in itens if nivel == "aviso")
     _retro.emitir(
+        painel_doctor,
         ap_doctor.resumo(
             "Resumo",
             [
@@ -3870,12 +3947,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             status_conclusao="erro" if falhas_doctor else ("atencao" if avisos_doctor else "alterado"),
             comando="dzdl doctor --fix" if avisos_doctor or falhas_doctor else "",
             rotulo_comando="Para corrigir",
-        )
+        ),
     )
     if canario is not None:
         from deezer_dl.cli import canario as canario_mod
 
-        print("\n".join(canario_mod.linhas_relatorio(canario)))
+        print("\n" + "\n".join(canario_mod.linhas_relatorio(canario)))
         return 0 if canario.get("ok") and not falhas_doctor else 1
     return 1 if falhas_doctor else 0
 
@@ -3959,7 +4036,7 @@ def _cmd_perfil(args: argparse.Namespace) -> int:
         )
         return 0
     if dry:
-        print(f"perfil {nome} (simulação): {'recriaria' if existe else 'criaria'} a config; nada gravado")
+        _linha(f"Perfil: {nome} (simulação), {'recriaria' if existe else 'criaria'} a config; nada gravado")
         return 0
     backup_perfil = ""
     if existe and forcar:
@@ -4574,7 +4651,7 @@ def _delegar_item_fila(
         if atalho:
             atalho_mod.registrar_falha(nome_item or link, motivo, programa=dono)
         else:
-            print(f"[!] {nome_item or link}: {motivo}", file=sys.stderr)
+            _aviso(f"Fila: {nome_item or link} — {motivo}", erro=True)
         if not simulacao and not so_tags:
             _mover_item_fila(item, "falhou", erro=motivo)
         return 1
@@ -4615,7 +4692,7 @@ def _delegar_item_fila(
         if atalho:
             atalho_mod.registrar_falha(nome_item or link, motivo, programa=dono)
         else:
-            print(f"[!] {nome_item or link}: {motivo}", file=sys.stderr)
+            _aviso(f"Fila: {nome_item or link} — {motivo}", erro=True)
         if not simulacao and not so_tags:
             _mover_item_fila(item, "falhou", erro=motivo)
         return 1
@@ -4707,26 +4784,33 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         try:
             links_nome = _expandir_alvos(list(links_nome))
         except (DeezerUltraError, OSError) as exc:
-            print(f"[!] {exc}", file=sys.stderr)
+            _aviso(exc, erro=True)
             return 1
         codigo_nome = 0
         for link in links_nome:
             try:
                 dono, tipo, ident = _dono_e_tipo_link(link, args)
             except DeezerUltraError as exc:
-                print(f"[!] {link}: {exc}", file=sys.stderr)
+                _aviso(exc, erro=True)
                 codigo_nome = 1
                 continue
             nome, motivo = _nome_link_fila(link, dono)
-            print(_rotulo_link_fila(dono, tipo, ident, nome))
-            if not nome and motivo:
-                print(f"Sem o nome: {motivo}")
+            rotulo_nome = _rotulo_link_fila(dono, tipo, ident, nome)
+            if atalho:
+                # Atalho: nome em texto puro, uma linha, sem ANSI.
+                print(rotulo_nome)
+                if not nome and motivo:
+                    print(f"Sem o nome: {motivo}")
+            else:
+                _linha(rotulo_nome)
+                if not nome and motivo:
+                    _linha(f"Sem o nome: {motivo}")
         return codigo_nome
     if acao == "adicionar":
         try:
             links = _expandir_alvos(list(args.links))
         except (DeezerUltraError, OSError) as exc:
-            print(f"[!] {exc}", file=sys.stderr)
+            _aviso(exc, erro=True)
             return 1
         flags = _flags_guardadas(args)
         simular = bool(getattr(args, "simular", False))
@@ -4739,16 +4823,16 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 # download resolve de novo.
                 dono, tipo, ident = _dono_e_tipo_link(link, args)
             except DeezerUltraError as exc:
-                print(f"[!] {link}: {exc}", file=sys.stderr)
+                _aviso(exc, erro=True)
                 continue
             nome, motivo = _nome_link_fila(link, dono)
             rotulo = _rotulo_link_fila(dono, tipo, ident, nome)
             if simular:
-                print(f"[simular] entraria na fila única: {rotulo}")
+                _linha(f"Simulação: entraria na fila única: {rotulo}")
                 if flags:
-                    print("  com flags guardadas")
+                    _linha("com flags guardadas", recuo=2)
                 if not nome and motivo:
-                    print(f"Sem o nome: {motivo}")
+                    _linha(f"Sem o nome: {motivo}")
                 adicionados += 1
                 continue
             repetido = False
@@ -4780,7 +4864,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 )
                 estado_adicao = getattr(resultado, "resultado", getattr(resultado, "estado", ""))
                 if estado_adicao == "invalido":
-                    print(f"[!] link não aceito na fila única: {link}", file=sys.stderr)
+                    _aviso(f"Fila: link não aceito na fila única: {link}", erro=True)
                     continue
                 repetido = estado_adicao in ("repetido", "andamento")
                 if nome:
@@ -4794,11 +4878,11 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                             pass
             adicionados += 1
             if repetido:
-                print(f"fila: já estava pendente: {rotulo}")
+                print(rotulo) if atalho else _linha(f"Fila: já estava pendente: {rotulo}")
             else:
-                print(rotulo if atalho else f"fila: adicionado {rotulo}")
+                print(rotulo) if atalho else _linha(f"Fila: adicionado {rotulo}")
             if not nome and motivo:
-                print(f"Sem o nome: {motivo}")
+                print(f"Sem o nome: {motivo}") if atalho else _linha(f"Sem o nome: {motivo}")
         return 0 if adicionados else 1
     # Simulação não grava nada: nem a migração da fila antiga roda.
     itens = _itens_fila(migrar=not (acao in ("baixar", "retry") and getattr(args, "dry_run", False)))
@@ -4878,17 +4962,14 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             # o número exibido nunca seleciona outro item, e 0/-1
             # explícito é erro, não "todos".
             if not 1 <= numero <= len(itens):
-                print(
-                    f"fila: {acao} {numero} não existe: {len(itens)} item(ns) na fila",
-                    file=sys.stderr,
-                )
+                _aviso(f"Fila: {acao} {numero} não existe: {len(itens)} item(ns) na fila", erro=True)
                 return 2
             escolhido = itens[numero - 1]
             if escolhido["estado"] != alvo_estado:
-                print(
-                    f"fila: item {numero} está {escolhido['estado']}, "
+                _aviso(
+                    f"Fila: item {numero} está {escolhido['estado']}, "
                     f"não {'falho' if acao == 'retry' else 'pendente'}",
-                    file=sys.stderr,
+                    erro=True,
                 )
                 return 2
             alvos = [escolhido]
@@ -4899,7 +4980,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             mensagem = (
                 "Fila: nada para baixar." if acao == "baixar" else "Fila: nenhum item falho para repetir."
             )
-            print(mensagem)
+            print(mensagem) if atalho else _linha(mensagem)
             return 0
         if simular:
             for posicao, item in enumerate(alvos, start=1):
@@ -4919,8 +5000,9 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                     if item["programa"] == "deezer"
                     else f"delegaria ao {item['programa']}-dl-ultra"
                 )
-                print(
-                    f"{posicao}/{len(alvos)} · [{str(item['programa']).upper()}] {rotulo} · {destino} (simulação)"
+                _linha(
+                    f"Simulação: {posicao}/{len(alvos)} · [{str(item['programa']).upper()}] "
+                    f"{rotulo} · {destino} (simulação)"
                 )
             return 0
         for atributo in ("tag_only", "no_sentinel", "playlist_as_albums", "no_m3u", "dry_run"):
@@ -5369,7 +5451,7 @@ def _repetir_every(args: argparse.Namespace, rotulo: str, executar: Callable[[],
     codigo = executar()
     if not minutos:
         return codigo
-    print(f"{rotulo}: repetindo a cada {minutos} min (Ctrl+C para parar)")
+    _linha(f"{rotulo}: repetindo a cada {minutos} min (Ctrl+C para parar)")
     while True:
         time.sleep(max(1, int(minutos)) * 60)
         # Rodada nova busca catálogo novo: cache da rodada anterior
@@ -5424,7 +5506,7 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
         if _eh_atalho(args):
             atalho_mod.registrar_aviso("Favoritos", "nenhum favorito na conta")
         else:
-            print("sync-favorites: nenhum favorito na conta (ou todos na blacklist)")
+            _linha("Favoritos: nenhum na conta (ou todos na blacklist)")
         return 0
     return _sync_colecao(
         args,
@@ -5440,7 +5522,7 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
 
 
 def _cmd_favoritos(args: argparse.Namespace) -> int:
-    return _repetir_every(args, "sync-favorites", lambda: _sync_favoritos_uma_vez(args))
+    return _repetir_every(args, "Favoritos", lambda: _sync_favoritos_uma_vez(args))
 
 
 def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
@@ -5457,7 +5539,7 @@ def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
         if _eh_atalho(args):
             atalho_mod.registrar_aviso(playlist.titulo or "Playlist", "playlist vazia; nada removido")
         else:
-            print("sync-playlist: playlist vazia; nada sincronizado e nada local removido")
+            _linha("Playlist: vazia; nada sincronizado e nada local removido")
         return 0
     return _sync_colecao(
         args,
@@ -5473,7 +5555,7 @@ def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
 
 
 def _cmd_sync_playlist(args: argparse.Namespace) -> int:
-    return _repetir_every(args, "sync-playlist", lambda: _sync_playlist_uma_vez(args))
+    return _repetir_every(args, "Playlist", lambda: _sync_playlist_uma_vez(args))
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
@@ -5524,15 +5606,17 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             )
             for caminho, estado, fonte in resultados:
                 if estado == "gravada":
-                    print(f"watch: letra gravada ({fonte}): {caminho}")
+                    _linha(f"Watch: letra gravada ({fonte}): {destino_curto(caminho)}")
                 elif estado == "sem-letra":
-                    print(f"watch: sem letra nos provedores: {caminho}")
+                    _linha(f"Watch: sem letra nos provedores: {destino_curto(caminho)}")
             gravadas = sum(1 for _c, estado, _f in resultados if estado == "gravada")
-            print(f"watch: {len(alvos)} arquivo(s) conferido(s), {gravadas} letra(s) gravada(s) em {pasta}")
+            _linha(
+                f"Watch: {len(alvos)} arquivo(s) conferido(s), {gravadas} letra(s) gravada(s) em {destino_curto(pasta)}"
+            )
         primeira = False
         if getattr(args, "uma_vez", False):
             return 0
-        print(f"watch: observando {pasta} a cada {intervalo:g}s (Ctrl+C para parar)")
+        _linha(f"Watch: observando {destino_curto(pasta)} a cada {intervalo:g}s (Ctrl+C para parar)")
         time.sleep(max(0.1, intervalo))
 
 
@@ -5639,7 +5723,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
                     break
                 print("[!] escolha entre 0 e 1", file=sys.stderr)
             if escolha == "0":
-                print("import-playlist: cancelado; nada baixado")
+                _linha("import-playlist: cancelado; nada baixado")
                 return 0
     matches: list[col.MatchImport] = []
     for posicao, entrada in enumerate(leitura.entradas, 1):
@@ -5784,7 +5868,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         if atalho:
             atalho_mod.registrar_aviso(nome, f"{cortadas_filtro} faixa(s) {motivo_filtro}")
         else:
-            print(f"import-playlist: {cortadas_filtro} faixa(s) {motivo_filtro}")
+            _linha(f"import-playlist: {cortadas_filtro} faixa(s) {motivo_filtro}")
         codigo |= 3
     if not faixas:
         return codigo or 3
@@ -5859,7 +5943,7 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
-            print(
+            _linha(
                 f"export-playlist: prévia de '{nome}' ({len(payload['tracks'])} faixa(s)) "
                 f"p/ {destino}; nada gravado"
             )
@@ -5868,7 +5952,7 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        print(f"export-playlist: {len(payload['tracks'])} faixa(s) em {destino}")
+        _linha(f"export-playlist: {len(payload['tracks'])} faixa(s) em {destino}")
     return 0
 
 
@@ -5981,7 +6065,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
                     )
                 )
             else:
-                print(f"update: {mensagem}; origem {origem.modo} ({origem.detalhe})")
+                _linha(f"Update: {mensagem}; origem {origem.modo} ({origem.detalhe})")
             return 0
         raise DeezerUltraError(f"não foi possível verificar atualização: HTTP {exc.code}") from exc
     except OSError as exc:
@@ -6114,7 +6198,7 @@ def _pasta_local(args: argparse.Namespace, settings: settings_mod.Settings) -> s
     pasta = os.path.expanduser(pasta)
     if args.comando == "inspect":
         if not os.path.exists(pasta):
-            raise DeezerUltraError(f"arquivo ou pasta não encontrado: {pasta}")
+            raise DeezerUltraError(f"Inspect: arquivo ou pasta não encontrado: {destino_curto(pasta)}")
     elif not os.path.isdir(pasta):
         raise DeezerUltraError(
             f"pasta não encontrada: {pasta} (configure com "
@@ -6893,7 +6977,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 inicial = os.getcwd() if os.path.isdir(os.getcwd()) else os.path.expanduser("~")
             escolhido = navegar(inicial, accent=settings.accent_color)
             if not escolhido:
-                print("inspect: cancelado")
+                _linha("Inspect: cancelado")
                 return 0
             args.pasta = escolhido
     pasta = _pasta_local(args, settings)
@@ -7548,7 +7632,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
 
             alvo_abrir = pasta if os.path.isdir(pasta) else os.path.dirname(os.path.abspath(pasta))
             if paths_mod.eh_ios():
-                print("inspect --abrir: no iOS/a-Shell nada abre (pasta já está no aparelho)")
+                _linha("Inspect: --abrir no iOS/a-Shell nada abre (pasta já está no aparelho)")
             elif sys.platform == "darwin":
                 subprocess.Popen(["open", alvo_abrir])
             elif os.name == "nt":
@@ -7801,12 +7885,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         omitir = _tags_escrita.toggles_ligados(settings)
         calcular_rg = bool(getattr(args, "calcular_replaygain", False))
         if getattr(args, "replaygain_tolerante", False) and not calcular_rg:
-            print("[!] --replaygain-tolerante exige --calcular-replaygain; opção ignorada.", file=sys.stderr)
+            _aviso("ReplayGain: --replaygain-tolerante exige --calcular-replaygain; opção ignorada.")
         if calcular_rg and settings.no_replaygain_tag:
-            print(
-                "[!] --calcular-replaygain com no_replaygain_tag ligado: nada será calculado.",
-                file=sys.stderr,
-            )
+            _aviso("ReplayGain: --calcular-replaygain com no_replaygain_tag ligado; nada será calculado.")
             calcular_rg = False
         # Progresso resume/incremental com checkpoint SEPARADO por
         # etapa (tags x replaygain), marcado por arquivo assim que
@@ -8061,7 +8142,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 # Catálogo indisponível não derruba o retag local:
                 # aviso conciso, resultado local continua válido.
                 for aviso_cat in erros_cat:
-                    print(f"[!] {aviso_cat}", file=sys.stderr)
+                    _aviso(aviso_cat)
                 for grupo_cat, total_cat in grupos_cat.items():
                     por_grupo[grupo_cat] = max(por_grupo.get(grupo_cat, 0), total_cat)
                 if falhos_catalogo and not dry:
@@ -8199,7 +8280,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             else:
                 with open(os.path.expanduser(args.report), "w", encoding="utf-8") as fh:
                     fh.write(texto + "\n")
-                print(f"tags: relatório em {args.report}")
+                _linha(f"Tags: relatório em {destino_curto(args.report)}")
         elif quer_json:
             print(json.dumps(relatorio, ensure_ascii=False, indent=2))
         else:
@@ -9107,13 +9188,13 @@ def _main_interno(argv: list[str] | None = None) -> int:
         try:
             args.perfil = settings_mod.perfil_do_ambiente()
         except Exception as exc:
-            print(f"[!] {exc}", file=sys.stderr)
+            _aviso(exc, erro=True)
             return 2
     elif getattr(args, "perfil", ""):
         try:
             args.perfil = settings_mod.validar_nome_perfil(args.perfil)
         except Exception as exc:
-            print(f"[!] {exc}", file=sys.stderr)
+            _aviso(exc, erro=True)
             return 2
     args._argv_bruto = bruto
     args.atalho = bool(getattr(args, "atalho", False)) or atalho_mod.ativo()
@@ -9133,9 +9214,11 @@ def _main_interno(argv: list[str] | None = None) -> int:
             )
             if os.path.isfile(destino):
                 os.remove(destino)
-                print(f"purge: índice local apagado ({destino}); rode dzdl sync-db p/ recriar")
+                _linha(
+                    f"Purge: índice local apagado ({destino_curto(destino)}); rode dzdl sync-db p/ recriar"
+                )
             else:
-                print("purge: nenhum índice local para apagar")
+                _linha("Purge: nenhum índice local para apagar")
             return 0
         if args.show_config:
             args.acao, args.chave, args.valor, args.json = "show", "", "", False
@@ -9184,11 +9267,15 @@ def _main_interno(argv: list[str] | None = None) -> int:
             return _cmd_auth(args)
         if comando == "logout":
             if auth.tem_login(_pasta_perfil(args)) and not args.yes and sys.stdin.isatty():
-                resposta = input("Apagar a sessão guardada? [s/N]:\n- ").strip().lower()
+                resposta = input(_prompt_texto("Apagar a sessão guardada? [s/N]")).strip().lower()
                 if resposta not in ("s", "sim", "y", "yes"):
-                    print("logout cancelado; sessão mantida")
+                    _linha("Logout: cancelado; sessão mantida")
                     return 0
-            print("sessão removida" if auth.logout(_pasta_perfil(args)) else "sem sessão guardada")
+            _linha(
+                "Logout: sessão removida"
+                if auth.logout(_pasta_perfil(args))
+                else "Logout: sem sessão guardada"
+            )
             return 0
         if comando == "retry":
             return _cmd_retry(args)
@@ -9233,15 +9320,13 @@ def _main_interno(argv: list[str] | None = None) -> int:
             args.acao = "adicionar"
             return _cmd_fila(args)
         if comando == "atalho":
-            print(
-                "Atalho do iOS (a-Shell, Long Command):\n"
-                "  dzdl adicionar --atalho <url>  (confirma com Artista — Título)\n"
-                "  dzdl dl --atalho @fila      (baixa a fila única; telas de 32)\n"
-                "  dzdl dl --atalho <url> --preview\n"
-                "  dzdl fila baixar --atalho   (ordem global, delega qobuz/tidal)\n"
-                "  dzdl fila retry --atalho    (só o que falhou)\n"
-                "No fim sai só o resumo total, em texto puro."
-            )
+            _linha("Atalho: iOS (a-Shell, Long Command)")
+            _linha("dzdl adicionar --atalho <url> (confirma com Artista — Título)", recuo=2)
+            _linha("dzdl dl --atalho @fila (baixa a fila única; telas de 32)", recuo=2)
+            _linha("dzdl dl --atalho <url> --preview", recuo=2)
+            _linha("dzdl fila baixar --atalho (ordem global, delega qobuz/tidal)", recuo=2)
+            _linha("dzdl fila retry --atalho (só o que falhou)", recuo=2)
+            _linha("Resumo: no fim sai só o total, em texto puro.")
             return 0
         if comando == "perfis":
             return _cmd_perfis(args)
@@ -9253,7 +9338,7 @@ def _main_interno(argv: list[str] | None = None) -> int:
     except EOFError:
         return 130
     except (DeezerUltraError, ValueError, OSError) as exc:
-        print(f"[!] {exc}", file=sys.stderr)
+        _aviso(exc, erro=True)
         return 1
 
 
@@ -9276,7 +9361,12 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
         terminal = bool(getattr(sys.stdout, "isatty", lambda: False)()) or paths_mod.eh_ios()
         quiet = modo_env == "quiet" or "--quiet" in argv
         viva = terminal and not atalho and not json_modo
+        try:
+            accent_demora = settings_mod.carregar(persistir=False).accent_color
+        except Exception:
+            accent_demora = ""
         configurar_demora(
+            accent=accent_demora or None,
             quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
             json_modo=json_modo,

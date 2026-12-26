@@ -20,7 +20,7 @@ from collections.abc import Callable
 
 from deezer_dl.api import auth, oauth
 from deezer_dl.nucleo.exceptions import AuthError
-from deezer_dl.ui.apresentacao import apresentacao
+from deezer_dl.ui.apresentacao import apresentacao, emitir_linha, prompt
 
 Perguntar = Callable[[str], str]
 Oculto = Callable[[str], str]
@@ -398,7 +398,9 @@ def executar_login(
                 )
             )
         )
-        resposta = perguntar("Manter login atual? [Enter/trocar]:\n- ").strip().lower()
+        resposta = (
+            perguntar(prompt("Manter login atual? [Enter/trocar]", accent_color=accent)).strip().lower()
+        )
         if resposta not in ("trocar", "t", "sim", "s"):
             return False, str(estado.get("app_id") or app_id_atual)
     titulos = {
@@ -411,16 +413,16 @@ def executar_login(
     }
     print("\n".join(ap.painel(titulos.get(metodo, "Login Deezer"), linhas=instrucoes_oauth())))
     if permitir_pular:
-        resposta = perguntar("Entrar agora? [S/n]:\n- ").strip().lower()
+        resposta = perguntar(prompt("Entrar agora? [S/n]", accent_color=accent)).strip().lower()
         if resposta in ("n", "nao", "não", "no"):
-            print("Login pulado: catálogo público funciona sem login.")
+            emitir_linha("Login: pulado; catálogo público funciona sem login.", accent)
             return False, app_id_atual
     if metodo == "token":
-        token = oculto("Cole o access_token (oculto):\n- ").strip()
+        token = oculto(prompt("Cole o access_token (oculto)", accent_color=accent)).strip()
         if not token:
             raise AuthError("nenhum token colado; nada foi guardado")
         sessao = _validar_e_guardar(token, app_id_atual, pasta, "token")
-        print(f"Login guardado: {sessao.nome or sessao.usuario_id}")
+        emitir_linha(f"Login: guardado para {sessao.nome or sessao.usuario_id}", accent)
         return True, app_id_atual
     if metodo == "browser":
         from deezer_dl.api import browser_login
@@ -430,10 +432,12 @@ def executar_login(
         arl_valor, usuario = browser_login.capturar_arl_playwright(
             navegador=motor,
             validador=ClienteDeezer().validar_arl_completo,
-            on_status=print,
+            on_status=lambda texto: emitir_linha(texto, accent),
         )
         sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-browser")
-        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        emitir_linha(
+            f"Login: validado para {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})", accent
+        )
         return True, ""
     if metodo == "from-browser":
         from deezer_dl.api import browser_login
@@ -444,9 +448,10 @@ def executar_login(
             validador=ClienteDeezer().validar_arl_completo,
         )
         sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-cookie")
-        print(
-            f"Login Deezer capturado de {encontrado}: "
-            f"{sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})"
+        emitir_linha(
+            f"Login: capturado de {encontrado} para "
+            f"{sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})",
+            accent,
         )
         return True, ""
     if metodo == "web":
@@ -457,35 +462,40 @@ def executar_login(
             porta=porta,
             abrir_navegador=abrir_navegador,
             validador=ClienteDeezer().validar_arl_completo,
-            on_status=print,
+            on_status=lambda texto: emitir_linha(texto, accent),
         )
         sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-web")
-        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        emitir_linha(
+            f"Login: validado para {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})", accent
+        )
         return True, ""
     if metodo == "arl":
-        arl_valor = oculto("Cole sua credencial ARL (entrada oculta):\n- ").strip()
+        arl_valor = oculto(prompt("Cole sua credencial ARL (entrada oculta)", accent_color=accent)).strip()
         if not arl_valor:
             raise AuthError("nenhuma credencial ARL informada; nada foi guardado")
         sessao = _validar_e_guardar_arl(arl_valor, pasta, metodo="arl")
-        print(f"Login Deezer validado: {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})")
+        emitir_linha(
+            f"Login: validado para {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})", accent
+        )
         return True, ""
-    app_id = perguntar(f"app_id do seu aplicativo [{app_id_atual}]:\n- ").strip() or app_id_atual
+    app_id = perguntar(prompt("app_id do seu aplicativo", app_id_atual, accent)).strip() or app_id_atual
     if not app_id:
         raise AuthError("app_id vazio: crie o aplicativo em developers.deezer.com/myapps")
     redirect = (
-        perguntar("redirect_uri do aplicativo [https://localhost/callback]:\n- ").strip()
+        perguntar(prompt("redirect_uri do aplicativo", "https://localhost/callback", accent)).strip()
         or "https://localhost/callback"
     )
     url = oauth.url_autorizacao(app_id, redirect)
-    print("\nAbra esta URL no navegador:\n")
+    print()
+    emitir_linha("Abra esta URL no navegador:", accent)
     print(url)
     print()
-    colado = oculto("Cole a URL de retorno completa ou só o código (oculto):\n- ")
+    colado = oculto(prompt("Cole a URL de retorno completa ou só o código (oculto)", accent_color=accent))
     codigo = oauth.extrair_codigo(colado)
-    secret = oculto("Secret do aplicativo (oculto, não é gravado):\n- ").strip()
+    secret = oculto(prompt("Secret do aplicativo (oculto, não é gravado)", accent_color=accent)).strip()
     if not secret:
         raise AuthError("secret vazio; nada foi guardado")
     token = oauth.trocar_codigo(app_id, secret, codigo)
     sessao = _validar_e_guardar(token, app_id, pasta, "oauth")
-    print(f"Login guardado: {sessao.nome or sessao.usuario_id}")
+    emitir_linha(f"Login: guardado para {sessao.nome or sessao.usuario_id}", accent)
     return True, app_id

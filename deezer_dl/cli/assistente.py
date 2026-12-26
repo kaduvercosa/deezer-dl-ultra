@@ -21,21 +21,24 @@ from deezer_dl.cli import login as login_mod
 from deezer_dl.configuracao import settings as settings_mod
 from deezer_dl.configuracao.constants import QUALITY_LABELS, QUALITY_NAMES
 from deezer_dl.nucleo.exceptions import ConfigError
-from deezer_dl.ui.apresentacao import apresentacao
+from deezer_dl.ui.apresentacao import apresentacao, emitir_aviso, emitir_linha, prompt, terminal
 
 ETAPAS = ["Cor de destaque", "Login", "Pasta", "Qualidade", "Nomes", "Preferências"]
 Perguntar = Callable[[str, str], str]
 
 
 def _perguntar(rotulo: str, atual: str = "") -> str:
-    sufixo = f" [{atual}]" if atual else ""
-    resposta = input(f"{rotulo}{sufixo}:\n- ").strip()
+    resposta = input(prompt(rotulo, atual)).strip()
     return resposta or atual
 
 
 def _etapa(numero: int, nome: str, accent: str) -> None:
-    ap = apresentacao(accent)
-    print("\n" + "\n".join(ap.pares([(f"[ Etapa {numero} de 6 · {nome} ]", "")])))
+    # Igual qobuz: respiro antes e depois, título em accent/negrito.
+    term = terminal(accent)
+    titulo = f"[ Etapa {numero} de 6 · {nome} ]"
+    if term.cor_ligada:
+        titulo = f"{term.accent.escape}\x1b[1m{titulo}{term.c(chr(27) + '[0m')}"
+    print(f"\n{titulo}\n")
 
 
 def _sim_nao(perguntar: Perguntar, rotulo: str, atual: bool) -> bool:
@@ -46,7 +49,7 @@ def _sim_nao(perguntar: Perguntar, rotulo: str, atual: bool) -> bool:
             return True
         if resposta in ("n", "nao", "não", "no", "false", "0"):
             return False
-        print("[!] responda s ou n")
+        emitir_aviso("Responda s ou n")
 
 
 def _exemplo_pasta(formato: str) -> str:
@@ -150,7 +153,7 @@ def executar(
                 perguntar("Pasta de download", settings.directory), "directory"
             )
             os.makedirs(settings.directory, exist_ok=True)
-            print(f"Pasta pronta: {settings.directory}")
+            emitir_linha(f"Pasta pronta: {settings.directory}")
             marcar(4)
 
         # 4. Qualidade pedida (tier; a real é por faixa).
@@ -158,14 +161,14 @@ def executar(
             marcar(4)
             _etapa(4, "Qualidade", settings.accent_color)
             for codigo in sorted(QUALITY_NAMES):
-                print(f"  {codigo}. {QUALITY_NAMES[codigo]}: {QUALITY_LABELS[codigo]}")
-            print("  A qualidade mostrada é sempre a real de cada faixa.")
+                emitir_linha(f"{codigo}. {QUALITY_NAMES[codigo]}: {QUALITY_LABELS[codigo]}", recuo=2)
+            emitir_linha("Qualidade: a mostrada é sempre a real de cada faixa.", recuo=2)
             while True:
                 bruto = perguntar("Qualidade pedida", str(settings.quality)).strip()
                 if bruto.isdigit() and int(bruto) in QUALITY_NAMES:
                     settings.quality = int(bruto)
                     break
-                print("[!] escolha 0 (MP3 128), 1 (MP3 320) ou 2 (FLAC)")
+                emitir_aviso("Escolha 0 (MP3 128), 1 (MP3 320) ou 2 (FLAC)")
             marcar(5)
 
         # 5. Nomes com atual + exemplo.
@@ -173,9 +176,9 @@ def executar(
             marcar(5)
             _etapa(5, "Nomes", settings.accent_color)
             settings.folder_format = perguntar("Nome da pasta", settings.folder_format)
-            print(f"Exemplo: {_exemplo_pasta(settings.folder_format)}")
+            emitir_linha(f"Exemplo: {_exemplo_pasta(settings.folder_format)}")
             settings.track_format = perguntar("Nome da faixa", settings.track_format)
-            print(f"Exemplo: {_exemplo_faixa(settings.track_format)}")
+            emitir_linha(f"Exemplo: {_exemplo_faixa(settings.track_format)}")
             settings.playlist_folder = perguntar("Nome da pasta de playlist", settings.playlist_folder)
             marcar(6)
 
@@ -191,7 +194,7 @@ def executar(
                 if formato in ("lrc", "ttml", "ambos"):
                     settings.lyrics_format = formato
                     break
-                print("[!] escolha lrc, ttml ou ambos")
+                emitir_aviso("Escolha lrc, ttml ou ambos")
             while True:
                 local = (
                     perguntar("Local da letra (embutida/arquivo/ambos)", settings.lyrics_location)
@@ -201,12 +204,12 @@ def executar(
                 if local in ("embutida", "arquivo", "ambos"):
                     settings.lyrics_location = local
                     break
-                print("[!] escolha embutida, arquivo ou ambos")
+                emitir_aviso("Escolha embutida, arquivo ou ambos")
             settings.save_lrc = settings.lyrics_location in ("arquivo", "ambos")
             settings.lyrics_word_sync = _sim_nao(
                 perguntar, "Sincronização por palavra (word-sync)? [s/n]", settings.lyrics_word_sync
             )
-            print(
+            emitir_linha(
                 "Tradução automática: sem tradução humana, as linhas da letra "
                 "são enviadas ao Google Tradutor web não oficial."
             )
@@ -227,14 +230,15 @@ def executar(
             if bruto.isdigit() and 1 <= int(bruto) <= 16:
                 settings.max_workers = int(bruto)
                 break
-            print("[!] escolha um número de 1 a 16")
+            emitir_aviso("Escolha um número de 1 a 16")
         settings.validate()
         marcar(6)
     except (KeyboardInterrupt, EOFError):
-        print("\nConfiguração interrompida; o feito ficou gravado e a próxima abertura retoma daqui.")
+        print()
+        emitir_linha("Configuração: interrompida; o feito ficou gravado e a próxima abertura retoma daqui.")
         return 130
     except (ConfigError, ValueError) as exc:
-        print(f"[!] {exc}")
+        emitir_aviso(exc, erro=True)
         return 1
 
     ap = apresentacao(settings.accent_color)
@@ -265,9 +269,11 @@ def executar(
     except (KeyboardInterrupt, EOFError):
         return 130
     if confirma in ("n", "nao", "não", "no"):
-        print("Não confirmado; as etapas feitas ficaram gravadas e a próxima abertura retoma.")
+        emitir_linha(
+            "Configuração: não confirmado; as etapas feitas ficaram gravadas e a próxima abertura retoma."
+        )
         return 130
     settings.assistente_incompleto = 0
     settings_mod.salvar(settings, pasta)
-    print("Próximos passos: dzdl doctor, depois dzdl search <termo>")
+    emitir_linha("Próximos passos: dzdl doctor, depois dzdl search <termo>")
     return 0

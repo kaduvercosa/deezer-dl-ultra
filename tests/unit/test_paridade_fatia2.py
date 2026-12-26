@@ -260,7 +260,7 @@ def test_search_interativo_enfileirar(cli_busca, monkeypatch, capsys):
     itens = [json.loads(p.read_text()) for p in fila.glob("*.link")]
     assert itens and itens[0]["programa"] == "deezer"
     assert itens[0]["nome"] == "Daft Punk"
-    assert "fila: adicionado" in capsys.readouterr().out
+    assert "Fila: adicionado" in capsys.readouterr().out
 
 
 # -- pipeline -------------------------------------------------------------------

@@ -84,7 +84,7 @@ def parse_referencia(texto: str) -> Referencia:
     if bruto.lower().startswith("deezer://"):
         bruto = "https://www.deezer.com/" + bruto[len("deezer://") :].lstrip("/")
     if eh_link_curto(bruto):
-        raise DeezerUltraError(f"link curto do Deezer precisa ser resolvido antes do parse: {texto!r}")
+        raise DeezerUltraError(f"Link: link curto do Deezer precisa ser resolvido antes do parse: {texto!r}")
     partes = [p for p in urlparse(_normalizar_url(bruto)).path.split("/") if p]
     # deezer.com/track/123, deezer.com/br/album/123
     for i, parte in enumerate(partes[:-1]):
@@ -92,7 +92,7 @@ def parse_referencia(texto: str) -> Referencia:
         if tipo and eh_id(partes[i + 1]):
             return Referencia(tipo=tipo, id=partes[i + 1])
     raise DeezerUltraError(
-        f"referência Deezer não reconhecida: {texto!r} "
+        f"Link: referência Deezer não reconhecida: {texto!r} "
         "(use URL de faixa/álbum/artista/playlist, link curto ou o ID numérico)"
     )
 
@@ -115,7 +115,7 @@ def resolver_referencia(
         )
         if eh_link_curto(url_final):
             raise DeezerUltraError(
-                f"o link curto do Deezer não redirecionou para faixa/álbum/artista/playlist: {texto!r}"
+                f"Link: o link curto não redirecionou para faixa/álbum/artista/playlist: {texto!r}"
             )
         return parse_referencia(url_final)
     return parse_referencia(bruto)

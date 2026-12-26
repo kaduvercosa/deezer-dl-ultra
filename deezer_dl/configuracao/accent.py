@@ -139,6 +139,12 @@ def avisar_accent_invalido(valor: object, aviso: str | None) -> None:
         return
     _AVISADOS.add(chave)
     try:
+        # Desenho único (marcador/rótulo accent, quebra estreita);
+        # import preguiçoso p/ não criar ciclo ui -> configuracao.
+        from deezer_dl.ui.apresentacao import aviso as _aviso_texto
+
+        print(_aviso_texto(aviso), file=sys.stderr)
+    except ImportError:
         print(f"[!] {aviso}", file=sys.stderr)
     except (OSError, ValueError):
         # stderr fechado (ex.: `config show --json 2>&-`): o aviso se

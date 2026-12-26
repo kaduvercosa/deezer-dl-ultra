@@ -180,7 +180,9 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
         try:
             fechar()
         except Exception as exc:  # lote interrompido: avisa, não some
-            print(f"aviso: diário de undo não gravado ({diario}): {exc}")
+            from deezer_dl.ui.apresentacao import emitir_aviso
+
+            emitir_aviso(f"Undo: diário não gravado ({diario}): {exc}")
 
     atexit.register(_fechar_no_atexit)
     return fechar

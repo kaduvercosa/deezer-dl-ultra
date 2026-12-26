@@ -38,6 +38,9 @@ from ultra_core.ui.seletor import (
 from ultra_core.ui.texto import alinhar, truncar
 
 from deezer_dl.api.models import ResultadoBusca
+from deezer_dl.ui.apresentacao import aviso as _aviso_texto
+from deezer_dl.ui.apresentacao import comando as _comando_texto
+from deezer_dl.ui.apresentacao import linha as _linha_texto
 
 # Abaixo disto (a-Shell no iPhone) o auto vira compacto.
 LARGURA_COMPACTO_AUTO = 60
@@ -202,12 +205,14 @@ def renderizar(
     largura: int = 80,
     preferencia: str = "auto",
     janela: int = 15,
+    accent: str = "",
 ) -> list[str]:
-    """Linhas do seletor (tabela/cartão/compacto) em texto puro."""
+    """Linhas do seletor (tabela/cartão/compacto); rótulo/legenda accent."""
     largura = max(24, int(largura))
     layout = layout_efetivo(preferencia, estado.tipo, largura, estado.multiplo)
     titulo = estado.titulo or f"Busca ({_TIPOS_ROTULO.get(estado.tipo, estado.tipo)})"
-    linhas = [truncar(f"{titulo} — {len(estado.itens)} resultado(s) [{layout}]", largura)]
+    cabeca = truncar(f"{titulo} — {len(estado.itens)} resultado(s) [{layout}]", largura)
+    linhas = [_linha_texto(cabeca, accent, largura=largura), ""]
     if not estado.itens:
         linhas.append("  nada encontrado")
         return linhas
@@ -278,13 +283,14 @@ def renderizar(
                 linhas.append(truncar(f"     {detalhe} · id {item.id}", largura))
     if inicio > 0 or inicio + janela < len(estado.itens):
         linhas.append(f"  … mostrando {inicio + 1}-{inicio + len(visiveis)} de {len(estado.itens)}")
-    linhas.append(
-        truncar(
-            "↑↓ mover · espaço marcar · Enter baixar · f enfileirar · → abrir · "
-            "← voltar · m mais · s data · q sair",
-            largura,
-        )
+    legenda = truncar(
+        "↑↓ mover · espaço marcar · Enter baixar · f enfileirar · → abrir · "
+        "← voltar · m mais · s data · q sair",
+        largura,
     )
+    for tecla in ("↑↓", "espaço", "Enter", "f", "→", "←", "m", "s", "q"):
+        legenda = legenda.replace(f"{tecla} ", f"{_comando_texto(tecla, accent)} ", 1)
+    linhas += ["", legenda]
     return linhas
 
 
@@ -430,7 +436,9 @@ def selecionar_textual(
     while True:
         for linha in renderizar(estado, largura=largura, preferencia=preferencia):
             imprimir(linha)
-        imprimir("Seleção (1,3-5 baixar · f 1 enfileirar · o 1 abrir · m mais · b voltar · q sair):")
+        imprimir(
+            _linha_texto("Seleção: 1,3-5 baixar · f 1 enfileirar · o 1 abrir · m mais · b voltar · q sair")
+        )
         try:
             bruto = ler("- ").strip()
         except EOFError:
@@ -452,12 +460,12 @@ def selecionar_textual(
             # ``f 99`` enfileirava outro item (review devin PR #7).
             # Sem número, o foco é o alvo, como antes.
             if resto.strip() and not _selecao_exata(resto, len(estado.itens)):
-                imprimir("[!] seleção inválida; escolha um item da lista")
+                imprimir(_aviso_texto("Seleção inválida: escolha um item da lista"))
                 continue
             indices = interpretar_selecao(resto, len(estado.itens))
             if not indices:
                 if not estado.itens:
-                    imprimir("[!] seleção inválida; escolha um item da lista")
+                    imprimir(_aviso_texto("Seleção inválida: escolha um item da lista"))
                     continue
                 indices = [estado.foco]
             acao = {"f": "enfileirar", "enfileirar": "enfileirar", "o": "abrir", "abrir": "abrir"}.get(
@@ -470,7 +478,7 @@ def selecionar_textual(
         if _selecao_exata(bruto, len(estado.itens)):
             indices = interpretar_selecao(bruto, len(estado.itens))
             return "baixar", [estado.itens[i] for i in indices]
-        imprimir("[!] seleção inválida; use números como 1 ou 1,3-5 (q sai)")
+        imprimir(_aviso_texto("Seleção inválida: use números como 1 ou 1,3-5 (q sai)"))
 
 
 def selecionar_tui(

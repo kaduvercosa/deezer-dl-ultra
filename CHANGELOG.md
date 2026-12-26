@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Telas básicas/design igual qobuz/tidal em todos os modos:
+  comandos e rótulos antes de `:` em `accent_color`, explicações
+  na cor padrão, respiro entre painéis/etapas/blocos e quebra
+  alinhada na tela estreita — inclusive avisos de demora (com o
+  accent do usuário), fallback, erro, prompt e resumo. Erro de
+  uso em pt-BR com comandos quebrados; home respeita `COLUMNS`
+  (DZDL no estreito). JSON/completion/Atalho seguem texto puro.
+
 - Pasta `skills/` do projeto (sem mudança de comportamento nem de
   versão): skill curta do deezer-dl-ultra com arquitetura/comandos e
   ponte para a skill compartilhada dos programas ultra no ultra-core,
