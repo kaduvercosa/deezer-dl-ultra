@@ -4072,6 +4072,107 @@ def _capas_retroativas(
     return gravadas, erros
 
 
+def _curto(caminho: str, pasta: str = "") -> str:
+    """Caminho curto p/ painel/lista retroativa (JSON segue completo)."""
+    from deezer_dl.cli.navegador import caminho_curto
+
+    if pasta and os.path.isdir(pasta):
+        relativo = os.path.relpath(caminho, pasta)
+        if not relativo.startswith(".." + os.sep):
+            return relativo
+    return caminho_curto(caminho)
+
+
+def _tags_catalogo_retroativas(
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    pasta: str,
+    arquivos: list[str],
+    *,
+    multi: bool,
+    dry_run: bool,
+    omitir: tuple[str, ...],
+    trabalhadores: int,
+    detalhes: dict[str, list[tuple[str, list[str]]]],
+    cliente: object = None,
+) -> tuple[int, list[str], dict[str, int]]:
+    """Retag pelo catálogo Deezer, agrupado por álbum (igual irmãos).
+
+    Só arquivo com DEEZER_ID; uma busca por faixa, álbum reaproveitado
+    p/ gênero/data/gravadora/UPC. Grava só valor real do catálogo
+    (nunca apaga com vazio): GENRE/DATE/LABEL/UPC/ISRC, respeitando
+    multi_tags e toggles no_*_tag. Diff por arquivo em ``detalhes``.
+    """
+    from deezer_dl.biblioteca.local import _primeira, _tags
+    from deezer_dl.tags import escrita as _escrita
+
+    candidatos: list[tuple[str, str]] = []
+    for caminho in arquivos:
+        faixa_id = _primeira(_tags(caminho), "deezer_id")
+        if faixa_id:
+            candidatos.append((caminho, faixa_id))
+    if not candidatos:
+        return 0, [], {}
+    cliente_real = cliente or _cliente(args, settings)
+    removidas = set(_escrita.chaves_removidas(omitir))
+
+    def buscar(candidato: tuple[str, str]) -> tuple[str, dict[str, list[str]], str, str]:
+        caminho, faixa_id = candidato
+        try:
+            faixa = cliente_real.faixa(faixa_id)  # type: ignore[attr-defined]
+        except Exception as exc:
+            return caminho, {}, "", f"{caminho}: catálogo: {exc}"
+        generos = [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()]
+        valores: dict[str, list[str]] = {}
+        if generos:
+            valores["GENRE"] = generos if multi else [", ".join(generos)]
+        data = str(faixa.data or (str(faixa.ano) if faixa.ano else ""))
+        if data:
+            valores["DATE"] = [data]
+        if faixa.gravadora:
+            valores["LABEL"] = [str(faixa.gravadora)]
+        if faixa.upc:
+            valores["UPC"] = [str(faixa.upc)]
+        if faixa.isrc:
+            valores["ISRC"] = [str(faixa.isrc)]
+        valores = {k: v for k, v in valores.items() if k not in removidas}
+        grupo = f"{faixa.artista_album or faixa.artista} — {faixa.album}".strip(" —")
+        return caminho, valores, grupo, ""
+
+    alterados = 0
+    erros: list[str] = []
+    falhas_catalogo: list[str] = []
+    por_grupo: dict[str, int] = {}
+    for caminho, valores, grupo, erro in _paralelo_limite(candidatos, buscar, trabalhadores):
+        if erro:
+            falhas_catalogo.append(erro)
+            continue
+        if not valores:
+            continue
+        antes = _tags(caminho)
+        try:
+            mudancas = _escrita.gravar_valores(caminho, valores, dry_run=dry_run)
+        except Exception as exc:
+            erros.append(f"{caminho}: {exc}")
+            continue
+        if not mudancas:
+            continue
+        alterados += 1
+        por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
+        diffs = []
+        for chave in mudancas:
+            antigo = "; ".join(antes.get(chave.lower(), [])) or "(vazio)"
+            novo = "; ".join(valores.get(chave, []))
+            diffs.append(f"{chave}: {antigo} -> {novo}")
+        detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
+    if falhas_catalogo:
+        erros.append(
+            f"catálogo: {len(falhas_catalogo)} arquivo(s) sem retag de catálogo "
+            f"(só local); primeiro erro: {falhas_catalogo[0].split(': catálogo: ', 1)[-1]}"
+        )
+    return alterados, erros, por_grupo
+
+
 def _progresso_retroativo(
     args: argparse.Namespace, pasta: str, modo: str, arquivos: list[str], *, dry: bool, forcar: bool = False
 ):
@@ -4210,7 +4311,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if acao == "listar":
             for entrada in indice_local(pasta, workers=trabalhadores, limite=limite_local):
                 nome = " — ".join(x for x in (str(entrada["artista"]), str(entrada["titulo"])) if x)
-                print(f"{entrada['caminho']}" + (f" · {nome}" if nome else ""))
+                print(f"{_curto(str(entrada['caminho']), pasta)}" + (f" · {nome}" if nome else ""))
             return 0
         if acao == "artistas":
             pares = [(nome, f"{total} faixa(s)") for nome, total in resumo_bib["artistas"]]
@@ -4226,8 +4327,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 "\n".join(
                     ap.painel(
                         "Sem letra" if acao == "sem-letra" else "Sem tags completas",
-                        linhas=[f"{len(lista)} arquivo(s) em {pasta}"]
-                        + [f"  {caminho}" for caminho in lista],
+                        linhas=[f"{len(lista)} arquivo(s) em {_curto(pasta)}"]
+                        + [f"  {_curto(caminho, pasta)}" for caminho in lista],
                     )
                 )
             )
@@ -4240,7 +4341,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             ("Artistas", str(len(resumo_bib["artistas"]))),
             ("Sem letra", str(len(resumo_bib["sem_letra"]))),
             ("Sem tags", str(len(resumo_bib["sem_tags"]))),
-            ("Pasta", pasta),
+            ("Pasta", _curto(pasta)),
         ]
         print("\n".join(ap.painel("Biblioteca", pares=pares)))
         print("Ações: dzdl library [listar|artistas|albuns|sem-letra|sem-tags] [pasta]")
@@ -4258,7 +4359,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 ("Arquivos", str(dados["arquivos"])),
                 ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
                 ("Formatos", ", ".join(f"{k} ×{v}" for k, v in formatos_stats.items()) or "-"),
-                ("Pasta", str(dados["pasta"])),
+                ("Pasta", _curto(str(dados["pasta"]))),
             ]
             if getattr(args, "artistas", False):
                 pares += [
@@ -4289,17 +4390,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
             pares = [
                 ("Áudios", str(comparacao["arquivos"])),
                 ("Formatos", ", ".join(f"{k} ×{v}" for k, v in comparacao["formatos"].items()) or "-"),
-                ("Catálogo", f"{comparacao['catalogo']} entrada(s) em {catalogo_caminho}"),
-                ("Pasta", pasta),
+                ("Catálogo", f"{comparacao['catalogo']} entrada(s) em {_curto(catalogo_caminho)}"),
+                ("Pasta", _curto(pasta)),
             ]
             linhas: list[str] = []
             if catalogo is None:
                 linhas.append("Sem catálogo local: rode dzdl sync-db para comparar disco x catálogo.")
             else:
                 linhas.append(f"Novos no disco: {len(comparacao['novos_no_disco'])}")
-                linhas += [f"  {c}" for c in comparacao["novos_no_disco"][:20]]
+                linhas += [f"  {_curto(str(c), pasta)}" for c in comparacao["novos_no_disco"][:20]]
                 linhas.append(f"Sumidos do disco: {len(comparacao['sumidos_do_disco'])}")
-                linhas += [f"  {c}" for c in comparacao["sumidos_do_disco"][:20]]
+                linhas += [f"  {_curto(str(c), pasta)}" for c in comparacao["sumidos_do_disco"][:20]]
             linhas.append(
                 f"Sem DEEZER_ID: {len(comparacao['sem_id'])} · sem ISRC: {len(comparacao['sem_isrc'])}"
             )
@@ -4316,11 +4417,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
             print(json.dumps(dups, ensure_ascii=False, indent=2))
         else:
             linhas = [
-                f"{len(dups)} grupo(s) de duplicatas {'por ISRC' if por_isrc else 'por conteúdo'} em {pasta}"
+                f"{len(dups)} grupo(s) de duplicatas {'por ISRC' if por_isrc else 'por conteúdo'} em {_curto(pasta)}"
             ]
             for chave, caminhos in dups.items():
                 linhas.append(f"  {chave}:")
-                linhas.extend(f"    {caminho}" for caminho in caminhos)
+                linhas.extend(f"    {_curto(caminho, pasta)}" for caminho in caminhos)
             if getattr(args, "mover", False):
                 movidos_dup = _mover_duplicatas(pasta, dups, diario_dup, dry_run=dry)
                 linhas.append(
@@ -4431,7 +4532,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                             ("Formatos", ", ".join(f"{k} ×{v}" for k, v in sorted(formatos.items()))),
                             ("Com letra embutida", str(com_letra)),
                             ("Erros", str(erros)),
-                            ("Pasta", pasta),
+                            ("Pasta", _curto(pasta)),
                         ],
                     )
                 )
@@ -4551,6 +4652,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         alterados = 0
         erros_tags: list[str] = []
         por_grupo: dict[str, int] = {}
+        detalhes_tags: dict[str, list[tuple[str, list[str]]]] = {}
         if quer_retag:
             alterados, erros_tags, por_grupo = retag_agrupado(
                 pasta,
@@ -4562,7 +4664,33 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 catalogo=catalogo_tags,
                 omitir=omitir,
                 ao_processar=_ao_processar,
+                detalhes=detalhes_tags,
             )
+            if not getattr(args, "offline", False):
+                # Igual qobuz/tidal: retag também pelo catálogo
+                # (gênero/data/gravadora/UPC/ISRC por DEEZER_ID),
+                # agrupado por álbum; --offline fica só local.
+                alterados_cat, erros_cat, grupos_cat = _tags_catalogo_retroativas(
+                    args,
+                    settings,
+                    pasta,
+                    arquivos_tags,
+                    multi=multi,
+                    dry_run=dry,
+                    omitir=omitir,
+                    trabalhadores=trabalhadores,
+                    detalhes=detalhes_tags,
+                )
+                # Arquivo alterado nas duas etapas conta uma vez no
+                # total de arquivos; grupos somam as etapas.
+                ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
+                alterados = len(ja_contados) if detalhes_tags else alterados + alterados_cat
+                # Catálogo indisponível não derruba o retag local:
+                # aviso conciso, resultado local continua válido.
+                for aviso_cat in erros_cat:
+                    print(f"[!] {aviso_cat}", file=sys.stderr)
+                for grupo_cat, total_cat in grupos_cat.items():
+                    por_grupo[grupo_cat] = max(por_grupo.get(grupo_cat, 0), total_cat)
         if settings.musicbrainz and quer_retag and not dry:
             from deezer_dl.biblioteca.local import _tags as _tags_mb
             from deezer_dl.downloads.downloader import ids_musicbrainz
@@ -4635,7 +4763,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 progresso_rg.terminar()
         relatorio = {
             "pasta": pasta,
+            "examinados": len(catalogo_tags),
             "alterados": alterados,
+            "sem_alteracao": max(0, len(arquivos_tags) - alterados) if quer_retag else 0,
+            "detalhes": {
+                grupo: [{"arquivo": rel, "diff": diffs} for rel, diffs in itens]
+                for grupo, itens in sorted(detalhes_tags.items())
+            },
             "capas": capas_gravadas,
             "erros": erros_tags,
             "dry_run": dry,
@@ -4658,10 +4792,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
         elif quer_json:
             print(json.dumps(relatorio, ensure_ascii=False, indent=2))
         else:
-            linhas_grupo = [f"{grupo}: {total} arquivo(s)" for grupo, total in sorted(por_grupo.items())]
+            linhas_grupo = []
+            for grupo in sorted(set(por_grupo) | set(detalhes_tags)):
+                itens_grupo = detalhes_tags.get(grupo, [])
+                total_grupo = len({rel for rel, _d in itens_grupo}) or por_grupo.get(grupo, 0)
+                linhas_grupo.append(f"{grupo}: {total_grupo} arquivo(s)")
+                for rel, diffs in itens_grupo:
+                    for diff in diffs:
+                        linhas_grupo.append(f"  {rel}: {diff}")
             if sugestoes:
                 linhas_grupo.append("Nomes sugeridos (nada renomeado):")
-                linhas_grupo += [f"  {c} -> {n}" for c, n in sugestoes]
+                linhas_grupo += [f"  {_curto(c, pasta)} -> {n}" for c, n in sugestoes]
             if pulados:
                 linhas_grupo.append(f"Pulados (--resume/--incremental): {pulados} arquivo(s) já feitos")
             linhas_grupo.extend(detalhes_rg)
@@ -4670,10 +4811,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ap.painel(
                         "Tags (agrupado por álbum)",
                         pares=[
+                            ("Examinados", f"{len(catalogo_tags)} arquivo(s)"),
                             ("Arquivos", f"{alterados} {'seriam alterados' if dry else 'alterado(s)'}"),
+                            (
+                                "Sem alteração",
+                                f"{max(0, len(arquivos_tags) - alterados) if quer_retag else 0} arquivo(s)",
+                            ),
                             ("Capas", f"{capas_gravadas} {'seriam embutidas' if dry else 'embutida(s)'}"),
-                            ("Pasta", pasta),
+                            ("Pasta", _curto(pasta)),
                             ("Multi-tags", "sim" if multi else "não"),
+                            (
+                                "Fonte",
+                                "local (--offline)"
+                                if getattr(args, "offline", False)
+                                else "catálogo + local",
+                            ),
                         ],
                         linhas=linhas_grupo,
                     )
@@ -4691,7 +4843,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_json:
             print(json.dumps(resultado, ensure_ascii=False, indent=2))
         else:
-            linhas = [f"  {c}" for c in resultado["temporarios"] + resultado["pastas_vazias"]]
+            linhas = [f"  {_curto(c, pasta)}" for c in resultado["temporarios"] + resultado["pastas_vazias"]]
             linhas.append(
                 f"cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}"
                 + ("" if apagar else " (use --apagar)")
@@ -4724,7 +4876,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 por_destino.setdefault(os.path.dirname(destino), []).append((origem, destino))
             linhas = []
             for destino_pasta in sorted(por_destino):
-                linhas.append(f"{destino_pasta}:")
+                linhas.append(f"{_curto(destino_pasta, pasta)}:")
                 linhas.extend(
                     f"  {os.path.basename(origem)} -> {os.path.basename(destino)}"
                     for origem, destino in por_destino[destino_pasta]
@@ -4733,7 +4885,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 movidos_origem = {origem for origem, _destino in movidos}
                 linhas.append("Arquivos conferidos:")
                 linhas += [
-                    f"  {caminho}" + (" (move)" if caminho in movidos_origem else " (fica)")
+                    f"  {_curto(caminho, pasta)}" + (" (move)" if caminho in movidos_origem else " (fica)")
                     for caminho in listar_audio(pasta)
                 ]
             linhas.append(f"organize: {len(movidos)} arquivo(s) {verbo}")
@@ -4752,7 +4904,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 if getattr(args, "journal", ""):
                     comando_undo += f" --journal {shlex.quote(journal)}"
                 print(f"Desfazer: {comando_undo}")
-                print(f"Diário: {journal}")
+                print(f"Diário: {_curto(journal)}")
         for erro in erros_organize:
             print(f"[!] {erro}", file=sys.stderr)
         return 1 if erros_organize else 0
@@ -4847,7 +4999,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Sem letra", str(len(sem_letra))),
                         ("Pulados (resume)", str(pulados_letra)),
                         ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
-                        ("Pasta", pasta),
+                        ("Pasta", _curto(pasta)),
                     ],
                     linhas=[f"{fonte}: {total}" for fonte, total in sorted(provedores_usados.items())],
                 )
@@ -4870,11 +5022,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
             destino = os.path.join(destino_pasta, "catalogo-local.json")
             with open(destino, "w", encoding="utf-8") as fh:
                 json.dump(entradas, fh, ensure_ascii=False, indent=2)
-            print(f"sync-db: {len(entradas)} faixa(s) indexadas em {destino}")
+            print(f"sync-db: {len(entradas)} faixa(s) indexadas em {_curto(destino)}")
     elif args.comando == "retry":
         pendencias = pendencias_retry(pasta)
         if not pendencias:
-            print(f"retry: nada pendente em {pasta}")
+            print(f"retry: nada pendente em {_curto(pasta)}")
             return 0
         for pendencia in pendencias:
             print(f"  {pendencia}")

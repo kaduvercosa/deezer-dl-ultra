@@ -1,0 +1,137 @@
+"""Tags retroativo: catálogo agrupado, diff, multi e caminho curto.
+
+Foto de Eduardo: ``tags`` alterou só 1 arquivo, multi off, caminho
+absoluto gigante no painel, sem diff nem total examinado.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+
+from deezer_dl import cli
+from deezer_dl.api.models import Faixa
+from deezer_dl.biblioteca.local import _tags, retag_agrupado
+from deezer_dl.configuracao.settings import Settings
+
+
+def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", comentario="nota"):
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
+    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TXXX
+
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text="Faixa"))
+    tags.add(TPE1(encoding=3, text="Artista"))
+    tags.add(TPE2(encoding=3, text="Artista"))
+    tags.add(TALB(encoding=3, text="Álbum"))
+    tags.add(TCON(encoding=3, text=genero))
+    tags.add(COMM(encoding=3, lang="por", desc="", text=comentario))
+    tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=deezer_id))
+    tags.save(str(caminho))
+
+
+class _ClienteFake:
+    def faixa(self, faixa_id):
+        return Faixa(
+            id=faixa_id,
+            titulo="Faixa",
+            artista="Artista",
+            artista_album="Artista",
+            album="Álbum",
+            album_id="9",
+            genero="MPB; Pop",
+            data="2026-01-10",
+            ano=2026,
+            gravadora="Gravadora X",
+            upc="123456789012",
+            isrc="BRXXX2600001",
+        )
+
+
+def test_tags_catalogo_agrupado_diff_genero_data_multi_off(tmp_path):
+    importlib.reload(cli)  # conftest desliga rede; aqui cliente é fake
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1")
+    _mp3(raiz / "b.mp3", deezer_id="2")
+    detalhes: dict = {}
+    alterados, erros, grupos = cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3"), str(raiz / "b.mp3")],
+        multi=False,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes=detalhes,
+        cliente=_ClienteFake(),
+    )
+    assert alterados == 2 and not erros
+    assert grupos == {"Artista — Álbum": 2}
+    tags = _tags(str(raiz / "a.mp3"))
+    assert tags["genre"] == ["MPB, Pop"]  # multi off: uma tag só
+    assert tags["date"] == ["2026-01-10"]
+    assert tags["label"] == ["Gravadora X"]
+    assert tags["upc"] == ["123456789012"]
+    diffs = [d for itens in detalhes.values() for _rel, ds in itens for d in ds]
+    assert any(d.startswith("GENRE: Unknown Genre -> MPB, Pop") for d in diffs)
+    assert any(d.startswith("DATE:") for d in diffs)
+    # Segunda passada: sem diff, nada regrava.
+    alterados2, _e, _g = cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=False,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=_ClienteFake(),
+    )
+    assert alterados2 == 0
+
+
+def test_tags_catalogo_multi_on_separa(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=True,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=_ClienteFake(),
+    )
+    assert _tags(str(raiz / "a.mp3"))["genre"] == ["MPB", "Pop"]
+
+
+def test_retag_local_detalhes_diff_e_grupo(tmp_path):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", genero="Rock; Pop")
+    _mp3(raiz / "b.mp3", genero="Rock; Pop")
+    detalhes: dict = {}
+    alterados, erros, _grupos = retag_agrupado(str(raiz), multi=False, detalhes=detalhes)
+    assert alterados == 2 and not erros
+    diffs = [d for itens in detalhes.values() for _rel, ds in itens for d in ds]
+    assert any("GENRE:" in d and "Rock, Pop" in d for d in diffs)
+    rels = [rel for itens in detalhes.values() for rel, _ds in itens]
+    assert sorted(rels) == ["a.mp3", "b.mp3"]  # relativo, sem absoluto
+
+
+def test_painel_tags_examinados_sem_alteracao_caminho_curto(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", genero="MPB")
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    assert cli.main(["tags", str(raiz), "--offline"]) == 0
+    saida = capsys.readouterr().out
+    assert "Examinados" in saida and "1 arquivo(s)" in saida
+    assert "Sem alteração" in saida
+    assert "Multi-tags" in saida
+    assert str(tmp_path) not in saida  # nada de caminho absoluto gigante

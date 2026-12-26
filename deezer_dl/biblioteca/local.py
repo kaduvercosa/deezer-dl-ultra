@@ -161,6 +161,9 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
         if nome.startswith("txxx:"):
             nome = nome[5:]
         saida[nome] = [str(v) for v in valores]
+    # EasyID3 chama TPUB de organization; o programa grava LABEL.
+    if "label" not in saida and saida.get("organization"):
+        saida["label"] = saida["organization"]
     return saida
 
 
@@ -644,6 +647,11 @@ def _audio_vorbis(caminho: str):
     return OggVorbis(caminho)
 
 
+def _resumo_valores(valores: list[str]) -> str:
+    texto = "; ".join(valores) if valores else "(vazio)"
+    return texto if len(texto) <= 60 else texto[:57] + "…"
+
+
 def _normalizar_arquivo(
     caminho: str,
     *,
@@ -652,6 +660,7 @@ def _normalizar_arquivo(
     genero_lista: list[str] | None = None,
     numero_continuo: int | None = None,
     total_continuo: int | None = None,
+    diffs: list[str] | None = None,
 ) -> bool:
     """Retag retroativo de um arquivo (FLAC/MP3/M4A/Opus/Ogg).
 
@@ -678,16 +687,31 @@ def _normalizar_arquivo(
                 limpos = [forcar_ordem_canonica_comentario(limpos[0]), *limpos[1:]]
             if limpos != valores:
                 mudou = True
+                if diffs is not None:
+                    rotulo = (
+                        "COMMENT (ordem canônica)"
+                        if chave.upper() in ("COMMENT", "DESCRIPTION")
+                        else chave.upper()
+                    )
+                    diffs.append(f"{rotulo}: {_resumo_valores(valores)} -> {_resumo_valores(limpos)}")
                 if limpos:
                     audio[chave] = limpos
                 else:
                     del audio[chave]
         if valores_genero and [str(v) for v in audio.get("GENRE", [])] != valores_genero:
+            if diffs is not None:
+                diffs.append(
+                    f"GENRE: {_resumo_valores([str(v) for v in audio.get('GENRE', [])])} -> {_resumo_valores(valores_genero)}"
+                )
             audio["GENRE"] = valores_genero
             mudou = True
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
             if [str(v) for v in audio.get("TRACKNUMBER", [])] != [texto]:
+                if diffs is not None:
+                    diffs.append(
+                        f"TRACKNUMBER: {_resumo_valores([str(v) for v in audio.get('TRACKNUMBER', [])])} -> {texto}"
+                    )
                 audio["TRACKNUMBER"] = [texto]
                 mudou = True
         if mudou and not dry_run:
@@ -704,6 +728,8 @@ def _normalizar_arquivo(
             if quadro.text:
                 canonico = forcar_ordem_canonica_comentario(str(quadro.text[0]))
                 if canonico != str(quadro.text[0]):
+                    if diffs is not None:
+                        diffs.append("COMMENT: ordem canônica")
                     quadro.text = [canonico, *[str(t) for t in quadro.text[1:]]]
                     mudou = True
                 break
@@ -711,6 +737,8 @@ def _normalizar_arquivo(
             atual_quadro = audio_mp3.tags.get(quadro_id)
             if atual_quadro is None:
                 if quadro_id == "TCON" and valores_genero:
+                    if diffs is not None:
+                        diffs.append(f"GENRE: (vazio) -> {_resumo_valores(valores_genero)}")
                     audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
                     mudou = True
                 continue
@@ -718,6 +746,16 @@ def _normalizar_arquivo(
             if quadro_id == "TCON" and valores_genero:
                 valores = valores_genero
             if valores and list(atual_quadro.text) != valores:
+                if diffs is not None:
+                    nome_campo = {
+                        "TPE1": "ARTIST",
+                        "TPE2": "ALBUMARTIST",
+                        "TCOM": "COMPOSER",
+                        "TCON": "GENRE",
+                    }[quadro_id]
+                    diffs.append(
+                        f"{nome_campo}: {_resumo_valores([str(v) for v in atual_quadro.text])} -> {_resumo_valores(valores)}"
+                    )
                 audio_mp3.tags.delall(quadro_id)
                 audio_mp3.tags.add(classe(encoding=3, text=valores))
                 mudou = True
@@ -741,6 +779,8 @@ def _normalizar_arquivo(
             valores = [str(v) for v in tags_mp4.get(atomo, [])]
             if not valores:
                 if atomo == "\xa9gen" and valores_genero:
+                    if diffs is not None:
+                        diffs.append(f"GENRE: (vazio) -> {_resumo_valores(valores_genero)}")
                     tags_mp4[atomo] = valores_genero
                     mudou = True
                 continue
@@ -748,12 +788,22 @@ def _normalizar_arquivo(
             if atomo == "\xa9gen" and valores_genero:
                 limpos = valores_genero
             if limpos and limpos != valores:
+                if diffs is not None:
+                    nome_campo = {
+                        "\xa9ART": "ARTIST",
+                        "aART": "ALBUMARTIST",
+                        "\xa9wrt": "COMPOSER",
+                        "\xa9gen": "GENRE",
+                    }[atomo]
+                    diffs.append(f"{nome_campo}: {_resumo_valores(valores)} -> {_resumo_valores(limpos)}")
                 tags_mp4[atomo] = limpos
                 mudou = True
         comentarios = [str(v) for v in tags_mp4.get("\xa9cmt", [])]
         if comentarios:
             canonico = forcar_ordem_canonica_comentario(comentarios[0])
             if canonico != comentarios[0]:
+                if diffs is not None:
+                    diffs.append("COMMENT: ordem canônica")
                 tags_mp4["\xa9cmt"] = [canonico, *comentarios[1:]]
                 mudou = True
         if numero_continuo:
@@ -888,6 +938,7 @@ def retag_agrupado(
     omitir: tuple[str, ...] = (),
     ao_processar: object = None,
     catalogo: list[str] | None = None,
+    detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
 
@@ -1001,8 +1052,9 @@ def retag_agrupado(
 
     def executar(
         tarefa: tuple[str, str, list[str], int | None, int | None],
-    ) -> tuple[str, str, bool, str]:
+    ) -> tuple[str, str, bool, str, list[str]]:
         grupo, caminho, genero_lista, numero, total = tarefa
+        diffs: list[str] = []
         try:
             mudou = _normalizar_arquivo(
                 caminho,
@@ -1011,34 +1063,42 @@ def retag_agrupado(
                 genero_lista=genero_lista,
                 numero_continuo=numero,
                 total_continuo=total,
+                diffs=diffs,
             )
             if omitir:
                 from deezer_dl.tags import escrita as _escrita
 
                 removidas = list(_escrita.chaves_removidas(omitir))
-                if removidas and _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas):
+                removidas_real = _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas)
+                if removidas_real:
                     mudou = True
+                    diffs.extend(f"{chave}: removida (toggle)" for chave in removidas_real)
         except Exception as exc:  # arquivo ilegível não derruba o lote
             if ao_processar is not None:
                 ao_processar(caminho, True)  # type: ignore[operator]
-            return grupo, caminho, False, f"{caminho}: {exc}"
+            return grupo, caminho, False, f"{caminho}: {exc}", diffs
         # Checkpoint já, sem esperar o lote inteiro recolher
         # (review devin PR #8): queda/interrupção depois daqui não
         # faz o --resume reprocessar este arquivo.
         if ao_processar is not None and not dry_run:
             ao_processar(caminho, False)  # type: ignore[operator]
-        return grupo, caminho, mudou, ""
+        return grupo, caminho, mudou, "", diffs
 
     resultados = _paralelo(tarefas, executar, workers)
     alterados = 0
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
-    for rotulo_resultado, _caminho_resultado, mudou, erro in resultados:
+    for rotulo_resultado, caminho_resultado, mudou, erro, diffs in resultados:
         if erro:
             erros.append(erro)
         if mudou:
             alterados += 1
             por_grupo[rotulo_resultado] = por_grupo.get(rotulo_resultado, 0) + 1
+            if detalhes is not None:
+                relativo = (
+                    os.path.relpath(caminho_resultado, raiz) if os.path.isdir(raiz) else caminho_resultado
+                )
+                detalhes.setdefault(rotulo_resultado, []).append((relativo, diffs))
     return alterados, erros, por_grupo
 
 
