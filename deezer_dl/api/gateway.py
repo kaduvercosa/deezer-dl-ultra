@@ -13,18 +13,25 @@ clientes de plataforma do ``tidal-dl-ultra`` / ``qobuz-dl-ultra``:
 
 from __future__ import annotations
 
+import random
 import re
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
+from ultra_core.demora import vigiar
 from ultra_core.http_cliente import make_sync_client
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 GW_URL = "https://www.deezer.com/ajax/gw-light.php"
+# Timeout por fase (antes escalar 30 s p/ tudo): conectar 10 s, ler
+# sem dados 20 s -- resolução do stream não fica muda meio minuto.
+_TIMEOUT_GATEWAY = httpx.Timeout(20.0, connect=10.0, read=20.0, write=10.0, pool=10.0)
+_STATUS_MEDIA_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 MEDIA_URL = "https://media.deezer.com/v1/get_url"
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -440,7 +447,7 @@ class ClienteGateway:
             with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
-                timeout=30,
+                timeout=_TIMEOUT_GATEWAY,
                 follow_redirects=True,
                 cookies=cookies_snapshot,
             ) as cliente:
@@ -749,53 +756,87 @@ class ClienteGateway:
                 faixa_id=faixa_id,
             )
             return None
-        try:
-            with make_sync_client(
-                transport=self._transporte,
-                proxy=self._proxy,
-                timeout=30,
-                follow_redirects=True,
-            ) as cliente:
-                resposta = cliente.post(
-                    MEDIA_URL,
-                    headers={"User-Agent": _USER_AGENT},
-                    json={
-                        "license_token": usuario.license_token,
-                        "media": [
-                            {
-                                "type": "FULL",
-                                "formats": [{"cipher": "BF_CBC_STRIPE", "format": formato}],
-                            }
-                        ],
-                        "track_tokens": [track_token],
-                    },
-                )
-                status = resposta.status_code
-                if status >= 400:
+        # Transitório (rede/429/5xx) repete o MESMO formato com
+        # backoff + Retry-After antes de degradar p/ o formato menor:
+        # um 503 passageiro não vira fallback silencioso de qualidade.
+        corpo: Any = None
+        for tentativa in range(3):
+            espera: float | None = None
+            try:
+                with make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_TIMEOUT_GATEWAY,
+                    follow_redirects=True,
+                ) as cliente:
+                    resposta = cliente.post(
+                        MEDIA_URL,
+                        headers={"User-Agent": _USER_AGENT},
+                        json={
+                            "license_token": usuario.license_token,
+                            "media": [
+                                {
+                                    "type": "FULL",
+                                    "formats": [{"cipher": "BF_CBC_STRIPE", "format": formato}],
+                                }
+                            ],
+                            "track_tokens": [track_token],
+                        },
+                    )
+                    status = resposta.status_code
+                    if status in _STATUS_MEDIA_RETENTAVEIS and tentativa < 2:
+                        bruto = (resposta.headers.get("retry-after") or "").strip()
+                        try:
+                            espera = min(30.0, max(0.0, float(bruto))) if bruto else None
+                        except ValueError:
+                            espera = None
+                    elif status >= 400:
+                        self._registrar_tentativa(
+                            formato,
+                            f"Media API respondeu HTTP {status} para {formato}",
+                            categoria=classificar_erro_stream("", http_status=status),
+                            faixa_id=faixa_id,
+                        )
+                        return None
+                    else:
+                        corpo = resposta.json()
+            except httpx.HTTPError as exc:
+                if tentativa < 2 and isinstance(
+                    exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+                ):
+                    espera = None
+                else:
                     self._registrar_tentativa(
                         formato,
-                        f"Media API respondeu HTTP {status} para {formato}",
-                        categoria=classificar_erro_stream("", http_status=status),
+                        f"falha de rede na Media API do Deezer ({type(exc).__name__})",
+                        categoria="rede",
                         faixa_id=faixa_id,
                     )
                     return None
-                corpo = resposta.json()
-        except httpx.HTTPError as exc:
-            self._registrar_tentativa(
-                formato,
-                f"falha de rede na Media API do Deezer ({type(exc).__name__})",
-                categoria="rede",
-                faixa_id=faixa_id,
-            )
-            return None
-        except ValueError:
-            self._registrar_tentativa(
-                formato,
-                "resposta JSON inválida da Media API do Deezer",
-                categoria="resposta inválida do Deezer",
-                faixa_id=faixa_id,
-            )
-            return None
+            except ValueError:
+                self._registrar_tentativa(
+                    formato,
+                    "resposta JSON inválida da Media API do Deezer",
+                    categoria="resposta inválida do Deezer",
+                    faixa_id=faixa_id,
+                )
+                return None
+            if corpo is not None:
+                break
+            if espera is None:
+                base = min(8.0, 0.5 * (2**tentativa))
+                espera = base + random.uniform(0.0, base * 0.2)
+            if espera >= 4:
+                with vigiar(
+                    "aguardando a Media API do Deezer",
+                    servico="Deezer",
+                    item=formato,
+                    espera_conhecida=espera,
+                    motivo="cooldown",
+                ):
+                    time.sleep(espera)
+            elif espera > 0:
+                time.sleep(espera)
 
         if not isinstance(corpo, dict) or not isinstance(corpo.get("data"), list):
             self._registrar_tentativa(
