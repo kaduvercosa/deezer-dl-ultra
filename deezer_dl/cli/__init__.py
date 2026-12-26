@@ -4096,6 +4096,7 @@ def _tags_catalogo_retroativas(
     detalhes: dict[str, list[tuple[str, list[str]]]],
     cliente: object = None,
     ao_processar: object = None,
+    ao_falhar: object = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag pelo catálogo Deezer, agrupado por álbum (igual irmãos).
 
@@ -4194,11 +4195,15 @@ def _tags_catalogo_retroativas(
     for caminho, valores, grupo, erro, incompleto in _paralelo_limite(candidatos, buscar, trabalhadores):
         if erro:
             falhas_catalogo.append(erro)
+            if ao_falhar is not None and not dry_run:
+                ao_falhar(caminho)  # type: ignore[operator]
             continue
         if incompleto:
             # Grava o que veio, mas sem checkpoint: a retomada
             # tenta completar gênero/gravadora/UPC do álbum.
             falhas_catalogo.append(incompleto)
+            if ao_falhar is not None and not dry_run:
+                ao_falhar(caminho)  # type: ignore[operator]
         if not valores:
             if ao_processar is not None and not dry_run and not incompleto:
                 ao_processar(caminho)  # type: ignore[operator]
@@ -4208,6 +4213,8 @@ def _tags_catalogo_retroativas(
             mudancas = _escrita.gravar_valores(caminho, valores, dry_run=dry_run)
         except Exception as exc:
             erros.append(f"{caminho}: {exc}")
+            if ao_falhar is not None and not dry_run:
+                ao_falhar(caminho)  # type: ignore[operator]
             continue
         if not mudancas:
             if ao_processar is not None and not dry_run and not incompleto:
@@ -4707,7 +4714,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
         catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
-            tocados = set([c for c in catalogo_tags if c in candidatos][: max(0, limite_local)])
+            # Quem já tentou o catálogo e falhou vai p/ o fim da
+            # fila do lote: continua elegível, mas não bloqueia
+            # álbuns disponíveis (review devin PR #13). Tentado
+            # já passou por um lote inteiro (local incluído);
+            # ordem de caminho dentro de cada grupo (estável).
+            def _prioridade_lote(caminho: str) -> int:
+                if progresso_catalogo is not None and progresso_catalogo.ja_tentado(caminho):
+                    return 1
+                return 0
+
+            ordenados = sorted((c for c in catalogo_tags if c in candidatos), key=_prioridade_lote)
+            tocados = set(ordenados[: max(0, limite_local)])
             arquivos_tags = [c for c in arquivos_tags if c in tocados]
             arquivos_rg = [c for c in arquivos_rg if c in tocados]
             arquivos_catalogo = [c for c in arquivos_catalogo if c in tocados]
@@ -4735,6 +4753,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
             if progresso_catalogo is not None:
                 progresso_catalogo.marcar(caminho)
             if progresso_tags is not None:
+                progresso_tags.marcar(caminho)
+
+        def _ao_falhar_catalogo(caminho: str) -> None:
+            if dry:
+                return
+            if progresso_catalogo is not None:
+                progresso_catalogo.marcar_tentado(caminho)
+            # A gravação parcial mudou a assinatura: renova só o
+            # checkpoint local já pronto, senão o arquivo volta
+            # como pendente local e fura a fila do lote.
+            with trava_prontos:
+                pronto_local = caminho in tags_prontos
+            if pronto_local and progresso_tags is not None:
                 progresso_tags.marcar(caminho)
 
         def _ao_processar(caminho: str, erro: bool) -> None:
@@ -4777,6 +4808,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     trabalhadores=trabalhadores,
                     detalhes=detalhes_tags,
                     ao_processar=_ao_processar_catalogo,
+                    ao_falhar=_ao_falhar_catalogo,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.

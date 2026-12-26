@@ -65,6 +65,10 @@ class Progresso:
         self.raiz = os.path.abspath(raiz)
         self.modo = modo
         self.arquivos: dict[str, list[int]] = {}
+        # Tentados sem concluir (ex.: catálogo falhou): continuam
+        # elegíveis, mas vão p/ o fim da fila do próximo lote
+        # --limit, senão ocupam as vagas p/ sempre (devin PR #13).
+        self.tentados: set[str] = set()
         self.completo = True  # sem estado anterior = nada pendente
         self.conhecido = False
         self._pular_ligado = False
@@ -98,6 +102,9 @@ class Progresso:
                 for k, v in dados["files"].items()
                 if isinstance(k, str) and isinstance(v, list) and len(v) == 2
             }
+            tentados = dados.get("tentados")
+            if isinstance(tentados, list):
+                self.tentados = {k for k in tentados if isinstance(k, str)}
             self.completo = bool(dados.get("complete", False))
             self.conhecido = True
             seq_bruto = dados.get("seq")
@@ -127,12 +134,19 @@ class Progresso:
         if op == "start":
             if not evento.get("keep"):
                 self.arquivos = {}
+                self.tentados = set()
             self.completo = False
             self.conhecido = True
         elif op == "mark":
             chave, assinatura = evento.get("key"), evento.get("sig")
             if isinstance(chave, str) and isinstance(assinatura, list) and len(assinatura) == 2:
                 self.arquivos[chave] = assinatura
+                self.tentados.discard(chave)
+                self.conhecido = True
+        elif op == "tentar":
+            chave = evento.get("key")
+            if isinstance(chave, str):
+                self.tentados.add(chave)
                 self.conhecido = True
         elif op == "finish":
             self.completo = True
@@ -152,6 +166,10 @@ class Progresso:
 
     def ligar_pulo(self) -> None:
         self._pular_ligado = True
+
+    def ja_tentado(self, caminho: str) -> bool:
+        """Tentado sem concluir: elegível, mas atrás dos novos."""
+        return self._chave(caminho) in self.tentados
 
     def ja_feito(self, caminho: str) -> bool:
         if not self._pular_ligado:
@@ -187,6 +205,7 @@ class Progresso:
         with self._trava:
             if not manter_feitos:
                 self.arquivos = {}
+                self.tentados = set()
             self.completo = False
             self.conhecido = True
             self._anexar({"op": "start", "keep": bool(manter_feitos)})
@@ -197,9 +216,20 @@ class Progresso:
             return
         with self._trava:
             self.arquivos[self._chave(caminho)] = assinatura
+            self.tentados.discard(self._chave(caminho))
             self._anexar({"op": "mark", "key": self._chave(caminho), "sig": assinatura})
             if self._linhas_diario > max(_COMPACTAR_MINIMO, 2 * len(self.arquivos)):
                 self._compactar()
+
+    def marcar_tentado(self, caminho: str) -> None:
+        """Registra tentativa sem conclusão (fila anda, retry fica)."""
+        with self._trava:
+            chave = self._chave(caminho)
+            if chave in self.tentados:
+                return
+            self.tentados.add(chave)
+            self.conhecido = True
+            self._anexar({"op": "tentar", "key": chave})
 
     def terminar(self) -> None:
         with self._trava:
@@ -216,6 +246,7 @@ class Progresso:
             "complete": self.completo,
             "seq": self._seq,
             "files": self.arquivos,
+            "tentados": sorted(self.tentados),
         }
         try:
             _gravar_atomico(self.caminho_estado, json.dumps(payload, ensure_ascii=False))

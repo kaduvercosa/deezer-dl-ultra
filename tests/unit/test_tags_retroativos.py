@@ -296,3 +296,49 @@ def test_tags_sem_id_nao_bloqueia_lote_incremental(tmp_path, monkeypatch):
     # b.mp3 chegou ao catálogo no segundo lote (a.mp3 sem ID não
     # ocupou a vaga de novo).
     assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]
+
+
+def test_tags_falha_album_nao_bloqueia_proximo_lote(tmp_path, monkeypatch):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1")
+    _mp3(raiz / "b.mp3", deezer_id="2")
+
+    class ClienteAlbumQuebrado:
+        def faixa(self, faixa_id):
+            if faixa_id == "1":
+                return Faixa(
+                    id="1",
+                    titulo="Faixa",
+                    artista="Artista",
+                    album="Álbum A",
+                    album_id="9",
+                    isrc="BRXXX2600001",
+                )
+            return Faixa(
+                id="2",
+                titulo="Faixa",
+                artista="Artista",
+                artista_album="Artista",
+                album="Álbum B",
+                album_id="10",
+                genero="MPB",
+                data="2026-01-10",
+                ano=2026,
+                gravadora="Gravadora X",
+                upc="123456789012",
+                isrc="BRXXX2600002",
+            )
+
+        def album_info(self, album_id):
+            raise RuntimeError("404")
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: ClienteAlbumQuebrado())
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert _tags(str(raiz / "a.mp3"))["isrc"] == ["BRXXX2600001"]
+    # Segundo lote avança p/ b.mp3 em vez de repetir a.mp3.
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]
+    # Terceiro lote tenta a.mp3 de novo (elegível, sem checkpoint).
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
