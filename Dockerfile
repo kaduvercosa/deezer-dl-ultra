@@ -26,6 +26,11 @@ COPY deezer_dl ./deezer_dl
 RUN pip install --no-cache-dir ".[crypto]" \
     && rm -rf /tmp/source
 
+# Pontos de montagem já do usuário deezer: volume nomeado novo
+# herda esta propriedade; sem isto nascia root e o login não salvava.
+RUN mkdir -p /home/deezer/.config/deezer-dl-ultra /home/deezer/Downloads \
+    && chown -R deezer:deezer /home/deezer/.config /home/deezer/Downloads
+
 USER deezer
 WORKDIR /home/deezer
 ENTRYPOINT ["dzdl"]

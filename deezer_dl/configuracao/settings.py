@@ -1151,6 +1151,9 @@ def importar_config(origem: str, pasta: str | None = None, *, dry_run: bool = Fa
             valores = {nome: cfg.get(secao, nome) for nome in cfg.options(secao)}
         except cfg_core.ErroConfig as exc:
             raise ConfigError(str(exc)) from exc
+    # Legada morta em backup antigo/exemplo: ignora na importação
+    # (config set continua recusando, pois não tem efeito).
+    valores.pop("disable_keyring", None)
     # Redigido/segredo nunca importa: exportar não carrega segredo.
     valores = {
         k: v for k, v in valores.items() if v != "<redacted>" and not (k == "app_id" and not v.strip())

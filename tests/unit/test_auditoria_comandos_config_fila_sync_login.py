@@ -502,3 +502,55 @@ def test_sync_favoritos_vazio_espelha_e_watch_uma_vez_exit(cfg, monkeypatch, tmp
     (pasta / "sem-tags.mp3").write_bytes(b"ID3")
     assert cli.main(["watch", str(pasta), "--uma-vez"]) == 1
     capsys.readouterr()
+
+
+def test_devin_sessao_preserva_app_id_e_mascara_so_exibicao(cfg):
+    sessao = auth.Sessao(arl="arl", app_id="123456", metodo="oauth")
+    caminho = auth.salvar_sessao(sessao, str(cfg))
+    assert json.loads(open(caminho, encoding="utf-8").read())["app_id"] == "123456"
+    assert auth.ler_sessao(str(cfg)).app_id == "123456"
+    assert auth.estado_login(str(cfg))["app_id"] == "<redacted>"
+    dados = json.loads(open(caminho, encoding="utf-8").read())
+    dados["app_id"] = "<redacted>"
+    open(caminho, "w", encoding="utf-8").write(json.dumps(dados))
+    assert auth.ler_sessao(str(cfg)).app_id == ""
+
+
+def test_devin_importar_ignora_disable_keyring_legado(cfg, tmp_path):
+    origem = tmp_path / "backup.ini"
+    origem.write_text("[deezer-dl-ultra]\nquality = 1\ndisable_keyring = false\n", encoding="utf-8")
+    assert settings_mod.importar_config(str(origem), str(cfg)) == ["quality"]
+    assert settings_mod.carregar(str(cfg), persistir=False).quality == 1
+
+
+def test_devin_rescan_dedupe_por_destino_nao_so_tipo(monkeypatch):
+    from deezer_dl import automacao
+
+    secoes = []
+
+    def reescanear_fake(cliente, cfg):
+        secoes.append(cfg.plex_section)
+        return {"plex": (True, "ok")}
+
+    monkeypatch.setattr(automacao, "reescanear", reescanear_fake)
+    cfg1 = automacao.ConfigHooks(rescan=("plex",), plex_url="http://plex", plex_token="t", plex_section="1")
+    cfg2 = automacao.ConfigHooks(rescan=("plex",), plex_url="http://plex", plex_token="t", plex_section="2")
+    sessao = automacao.Sessao(cfg1, cliente_factory=lambda prazo: object())
+    sessao.registrar_lancamento({"completo": True, "faixas_novas": 1}, cfg=cfg1)
+    sessao.registrar_lancamento({"completo": True, "faixas_novas": 1}, cfg=cfg2)
+    sessao.finalizar()
+    assert secoes == ["1", "2"]
+
+
+def test_devin_quiet_nao_esconde_saida_funcional(capsys):
+    from deezer_dl.ui import apresentacao
+
+    apresentacao.definir_quiet(True)
+    try:
+        apresentacao.emitir_linha("informativo")
+        apresentacao.emitir_linha("Página local: http://127.0.0.1:11114/", funcional=True)
+    finally:
+        apresentacao.definir_quiet(False)
+    saida = capsys.readouterr().out
+    assert "informativo" not in saida
+    assert "127.0.0.1:11114" in saida

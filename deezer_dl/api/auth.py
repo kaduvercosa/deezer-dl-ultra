@@ -94,7 +94,7 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
     return Sessao(
         access_token=str(dados.get("access_token") or ""),
         arl=str(dados.get("arl") or ""),
-        app_id=str(dados.get("app_id") or ""),
+        app_id="" if str(dados.get("app_id") or "") == "<redacted>" else str(dados.get("app_id") or ""),
         usuario_id=str(dados.get("usuario_id") or ""),
         nome=str(dados.get("nome") or ""),
         metodo=str(dados.get("metodo") or "oauth"),
@@ -116,8 +116,9 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
     dados = {
         "access_token": sessao.access_token,
         "arl": sessao.arl,
-        # app_id nunca sai no estado exibido/JSON: só presença.
-        "app_id": "<redacted>" if sessao.app_id else "",
+        # Arquivo protegido (0600): app_id real fica p/ manter a
+        # sessão sem perder o ID; máscara só no estado exibido/JSON.
+        "app_id": sessao.app_id,
         "usuario_id": sessao.usuario_id,
         "nome": sessao.nome,
         "metodo": sessao.metodo,

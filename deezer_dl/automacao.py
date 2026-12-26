@@ -550,13 +550,33 @@ class Sessao:
             # rodam uma vez cada, não só os do primeiro item.
             cfgs = self._cfgs or [self.cfg]
             if self.faixas_novas > 0:
-                servidores: list[str] = []
+                # Dedupe pelo destino efetivo, não só pelo tipo: dois
+                # perfis podem apontar p/ bibliotecas/seções distintas
+                # do mesmo servidor e ambas precisam do rescan.
+                destinos: list[tuple[str, ConfigHooks]] = []
+                vistos: set[tuple[str, ...]] = set()
                 for cfg in cfgs:
                     for nome in cfg.rescan:
-                        if nome not in servidores:
-                            servidores.append(nome)
-                for nome in servidores:
-                    cfg_rescan = next(c for c in cfgs if nome in c.rescan)
+                        if nome == "plex":
+                            chave_destino: tuple[str, ...] = (
+                                nome,
+                                cfg.plex_url,
+                                cfg.plex_section,
+                                cfg.plex_token,
+                            )
+                        elif nome == "jellyfin":
+                            chave_destino = (nome, cfg.jellyfin_url, cfg.jellyfin_api_key)
+                        else:
+                            chave_destino = (
+                                nome,
+                                cfg.subsonic_url,
+                                cfg.subsonic_user,
+                                cfg.subsonic_password,
+                            )
+                        if chave_destino not in vistos:
+                            vistos.add(chave_destino)
+                            destinos.append((nome, cfg))
+                for nome, cfg_rescan in destinos:
                     deu, detalhe = reescanear(
                         self._http(cfg_rescan.timeout_http),
                         ConfigHooks(

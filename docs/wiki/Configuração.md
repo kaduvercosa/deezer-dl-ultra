@@ -59,7 +59,7 @@ repositório. Chaves principais:
   não entram no config gerado nem são exibidos).
 - **Biblioteca**: `no_database`, `write_sentinel`, `albums_only`,
   `no_m3u`, `playlist_as_albums`, `smart_discography`,
-  `verify_after_download`, `disable_keyring`, `default_limit`.
+  `verify_after_download`, `default_limit`.
 
 Valor existente nunca é apagado com vazio: só substituído por valor
 novo.

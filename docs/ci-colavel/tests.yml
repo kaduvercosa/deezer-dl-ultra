@@ -29,7 +29,7 @@ jobs:
     # matriz não se cancelarem entre si. Push, dispatch e o
     # workflow_call do pypi.yml nunca cancelam (grupo único por run).
     concurrency:
-      group: ${{ github.workflow }}-tests-py${{ matrix.python-version }}-${{ github.event.pull_request.number || github.run_id }}
+      group: tests-${{ github.workflow }}-py${{ matrix.python-version }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
     strategy:

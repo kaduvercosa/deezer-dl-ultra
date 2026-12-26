@@ -16,7 +16,7 @@ permissions:
 # branch padrão, tag, schedule e workflow_dispatch nunca cancelam
 # (grupo único por run). Mesmo desenho do tests-crossplatform.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: docker-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -45,3 +45,10 @@ jobs:
         run: |
           docker run --rm deezer-dl-ultra:ci --version
           test "$(docker run --rm --entrypoint id deezer-dl-ultra:ci -u)" != "0"
+          # Volume nomeado novo na config: usuário deezer precisa
+          # gravar a sessão nele (bind mount exige UID compatível).
+          docker volume create deezer-config-ci >/dev/null
+          docker run --rm -v deezer-config-ci:/home/deezer/.config/deezer-dl-ultra \
+            --entrypoint sh deezer-dl-ultra:ci \
+            -c 'touch /home/deezer/.config/deezer-dl-ultra/.escrita-ok'
+          docker volume rm deezer-config-ci >/dev/null

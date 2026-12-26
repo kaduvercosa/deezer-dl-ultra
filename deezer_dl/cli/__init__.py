@@ -3746,8 +3746,9 @@ def _cmd_search(args: argparse.Namespace) -> int:
             busca_mod.salvar_historico(pasta_config, termo)
         resultados = cliente.buscar(termo, tipo, limite, indice=indice)
         titulo_lista = f"Busca: {termo}"
+        tipo_busca: str = tipo
 
-        def paginar_raiz(estado: Any, _termo: str = termo, _tipo: str = tipo) -> int:
+        def paginar_raiz(estado: Any, _termo: str = termo, _tipo: str = tipo_busca) -> int:
             novos = cliente.buscar(_termo, _tipo, limite, indice=indice + len(estado.itens))
             return estado.acrescentar(novos)
 

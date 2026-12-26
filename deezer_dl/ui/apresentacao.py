@@ -205,8 +205,12 @@ def comando(texto: str, accent_color: str | None = None) -> str:
     return f"{term.accent.escape}{texto}{term.c(chr(27) + '[0m')}"
 
 
-def emitir_linha(texto: Any, accent_color: str | None = None, *, recuo: int = 0) -> None:
-    if _QUIET:
+def emitir_linha(
+    texto: Any, accent_color: str | None = None, *, recuo: int = 0, funcional: bool = False
+) -> None:
+    # funcional = saída pedida p/ concluir a ação (ex.: URL do login
+    # manual com --no-browser): quiet não pode escondê-la.
+    if _QUIET and not funcional:
         return
     print(linha(texto, accent_color, recuo=recuo))
 

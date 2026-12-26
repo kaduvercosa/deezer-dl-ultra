@@ -20,6 +20,11 @@ jobs:
   cross-platform:
     uses: ./.github/workflows/tests-crossplatform.yml
   ruff:
+    # O job manual de autocorreção declara write; sem conceder aqui
+    # o GitHub rejeita a chamada reutilizável antes de conferir.
+    permissions:
+      contents: write
+      actions: write
     uses: ./.github/workflows/ruff.yml
   qualidade:
     uses: ./.github/workflows/qualidade.yml

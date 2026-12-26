@@ -482,7 +482,7 @@ def executar_login(
             porta=porta,
             abrir_navegador=abrir_navegador,
             validador=ClienteDeezer().validar_arl_completo,
-            on_status=lambda texto: emitir_linha(texto, accent),
+            on_status=lambda texto: emitir_linha(texto, accent, funcional=not abrir_navegador),
         )
         sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-web")
         emitir_linha(

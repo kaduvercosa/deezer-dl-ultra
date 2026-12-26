@@ -27,7 +27,7 @@ permissions:
 # pela fila; push na branch padrão, schedule e
 # workflow_dispatch nunca cancelam (grupo único por run).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: cross-platform-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
