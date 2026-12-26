@@ -4543,6 +4543,11 @@ def _cmd_update(args: argparse.Namespace) -> int:
     codigo_aplicacao = 0
     if (aplicar or forcar) and nova and not dry and not args.check:
         if origem.editavel_ou_clone:
+            if not origem.raiz:
+                raise DeezerUltraError(
+                    "clone/editável sem raiz identificada: update não roda git no diretório atual; "
+                    "atualize manualmente na pasta do clone"
+                )
             if not (aplicar and forcar):
                 raise DeezerUltraError(
                     f"instalação {origem.modo} não se atualiza pelo pip; "
@@ -6393,6 +6398,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             from deezer_dl.biblioteca import desfazer as _desfazer_mod
 
             snapshot_tags = _desfazer_mod.snapshot_arquivos(sorted(candidatos))
+            _fechar_undo_tags = _desfazer_mod.registrar_fechamento(
+                _diario_undo(args, "tags"), pasta, snapshot_tags
+            )
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
         catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
@@ -6634,7 +6642,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if not dry and snapshot_tags:
             from deezer_dl.biblioteca import desfazer as _desfazer_mod
 
-            undo_gravados = _desfazer_mod.gravar_lote(_diario_undo(args, "tags"), pasta, snapshot_tags)
+            undo_gravados = _fechar_undo_tags()
         relatorio = {
             "pasta": pasta,
             "undo_arquivos": undo_gravados,
@@ -7023,6 +7031,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
             from deezer_dl.biblioteca import desfazer as _desfazer_letra
 
             snapshot_letra = _desfazer_letra.snapshot_arquivos(a_processar_letra)
+            _fechar_undo_letra = _desfazer_letra.registrar_fechamento(
+                _diario_undo(args, "lyrics"), pasta, snapshot_letra
+            )
         concluidas_letra = [0]
 
         def _checkpoint_letra(resultado) -> None:
@@ -7069,7 +7080,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if not dry and snapshot_letra:
             from deezer_dl.biblioteca import desfazer as _desfazer_letra
 
-            undo_letra = _desfazer_letra.gravar_lote(_diario_undo(args, "lyrics"), pasta, snapshot_letra)
+            undo_letra = _fechar_undo_letra()
         if quer_json:
             print(
                 json.dumps(

@@ -11,6 +11,7 @@ movimentos); este é o de conteúdo.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import hashlib
 import json
@@ -34,29 +35,73 @@ def _hash_arquivo(caminho: str) -> str:
     return h.hexdigest()
 
 
-def _capa_bytes(caminho: str) -> bytes:
+def _capas(caminho: str) -> list[dict[str, Any]]:
+    """Todas as capas embutidas (não só a primeira), com metadados."""
     minusculo = caminho.lower()
+    capas: list[dict[str, Any]] = []
     try:
         if minusculo.endswith(".flac"):
             from mutagen.flac import FLAC
 
-            fotos = FLAC(caminho).pictures
-            return fotos[0].data if fotos else b""
-        if minusculo.endswith(".mp3"):
+            for foto in FLAC(caminho).pictures:
+                capas.append(
+                    {
+                        "dados_b64": base64.b64encode(foto.data).decode("ascii"),
+                        "mime": foto.mime or "image/jpeg",
+                        "tipo": int(foto.type or 3),
+                        "desc": foto.desc or "",
+                    }
+                )
+        elif minusculo.endswith(".mp3"):
             from mutagen.mp3 import MP3
 
             audio = MP3(caminho)
             quadros: list[Any] = audio.tags.getall("APIC") if audio.tags else []
-            return quadros[0].data if quadros else b""
-        if minusculo.endswith((".m4a", ".mp4")):
+            for quadro in quadros:
+                capas.append(
+                    {
+                        "dados_b64": base64.b64encode(quadro.data).decode("ascii"),
+                        "mime": quadro.mime or "image/jpeg",
+                        "tipo": int(quadro.type or 3),
+                        "desc": quadro.desc or "",
+                    }
+                )
+        elif minusculo.endswith((".m4a", ".mp4")):
             from mutagen.mp4 import MP4
 
             audio_mp4_capa = MP4(caminho)
-            capas = audio_mp4_capa.tags.get("covr") if audio_mp4_capa.tags else None
-            return bytes(capas[0]) if capas else b""
+            lista = audio_mp4_capa.tags.get("covr") if audio_mp4_capa.tags else None
+            for capa_mp4 in list(lista or []):  # type: ignore[var-annotated]
+                capas.append(
+                    {
+                        "dados_b64": base64.b64encode(bytes(capa_mp4)).decode("ascii"),
+                        "mime": "image/png"
+                        if int(getattr(capa_mp4, "imageformat", 13)) == 14
+                        else "image/jpeg",
+                        "tipo": 3,
+                        "desc": "",
+                    }
+                )
     except Exception:
-        return b""
-    return b""
+        return capas
+    return capas
+
+
+def _comentarios(caminho: str) -> list[dict[str, str]]:
+    """Quadros COMM do MP3 com descrição/idioma (identidade do quadro)."""
+    if not caminho.lower().endswith(".mp3"):
+        return []
+    try:
+        from mutagen.mp3 import MP3
+
+        audio = MP3(caminho)
+        quadros: list[Any] = audio.tags.getall("COMM") if audio.tags else []
+        return [
+            {"desc": q.desc or "", "lang": q.lang or "por", "texto": str(q.text[0]) if q.text else ""}
+            for q in quadros
+        ]
+    except Exception:
+        return []
 
 
 def snapshot_arquivos(arquivos: list[str]) -> dict[str, dict[str, Any]]:
@@ -71,12 +116,14 @@ def snapshot_arquivos(arquivos: list[str]) -> dict[str, dict[str, Any]]:
                     sidecars[ext] = fh.read()
             except OSError:
                 sidecars[ext] = None
-        capa = _capa_bytes(caminho)
+        capas = _capas(caminho)
         estado[caminho] = {
             "caminho": caminho,
             "tags": _tags(caminho),
             "letra": letra_embutida(caminho),
-            "capa_b64": base64.b64encode(capa).decode("ascii") if capa else "",
+            "capa_b64": capas[0]["dados_b64"] if capas else "",
+            "capas": capas,
+            "comentarios": _comentarios(caminho),
             "sidecars": sidecars,
         }
     return estado
@@ -84,7 +131,10 @@ def snapshot_arquivos(arquivos: list[str]) -> dict[str, dict[str, Any]]:
 
 def _mudou(antes: dict[str, Any], caminho: str) -> bool:
     agora = snapshot_arquivos([caminho])[caminho]
-    return any(antes[chave] != agora[chave] for chave in ("tags", "letra", "capa_b64", "sidecars"))
+    return any(
+        antes.get(chave) != agora.get(chave)
+        for chave in ("tags", "letra", "capa_b64", "capas", "comentarios", "sidecars")
+    )
 
 
 def gravar_lote(diario: str, raiz: str, antes: dict[str, dict[str, Any]]) -> int:
@@ -92,7 +142,12 @@ def gravar_lote(diario: str, raiz: str, antes: dict[str, dict[str, Any]]) -> int
     mudados = []
     for caminho, estado in antes.items():
         if os.path.isfile(caminho) and _mudou(estado, caminho):
-            mudados.append({**estado, "sha256_depois": _hash_arquivo(caminho)})
+            sidecars_depois = {
+                ext: (_hash_arquivo(os.path.splitext(caminho)[0] + ext) or None) for ext in _SIDECARS
+            }
+            mudados.append(
+                {**estado, "sha256_depois": _hash_arquivo(caminho), "sidecars_depois": sidecars_depois}
+            )
     if not mudados:
         return 0
     os.makedirs(os.path.dirname(os.path.abspath(diario)), exist_ok=True)
@@ -102,6 +157,27 @@ def gravar_lote(diario: str, raiz: str, antes: dict[str, dict[str, Any]]) -> int
     return len(mudados)
 
 
+def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]]):
+    """Fecha o lote mesmo se interrompido (Ctrl-C) após gravações.
+
+    Devolve ``fechar()`` idempotente; registrado no atexit para o
+    diário não ficar sem o que já foi gravado quando o lote aborta.
+    """
+    estado = {"fechado": False, "gravados": 0}
+
+    def fechar() -> int:
+        if not estado["fechado"]:
+            estado["fechado"] = True
+            try:
+                estado["gravados"] = gravar_lote(diario, raiz, antes)
+            except Exception:
+                estado["gravados"] = 0
+        return int(estado["gravados"])
+
+    atexit.register(fechar)
+    return fechar
+
+
 def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
     tags: dict[str, list[str]] = {
         str(k).upper(): [str(v) for v in valores] for k, valores in (estado.get("tags") or {}).items()
@@ -109,7 +185,9 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
     letra = str(estado.get("letra") or "")
     if letra and "LYRICS" not in tags:
         tags["LYRICS"] = [letra]
-    capa = base64.b64decode(str(estado.get("capa_b64") or "")) if estado.get("capa_b64") else b""
+    capas_estado: list[dict[str, Any]] = list(estado.get("capas") or [])
+    if not capas_estado and estado.get("capa_b64"):
+        capas_estado = [{"dados_b64": estado["capa_b64"], "mime": "", "tipo": 3, "desc": ""}]
     minusculo = caminho.lower()
     if minusculo.endswith((".flac", ".opus", ".ogg")):
         from deezer_dl.biblioteca.local import _audio_vorbis
@@ -124,11 +202,15 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
             from mutagen.flac import Picture
 
             audio.clear_pictures()
-            if capa:
+            for item in capas_estado:
+                dados = base64.b64decode(str(item["dados_b64"]))
                 foto = Picture()
-                foto.type = 3
-                foto.mime = "image/png" if capa.startswith(b"\x89PNG") else "image/jpeg"
-                foto.data = capa
+                foto.type = int(item.get("tipo") or 3)
+                foto.mime = str(
+                    item.get("mime") or ("image/png" if dados.startswith(b"\x89PNG") else "image/jpeg")
+                )
+                foto.desc = str(item.get("desc") or "")
+                foto.data = dados
                 audio.add_picture(foto)
         audio.save()
         return
@@ -195,18 +277,33 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
         for chave, valores in tags.items():
             if chave not in tratadas and valores:
                 id3.add(TXXX(encoding=3, desc=chave, text=valores))
-        for texto in tags.get("COMMENT", []):
-            id3.add(COMM(encoding=3, lang="por", desc="", text=texto))
+        comentarios = list(estado.get("comentarios") or [])
+        if comentarios:
+            for item in comentarios:
+                id3.add(
+                    COMM(
+                        encoding=3,
+                        lang=str(item.get("lang") or "por"),
+                        desc=str(item.get("desc") or ""),
+                        text=str(item.get("texto") or ""),
+                    )
+                )
+        else:
+            for texto in tags.get("COMMENT", []):
+                id3.add(COMM(encoding=3, lang="por", desc="", text=texto))
         if tags.get("LYRICS"):
             id3.add(USLT(encoding=3, lang="por", desc="", text=tags["LYRICS"][0]))
-        if capa:
+        for item in capas_estado:
+            dados = base64.b64decode(str(item["dados_b64"]))
             id3.add(
                 APIC(
                     encoding=3,
-                    mime="image/png" if capa.startswith(b"\x89PNG") else "image/jpeg",
-                    type=3,
-                    desc="",
-                    data=capa,
+                    mime=str(
+                        item.get("mime") or ("image/png" if dados.startswith(b"\x89PNG") else "image/jpeg")
+                    ),
+                    type=int(item.get("tipo") or 3),
+                    desc=str(item.get("desc") or ""),
+                    data=dados,
                 )
             )
         audio_mp3.save()
@@ -244,9 +341,16 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
             mp4_tags["trkn"] = _par("TRACKNUMBER", "TRACKTOTAL")
         if _par("DISCNUMBER", "DISCTOTAL"):
             mp4_tags["disk"] = _par("DISCNUMBER", "DISCTOTAL")
-        if capa:
-            formato = MP4Cover.FORMAT_PNG if capa.startswith(b"\x89PNG") else MP4Cover.FORMAT_JPEG
-            mp4_tags["covr"] = [MP4Cover(capa, imageformat=formato)]
+        if capas_estado:
+            mp4_tags["covr"] = [
+                MP4Cover(
+                    base64.b64decode(str(item["dados_b64"])),
+                    imageformat=MP4Cover.FORMAT_PNG
+                    if str(item.get("mime")) == "image/png"
+                    else MP4Cover.FORMAT_JPEG,
+                )
+                for item in capas_estado
+            ]
         audio_mp4.save()
 
 
@@ -285,6 +389,19 @@ def desfazer(
         esperado = str(estado.get("sha256_depois") or "")
         if esperado and not forcar and _hash_arquivo(caminho) != esperado:
             erros.append(f"{caminho}: editado depois da gravação; undo pulado (use --force p/ sobrescrever)")
+            continue
+        sidecar_editado = ""
+        if not forcar:
+            for ext, hash_depois in (estado.get("sidecars_depois") or {}).items():
+                alvo_sc = os.path.splitext(caminho)[0] + str(ext)
+                atual_sc = _hash_arquivo(alvo_sc) or None
+                if atual_sc != (hash_depois or None):
+                    sidecar_editado = alvo_sc
+                    break
+        if sidecar_editado:
+            erros.append(
+                f"{sidecar_editado}: letra externa editada depois; undo pulado (use --force p/ sobrescrever)"
+            )
             continue
         restaurados.append(caminho)
         if dry_run:

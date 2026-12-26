@@ -836,6 +836,15 @@ def exportar_config(pasta: str | None = None) -> dict[str, object]:
         nome: getattr(settings, nome) for nome in sorted(_CAMPOS - {"ui_density", "app_id"})
     }
     dados["app_id"] = "<redacted>" if settings.app_id else ""
+    proxy = str(dados.get("proxy") or "")
+    if "@" in proxy:  # credencial de proxy nunca sai na exportação
+        from urllib.parse import urlsplit, urlunsplit
+
+        partes = urlsplit(proxy if "://" in proxy else f"//{proxy}")
+        host = partes.hostname or ""
+        if partes.port:
+            host = f"{host}:{partes.port}"
+        dados["proxy"] = urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
     return {"programa": "deezer-dl-ultra", "secao": SECAO, "config": dados}
 
 
@@ -862,11 +871,13 @@ def backup_config(destino: str = "", pasta: str | None = None, *, dry_run: bool 
     if dry_run:
         return destino
     os.makedirs(os.path.dirname(os.path.abspath(destino)), exist_ok=True)
-    if os.path.isfile(origem):
-        shutil.copyfile(origem, destino)
-    else:
+    if not os.path.isfile(origem):
         salvar(carregar(pasta), pasta)
-        shutil.copyfile(origem, destino)
+    shutil.copyfile(origem, destino)
+    try:  # backup pode conter segredos: só o dono lê
+        os.chmod(destino, 0o600)
+    except OSError:
+        pass
     return destino
 
 

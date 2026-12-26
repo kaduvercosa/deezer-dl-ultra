@@ -438,15 +438,18 @@ def organizar(
             rel_origem = os.path.splitext(caminho)[0] + extensao_rel
             if os.path.isfile(rel_origem):
                 pares.append((rel_origem, os.path.splitext(destino)[0] + extensao_rel))
-        colisao = next(
-            (d for _o, d in pares if os.path.exists(d) or os.path.abspath(d) in reservados),
-            "",
-        )
+        # Destino reservado por outra faixa do MESMO lote nunca é
+        # sobrescrito, nem com --force (apagaria a faixa recém-movida).
+        colisao_lote = next((d for _o, d in pares if os.path.abspath(d) in reservados), "")
+        if colisao_lote:
+            erros.append(f"{caminho}: destino já usado no lote: {colisao_lote}")
+            continue
+        colisao = next((d for _o, d in pares if os.path.exists(d)), "")
         if colisao and not forcar:
             erros.append(f"{caminho}: destino já existe: {colisao}")
             continue
         if colisao and forcar and not dry_run:
-            # --force sobrescreve o destino existente (pedido explícito).
+            # --force sobrescreve o destino pré-existente (pedido explícito).
             for _origem_par, destino_par in pares:
                 if os.path.isfile(destino_par):
                     os.remove(destino_par)

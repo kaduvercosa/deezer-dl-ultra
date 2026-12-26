@@ -75,8 +75,10 @@ def origem_instalacao(pacote: str = "deezer_dl", distribuicao: str = "deezer-dl-
 
 def comando_atualizacao(origem: OrigemInstalacao) -> str:
     """Comando honesto p/ atualizar conforme a origem."""
-    if origem.editavel_ou_clone and origem.raiz:
-        return f"git -C {origem.raiz} pull --ff-only"
+    if origem.editavel_ou_clone:
+        if origem.raiz:
+            return f"git -C {origem.raiz} pull --ff-only"
+        return "atualize manualmente na pasta do clone (git pull --ff-only)"
     if origem.modo == "ashell":
         return "pip install -U deezer-dl-ultra"
     return "pip install -U deezer-dl-ultra"

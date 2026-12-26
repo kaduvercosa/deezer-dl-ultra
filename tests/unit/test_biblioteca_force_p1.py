@@ -272,3 +272,103 @@ def test_organize_force_sobrescreve_destino(tmp_path, monkeypatch, capsys):
     assert cli.main(["organize", str(raiz), "--force", "--json"]) == 0
     capsys.readouterr()
     assert destino.read_bytes() != antes
+
+
+def test_devin_organize_force_nao_apaga_faixa_do_lote(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a" / "um.mp3")
+    _mp3(raiz / "b" / "dois.mp3", genero="Outro")
+    assert cli.main(["organize", str(raiz), "--force", "--json"]) == 1
+    dados = json.loads(capsys.readouterr().out)
+    assert len(dados["movidos"]) == 1
+    assert any("destino já usado no lote" in e for e in dados["erros"])
+    assert (raiz / "b" / "dois.mp3").is_file()  # segunda não apagou a primeira
+
+
+def test_devin_undo_respeita_sidecar_e_comm_apic(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    from mutagen.id3 import APIC, COMM
+    from mutagen.mp3 import MP3
+
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arquivo = raiz / "faixa.mp3"
+    _mp3(arquivo)
+    audio = MP3(str(arquivo))
+    audio.tags.add(COMM(encoding=3, lang="por", desc="nota1", text="primeiro"))
+    audio.tags.add(COMM(encoding=3, lang="eng", desc="nota2", text="segundo"))
+    audio.tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="frente", data=b"\xff\xd8frente"))
+    audio.tags.add(APIC(encoding=3, mime="image/png", type=4, desc="verso", data=b"\x89PNGverso"))
+    audio.save()
+    antes = desfazer.snapshot_arquivos([str(arquivo)])
+    # lote grava letra externa e muda gênero
+    (raiz / "faixa.lrc").write_text("[00:01.00] verso\n", encoding="utf-8")
+    audio = MP3(str(arquivo))
+    audio.tags.delall("COMM")
+    audio.tags.delall("APIC")
+    audio.save()
+    diario = str(tmp_path / "undo.jsonl")
+    assert desfazer.gravar_lote(diario, str(raiz), antes) == 1
+    # edição posterior do sidecar bloqueia undo sem --force
+    (raiz / "faixa.lrc").write_text("[00:01.00] corrigido\n", encoding="utf-8")
+    restaurados, erros = desfazer.desfazer(diario, str(raiz))
+    assert not restaurados and any("letra externa editada" in e for e in erros)
+    restaurados, erros = desfazer.desfazer(diario, str(raiz), forcar=True)
+    assert restaurados and not erros
+    audio = MP3(str(arquivo))
+    comms = {(q.desc, q.lang): q.text[0] for q in audio.tags.getall("COMM")}
+    assert comms[("nota1", "por")] == "primeiro" and comms[("nota2", "eng")] == "segundo"
+    apics = {(q.desc, q.type): q.data for q in audio.tags.getall("APIC")}
+    assert apics[("frente", 3)] == b"\xff\xd8frente" and apics[("verso", 4)] == b"\x89PNGverso"
+    assert not (raiz / "faixa.lrc").exists()
+
+
+def test_devin_backup_permissao_e_export_proxy(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    assert cli.main(["config", "set", "proxy", "http://usuario:senha@proxy.exemplo:8080"]) == 0
+    capsys.readouterr()
+    assert cli.main(["config", "exportar", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    assert "senha" not in json.dumps(dados) and dados["config"]["proxy"] == "http://proxy.exemplo:8080"
+    assert cli.main(["config", "backup", "--json"]) == 0
+    backup = json.loads(capsys.readouterr().out)["backup"]
+    import os
+    import stat
+
+    assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
+
+
+def test_devin_update_clone_sem_raiz_nao_roda_git(tmp_path, monkeypatch, capsys):
+    _cfg(tmp_path, monkeypatch)
+    from deezer_dl.configuracao.origem import OrigemInstalacao
+
+    monkeypatch.setattr(
+        "deezer_dl.configuracao.origem.origem_instalacao",
+        lambda *a, **k: OrigemInstalacao("clone", "/tmp/pacote", "", "instalado de pasta local"),
+    )
+    import io
+
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda url, timeout=5: io.BytesIO(json.dumps({"info": {"version": "99.0.0"}}).encode()),
+    )
+    assert cli.main(["update", "-y", "--force", "--json"]) == 1
+    assert "não roda git" in capsys.readouterr().err
+
+
+def test_devin_lote_interrompido_fecha_diario(tmp_path, monkeypatch):
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arquivo = raiz / "faixa.mp3"
+    _mp3(arquivo)
+    antes = desfazer.snapshot_arquivos([str(arquivo)])
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer.registrar_fechamento(diario, str(raiz), antes)
+    _mp3(arquivo, genero="Mudou")  # gravação parcial antes do Ctrl-C
+    assert fechar() == 1
+    assert fechar() == 1  # idempotente, não duplica lote
+    linhas = open(diario, encoding="utf-8").read().strip().splitlines()
+    assert len(linhas) == 1
