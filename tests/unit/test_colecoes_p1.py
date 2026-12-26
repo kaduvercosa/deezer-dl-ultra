@@ -1103,6 +1103,11 @@ def test_sync_homonima_recusa_e_legada_preserva_na_primeira(ambiente, capsys):
     ambiente["cliente"].playlist_obj = Playlist(id="77", titulo="Mix", faixas=[_faixa("7", "Sete")])
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/77", "-y"]) == 0
     assert ambiente["executar_chamadas"][-1]["ids"] == ["7"]
+    # Nova dona registrada: repetir a 77 passa e a antiga é recusada.
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/77", "-y"]) == 0
+    ambiente["cliente"].playlist_obj = Playlist(id="99", titulo="Mix", faixas=[_faixa("1", "Um")])
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 1
+    assert (pasta / "01. Sete.mp3").exists()
 
 
 def test_sync_favoritos_pede_lista_completa_e_truncada_preserva(ambiente, capsys):

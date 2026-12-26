@@ -3991,7 +3991,20 @@ def _gravar_estado_sync(args: argparse.Namespace, chave: str, ids: list[str], pa
     estado = _ler_estado_sync_bruto(args)
     anterior = estado.get(chave)
     pasta_final = pasta or (anterior.get("pasta", "") if isinstance(anterior, dict) else "")
-    estado[chave] = {"ids": ids, "pasta": os.path.abspath(pasta_final) if pasta_final else ""}
+    pasta_abs = os.path.abspath(pasta_final) if pasta_final else ""
+    if pasta_abs:
+        # Nova dona comprovada da pasta: vínculo antigo com o mesmo
+        # caminho sai (histórico de IDs fica), senão ele bloqueia a
+        # nova e libera a antiga p/ mover faixas dela (devin #21).
+        for outra_chave, valor in estado.items():
+            if (
+                outra_chave != chave
+                and isinstance(valor, dict)
+                and valor.get("pasta")
+                and os.path.abspath(str(valor["pasta"])) == pasta_abs
+            ):
+                valor["pasta"] = ""
+    estado[chave] = {"ids": ids, "pasta": pasta_abs}
     os.makedirs(os.path.dirname(caminho), exist_ok=True)
     with open(caminho, "w", encoding="utf-8") as fh:
         json.dump(estado, fh, ensure_ascii=False, indent=2)
