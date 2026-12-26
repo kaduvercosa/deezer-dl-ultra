@@ -168,3 +168,14 @@ def test_catalog_provider_config():
         normalizar_catalog_provider("spotify")
     with pytest.raises(settings_mod.ConfigError):
         settings_mod.Settings(catalog_provider="spotify").validate()
+
+
+def test_preview_com_arl_completa_url_na_publica():
+    chamadas: list[str] = []
+    cliente = _cliente(_handler(chamadas=chamadas))
+    faixa = cliente.faixa("3135556")
+    assert faixa.preview_url == ""
+    cliente.baixar_bytes = lambda url: b"preview"  # type: ignore[method-assign]
+    assert cliente.baixar_preview(faixa) == b"preview"
+    assert faixa.preview_url.endswith("preview.mp3")
+    assert "prévia" in cliente.ultimo_fallback_catalogo

@@ -991,6 +991,12 @@ class ClienteDeezer:
         return self.baixar_bytes(url)
 
     def baixar_preview(self, faixa: Faixa) -> bytes:
+        if not faixa.preview_url and "publica" in self.catalog_provider.split(","):
+            # Prévia só existe na pública: completa só esse campo,
+            # sem trocar os metadados que vieram do gateway.
+            publica = self._faixa_publica(faixa.id)
+            faixa.preview_url = publica.preview_url
+            self.ultimo_fallback_catalogo = "prévia: URL da API pública"
         if not faixa.preview_url:
             raise DeezerUltraError(f"faixa {faixa.id} sem prévia oficial (URL só da API pública)")
         return self.baixar_bytes(faixa.preview_url)
