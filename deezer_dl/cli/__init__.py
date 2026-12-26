@@ -6122,11 +6122,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
             concluidas_letra[0] += 1
             caminho_c, estado_c, _fonte_c = resultado
             largura = len(str(len(a_processar_letra)))
-            print(
-                f"[{concluidas_letra[0]:0{largura}d}/{len(a_processar_letra)}] "
-                f"{_nome_musica_artista(caminho_c)} — {estado_c}",
-                flush=True,
-            )
+            try:
+                print(
+                    f"[{concluidas_letra[0]:0{largura}d}/{len(a_processar_letra)}] "
+                    f"{_nome_musica_artista(caminho_c)} — {estado_c}",
+                    flush=True,
+                )
+            except (BrokenPipeError, OSError, UnicodeEncodeError):
+                pass  # progresso nunca derruba a gravação
             # Marca já, por arquivo concluído (review devin PR #8):
             # gravada e já completa viram progresso; sem-letra/
             # sem-tags continua pendente p/ próxima execução.
