@@ -8,7 +8,7 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
 `fila`). Aliases: `search`=`i`/`interactive`/`fun`,
 `sync-playlist`=`sp`, `sync-favorites`=`sf`,
 `import-playlist`=`ip`, `duplicates`=`dups`, `cleanup`=`clean`,
-`organize`=`rename`, `scan`=`library-scan`,
+`organize` (preserva `Playlist/`; `--include-playlists` inclui)=`rename`, `scan`=`library-scan`,
 `artists`=`artist-review`, `library`=`lib`, `doctor`=`check`,
 `auth`=`user`/`account`/`me`/`info`/`profile`,
 `perfis`=`profiles`, `config`=`cfg`, `update`=`upgrade`,

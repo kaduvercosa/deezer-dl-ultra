@@ -74,9 +74,9 @@ def test_devin_album_cli_quality3_pasta_etiquetada(tmp_path, monkeypatch):
     )
     codigo = cli.main(["dl", "https://www.deezer.com/album/9", "--quality", "3", "--no-cover", "--no-lyrics"])
     assert codigo == 0
-    etiquetada = destino / "Artista - Álbum (2026) [FLAC 24／192]"
+    etiquetada = destino / "Album" / "Artista - Álbum (2026) [FLAC 24／192]"
     assert sorted(p.name for p in etiquetada.glob("*.flac")) == ["01. Um.flac", "02. Dois.flac"]
-    assert not (destino / "Artista - Álbum (2026)").exists()
+    assert not (destino / "Album" / "Artista - Álbum (2026)").exists()
     # Tipo explícito: playlist nunca é álbum, ordem_completa à parte.
     settings = Settings(directory=str(destino), quality=3, lyrics=False)
     assert downloader.planejar_album(settings, None, faixas).tipo_destino == "album"
@@ -144,7 +144,7 @@ def test_devin_repetir_hires_reconhece_etiquetada_sem_copia(tmp_path):
     assert resultados2[0].caminho == resultados[0].caminho
     assert plano2.pasta == plano.pasta
     assert len(list((tmp_path / "dl").rglob("*.flac"))) == 1
-    assert not (tmp_path / "dl" / "Artista - Álbum (2026)").exists()
+    assert not (tmp_path / "dl" / "Album" / "Artista - Álbum (2026)").exists()
     # Renomeado à mão na pasta etiquetada: identidade manda, não o nome.
     renomeado = os.path.join(os.path.dirname(resultados[0].caminho), "renomeada.flac")
     os.rename(resultados[0].caminho, renomeado)
@@ -444,7 +444,7 @@ def test_devin_completo_nao_reaproveita_preview(tmp_path):
     resultados_preview = asyncio.run(
         downloader.baixar_plano(settings_preview, ClientePreview(), plano_preview)
     )
-    pasta_preview = tmp_path / "dl" / "Artista - Álbum (2026) [MP3 prévia]"
+    pasta_preview = tmp_path / "dl" / "Album" / "Artista - Álbum (2026) [MP3 prévia]"
     assert resultados_preview[0].caminho == str(pasta_preview / "01. Um.mp3")
     assert "prévia" in downloader.qualidade_da_tag(resultados_preview[0].caminho)
 
@@ -457,7 +457,7 @@ def test_devin_completo_nao_reaproveita_preview(tmp_path):
     assert cliente.qualidades == [3]
     assert resultados[0].pulada is False
     assert resultados[0].caminho == str(
-        tmp_path / "dl" / "Artista - Álbum (2026) [FLAC 24／192]" / "01. Um.flac"
+        tmp_path / "dl" / "Album" / "Artista - Álbum (2026) [FLAC 24／192]" / "01. Um.flac"
     )
     assert (pasta_preview / "01. Um.mp3").is_file()
 
@@ -514,7 +514,7 @@ def test_devin_retry_album_parcial_quality3_fica_na_etiquetada(tmp_path, monkeyp
 
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteParcial({"1": (24, 192000)}))
     assert cli.main(["dl", "https://www.deezer.com/album/9", "--quality", "3"]) == 1
-    etiquetada = destino / "Artista - Álbum (2026) [FLAC 24／192]"
+    etiquetada = destino / "Album" / "Artista - Álbum (2026) [FLAC 24／192]"
     assert (etiquetada / "01. Um.flac").is_file()
     sentinela = (etiquetada / ".missing.txt").read_text(encoding="utf-8")
     # Destino pendente remapeado p/ dentro da pasta etiquetada.
@@ -529,7 +529,7 @@ def test_devin_retry_album_parcial_quality3_fica_na_etiquetada(tmp_path, monkeyp
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteRetry({"2": (16, 44100)}))
     assert cli.main(["retry", str(destino)]) == 0
     assert (etiquetada / "02. Dois.flac").is_file()
-    assert not (destino / "Artista - Álbum (2026)").exists()
+    assert not (destino / "Album" / "Artista - Álbum (2026)").exists()
     assert not (etiquetada / ".missing.txt").exists()
 
 
@@ -580,7 +580,7 @@ def test_devin_retag_tag_only_encontra_pasta_etiquetada(tmp_path, monkeypatch, c
     destino = tmp_path / "saida"
     _config(tmp_path, monkeypatch, destino)
     faixas = [_faixa("1", "Um", 1, total_faixas=2), _faixa("2", "Dois", 2, total_faixas=2)]
-    etiquetada = destino / "Artista - Álbum (2026) [FLAC 24／192]"
+    etiquetada = destino / "Album" / "Artista - Álbum (2026) [FLAC 24／192]"
     etiquetada.mkdir(parents=True)
     caminhos = []
     for faixa in faixas:

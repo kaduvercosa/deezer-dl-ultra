@@ -216,7 +216,7 @@ def test_organize_force_quarentena_e_undo(tmp_path, monkeypatch, capsys):
     _cfg(tmp_path, monkeypatch)
     raiz = tmp_path / "musica"
     _mp3(raiz / "solto.mp3", titulo="Faixa", artista="Artista", album="Álbum")
-    destino = raiz / "Artista - Álbum" / "Faixa.mp3"
+    destino = raiz / "Album" / "Artista - Álbum" / "Faixa.mp3"
     destino.parent.mkdir(parents=True, exist_ok=True)
     destino.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
     from mutagen.id3 import ID3, TIT2

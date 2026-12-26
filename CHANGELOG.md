@@ -2,6 +2,15 @@
 
 ## Em desenvolvimento
 
+- Config honrada: `retries` (tentativas da transferência; capa/binário
+  até 3), `requests_per_minute` (teto da API além de 50/5 s) e
+  `artists_with_comma` (nomes protegidos separados por `;`) deixam de
+  ser config morta. Templates padrão iguais ao núcleo
+  (`{release_type}/...`, `{track_number}. {track_title_base} {explicit}`,
+  `Playlist/{playlist_name}`); biblioteca no layout antigo continua
+  reconhecida sem duplicar. `organize` preserva `Playlist/` por
+  padrão (`--include-playlists` inclui). (main, sem lançamento)
+
 - Biblioteca/catálogo igual qobuz (sem publicar): `library missing`
   (pendências de sentinela + sumidos do catálogo), `history`
   (sincronizações registradas de sync-db/reconcile/download),

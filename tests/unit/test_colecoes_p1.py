@@ -817,7 +817,7 @@ def test_sync_favoritos_pasta_propria(ambiente):
     assert cli.main(["sync-favorites", "-y"]) == 0
     chamada = ambiente["executar_chamadas"][0]
     assert chamada["ids"] == ["1"]
-    assert chamada["pasta"].endswith(os.path.join("downloads", "Favoritos"))
+    assert chamada["pasta"].endswith(os.path.join("downloads", "Playlist", "Favoritos"))
 
 
 # ------------------------------------------------------------------ import/export
@@ -888,7 +888,7 @@ def test_import_menu_baixar_name_pasta_e_duplicada_uma_vez(ambiente, monkeypatch
     assert chamada["ids"] == ["1"]
     assert chamada["numeros"] == [1]
     assert chamada["totais"] == [3]
-    assert chamada["pasta"].endswith(os.path.join("downloads", "Minha Pasta"))
+    assert chamada["pasta"].endswith(os.path.join("downloads", "Playlist", "Minha Pasta"))
     assert chamada["contexto"] == "playlist:Minha Pasta"
 
 
@@ -1114,7 +1114,7 @@ def test_sync_homonima_recusa_e_legada_preserva_na_primeira(ambiente, capsys):
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/77", "-y"]) == 0
     ambiente["cliente"].playlist_obj = Playlist(id="99", titulo="Mix", faixas=[_faixa("1", "Um")])
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 1
-    assert (pasta / "01. Sete.mp3").exists()
+    assert (ambiente["downloads"] / "Playlist" / "Mix" / "01. Sete.mp3").exists()
 
 
 def test_sync_favoritos_pede_lista_completa_e_truncada_preserva(ambiente, capsys):

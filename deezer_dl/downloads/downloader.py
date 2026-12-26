@@ -187,6 +187,32 @@ def _colapsar_vazios(texto: str) -> str:
     return " ".join(texto.split()).strip(" -")
 
 
+def _rotulo_tipo(faixa: Faixa) -> str:
+    try:
+        from ultra_core.biblioteca.nomes import classificar_release_type
+
+        tipo = classificar_release_type(
+            title=faixa.album,
+            track_count=faixa.total_faixas_album or 0,
+            api_release_type=faixa.record_type or None,
+            item_type="album",
+        )
+        return {"ep": "EP"}.get(tipo, tipo.title() if tipo else "Album")
+    except Exception:
+        return {"ep": "EP", "single": "Single"}.get((faixa.record_type or "").lower(), "Album")
+
+
+def _segmentos_pasta(pasta: str) -> str:
+    """Template com ``/`` vira subpastas; cada segmento é limpo.
+
+    Só a barra literal do template separa (marcada com ``\\x00``
+    antes de formatar): barra vinda de valor (``FLAC 16/44,1``,
+    título com ``/``) vira ``／`` dentro do segmento, como sempre.
+    """
+    partes = [_limpar_nome(parte) for parte in pasta.split("\x00")]
+    return os.path.join(*[parte for parte in partes if parte]) if any(partes) else ""
+
+
 def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
@@ -195,8 +221,13 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         "track_title": faixa.titulo,
         "track_title_base": faixa.titulo,
         "artist": faixa.artista,
-        "album_artist": faixa.artista_album or faixa.artista,
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "id": faixa.id,
     }
@@ -210,26 +241,46 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     return _limpar_nome(_colapsar_vazios(nome)) or faixa.id
 
 
-def artista_principal(nome: str) -> str:
+def nomes_protegidos(valor: object) -> tuple[str, ...]:
+    """``artists_with_comma``: nomes com vírgula separados por ``;``.
+
+    Legado bool (``true``/``false`` gravado) não é nome: vira vazio.
+    """
+    texto = str(valor or "").strip()
+    if texto.lower() in ("true", "false"):
+        return ()
+    return tuple(parte.strip() for parte in texto.split(";") if parte.strip())
+
+
+def artista_principal(nome: str, protegidos: object = "") -> str:
     """Só o artista principal p/ a pasta (tags/créditos completos).
 
     Corta participação (feat./featuring/with); vírgula/& de nome de
-    banda ficam (``Earth, Wind & Fire`` é um artista só).
+    banda ficam (``Earth, Wind & Fire`` é um artista só) e nome
+    protegido em ``artists_with_comma`` nunca é cortado.
     """
+    for protegido in nomes_protegidos(protegidos):
+        if (nome or "").casefold().startswith(protegido.casefold()):
+            return protegido
     partes = re.split(r"\s+(?:feat\.?|featuring|with)\s+", nome or "", flags=re.IGNORECASE)
     return partes[0].strip() or (nome or "")
 
 
-def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> str:
+def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "", formato: str = "") -> str:
     valores = {
-        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "artist": faixa.artista,
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "quality_tag": quality_tag,
     }
     try:
-        pasta = settings.folder_format.format(**valores).strip()
+        pasta = (formato or settings.folder_format).replace("/", "\x00").format(**valores).strip()
         if not pasta.strip("[] "):
             raise ValueError("folder_format vazio")
     except (KeyError, IndexError, ValueError):
@@ -237,21 +288,56 @@ def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> s
         # derruba o download; a reserva (também quebrada) cai no
         # "Artista - Álbum" fixo.
         try:
-            pasta = settings.fallback_folder_format.format(**valores).strip()
+            pasta = settings.fallback_folder_format.replace("/", "\x00").format(**valores).strip()
         except (KeyError, IndexError, ValueError):
             pasta = ""
         if not pasta:
             pasta = f"{valores['album_artist']} - {faixa.album}".strip(" -")
     pasta = _colapsar_vazios(pasta)
-    return os.path.join(settings.directory, _limpar_nome(pasta))
+    return os.path.join(settings.directory, _segmentos_pasta(pasta))
 
 
-def pasta_playlist(settings: Settings, nome: str) -> str:
+def pasta_playlist(settings: Settings, nome: str, *, formato: str = "") -> str:
     try:
-        pasta = settings.playlist_folder_format.format(playlist_name=nome)
+        pasta = (formato or settings.playlist_folder_format).replace("/", "\x00").format(playlist_name=nome)
     except (KeyError, IndexError, ValueError):
         pasta = nome
-    return os.path.join(settings.directory, _limpar_nome(pasta) or "Playlist")
+    return os.path.join(settings.directory, _segmentos_pasta(pasta) or "Playlist")
+
+
+def _pasta_legada_existente(nova: str, legada: str) -> str:
+    """Layout antigo com arquivos vence pasta nova vazia (existente).
+
+    Trocar o template padrão não pode duplicar a biblioteca de quem
+    já baixou sem tipo/Playlist: se a pasta legada tem áudio e a
+    nova não existe, o plano continua na legada.
+    """
+    if os.path.abspath(nova) == os.path.abspath(legada) or os.path.isdir(nova):
+        return nova
+    candidatas = [legada]
+    pai, base = os.path.dirname(legada), os.path.basename(legada)
+    prefixo = base.split(" [")[0]
+    try:
+        candidatas += [
+            os.path.join(pai, entrada)
+            for entrada in sorted(os.listdir(pai))
+            if entrada.startswith(prefixo + " [")
+        ]
+    except OSError:
+        pass
+    for candidata in candidatas:
+        if os.path.isdir(candidata) and any(
+            nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+            for _raiz, _subs, arquivos in os.walk(candidata)
+            for nome in arquivos
+        ):
+            # Variante etiquetada legada: base sem etiqueta p/ o
+            # reconhecimento/rename de qualidade real funcionar
+            # como antes (não gravar FLAC dentro de [MP3 320]).
+            if candidata != legada and " [" not in base:
+                return legada
+            return candidata
+    return nova
 
 
 def verificar_espaco(settings: Settings) -> str:
@@ -324,15 +410,23 @@ def _existente(
     faixa_id: str = "",
     reutilizavel: Callable[[str], bool] | None = None,
 ) -> str:
-    for extensao in _EXTENSOES_CONHECIDAS:
-        caminho = os.path.join(pasta, nome + extensao)
-        if os.path.isfile(caminho):
-            tag = id_da_tag(caminho)
-            if faixa_id and tag and tag != faixa_id:
-                continue
-            if reutilizavel is not None and not reutilizavel(caminho):
-                continue  # prévia/MP3 de fallback não esconde o FLAC ao lado
-            return caminho
+    # Nome legado sem [E] (e vice-versa) é o mesmo arquivo: template
+    # novo não duplica biblioteca antiga; identidade por DEEZER_ID.
+    nomes = [nome]
+    if nome.endswith(" [E]"):
+        nomes.append(nome[: -len(" [E]")])
+    else:
+        nomes.append(nome + " [E]")
+    for nome_candidato in nomes:
+        for extensao in _EXTENSOES_CONHECIDAS:
+            caminho = os.path.join(pasta, nome_candidato + extensao)
+            if os.path.isfile(caminho):
+                tag = id_da_tag(caminho)
+                if faixa_id and tag and tag != faixa_id:
+                    continue
+                if reutilizavel is not None and not reutilizavel(caminho):
+                    continue  # prévia/MP3 de fallback não esconde o FLAC ao lado
+                return caminho
     return ""
 
 
@@ -407,6 +501,13 @@ def planejar_album(
     qualidade = _qualidade_plano(settings)
     etiqueta = "MP3 prévia" if settings.preview else ""
     pasta = pasta_album(settings, faixas[0], quality_tag=etiqueta) if faixas else settings.directory
+    if faixas:
+        from deezer_dl.configuracao.constants import LEGACY_FOLDER_FORMAT
+
+        pasta = _pasta_legada_existente(
+            pasta,
+            pasta_album(settings, faixas[0], quality_tag=etiqueta, formato=LEGACY_FOLDER_FORMAT),
+        )
     return PlanoLote(
         faixas=faixas,
         pasta=pasta,
@@ -430,7 +531,12 @@ def planejar_playlist(
     é quem reconcilia M3U/sentinela.
     """
     plano = planejar_album(settings, cliente, faixas)
-    plano.pasta = pasta_playlist(settings, nome)
+    from deezer_dl.configuracao.constants import LEGACY_PLAYLIST_FOLDER_FORMAT
+
+    plano.pasta = _pasta_legada_existente(
+        pasta_playlist(settings, nome),
+        pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT),
+    )
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
     plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
@@ -634,45 +740,57 @@ def _pastas_legadas_ano_vazio(
     if _ano_faixa(faixa) or "{year}" not in settings.folder_format:
         return []
     valores = {
-        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "artist": faixa.artista,
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": "",
     }
 
     def legado(quality_tag: str) -> str:
         try:
-            nome = settings.folder_format.format(**valores, quality_tag=quality_tag).strip()
+            nome = (
+                settings.folder_format.replace("/", "\x00").format(**valores, quality_tag=quality_tag).strip()
+            )
         except (KeyError, IndexError, ValueError):
             return ""
         if not quality_tag:
             nome = nome.replace("[]", "").replace("[ ]", "").strip()
-        return _limpar_nome(nome)
+        return os.path.basename(_segmentos_pasta(nome))
 
     pai = os.path.dirname(pasta_base) or "."
     base = os.path.basename(pasta_base)
     nome_preview = legado("MP3 prévia")
+    pais = [pai]
+    raiz_legada = os.path.dirname(pai)
+    if raiz_legada and raiz_legada != pai:
+        pais.append(raiz_legada)  # layout antigo: álbum direto na raiz
     candidatas: list[str] = []
     exata = legado("")
     if exata and exata != base:
-        candidatas.append(os.path.join(pai, exata))
+        candidatas += [os.path.join(p, exata) for p in pais]
     marcador = "ZZETIQUETAZZ"
     nome_marcador = legado(marcador)
     if marcador in nome_marcador:
         prefixo, sufixo = nome_marcador.split(marcador, 1)
-        try:
-            entradas = sorted(os.listdir(pai))
-        except OSError:
-            entradas = []
-        for entrada in entradas:
-            if entrada in (base, exata) or not entrada.startswith(prefixo):
-                continue
-            if sufixo and not entrada.endswith(sufixo):
-                continue
-            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
-            if meio in ("", "[]", "[ ]"):
-                continue
-            candidatas.append(os.path.join(pai, entrada))
+        for pai_candidato in pais:
+            try:
+                entradas = sorted(os.listdir(pai_candidato))
+            except OSError:
+                entradas = []
+            for entrada in entradas:
+                if entrada in (base, exata) or not entrada.startswith(prefixo):
+                    continue
+                if sufixo and not entrada.endswith(sufixo):
+                    continue
+                meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+                if meio in ("", "[]", "[ ]"):
+                    continue
+                candidatas.append(os.path.join(pai_candidato, entrada))
     saida = [c for c in dict.fromkeys(candidatas) if os.path.isdir(c)]
     if excluir_preview:
         saida = [c for c in saida if os.path.basename(c) != nome_preview]
@@ -2305,6 +2423,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
+    if os.path.dirname(os.path.abspath(origem)) != os.path.dirname(os.path.abspath(destino_pasta)):
+        # Biblioteca legada (álbum direto na raiz): etiqueta no
+        # mesmo pai, sem migrar p/ Album/ no meio do download.
+        destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
     origem_abs = os.path.abspath(origem)
     destino_abs = os.path.abspath(destino_pasta)
     variantes_abs = {

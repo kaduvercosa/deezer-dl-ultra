@@ -19,6 +19,23 @@ QUALITY_LABELS = {
 QUALITY_NAMES = {0: "MP3 128", 1: "MP3 320", 2: "FLAC", 3: "FLAC Hi-Res (teto 24/192)"}
 DEFAULT_QUALITY = 2
 
-DEFAULT_FOLDER_FORMAT = "{album_artist} - {album} ({year}) [{quality_tag}]"
-DEFAULT_TRACK_FORMAT = "{track_number}. {title}"
-DEFAULT_PLAYLIST_FOLDER_FORMAT = "{playlist_name}"
+# Templates padrão iguais ao núcleo compartilhado (mesma organização
+# em disco do qobuz/tidal): tipo/artista - álbum (ano) [qualidade],
+# número + título base + [E], playlists em Playlist/<nome>. Quem já
+# tem template gravado no config.ini mantém o seu; pasta no layout
+# antigo (sem tipo/Playlist) continua sendo encontrada p/ existente.
+try:
+    from ultra_core.biblioteca.nomes import DEFAULT_FOLDER as _PASTA_NUCLEO
+    from ultra_core.biblioteca.nomes import DEFAULT_TRACK as _FAIXA_NUCLEO
+    from ultra_core.biblioteca.nomes import PLAYLIST_FOLDER as _PLAYLIST_NUCLEO
+except Exception:  # núcleo antigo sem os templates: literais iguais
+    _PASTA_NUCLEO = "{release_type}/{album_artist} - {album_title} ({year}) [{quality_tag}]"
+    _FAIXA_NUCLEO = "{track_number}. {track_title_base} {explicit}"
+    _PLAYLIST_NUCLEO = "Playlist"
+
+DEFAULT_FOLDER_FORMAT = _PASTA_NUCLEO
+DEFAULT_TRACK_FORMAT = _FAIXA_NUCLEO
+DEFAULT_PLAYLIST_FOLDER_FORMAT = _PLAYLIST_NUCLEO + "/{playlist_name}"
+# Layout anterior (pré-paridade), só p/ localizar existente.
+LEGACY_FOLDER_FORMAT = "{album_artist} - {album} ({year}) [{quality_tag}]"
+LEGACY_PLAYLIST_FOLDER_FORMAT = "{playlist_name}"
