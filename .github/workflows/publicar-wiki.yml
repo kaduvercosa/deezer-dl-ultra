@@ -34,6 +34,9 @@ jobs:
       # propósito (o push precisa do histórico dela).
       - uses: actions/checkout@v7
         with:
+          # Páginas da tag da release, nunca da branch selecionada:
+          # mudança posterior com a mesma versão não entra na wiki.
+          ref: refs/tags/${{ inputs.tag }}
           sparse-checkout: |
             docs/wiki
             deezer_dl/__init__.py
