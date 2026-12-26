@@ -29,7 +29,7 @@ import asyncio
 import inspect
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any
 
 from ultra_core.biblioteca.nomes import classify_release_type
@@ -363,15 +363,18 @@ def capas_do_plano(
                 pool.submit(_buscar_capas_album, settings, cliente, grupo, cancelar): aid
                 for aid, grupo in por_album.items()
             }
-            for futuro in as_completed(futuros):
+            pendentes = set(futuros)
+            while pendentes:
                 if cancelar is not None and cancelar.is_set():
                     # Ctrl+C: não inicia álbum pendente nem espera os
                     # em andamento além do cancelamento cooperativo
                     # da transferência de cada capa.
-                    for pendente in futuros:
+                    for pendente in pendentes:
                         pendente.cancel()
                     break
-                resultados[futuros[futuro]] = futuro.result()
+                concluidos, pendentes = wait(pendentes, timeout=0.5, return_when=FIRST_COMPLETED)
+                for futuro in concluidos:
+                    resultados[futuros[futuro]] = futuro.result()
         # Ordem de primeira aparição, como antes.
         resultados = {aid: resultados[aid] for aid in por_album if aid in resultados}
     if salvas is not None:

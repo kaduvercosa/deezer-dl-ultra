@@ -739,21 +739,25 @@ class ClienteGateway:
         )
 
     def _esperar_cooldown_media(self, cancelar: threading.Event | None) -> None:
-        with self._media_cooldown_trava:
-            espera = self._media_cooldown_ate - time.monotonic()
-        if espera <= 0:
-            return
-        espera = min(espera, 30.0)
-        if espera >= 4:
-            with vigiar(
-                "aguardando a Media API do Deezer",
-                servico="Deezer",
-                espera_conhecida=espera,
-                motivo="cooldown",
-            ):
+        # Relê o prazo compartilhado após cada espera: outra faixa em
+        # paralelo pode estender o cooldown enquanto esta aguarda
+        # (devin PR #22); só sai quando o prazo vigente passou.
+        while True:
+            with self._media_cooldown_trava:
+                espera = self._media_cooldown_ate - time.monotonic()
+            if espera <= 0:
+                return
+            espera = min(espera, 30.0)
+            if espera >= 4:
+                with vigiar(
+                    "aguardando a Media API do Deezer",
+                    servico="Deezer",
+                    espera_conhecida=espera,
+                    motivo="cooldown",
+                ):
+                    self._dormir_cancelavel(espera, cancelar)
+            else:
                 self._dormir_cancelavel(espera, cancelar)
-        else:
-            self._dormir_cancelavel(espera, cancelar)
 
     @staticmethod
     def _dormir_cancelavel(segundos: float, cancelar: threading.Event | None) -> None:
@@ -842,7 +846,7 @@ class ClienteGateway:
                         # da próxima requisição, mesmo se este formato
                         # esgotar e o seguinte for consultado.
                         pausa = retry_after_segundos(resposta.headers, 30.0)
-                        if pausa:
+                        if pausa is not None:
                             with self._media_cooldown_trava:
                                 self._media_cooldown_ate = max(
                                     self._media_cooldown_ate, time.monotonic() + pausa

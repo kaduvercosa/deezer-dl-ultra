@@ -702,7 +702,16 @@ def test_media_api_cooldown_retry_after_data_vale_proximo_formato(monkeypatch):
     gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
     gw._usuario = UsuarioGateway(id="1", name="Teste", license_token="licenca")
     gw._api_token = "token-de-teste"
-    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", lambda s: dormiu.append(s))
+    # Relógio falso: dormir avança o monotônico (o cooldown relê o
+    # prazo após cada espera; com relógio real o teste dormiria 60s).
+    relogio = [time_mod.monotonic()]
+
+    def dormir_falso(segundos: float) -> None:
+        dormiu.append(segundos)
+        relogio[0] += segundos
+
+    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", dormir_falso)
+    monkeypatch.setattr("deezer_dl.api.gateway.time.monotonic", lambda: relogio[0])
     # FLAC esgota com cooldown; MP3 seguinte espera o cooldown antes.
     assert gw.get_track_url("token", "FLAC", faixa_id="123") is None
     assert gw.get_track_url("token", "MP3_320", faixa_id="123") == "https://cdn.exemplo/z"
@@ -747,3 +756,25 @@ def test_capas_canceladas_nao_iniciam_nem_baixam(tmp_path):
     cancelar.set()
     assert capas_do_plano(settings, cliente, faixas, cancelar=cancelar) == {}
     assert cliente.chamadas == 0
+
+
+def test_media_api_retry_after_zero_repete_imediatamente(monkeypatch):
+    pedidos = 0
+    dormiu: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pedidos
+        pedidos += 1
+        if pedidos == 1:
+            return httpx.Response(429, headers={"retry-after": "0"}, content=b"limite")
+        return httpx.Response(
+            200,
+            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/w"}]}]}]},
+        )
+
+    gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
+    gw._usuario = UsuarioGateway(id="1", name="Teste", license_token="licenca")
+    gw._api_token = "token-de-teste"
+    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", lambda s: dormiu.append(s))
+    assert gw.get_track_url("token", "FLAC", faixa_id="123") == "https://cdn.exemplo/w"
+    assert dormiu == []  # zero é permissão imediata, não backoff

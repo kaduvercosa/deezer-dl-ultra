@@ -1279,7 +1279,7 @@ def _executar_plano(
                 salvas=plano.capas_salvas,
                 cancelar=cancelar,
             )
-            if not capas and capa_url:
+            if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
                 conteudo = _capa_do_lote(cliente, capa_url, settings)
                 if conteudo:
                     capas = {(plano.faixas[0].album_id or plano.faixas[0].id): (conteudo, "Deezer")}
