@@ -1,6 +1,6 @@
 # Imagem de validação/uso do deezer-dl-ultra (não publicada).
 # Python alinhado ao a-Shell (3.13); o projeto suporta 3.10-3.15.
-FROM python:3.13-slim
+FROM python:3.15-slim
 
 # FFmpeg: --verify-download, ReplayGain e espectro do inspect.
 RUN apt-get update \
