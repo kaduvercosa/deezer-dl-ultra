@@ -1,4 +1,11 @@
-"""Capa por álbum: Apple HQ (og_cover) com prova, senão a do Deezer.
+"""Capa por álbum: Apple HQ com prova primeiro, Deezer por último.
+
+Prioridade configurável (``cover_priority``/``--cover-priority``):
+padrão ``apple,deezer`` -- a capa do Deezer é a última opção, só
+entra se a Apple não encontrar (ou falhar o download dela).
+``deezer,apple`` inverte, ``apple``/``deezer`` usam só uma fonte e
+``og_cover=false``/``--no-og-cover`` desliga a Apple (só Deezer),
+como antes.
 
 Playlist agrupa por álbum e busca a capa uma vez por álbum; álbum
 inteiro busca uma vez e reutiliza em todas as faixas; faixa avulsa
@@ -17,6 +24,17 @@ from ultra_core.demora import vigiar, vigiar_async
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+
+
+def ordem_fontes(settings: Settings) -> tuple[str, ...]:
+    """Fontes de capa na ordem tentada, já com ``og_cover`` aplicado."""
+    fontes = tuple(
+        f.strip().lower() for f in str(getattr(settings, "cover_priority", "") or "").split(",") if f.strip()
+    ) or ("apple", "deezer")
+    fontes = tuple(f for f in fontes if f in ("apple", "deezer"))
+    if not getattr(settings, "og_cover", True):
+        fontes = tuple(f for f in fontes if f != "apple") or ("deezer",)
+    return fontes
 
 
 async def _capa_apple(settings: Settings, faixa: Faixa, faixas_album: list[Faixa]) -> tuple[str, str]:
@@ -56,15 +74,18 @@ def buscar_capa_album(
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
         return None, ""
     faixa = faixas_album[0]
-    url_apple, origem_apple = asyncio.run(_capa_apple(settings, faixa, faixas_album))
-    for url, origem in ((url_apple, origem_apple), (faixa.capa_url, "Deezer")):
+    for fonte in ordem_fontes(settings):
+        if fonte == "apple":
+            url, origem = asyncio.run(_capa_apple(settings, faixa, faixas_album))
+        else:
+            url, origem = faixa.capa_url, "Deezer"
         if not url:
             continue
         try:
             with vigiar("baixando capa", servico=origem, item=faixa.album):
                 conteudo = cliente.baixar_capa(url)
         except Exception:
-            continue
+            continue  # próxima fonte da prioridade (Deezer por último)
         if conteudo:
             return conteudo, origem
     return None, ""

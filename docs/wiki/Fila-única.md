@@ -2,12 +2,20 @@
 
 Uma fila só para udl, Qobuz, Tidal e Deezer (mesmo diretório do
 núcleo): `dzdl fila adicionar <url>` confirma com
-`[ DEEZER · ÁLBUM ] Artista — Título`, `listar`, `nome`, `repetir`,
-`retry` (baixa de novo só o que falhou), `limpar`, `remover` e
-`baixar` enxergam os mesmos itens em qualquer porta. Link inválido
-é recusado na entrada sem bloquear os válidos.
+`[ DEEZER · ÁLBUM ] Artista — Título` (nome, não só ID), e
+`listar`, `nome`, `repetir`, `retry` (baixa de novo só o que
+falhou), `limpar`, `remover` e `baixar` enxergam os mesmos itens em
+qualquer porta (`dzdl`, `deezer-dl` ou `udl`). Link inválido é
+recusado na entrada sem bloquear os válidos.
 
-Com ultra-core 0.10.6 publicado (ainda sem deezer no roteador do
-`udl`), o deezer grava/lê os itens dele no mesmo diretório/formato
-e deixa os dos irmãos intactos com aviso; o reconhecimento no
-`udl` entra no próximo patch do núcleo.
+- `dzdl adicionar <url>` é o atalho de adicionar à fila.
+- `dzdl retry [pasta]` retoma downloads incompletos/falhos: só os
+  falhos, pulando os prontos, sem loop infinito.
+- Cada item baixa com o perfil gravado nele; migração da fila
+  antiga não importa item já `baixado`.
+- `--dry-run` não grava nada, nem roda a migração da fila antiga.
+
+Com o ultra-core 0.10.6 publicado (ainda sem deezer no roteador do
+`udl`), o deezer grava/lê os itens dele no mesmo diretório/formato e
+deixa os dos irmãos intactos com aviso; o reconhecimento no `udl`
+entra no próximo patch do núcleo.

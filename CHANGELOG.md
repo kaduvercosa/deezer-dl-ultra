@@ -2,6 +2,71 @@
 
 ## Em desenvolvimento
 
+- Correções do review devin do PR #8: tipo de destino explícito
+  (álbum/playlist/retry) na etiqueta de qualidade real da pasta --
+  álbum inteiro com `--quality 3` ganha `[FLAC 24／192]`, playlist e
+  retry ficam na pasta da sentinela e repetir o download reconhece
+  a entrega etiquetada pelo `DEEZER_ID` sem deixar cópia extra;
+  retag incremental calcula grupo/gênero/numeração no catálogo
+  completo (nunca `1/1` na faixa alterada); `cover_priority`
+  inválido é recusado antes de gravar e `config set` corrige
+  arquivo já inválido; checkpoint por arquivo e por etapa
+  (tags x ReplayGain) no `--resume/--incremental`, com ReplayGain
+  pendente (sem FFmpeg) ou com erro fora do progresso; progresso
+  de letras amarrado a formato/local e demais requisitos, saída
+  externa ausente volta para a fila e `--force` ignora o
+  checkpoint; logs padrão sem HTTP de terceiros em INFO e com
+  URL/segredo redigidos (URL assinada e token de webhook fora do
+  stderr). Segunda rodada do mesmo review: download completo não
+  reaproveita prévia de 30s (pasta `[MP3 prévia]` fora da busca e
+  prévia identificada no COMMENT recusada) nem MP3 de fallback com
+  `--no-fallback`; destino pendente de álbum parcial remapeia para
+  a pasta etiquetada, então o `retry` na qualidade padrão grava a
+  faixa recuperada dentro do álbum; faixa avulsa não desmembra
+  álbum misto etiquetado (reutiliza no lugar e a que falta entra na
+  pasta dele); `--tag-only` encontra o álbum na pasta etiquetada
+  pelo `DEEZER_ID`, em somente leitura; e a chave do progresso de
+  retag inclui as opções efetivas (`multi`, numeração contínua,
+  toggles `omitir`), então `--incremental --no-replaygain-tag`
+  remove o ReplayGain já calculado em vez de pular as faixas.
+
+- Qualidade 3 com erro certo e sem falso sucesso: recusa da Media
+  API é classificada pelo que a resposta diz (entitlement/plano,
+  formato indisponível, DRM/proteção, região/direitos, sessão/
+  token; código desconhecido = causa não classificada, HTTP 403 =
+  ambíguo), com tentativas `FLAC -> MP3_320 -> MP3_128` listadas
+  no erro final e motivo registrado no aviso de fallback; FLAC até
+  CD avisa sem Hi-Res provado sem inventar causa, qualidade não
+  sondada avisa "não provada", faixa substituta do Deezer avisa
+  mesmo em Hi-Res, assinatura divergente do formato liberado não
+  grava nada e o canário separa `ok` do diagnóstico de
+  `sucesso_hires`.
+
+- Terminal na organização do qobuz: respiro entre painel, etapa de
+  capa, largadas (`Baixando:`), árvore de downloads (bloco atômico
+  por faixa com Arquivo/Letras/Capa/Qualidade, sequencial e
+  paralelo, estreito sem vazar da largura) e resumo; destino de
+  container iOS encurtado (`~/Documents/...`) quebrando dentro do
+  painel; capa/letra com provedor e sincronização na árvore e no
+  resumo; qualidade real Hi-Res com aviso de fallback quando o
+  entregue ficou em 16bit. Prioridade da capa configurável
+  (`cover_priority`/`--cover-priority`, padrão `apple,deezer`:
+  Deezer só como última opção se a Apple não encontrar; vale
+  também no retroativo `--covers-only`).
+
+- Paridade fatia 1 com qobuz/tidal: ReplayGain calculado local
+  (`tags --calcular-replaygain [--replaygain-tolerante]`, FFmpeg/EBU
+  R128 via ultra-core, só GAIN/PEAK ausentes/zerados), toggles
+  `--no-*-tag` (não grava e remove a existente), `--verify-download`
+  (decode com FFmpeg; sem FFmpeg mantém com aviso), blacklist
+  (`-b/--blacklist`, padrão `blacklist.txt`), `--ui/--layout/
+  --log-level` antes ou depois do comando, automação completa
+  (`--on-complete/--on-error` por lançamento, `--on-finish` uma vez
+  na sessão, `--webhook`, `--ntfy`, `--rescan`
+  navidrome/subsonic/plex/jellyfin; segredos por ambiente/config à
+  mão, nunca exibidos) e `--resume/--incremental` nos retroativos
+  `tags`/`lyrics`. Flags `--on-*` que eram aceitas e ignoradas
+  agora valem por cima do config.ini.
 - Fatia 2 de paridade (busca/pipeline/retroativos, sem publicar):
   busca interativa real sobre `ultra_core.ui.seletor` (seleção
   única/múltipla, drill-down artista→álbuns→faixas e
@@ -44,6 +109,28 @@
   seletor textual rejeita número inválido em vez de selecionar o
   foco; `scan` normaliza caminhos e só aponta sumido dentro da raiz
   examinada e fora do disco (`--limit`/subpasta não acusam presente).
+- Hi-Res 24/192 como teto configurável (`quality = 3` /
+  `--quality 3`): pede o mesmo formato conhecido `FLAC` da API,
+  sem inventar formato/campo; entitlement `can_stream_hires`
+  tri-state (não confirmado nunca vira falso), canário do
+  `doctor --canario-qualidade` com veredito do arquivo sondado
+  acima ou não de 16-bit/44,1 kHz, headers só sanitizados por
+  allowlist, DRM detectado relatado/parado sem contorno, pasta do
+  álbum com a qualidade real (`[FLAC 24／192]`, misto idem) e
+  fallback avisado. Descriptografia/ARL/gateway intocados.
+  Sem publicar.
+- Fatia 3 da paridade (CI/docs, sem publicar): workflows novos
+  `tests-python-novo.yml` (3.15t normal + 3.16-dev experimental, só
+  semanal/manual), `arm64-semanal.yml` (ubuntu-24.04-arm, semanal/
+  manual), `docker.yml` (build da imagem sem publicar), `build.yml`
+  (wheel + sdist) e `dependabot-auto-merge.yml` (só minor/patch e só
+  após todos os portões verdes); `qualidade.yml` sem schedule
+  semanal; macOS continua só semanal/manual no cross-platform;
+  Ruff unificado num arquivo só com hooks locais em
+  `.pre-commit-config.yaml` (rev/piso `ruff>=0.17.8` alinhados);
+  modelos de todos os 13 workflows em `docs/ci-colavel/` byte a byte
+  com teste de contrato; páginas da wiki-fonte (`docs/wiki/`)
+  expandidas. Workflows novos ainda não colados/rodados no GitHub.
 
 - Linha viva de demora no terminal (flush, aparece e some; Atalho/
   JSON/pipe sem transitória), capa com prioridade Apple HQ,

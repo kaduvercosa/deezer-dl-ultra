@@ -12,11 +12,72 @@ from __future__ import annotations
 import base64
 import os
 import struct
+from collections.abc import Collection, Iterable
 from typing import Any
 
 from ultra_core.comentario import mesclar_comentario, montar_comentario, valor_do_slot_comentario
 
 from deezer_dl.api.models import Faixa
+
+# Toggle ``no_*_tag`` ligado => a tag não é gravada E a que uma
+# gravação anterior deixou sai do arquivo (mesmo contrato dos
+# irmãos). É ordem explícita de quem desligou, não "vazio apaga":
+# dado ausente continua nunca removendo valor existente. Campos que
+# o Deezer não entrega (regente, obra, tipo de mídia...) entram só
+# pela remoção: se outro programa gravou, o toggle tira.
+TOGGLES_REMOVER: dict[str, tuple[str, ...]] = {
+    "no_album_artist_tag": ("ALBUMARTIST", "ALBUMARTISTSORT"),
+    "no_album_title_tag": ("ALBUM",),
+    "no_track_artist_tag": ("ARTIST", "ARTISTSORT"),
+    "no_track_title_tag": ("TITLE",),
+    "no_release_date_tag": ("DATE",),
+    "no_media_type_tag": ("MEDIATYPE",),
+    "no_genre_tag": ("GENRE",),
+    "no_replaygain_tag": (
+        "REPLAYGAIN_TRACK_GAIN",
+        "REPLAYGAIN_TRACK_PEAK",
+        "REPLAYGAIN_ALBUM_GAIN",
+        "REPLAYGAIN_ALBUM_PEAK",
+    ),
+    "no_album_url_tag": ("DEEZER ALBUM URL", "DEEZER_ALBUM_URL"),
+    "no_track_number_tag": ("TRACKNUMBER",),
+    "no_track_total_tag": ("TRACKTOTAL",),
+    "no_disc_number_tag": ("DISCNUMBER",),
+    "no_disc_total_tag": ("DISCTOTAL",),
+    "no_composer_tag": ("COMPOSER",),
+    "no_conductor_tag": ("CONDUCTOR",),
+    "no_ensemble_tag": ("ENSEMBLE",),
+    "no_work_tag": ("WORK",),
+    "no_credits_tag": ("LYRICIST", "PRODUCER", "MIXER", "ENGINEER", "ARRANGER"),
+    "no_release_type_tag": ("RELEASETYPE",),
+    "no_link_tags": (
+        "DEEZER_TRACK_URL",
+        "DEEZER_ALBUM_URL",
+        "DEEZER_ARTIST_URL",
+        "APPLE_MUSIC_TRACK_URL",
+        "APPLE_MUSIC_ALBUM_URL",
+    ),
+    "no_explicit_tag": ("EXPLICIT", "ITUNESADVISORY", "RATING"),
+    "no_copyright_tag": ("COPYRIGHT",),
+    "no_label_tag": ("LABEL",),
+    "no_upc_tag": ("UPC", "BARCODE"),
+    "no_isrc_tag": ("ISRC",),
+}
+
+
+def chaves_removidas(omitir: Iterable[str] = ()) -> tuple[str, ...]:
+    """Chaves a apagar pelos toggles ligados (ordem estável, sem repetir)."""
+    removidas: list[str] = []
+    for toggle in omitir:
+        for chave in TOGGLES_REMOVER.get(str(toggle), ()):
+            if chave not in removidas:
+                removidas.append(chave)
+    return tuple(removidas)
+
+
+def toggles_ligados(settings: object) -> tuple[str, ...]:
+    """Toggles ``no_*_tag`` ligados num Settings (ou objeto parecido)."""
+    return tuple(nome for nome in TOGGLES_REMOVER if getattr(settings, nome, False))
 
 
 def _duracao_texto(segundos: float | None) -> str:
@@ -100,6 +161,16 @@ def ler_comentario(caminho: str) -> str:
     return comentarios[0] if comentarios else ""
 
 
+def origem_do_comentario(caminho: str, slot: str) -> str:
+    """Valor de um slot do COMMENT (ex.: ``letra``/``capa``), ou ``""``.
+
+    É o que a árvore/resumo mostram p/ arquivo já existente: provedor
+    e sincronia da letra e origem da capa vêm da tag gravada, nunca
+    de promessa da execução atual.
+    """
+    return valor_do_slot_comentario(ler_comentario(caminho), slot) or ""
+
+
 def qualidade_do_comentario(comentario: str) -> str:
     """Qualidade real do slot 02.1; legado pelado volta como está."""
     valor = valor_do_slot_comentario(comentario, "qualidade")
@@ -122,6 +193,8 @@ def montar_tags(
     apple_faixa: str = "",
     apple_album: str = "",
     forcar_ordem_comentario: bool = False,
+    omitir: Collection[str] = (),
+    replaygain: tuple[float, float] | None = None,
 ) -> dict[str, list[str]]:
     tags: dict[str, list[str]] = {}
 
@@ -180,6 +253,16 @@ def montar_tags(
         por("UPC", faixa.upc)
     if faixa.bpm:
         por("BPM", f"{faixa.bpm:g}")
+    # Explícita só quando o catálogo afirma: ausência é o valor de
+    # "não explícita" e ``None`` (desconhecido) não inventa nem apaga.
+    if faixa.explicita:
+        por("EXPLICIT", "1")
+    if replaygain is not None:
+        ganho_db, pico = replaygain
+        por("REPLAYGAIN_TRACK_GAIN", f"{ganho_db:.2f} dB")
+        por("REPLAYGAIN_TRACK_PEAK", f"{pico:.8f}")
+    for chave in chaves_removidas(omitir):
+        tags.pop(chave, None)
     return tags
 
 
@@ -204,6 +287,8 @@ def gravar(
     apple_album: str = "",
     forcar_ordem_comentario: bool = False,
     dry_run: bool = False,
+    omitir: Collection[str] = (),
+    replaygain: tuple[float, float] | None = None,
 ) -> list[str]:
     """Grava só o que mudou; devolve os campos alterados (diff real).
 
@@ -211,6 +296,8 @@ def gravar(
     do usuário ficam na 08, slot sem valor novo mantém o antigo e
     vazio nunca apaga. ``forcar_ordem_comentario`` (retroativo
     ``tags``) regrava mesmo quando só a ordem canonicaliza.
+    ``omitir`` são os toggles ``no_*_tag`` ligados: a tag não entra
+    e a existente sai. ``dry_run`` calcula o diff sem gravar nada.
     """
     extensao = os.path.splitext(caminho)[1].lower()
     comentarios = ler_comentarios(caminho)
@@ -226,7 +313,14 @@ def gravar(
         apple_faixa=apple_faixa,
         apple_album=apple_album,
         forcar_ordem_comentario=forcar_ordem_comentario,
+        omitir=omitir,
+        replaygain=replaygain,
     )
+    removidas = list(chaves_removidas(omitir))
+    if faixa.explicita is False and "EXPLICIT" not in removidas:
+        # Catálogo afirma "não explícita": resíduo de gravação
+        # anterior sai (ausência é o valor, igual aos irmãos).
+        removidas.extend(("EXPLICIT", "ITUNESADVISORY", "RATING"))
     if tags.get("COMMENT") and len(comentarios) > 1 and extensao != ".mp3":
         # Valores adicionais de comentário ficam (só o gerenciado,
         # 1º, é mesclado); no MP3 o quadro alvo é trocado no lugar.
@@ -239,23 +333,70 @@ def gravar(
             capa,
             dry_run=dry_run,
             comentario_atual=comentarios[0] if comentarios else "",
+            removidas=removidas,
+            omitir=omitir,
         )
     if extensao == ".flac":
-        return _gravar_flac(caminho, tags, capa, dry_run=dry_run)
+        return _gravar_flac(caminho, tags, capa, dry_run=dry_run, removidas=removidas)
     if extensao in (".opus", ".ogg"):
-        return _gravar_opus(caminho, tags, capa, dry_run=dry_run)
+        return _gravar_opus(caminho, tags, capa, dry_run=dry_run, removidas=removidas)
     if extensao in (".mp4", ".m4a"):
-        return _gravar_mp4(caminho, faixa, tags, capa, dry_run=dry_run)
+        return _gravar_mp4(caminho, faixa, tags, capa, dry_run=dry_run, removidas=removidas, omitir=omitir)
     return []
 
 
+def gravar_valores(
+    caminho: str,
+    valores: dict[str, list[str]],
+    *,
+    dry_run: bool = False,
+    removidas: list[str] | None = None,
+) -> list[str]:
+    """Grava só ``valores`` (diff real), sem tocar no resto.
+
+    Base do ReplayGain retroativo: preenche GAIN/PEAK faltantes sem
+    retag completo. Valor vazio nunca entra (quem chama só passa
+    valor novo de verdade); ``removidas`` é remoção explícita.
+    """
+    limpos = {k: [v for v in vs if v and v.strip()] for k, vs in valores.items()}
+    limpos = {k: vs for k, vs in limpos.items() if vs}
+    extensao = os.path.splitext(caminho)[1].lower()
+    vazia = Faixa(id="", titulo="")
+    if extensao == ".mp3":
+        return _gravar_mp3(caminho, vazia, limpos, None, dry_run=dry_run, removidas=removidas or [])
+    if extensao == ".flac":
+        return _gravar_flac(caminho, limpos, None, dry_run=dry_run, removidas=removidas or [])
+    if extensao in (".opus", ".ogg"):
+        return _gravar_opus(caminho, limpos, None, dry_run=dry_run, removidas=removidas or [])
+    if extensao in (".mp4", ".m4a"):
+        return _gravar_mp4(caminho, vazia, limpos, None, dry_run=dry_run, removidas=removidas or [])
+    return []
+
+
+def _remover_vorbis(audio: Any, removidas: list[str]) -> list[str]:
+    """Apaga chaves Vorbis (qualquer caixa); devolve as que existiam."""
+    mudancas: list[str] = []
+    existentes = {str(chave).upper(): str(chave) for chave in audio.keys()}
+    for chave in removidas:
+        real = existentes.get(chave.upper())
+        if real is not None:
+            del audio[real]
+            mudancas.append(chave)
+    return mudancas
+
+
 def _gravar_flac(
-    caminho: str, tags: dict[str, list[str]], capa: bytes | None, *, dry_run: bool = False
+    caminho: str,
+    tags: dict[str, list[str]],
+    capa: bytes | None,
+    *,
+    dry_run: bool = False,
+    removidas: list[str] | None = None,
 ) -> list[str]:
     from mutagen.flac import FLAC, Picture
 
     audio = FLAC(caminho)
-    mudancas: list[str] = []
+    mudancas: list[str] = _remover_vorbis(audio, removidas or [])
     for chave, valores in tags.items():
         if list(audio.get(chave, [])) != valores:
             audio[chave] = valores
@@ -274,7 +415,12 @@ def _gravar_flac(
 
 
 def _gravar_opus(
-    caminho: str, tags: dict[str, list[str]], capa: bytes | None, *, dry_run: bool = False
+    caminho: str,
+    tags: dict[str, list[str]],
+    capa: bytes | None,
+    *,
+    dry_run: bool = False,
+    removidas: list[str] | None = None,
 ) -> list[str]:
     audio: Any
     if caminho.lower().endswith(".ogg"):
@@ -285,7 +431,7 @@ def _gravar_opus(
         from mutagen.oggopus import OggOpus
 
         audio = OggOpus(caminho)
-    mudancas: list[str] = []
+    mudancas: list[str] = _remover_vorbis(audio, removidas or [])
     for chave, valores in tags.items():
         if list(audio.get(chave, [])) != valores:
             audio[chave] = valores
@@ -327,6 +473,8 @@ def _gravar_mp4(
     capa: bytes | None,
     *,
     dry_run: bool = False,
+    removidas: list[str] | None = None,
+    omitir: Collection[str] = (),
 ) -> list[str]:
     from mutagen.mp4 import MP4, MP4Cover
 
@@ -335,7 +483,58 @@ def _gravar_mp4(
         audio.add_tags()
     assert audio.tags is not None
     mudancas: list[str] = []
-    for chave in ("LYRICS_TTML", "UPC", "DEEZER_ID", "ISRC"):
+    for chave in removidas or []:
+        atomo = _ATOMOS_MP4.get(chave)
+        if atomo and atomo in audio.tags:
+            del audio.tags[atomo]
+            mudancas.append(chave)
+        livre = f"----:com.apple.iTunes:{chave}"
+        if livre in audio.tags:
+            del audio.tags[livre]
+            if chave not in mudancas:
+                mudancas.append(chave)
+    # Número/total moram no mesmo par: omitir um preserva o outro.
+    if "TRACKNUMBER" in (removidas or []) or "TRACKTOTAL" in (removidas or []):
+        atual = list(audio.tags.get("trkn", []))
+        if atual:
+            numero, total = atual[0]
+            novo_par = (
+                0 if "TRACKNUMBER" in (removidas or []) else numero,
+                0 if "TRACKTOTAL" in (removidas or []) else total,
+            )
+            if novo_par == (0, 0):
+                del audio.tags["trkn"]
+            elif [novo_par] != atual:
+                audio.tags["trkn"] = [novo_par]
+            mudancas.extend(
+                c for c in ("TRACKNUMBER", "TRACKTOTAL") if c in (removidas or []) and c not in mudancas
+            )
+    if "DISCNUMBER" in (removidas or []) or "DISCTOTAL" in (removidas or []):
+        atual = list(audio.tags.get("disk", []))
+        if atual:
+            numero, total = atual[0]
+            novo_par = (
+                0 if "DISCNUMBER" in (removidas or []) else numero,
+                0 if "DISCTOTAL" in (removidas or []) else total,
+            )
+            if novo_par == (0, 0):
+                del audio.tags["disk"]
+            elif [novo_par] != atual:
+                audio.tags["disk"] = [novo_par]
+            mudancas.extend(
+                c for c in ("DISCNUMBER", "DISCTOTAL") if c in (removidas or []) and c not in mudancas
+            )
+    for chave in (
+        "LYRICS_TTML",
+        "UPC",
+        "DEEZER_ID",
+        "ISRC",
+        "BPM",
+        "LABEL",
+        "EXPLICIT",
+        "REPLAYGAIN_TRACK_GAIN",
+        "REPLAYGAIN_TRACK_PEAK",
+    ):
         valores = tags.get(chave)
         if valores:
             atomo_livre = f"----:com.apple.iTunes:{chave}"
@@ -347,13 +546,15 @@ def _gravar_mp4(
         if valores and list(audio.tags.get(atomo, [])) != valores:
             audio.tags[atomo] = valores
             mudancas.append(chave)
-    if faixa.numero:
-        par = [(faixa.numero, faixa.total_faixas or 0)]
+    if faixa.numero and "no_track_number_tag" not in omitir:
+        total = 0 if "no_track_total_tag" in omitir else (faixa.total_faixas or 0)
+        par = [(faixa.numero, total)]
         if list(audio.tags.get("trkn", [])) != par:
             audio.tags["trkn"] = par
             mudancas.append("TRACKNUMBER")
-    if faixa.disco:
-        par_disco = [(faixa.disco, faixa.total_discos or 0)]
+    if faixa.disco and "no_disc_number_tag" not in omitir:
+        total_discos = 0 if "no_disc_total_tag" in omitir else (faixa.total_discos or 0)
+        par_disco = [(faixa.disco, total_discos)]
         if list(audio.tags.get("disk", [])) != par_disco:
             audio.tags["disk"] = par_disco
             mudancas.append("DISCNUMBER")
@@ -374,6 +575,8 @@ def _gravar_mp3(
     *,
     dry_run: bool = False,
     comentario_atual: str = "",
+    removidas: list[str] | None = None,
+    omitir: Collection[str] = (),
 ) -> list[str]:
     from mutagen.id3 import (
         APIC,
@@ -411,6 +614,29 @@ def _gravar_mp3(
         "COPYRIGHT": TCOP,
     }
     mudancas: list[str] = []
+    quadros = {chave: classe.__name__ for chave, classe in simples.items()}
+    for chave in removidas or []:
+        if chave in quadros and id3.getall(quadros[chave]):
+            id3.delall(quadros[chave])
+            mudancas.append(chave)
+        elif chave in ("TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"):
+            quadro_id = "TRCK" if chave.startswith("TRACK") else "TPOS"
+            atual = str(id3.get(quadro_id, ""))
+            if atual:
+                numero, _, total = atual.partition("/")
+                novo = numero if chave.endswith("TOTAL") else (f"/{total}" if total else "")
+                if novo.strip("/"):
+                    if novo != atual:
+                        id3.delall(quadro_id)
+                        classe_par = TRCK if quadro_id == "TRCK" else TPOS
+                        id3.add(classe_par(encoding=3, text=novo))
+                        mudancas.append(chave)
+                else:
+                    id3.delall(quadro_id)
+                    mudancas.append(chave)
+        elif id3.getall(f"TXXX:{chave}"):
+            id3.delall(f"TXXX:{chave}")
+            mudancas.append(chave)
     for chave, classe in simples.items():
         valores = tags.get(chave)
         if valores:
@@ -419,23 +645,36 @@ def _gravar_mp3(
                 id3.delall(classe.__name__)
                 id3.add(novo)
                 mudancas.append(chave)
-    if faixa.numero:
-        texto = f"{faixa.numero}/{faixa.total_faixas}" if faixa.total_faixas else str(faixa.numero)
+    if faixa.numero and "no_track_number_tag" not in omitir:
+        com_total = faixa.total_faixas and "no_track_total_tag" not in omitir
+        texto = f"{faixa.numero}/{faixa.total_faixas}" if com_total else str(faixa.numero)
         if str(id3.get("TRCK", "")) != texto:
             id3.delall("TRCK")
             id3.add(TRCK(encoding=3, text=texto))
             mudancas.append("TRACKNUMBER")
-    if faixa.disco:
-        texto = f"{faixa.disco}/{faixa.total_discos}" if faixa.total_discos else str(faixa.disco)
+    if faixa.disco and "no_disc_number_tag" not in omitir:
+        com_total_disco = faixa.total_discos and "no_disc_total_tag" not in omitir
+        texto = f"{faixa.disco}/{faixa.total_discos}" if com_total_disco else str(faixa.disco)
         if str(id3.get("TPOS", "")) != texto:
             id3.delall("TPOS")
             id3.add(TPOS(encoding=3, text=texto))
             mudancas.append("DISCNUMBER")
-    for chave in ("DEEZER_ID", "ISRC", "UPC", "BPM", "LYRICS_TTML"):
+    for chave in (
+        "DEEZER_ID",
+        "ISRC",
+        "UPC",
+        "BPM",
+        "LYRICS_TTML",
+        "EXPLICIT",
+        "REPLAYGAIN_TRACK_GAIN",
+        "REPLAYGAIN_TRACK_PEAK",
+    ):
         if tags.get(chave):
-            id3.delall(f"TXXX:{chave}")
-            id3.add(TXXX(encoding=3, desc=chave, text=tags[chave]))
-            mudancas.append(chave)
+            atuais = [str(v) for q in id3.getall(f"TXXX:{chave}") for v in q.text]
+            if atuais != tags[chave]:
+                id3.delall(f"TXXX:{chave}")
+                id3.add(TXXX(encoding=3, desc=chave, text=tags[chave]))
+                mudancas.append(chave)
     if tags.get("COMMENT"):
         # Só o quadro gerenciado muda (o de mesmo texto atual, ou o
         # sem descrição); quadros adicionais ficam com idioma e
@@ -448,14 +687,18 @@ def _gravar_mp3(
             if alvo is None and not getattr(quadro, "desc", ""):
                 alvo = quadro
         if alvo is not None:
-            alvo.text = tags["COMMENT"]
+            if [str(v) for v in alvo.text] != tags["COMMENT"]:
+                alvo.text = tags["COMMENT"]
+                mudancas.append("COMMENT")
         else:
             id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
-        mudancas.append("COMMENT")
+            mudancas.append("COMMENT")
     if tags.get("LYRICS"):
-        id3.delall("USLT")
-        id3.add(USLT(encoding=3, lang="por", desc="", text=tags["LYRICS"][0]))
-        mudancas.append("LYRICS")
+        atuais_uslt = [str(q.text) for q in id3.getall("USLT")]
+        if atuais_uslt != [tags["LYRICS"][0]]:
+            id3.delall("USLT")
+            id3.add(USLT(encoding=3, lang="por", desc="", text=tags["LYRICS"][0]))
+            mudancas.append("LYRICS")
     if capa:
         id3.delall("APIC")
         id3.add(APIC(encoding=3, mime=_mime_capa(capa), type=3, desc="", data=capa))

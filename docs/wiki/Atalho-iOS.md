@@ -1,0 +1,22 @@
+# Atalho do iOS
+
+Superfície de primeira classe, igual aos irmãos: o que volta para o
+Atalho é sempre texto puro legível — sem JSON, sem ANSI, sem caixa.
+
+- `dzdl dl --atalho <url|@fila>` baixa e responde em telas de até
+  32 caracteres a cada passo, ordenadas, no sequencial e no
+  paralelo, com nome `Artista — Título` em vez de só ID (também ao
+  adicionar à fila e no download direto).
+- No fim, só o resumo total da fila, independente do tipo (faixa,
+  álbum, playlist), em texto puro.
+- Progresso/heartbeat do Atalho ("processando a fila") só aparece
+  no Atalho, nunca no terminal — e o visual do terminal nunca vaza
+  para o Atalho.
+- Demora avisa também aqui: espera longa mostra operação/serviço/
+  motivo nas telas de 32 caracteres.
+- Fallback de qualidade e provedor da letra aparecem nas telas.
+
+Álbum inteiro pelo Atalho pode dar timeout do iOS em downloads
+longos: para álbum inteiro, o terminal em primeiro plano é hoje o
+caminho mais confiável, e a fila única retoma com `fila retry` o
+que faltar (ver [[Fila-única]]).

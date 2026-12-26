@@ -40,6 +40,37 @@ SECAO = "deezer-dl-ultra"
 NOME_CONFIG = paths.NOME_CONFIG
 NOME_CREDENCIAIS = paths.NOME_CREDENCIAIS
 
+# Toggles ``no_*_tag`` dos irmãos: ligado, a tag não é gravada e a
+# que uma gravação anterior deixou sai do arquivo (ordem explícita de
+# quem desligou; vazio de dado continua nunca apagando nada).
+TOGGLES_NO_TAG: tuple[str, ...] = (
+    "no_album_artist_tag",
+    "no_album_title_tag",
+    "no_track_artist_tag",
+    "no_track_title_tag",
+    "no_release_date_tag",
+    "no_media_type_tag",
+    "no_genre_tag",
+    "no_replaygain_tag",
+    "no_album_url_tag",
+    "no_track_number_tag",
+    "no_track_total_tag",
+    "no_disc_number_tag",
+    "no_disc_total_tag",
+    "no_composer_tag",
+    "no_conductor_tag",
+    "no_ensemble_tag",
+    "no_work_tag",
+    "no_credits_tag",
+    "no_release_type_tag",
+    "no_link_tags",
+    "no_explicit_tag",
+    "no_copyright_tag",
+    "no_label_tag",
+    "no_upc_tag",
+    "no_isrc_tag",
+)
+
 # Extras da plataforma sobre a tabela comum do núcleo.
 CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("preview", "bool", "false", descricao="baixar a prévia oficial de 30s"),
@@ -55,6 +86,12 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
     ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
     ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
+    ChaveConfig(
+        "cover_priority",
+        "texto",
+        "apple,deezer",
+        descricao="prioridade da capa: apple,deezer (Deezer por último) | deezer,apple | apple | deezer",
+    ),
     # segment_workers/download_parts foram removidos (fatia 2): o
     # stream completo é fronteira e a prévia é arquivo único sem
     # retomada por partes; chave antiga no config.ini é ignorada.
@@ -71,12 +108,59 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("on_error", "texto", "", descricao="comando em erro de lançamento"),
     ChaveConfig("on_finish", "texto", "", descricao="comando ao terminar o lote"),
     ChaveConfig("hook_timeout", "int", "60", minimo=1),
+    # Hooks/automação (mesmas chaves dos irmãos). Só as não-secretas
+    # entram na tabela: webhook_url/secret, ntfy/token e as chaves
+    # dos servidores de rescan são credenciais (CHAVES_SENSIVEIS do
+    # núcleo) e só são lidas do ambiente ou do config.ini escrito à
+    # mão, nunca exibidas nem aceitas no `config set`.
+    ChaveConfig("hook_http_timeout", "int", "10", minimo=1, descricao="prazo (s) das requisições dos hooks"),
+    ChaveConfig(
+        "webhook_events",
+        "texto",
+        "",
+        descricao="eventos do webhook (vazio = lançamento e sessão concluídos)",
+    ),
+    ChaveConfig("ntfy_events", "texto", "", descricao="eventos do ntfy (vazio = só sessão concluída)"),
+    ChaveConfig(
+        "rescan",
+        "texto",
+        "",
+        descricao="servidores p/ reescanear no fim: navidrome, subsonic, plex, jellyfin",
+    ),
+    ChaveConfig("subsonic_url", "texto", "", descricao="URL do servidor Navidrome/Subsonic"),
+    ChaveConfig("subsonic_user", "texto", "", descricao="usuário do Navidrome/Subsonic"),
+    ChaveConfig("plex_url", "texto", "", descricao="URL do servidor Plex"),
+    ChaveConfig("plex_section", "texto", "", descricao="id(s) da biblioteca de música no Plex (vírgula)"),
+    ChaveConfig("jellyfin_url", "texto", "", descricao="URL do servidor Jellyfin"),
+    ChaveConfig(
+        "blacklist",
+        "texto",
+        "blacklist.txt",
+        descricao="arquivo com palavras-chave para ignorar (só vale se existir)",
+    ),
+    *(ChaveConfig(nome, "bool", "false", descricao=f"não gravar a tag ({nome})") for nome in TOGGLES_NO_TAG),
     ChaveConfig("multiple_disc_prefix", "texto", "CD {disc_number:02d}"),
     ChaveConfig("multiple_disc_one_dir", "bool", "false"),
     ChaveConfig("continuous_track_numbers", "bool", "false"),
     ChaveConfig("artists_with_comma", "bool", "false"),
     ChaveConfig("assistente_incompleto", "int", "0", minimo=0, maximo=6, completavel=False),
 )
+
+
+def normalizar_cover_priority(valor: object) -> str:
+    """Valida/normaliza ``cover_priority`` ou levanta ``ConfigError``.
+
+    Fonte única da regra (``Settings.validate`` e ``config set``):
+    ``config set`` valida ANTES de gravar, senão o valor inválido
+    entrava no arquivo e bloqueava até o comando que o corrigiria
+    (review devin PR #8).
+    """
+    fontes = [f.strip().lower() for f in str(valor or "").split(",") if f.strip()]
+    if not fontes or any(f not in ("apple", "deezer") for f in fontes) or len(set(fontes)) != len(fontes):
+        raise ConfigError(
+            f"cover_priority inválido: {valor!r} (use apple,deezer | deezer,apple | apple | deezer)"
+        )
+    return ",".join(fontes)
 
 
 def _eh_ios() -> bool:
@@ -122,6 +206,7 @@ class Settings:
     check_storage: bool = True
     multi_value_tags: bool = False
     og_cover: bool = True
+    cover_priority: str = "apple,deezer"
     embed_art: bool = True
     save_cover_file: bool = True
     embedded_art_size: str = "org"
@@ -168,6 +253,45 @@ class Settings:
     on_error: str = ""
     on_finish: str = ""
     hook_timeout: int = 60
+    hook_http_timeout: int = 10
+    webhook_events: str = ""
+    ntfy_events: str = ""
+    rescan: str = ""
+    subsonic_url: str = ""
+    subsonic_user: str = ""
+    plex_url: str = ""
+    plex_section: str = ""
+    jellyfin_url: str = ""
+    blacklist: str = "blacklist.txt"
+    no_album_artist_tag: bool = False
+    no_album_title_tag: bool = False
+    no_track_artist_tag: bool = False
+    no_track_title_tag: bool = False
+    no_release_date_tag: bool = False
+    no_media_type_tag: bool = False
+    no_genre_tag: bool = False
+    no_replaygain_tag: bool = False
+    no_album_url_tag: bool = False
+    no_track_number_tag: bool = False
+    no_track_total_tag: bool = False
+    no_disc_number_tag: bool = False
+    no_disc_total_tag: bool = False
+    no_composer_tag: bool = False
+    no_conductor_tag: bool = False
+    no_ensemble_tag: bool = False
+    no_work_tag: bool = False
+    no_credits_tag: bool = False
+    no_release_type_tag: bool = False
+    no_link_tags: bool = False
+    no_explicit_tag: bool = False
+    no_copyright_tag: bool = False
+    no_label_tag: bool = False
+    no_upc_tag: bool = False
+    no_isrc_tag: bool = False
+    # Densidade visual (--ui): auto|compact|comfortable; o layout do
+    # seletor continua em interactive_layout (--layout). Sem chave no
+    # config.ini (igual aos irmãos: só flag da execução).
+    ui_density: str = "auto"
     multiple_disc_prefix: str = "CD {disc_number:02d}"
     multiple_disc_one_dir: bool = False
     continuous_track_numbers: bool = False
@@ -182,21 +306,13 @@ class Settings:
     def playlist_folder_format(self, valor: str) -> None:
         self.playlist_folder = valor
 
-    @property
-    def ui_density(self) -> str:
-        return self.interactive_layout
-
-    @ui_density.setter
-    def ui_density(self, valor: str) -> None:
-        self.interactive_layout = valor
-
     def validate(self) -> None:
         # accent_color nunca é erro: nome válido vira o RGB da cor e
         # inválido vira a cor padrão com aviso (configuracao/accent.py).
         self.accent_color = resolver_accent(self.accent_color)
         self.directory = normalizar_pasta_download(self.directory, "directory")
         if self.quality not in QUALITY_MAP:
-            raise ConfigError(f"quality inválida: {self.quality} (use 0, 1 ou 2)")
+            raise ConfigError(f"quality inválida: {self.quality} (use 0, 1, 2 ou 3)")
         if not 1 <= int(self.max_workers) <= 16:
             raise ConfigError(f"max_workers inválido: {self.max_workers} (use 1-16)")
         if self.lyrics_format not in ("lrc", "ttml", "ambos"):
@@ -209,6 +325,9 @@ class Settings:
                 "(use auto, tabela, cartao ou compacto)"
             )
         limite_taxa_bytes(self.limit_rate)  # valida o formato (erro claro)
+        if self.ui_density not in ("auto", "compact", "comfortable"):
+            raise ConfigError(f"--ui inválido: {self.ui_density!r} (use auto, compact ou comfortable)")
+        self.cover_priority = normalizar_cover_priority(self.cover_priority)
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
@@ -425,7 +544,8 @@ def salvar(settings: Settings, pasta: str | None = None) -> str:
     caminho = caminho_config(destino_pasta)
     tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
     linhas = [f"[{SECAO}]"]
-    for nome in sorted(_CAMPOS):
+    # ui_density é só flag da execução (--ui), não mora no config.ini.
+    for nome in sorted(_CAMPOS - {"ui_density"}):
         valor = getattr(settings, nome)
         texto = str(valor).lower() if isinstance(valor, bool) else str(valor)
         descricao = tabela[nome].descricao if nome in tabela else ""
@@ -439,15 +559,24 @@ def salvar(settings: Settings, pasta: str | None = None) -> str:
 def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
     chave = (chave or "").strip().lower()
     if chave in cfg_core.CHAVES_SENSIVEIS:
-        raise ConfigError(f"'{chave}' é credencial e não é editável por aqui (use `dzdl login`)")
+        raise ConfigError(
+            f"'{chave}' é credencial e não é editável por aqui "
+            "(use variável de ambiente DEEZER_DL_* ou edite o config.ini à mão)"
+        )
+    if chave == "ui_density":
+        raise ConfigError("'ui_density' não mora no config.ini: use a flag --ui na execução")
     if chave not in _CAMPOS and chave not in cfg_core.tabela_completa(CHAVES_EXTRAS):
         raise ConfigError(f"chave desconhecida: {chave} (veja `dzdl config show`)")
     # Valida o domínio ANTES de gravar: valor inválido nunca
     # entra no arquivo para bloquear a CLI depois.
-    if chave == "quality" and valor.strip() not in ("0", "1", "2"):
-        raise ConfigError(f"quality inválida: {valor!r} (use 0, 1 ou 2)")
+    if chave == "quality" and valor.strip() not in ("0", "1", "2", "3"):
+        raise ConfigError(f"quality inválida: {valor!r} (use 0, 1, 2 ou 3)")
     if chave == "directory":
         normalizar_pasta_download(valor, "directory")
+    if chave == "cover_priority":
+        # Normalizado (espaços/caixa) é o que grava; inválido é erro
+        # sem gravar nada (review devin PR #8).
+        valor = normalizar_cover_priority(valor)
     if chave == "accent_color":
         # Nome de cor básico vale: grava o R;G;B canônico (o núcleo só
         # valida/grava esse formato). Inválido aqui é erro claro sem
@@ -465,6 +594,42 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
     return carregar(pasta)
+
+
+# Segredos de automação que podem morar no config.ini escrito à mão
+# (mesmas chaves dos irmãos). Fora da tabela: `config get/show` nunca
+# os exibe e `config set` os recusa; aqui só a leitura crua p/ uso.
+CHAVES_SEGREDO_AUTOMACAO: tuple[str, ...] = (
+    "webhook_url",
+    "webhook_secret",
+    "ntfy",
+    "ntfy_token",
+    "subsonic_password",
+    "plex_token",
+    "jellyfin_api_key",
+)
+
+
+def ler_segredos_automacao(pasta: str | None = None) -> dict[str, str]:
+    """Valores crus das chaves-secretas de automação do config.ini.
+
+    URL/comando podem ter ``%``: leitura sem interpolação. Arquivo
+    ausente/ilegível devolve ``{}`` (automação desligada, sem erro).
+    """
+    caminho = caminho_config(pasta)
+    if not os.path.isfile(caminho):
+        return {}
+    try:
+        cfg = configparser.ConfigParser(interpolation=None)
+        cfg.read(caminho, encoding="utf-8")
+        secao = SECAO if cfg.has_section(SECAO) else "DEFAULT"
+        return {
+            chave: cfg.get(secao, chave, fallback="", raw=True).strip()
+            for chave in CHAVES_SEGREDO_AUTOMACAO
+            if cfg.get(secao, chave, fallback="", raw=True).strip()
+        }
+    except Exception:
+        return {}
 
 
 def aviso_accent(pasta: str | None = None) -> str | None:

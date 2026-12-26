@@ -347,6 +347,7 @@ def _salvar_sessao_arl(
         metodo=metodo,
         can_stream_hq=auth.bool_guardado(usuario.get("can_stream_hq")),
         can_stream_lossless=auth.bool_guardado(usuario.get("can_stream_lossless")),
+        can_stream_hires=auth.bool_guardado(usuario.get("can_stream_hires")),
         country=str(usuario.get("country") or ""),
         offer_name=str(usuario.get("offer_name") or ""),
     )
@@ -362,7 +363,7 @@ def _validar_e_guardar_arl(arl_valor: str, pasta: str | None, *, metodo: str = "
 
 
 def _resumo_plano(sessao: auth.Sessao) -> str:
-    return auth.rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless)
+    return auth.rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless, sessao.can_stream_hires)
 
 
 def executar_login(

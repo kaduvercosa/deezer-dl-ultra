@@ -5,9 +5,8 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
-  schedule:
-    # Toda segunda-feira, 06:00 em America/Recife (09:00 UTC).
-    - cron: "0 9 * * 1"
+  # Sem schedule semanal (igual aos irmãos): mypy/Vulture são
+  # estáticos, rodar de novo sem commit novo não prova nada.
   workflow_dispatch:
 
 permissions:

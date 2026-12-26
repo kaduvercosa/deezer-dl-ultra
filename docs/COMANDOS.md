@@ -22,7 +22,10 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
   gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum em
   paralelo sobrepostas ao download, letra em estágio próprio depois
   (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
-  `--limit-rate 500K|5M` (prévia/capa), planejamento de alvos/artista/
+  `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
+  apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
+  capa do Deezer só como última opção se a Apple HQ não encontrar;
+  `--no-og-cover` desliga a Apple), planejamento de alvos/artista/
   playlist-como-álbuns/retry em paralelo. `--segment-workers` e
   `--download-parts` foram removidos (stream completo é fronteira;
   chave antiga no config é ignorada).
@@ -48,12 +51,35 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
   unificado, COMMENT 8 categorias, relatório; `--offline`, `--suggest-names`,
   `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
-  `--max-workers` reais, `--limit`)
-- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync, --max-workers)
+  `--max-workers` reais, `--limit` corta só as gravações, cálculo sobre o álbum
+  inteiro); `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
+  R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
+  (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
+  execução interrompida e `--incremental` só pega novo/alterado
+- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
+  --max-workers, --resume/--incremental)
 - `duplicates [--por-isrc]`, `cleanup`, `organize` (relacionados, --undo, --show-files),
   `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
   `inspect <arquivo|pasta>` (`--resumo`/`--completo`)
+
+## Automação e seleção (download)
+- `-b/--blacklist <arquivo>` — palavras-chave (uma por linha, `#` comenta) para pular
+  faixa/álbum pelo título, por palavra inteira; padrão `blacklist.txt` no diretório atual,
+  só vale se existir (chave `blacklist` no config.ini)
+- `--verify-download` — decodifica cada faixa com FFmpeg após baixar; sem FFmpeg mantém o
+  arquivo com aviso uma vez (chave `verify_after_download`)
+- `--no-*-tag` — não grava a tag e remove a que uma gravação anterior deixou
+  (ex.: `--no-genre-tag`, `--no-replaygain-tag`, `--no-isrc-tag`; chaves `no_*_tag`)
+- `--on-complete/--on-error <comando>` por lançamento, `--on-finish <comando>` uma vez no
+  fim da sessão; dados em variáveis `DEEZER_DL_*` e JSON no stdin, nunca colados no comando
+- `--webhook <url>` POST JSON (lançamento e sessão; `webhook_events` ajusta),
+  `--ntfy <tópico|url>` notificação no fim da sessão (`ntfy_events` ajusta),
+  `--rescan navidrome,plex,jellyfin` reescaneia se baixou arquivo novo
+  (URLs/usuário/seção no config.ini; senhas/tokens só por ambiente `DEEZER_DL_*`
+  ou config.ini escrito à mão, nunca exibidos — `dzdl hooks` mostra o estado)
+- `--ui auto|compact|comfortable`, `--layout auto|cartao|compacto|tabela` e
+  `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
 
 ## Sistema
 - `completion`, `update`, `hooks`
@@ -62,12 +88,16 @@ irmãos (i/interactive/fun, sp, sf, ip, dups, clean, rename...).
 
 ```
 usage: dzdl [-h] [--version] [--perfil PERFIL] [-r] [-v] [--quiet]
-            [--no-color] [--sync-db [PASTA]] [--find-duplicates [PASTA]]
-            [--watch [PASTA]] [-sc]
+            [--no-color]
+            [--ui {auto,compact,comfortable,cartao,compacto,tabela}]
+            [--layout {auto,cartao,compacto,tabela}]
+            [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
+            [--sync-db [PASTA]] [--find-duplicates [PASTA]] [--watch [PASTA]]
+            [-sc]
             comando ...
 
-Terminal para o Deezer: catálogo público, conta ARL/OAuth, downloads
-completos e prévia oficial.
+Terminal para o Deezer: catálogo público, conta ARL/OAuth, downloads completos
+e prévia oficial.
 
 positional arguments:
   comando
@@ -84,6 +114,7 @@ positional arguments:
     import-playlist (ip)
                         importar playlist de arquivo
     export-playlist     exportar manifesto Ultra Playlist
+    hooks               mostra eventos/hooks configurados (sem executar)
     fila                fila de links para baixar depois
     tags                retag retroativo local
     lyrics              letras retroativas
@@ -99,7 +130,8 @@ positional arguments:
     stats               estatísticas da biblioteca
     sync-db             sincronizar o índice local
     doctor (check)      diagnóstico do ambiente
-    login               entrar com ARL sem app_id (ou OAuth oficial)
+    login               entrar com ARL (navegador, cookie local ou colagem) ou
+                        OAuth oficial
     auth (user, account, me, info)
                         estado do login guardado
     logout              apagar a sessão guardada neste aparelho
@@ -108,6 +140,7 @@ positional arguments:
     config (cfg)        configuração
     completion          completar comandos no shell
     update (upgrade)    verificar versão nova
+    adicionar           coloca links na fila única com nome
     atalho              atalho iOS/a-Shell
 
 options:
@@ -119,11 +152,21 @@ options:
   -v, --verbose
   --quiet
   --no-color            sem cor (equivale a NO_COLOR)
+  --ui {auto,compact,comfortable,cartao,compacto,tabela}
+                        densidade visual: auto detecta a largura; compact usa
+                        cartões para celular/iPad; comfortable privilegia
+                        detalhes (cartao|compacto|tabela, valores antigos,
+                        viram --layout)
+  --layout {auto,cartao,compacto,tabela}, --interactive-layout {auto,cartao,compacto,tabela}
+                        layout do seletor interativo (interactive_layout no
+                        config.ini)
+  --log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}
+                        controle fino do logger (sobrepõe -v/--quiet)
   --sync-db [PASTA]
   --find-duplicates [PASTA]
   --watch [PASTA]
   -sc, --show-config
 
-Início rápido: dzdl login | dzdl dl <url> | dzdl doctor Login passo a passo:
-dzdl login --help
+Início rápido: dzdl login | dzdl dl <url> | dzdl doctor Login sem app_id: dzdl
+login | OAuth: dzdl login --oauth
 ```
