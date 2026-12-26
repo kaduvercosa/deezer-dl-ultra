@@ -4579,7 +4579,15 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     [("Arquivos", len(lista_sem), titulo_sem.lower())],
                     conclusao=f"{titulo_sem.title()}: {len(lista_sem)} arquivo(s)",
                     status_conclusao="atencao" if lista_sem else "inalterado",
-                    comando=f"dzdl {'lyrics' if acao == 'sem-letra' else 'tags'} {_curto(pasta)}"
+                    comando=(
+                        "dzdl "
+                        + (
+                            f"--perfil {__import__('shlex').quote(args.perfil)} "
+                            if getattr(args, "perfil", "")
+                            else ""
+                        )
+                        + f"{'lyrics' if acao == 'sem-letra' else 'tags'} {__import__('shlex').quote(pasta)}"
+                    )
                     if lista_sem
                     else "",
                     rotulo_comando="Para corrigir",
@@ -4704,6 +4712,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 )
             else:
+                catalogo_por_caminho = {
+                    str(e.get("caminho") or ""): e for e in catalogo or [] if isinstance(e, dict)
+                }
                 for titulo_scan, chave_scan in (
                     ("NOVOS NO DISCO", "novos_no_disco"),
                     ("SUMIDOS DO DISCO", "sumidos_do_disco"),
@@ -4711,19 +4722,28 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     caminhos_scan = comparacao[chave_scan]
                     if caminhos_scan:
                         blocos_scan.append(ap.painel(titulo_scan, pares=[("Arquivos", len(caminhos_scan))]))
-                        blocos_scan.extend(
-                            _retro.blocos_itens_simples(
-                                ap,
-                                [
-                                    (
-                                        _nome_musica_artista(str(c)),
-                                        "atencao",
-                                        [("Resultado", titulo_scan.lower())],
-                                    )
-                                    for c in caminhos_scan[:20]
-                                ],
+                        itens_scan = []
+                        for c in caminhos_scan[:20]:
+                            entrada_cat = catalogo_por_caminho.get(str(c), {})
+                            nome_cat = " - ".join(
+                                x
+                                for x in (
+                                    str(entrada_cat.get("artista") or ""),
+                                    str(entrada_cat.get("titulo") or ""),
+                                )
+                                if x
                             )
-                        )
+                            itens_scan.append(
+                                (
+                                    nome_cat or _nome_musica_artista(str(c)),
+                                    "atencao",
+                                    [
+                                        ("Resultado", titulo_scan.lower()),
+                                        ("Pasta", _curto(os.path.dirname(str(c)), pasta) or "."),
+                                    ],
+                                )
+                            )
+                        blocos_scan.extend(_retro.blocos_itens_simples(ap, itens_scan))
                 blocos_scan.append(
                     ap.resumo(
                         "Resumo",
@@ -4736,7 +4756,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         conclusao=f"Scan: {comparacao['arquivos']} áudio(s) conferido(s)",
                         status_conclusao="atencao"
                         if comparacao["novos_no_disco"] or comparacao["sumidos_do_disco"]
-                        else "inalterado",
+                        else "alterado",
                     )
                 )
             _retro.emitir(*blocos_scan)
@@ -4787,15 +4807,34 @@ def _cmd_local(args: argparse.Namespace) -> int:
                             (
                                 _nome_musica_artista(caminho),
                                 "inalterado",
-                                [("Resultado", "já em _duplicatas")],
+                                [
+                                    ("Resultado", "já em _duplicatas"),
+                                    ("Pasta", _curto(os.path.dirname(caminho), pasta) or "."),
+                                ],
                             )
                         )
                     elif caminho == mantido:
                         itens_dup.append(
-                            (_nome_musica_artista(caminho), "inalterado", [("Resultado", "mantido")])
+                            (
+                                _nome_musica_artista(caminho),
+                                "inalterado",
+                                [
+                                    ("Resultado", "mantido"),
+                                    ("Pasta", _curto(os.path.dirname(caminho), pasta) or "."),
+                                ],
+                            )
                         )
                     else:
-                        itens_dup.append((_nome_musica_artista(caminho), "atencao", [("Resultado", "sobra")]))
+                        itens_dup.append(
+                            (
+                                _nome_musica_artista(caminho),
+                                "atencao",
+                                [
+                                    ("Resultado", "sobra"),
+                                    ("Pasta", _curto(os.path.dirname(caminho), pasta) or "."),
+                                ],
+                            )
+                        )
                 blocos_dup.extend(_retro.blocos_itens_simples(ap, itens_dup))
             blocos_dup.append(
                 ap.resumo(
@@ -4986,16 +5025,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ap.painel(
                         f"TAGS ({len(tags_arquivo)} campos)",
                         pares=[
-                            (chave.upper(), "; ".join(valores))
+                            (chave.upper(), valor if valor.strip() else "")
                             for chave, valores in sorted(tags_arquivo.items())
                             if chave != "comment"
+                            for valor in ["; ".join(valores)]
                         ],
                     )
                 )
-                comentario = "; ".join(tags_arquivo.get("comment", []))
-                if comentario:
+                comentarios = tags_arquivo.get("comment", [])
+                if comentarios:
                     blocos_inspect.append(
-                        ap.painel("COMMENT", linhas=ap.linhas_comentario(comentario, servico="Deezer"))
+                        ap.painel("COMMENT", linhas=ap.linhas_comentario(comentarios, servico="Deezer"))
                     )
                 links = [
                     (chave.replace("_", " ").upper(), valores[0])
@@ -5590,7 +5630,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ap,
                         [
                             (
-                                _nome_musica_artista(origem),
+                                _nome_musica_artista(origem if dry else destino),
                                 "atencao" if dry else "alterado",
                                 [("Destino", os.path.basename(destino))],
                             )

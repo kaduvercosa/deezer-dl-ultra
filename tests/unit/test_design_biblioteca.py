@@ -23,7 +23,7 @@ def test_inspect_completo_paineis_sem_caminho(tmp_path, monkeypatch, capsys):
     _mp3(raiz / "01. Faixa.mp3")
     assert cli.main(["inspect", str(raiz), "--completo"]) == 0
     saida = capsys.readouterr().out
-    assert "[1/1] Artista — Faixa" in saida or "[1/1] Artista - Faixa" in saida
+    assert "[1/1] ⚠ Artista — Faixa" in saida or "[1/1] ⚠ Artista - Faixa" in saida
     assert "[+] [" not in saida
     assert "TÉCNICO" in saida
     assert "TAGS (" in saida
@@ -37,7 +37,7 @@ def test_library_stats_scan_artists_desenho_unico(tmp_path, monkeypatch, capsys)
     raiz = tmp_path / "musica"
     _mp3(raiz / "01. Faixa.mp3")
     for argv, esperado in (
-        (["library", "listar", str(raiz)], "[1/1] Artista — Faixa"),
+        (["library", "listar", str(raiz)], "[1/1] • Artista — Faixa"),
         (["library", "artistas", str(raiz)], "ARTISTAS"),
         (["library", "albuns", str(raiz)], "ÁLBUNS"),
         (["library", "sem-letra", str(raiz)], "SEM LETRA"),

@@ -46,17 +46,28 @@ def nome_curto(caminho: str, pasta: str = "") -> str:
     return os.path.basename(texto) or texto
 
 
-def _sem_marcador(linhas: list[str]) -> list[str]:
-    """Remove ``[+]``/``[-]``/``[!]`` antes de ``[01/N]``, mantendo a cor.
+_SIMBOLOS = {
+    "alterado": "✓",
+    "inalterado": "•",
+    "atencao": "⚠",
+    "erro": "✖",
+    "info": "•",
+}
 
-    Igual qobuz: o cabeçalho retroativo é só ``[01/27] Artista -
-    Título``, sem marcador e sem caminho; a cor do status fica.
+
+def _sem_marcador(linhas: list[str], status: str = "alterado") -> list[str]:
+    """``[+] [01/N]`` vira ``[01/N] ✓``: símbolo explícito, sem marcador.
+
+    Igual qobuz download/resumo/Atalho: alterado ``✓``, inalterado
+    ``•``, atenção ``⚠``, erro ``✖``; cabeçalho ``[01/27] ✓ Artista
+    - Título``, sem caminho e com a cor do status.
     """
     if not linhas:
         return linhas
+    simbolo = _SIMBOLOS.get(status, "•")
     primeira = re.sub(
         r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
-        lambda m: f"{m.group(1)}{m.group(2)}{m.group(4)}{m.group(3) or ''}",
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(4)} {simbolo}{m.group(3) or ''}",
         linhas[0],
     )
     return [primeira, *linhas[1:]]
@@ -139,7 +150,8 @@ def blocos_itens_simples(
                     detalhes=detalhes,
                     indice=(inicio + i, total_geral),
                 )
-            )
+            ),
+            status,
         )
         for i, (titulo, status, detalhes) in enumerate(itens)
     ]
