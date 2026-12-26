@@ -358,23 +358,25 @@ def capas_do_plano(
         }
     else:
         resultados = {}
-        with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa") as pool:
-            futuros = {
-                pool.submit(_buscar_capas_album, settings, cliente, grupo, cancelar): aid
-                for aid, grupo in por_album.items()
-            }
-            pendentes = set(futuros)
-            while pendentes:
-                if cancelar is not None and cancelar.is_set():
-                    # Ctrl+C: não inicia álbum pendente nem espera os
-                    # em andamento além do cancelamento cooperativo
-                    # da transferência de cada capa.
-                    for pendente in pendentes:
-                        pendente.cancel()
-                    break
-                concluidos, pendentes = wait(pendentes, timeout=0.5, return_when=FIRST_COMPLETED)
-                for futuro in concluidos:
-                    resultados[futuros[futuro]] = futuro.result()
+        pool = ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa")
+        futuros = {
+            pool.submit(_buscar_capas_album, settings, cliente, grupo, cancelar): aid
+            for aid, grupo in por_album.items()
+        }
+        pendentes = set(futuros)
+        cancelado = False
+        while pendentes:
+            if cancelar is not None and cancelar.is_set():
+                # Ctrl+C: não inicia álbum pendente nem espera os em
+                # andamento além do cancelamento cooperativo da
+                # transferência de cada capa. Sem o ``with`` do
+                # executor: o exit dele esperaria todos os workers.
+                cancelado = True
+                break
+            concluidos, pendentes = wait(pendentes, timeout=0.5, return_when=FIRST_COMPLETED)
+            for futuro in concluidos:
+                resultados[futuros[futuro]] = futuro.result()
+        pool.shutdown(wait=not cancelado, cancel_futures=cancelado)
         # Ordem de primeira aparição, como antes.
         resultados = {aid: resultados[aid] for aid in por_album if aid in resultados}
     if salvas is not None:

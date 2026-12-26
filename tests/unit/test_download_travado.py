@@ -747,7 +747,7 @@ def test_capas_canceladas_nao_iniciam_nem_baixam(tmp_path):
             return b"capa"
 
     cliente = _ClienteCapa()
-    settings = Settings(directory=str(tmp_path), quality=2)
+    settings = Settings(directory=str(tmp_path), quality=2, cover_priority="deezer")
     faixas = [
         Faixa(id=str(i), titulo="T", artista="A", album="Álbum", album_id=f"a{i}", capa_url="https://x/c.jpg")
         for i in range(4)
@@ -778,3 +778,45 @@ def test_media_api_retry_after_zero_repete_imediatamente(monkeypatch):
     monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", lambda s: dormiu.append(s))
     assert gw.get_track_url("token", "FLAC", faixa_id="123") == "https://cdn.exemplo/w"
     assert dormiu == []  # zero é permissão imediata, não backoff
+
+
+def test_capas_em_andamento_canceladas_nao_seguram_o_retorno(tmp_path):
+    import time as time_mod
+
+    from deezer_dl.downloads.capa import capas_do_plano
+
+    cancelar = threading.Event()
+
+    class _ClienteCapaLento:
+        def baixar_capa(self, url, *, cancelar=None):
+            # Transferência real aborta entre blocos ao cancelar.
+            assert cancelar is not None
+            cancelar.wait(timeout=10)
+            raise TransferenciaCancelada("cancelado", categoria="cancelado")
+
+    settings = Settings(directory=str(tmp_path), quality=2, cover_priority="deezer")
+    faixas = [
+        Faixa(
+            id=str(i),
+            titulo="T",
+            artista="A",
+            album="Álbum",
+            album_id=f"a{i}",
+            capa_url="https://x/c.jpg",
+        )
+        for i in range(4)
+    ]
+    resultado: dict = {}
+    thread = threading.Thread(
+        target=lambda: resultado.update(
+            capas_do_plano(settings, _ClienteCapaLento(), faixas, cancelar=cancelar)
+        )
+    )
+    inicio = time_mod.monotonic()
+    thread.start()
+    time_mod.sleep(0.3)
+    cancelar.set()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert time_mod.monotonic() - inicio < 5
+    assert resultado == {}
