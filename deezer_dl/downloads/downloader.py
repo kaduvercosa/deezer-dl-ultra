@@ -1815,9 +1815,13 @@ def baixar_faixa(
             if valores_restaurar:
                 tags_escrita.gravar_valores(destino, valores_restaurar)
             base_nova = os.path.splitext(destino)[0]
-            for ext, conteudo_sidecar in dict(letra_sync_antiga.get("sidecars") or {}).items():
-                with open(base_nova + ext, "wb") as fh_sidecar:
-                    fh_sidecar.write(conteudo_sidecar)
+            if settings.lyrics_location in ("arquivo", "ambos"):
+                for ext, conteudo_sidecar in dict(letra_sync_antiga.get("sidecars") or {}).items():
+                    try:
+                        with open(base_nova + ext, "wb") as fh_sidecar:
+                            fh_sidecar.write(conteudo_sidecar)
+                    except OSError:
+                        pass  # sidecar somente leitura não derruba o re-download
             if letra_sync_antiga.get("origem"):
                 tags_escrita.atualizar_slot_comentario(destino, "letra", str(letra_sync_antiga["origem"]))
                 letra_origem = str(letra_sync_antiga["origem"])

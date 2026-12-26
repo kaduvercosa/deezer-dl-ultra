@@ -740,3 +740,121 @@ def test_devin_arvore_resumo_indice_pela_posicao_do_lote(tmp_path, capsys, monke
     saida = " ".join(capsys.readouterr().out.replace("│", " ").split())
     assert "[01/02] Primeira" in saida and "[02/02] Segunda" in saida
     assert saida.index("[01/02]") < saida.index("[02/02]")
+
+
+def test_devin_ttml_hhmmss_e_embutido_na_duracao(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    # begin HH:MM:SS.mmm do renderizador do núcleo conta.
+    assert real._letra_cabe_na_duracao('<p begin="00:02:20.000">verso</p>', 60) is False
+    assert real._letra_cabe_na_duracao('<p begin="00:00:50.000">verso</p>', 60) is True
+    # TTML só embutido divergente não publica.
+    faixa = _faixa()
+    faixa.duracao_segundos = 10
+    caminho = _arquivo(tmp_path)
+    ttml = '<tt xml:lang="pt-BR"><body><div><p begin="00:00:40.000">verso</p></div></body></tt>'
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS_TTML": [ttml]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    settings = Settings(lyrics_format="ttml", lyrics_location="embutida")
+    resultado = real.buscar_e_gravar(settings, faixa, caminho, engine=Motor())
+    assert resultado["success"] is False and resultado["descartada_duracao_divergente"] is True
+
+
+def test_devin_divergente_tenta_outra_fonte(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    faixa = _faixa()
+    faixa.duracao_segundos = 10
+    caminho = _arquivo(tmp_path)
+    longa = LETRA_PT.replace("[00:04.00]", "[00:40.00]")
+    chamadas = []
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            chamadas.append(1)
+            texto = longa if len(chamadas) == 1 else LETRA_PT
+            fonte = "LRCLIB" if len(chamadas) == 1 else "Musixmatch"
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [texto]})
+            return {"success": True, "source": fonte, "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(Settings(), faixa, caminho, engine=Motor())
+    assert resultado["success"] is True and resultado["source"] == "Musixmatch"
+    assert len(chamadas) == 2
+
+
+def test_devin_previa_nao_sonda_duracao(tmp_path):
+    caminho = _arquivo(tmp_path)
+    escrita.gravar_valores(caminho, {"COMMENT": ["MP3 prévia 30s · 128 kbps"]})
+    assert servico._duracao_faixa(_faixa(), caminho) is None
+
+
+def test_devin_idioma_so_saida_pedida(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path, letra=LETRA_EN)
+    settings = Settings(lyrics_format="lrc", lyrics_location="arquivo")
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            with open(os.path.splitext(caminho_motor)[0] + ".lrc", "w", encoding="utf-8") as fh:
+                fh.write(LETRA_PT)
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "en"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(settings, _faixa(), caminho, engine=Motor())
+    # Idioma é o do sidecar novo (PT), não o da embutida antiga (EN).
+    assert resultado["language"] == "pt"
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert letra_embutida(caminho).strip() == LETRA_EN
+
+
+def test_devin_force_sidecar_somente_leitura_nao_falha(tmp_path):
+    from deezer_dl.downloads.downloader import baixar_faixa
+
+    class Cliente:
+        tem_arl = True
+        pode_buscar_letra = True
+
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3 * 20, "MP3 128 kbps", ".mp3", "MP3"
+
+        def buscar_letra(self, faixa_id):
+            return LETRA_SEM_SYNC, False
+
+    faixa = _faixa()
+    pasta = str(tmp_path / "dl")
+    primeiro = baixar_faixa(Settings(directory=pasta, quality=0, lyrics=False), Cliente(), faixa, pasta)
+    escrita.gravar_valores(primeiro.caminho, {"LYRICS": [LETRA_SEM_SYNC]})
+    lado = os.path.splitext(primeiro.caminho)[0] + ".lrc"
+    with open(lado, "w", encoding="utf-8") as fh:
+        fh.write(LETRA_SEM_SYNC)
+    os.chmod(lado, 0o444)
+    try:
+        # Local embutida (padrão): sidecar vizinho fora da config
+        # não é regravado nem derruba o re-download.
+        resultado = baixar_faixa(
+            Settings(directory=pasta, quality=0, synced_lyrics=False),
+            Cliente(),
+            faixa,
+            pasta,
+            forcar=True,
+        )
+        assert not resultado.erro
+    finally:
+        os.chmod(lado, 0o644)

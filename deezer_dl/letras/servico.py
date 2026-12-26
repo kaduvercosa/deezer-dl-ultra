@@ -72,7 +72,7 @@ def _saida_presente_sem_sincronia(settings: Settings, caminho: str) -> bool:
     return any(saida["existe"] and not saida["sincronizada"] for saida in saidas_letra(settings, caminho))
 
 
-def buscar_e_gravar(
+def _buscar_e_gravar_uma_vez(
     settings: Settings,
     faixa: Faixa,
     caminho: str,
@@ -132,6 +132,25 @@ def buscar_e_gravar(
             open(caminho_tmp, "wb").close()
         caixa: dict[str, Any] = {}
         duracao = _duracao_faixa(faixa, caminho)
+
+        def _textos_entregues(alvo: str) -> dict[str, str]:
+            textos: dict[str, str] = {}
+            for extensao in (".lrc", ".ttml"):
+                lado = os.path.splitext(alvo)[0] + extensao
+                if os.path.isfile(lado):
+                    with open(lado, encoding="utf-8", errors="replace") as fh:
+                        textos[extensao] = fh.read()
+            try:
+                from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+                textos["lyrics"] = letra_embutida(alvo)
+                valores = _tags(alvo).get("lyrics_ttml") or []
+                textos["lyrics_ttml"] = valores[0] if valores else ""
+            except Exception:
+                pass
+            return textos
+
+        textos_antes = _textos_entregues(caminho_tmp)
 
         def _buscar() -> None:
             try:
@@ -217,18 +236,15 @@ def buscar_e_gravar(
                 # além do fim da faixa) não vence como certa nem
                 # publica: prova no conteúdo da cópia temporária,
                 # mesma folga do núcleo, p/ LRC e TTML.
-                entregue = ""
-                for extensao in (".lrc", ".ttml"):
-                    lado_tmp = os.path.splitext(caminho_tmp)[0] + extensao
-                    if os.path.isfile(lado_tmp):
-                        with open(lado_tmp, encoding="utf-8", errors="replace") as fh:
-                            entregue = fh.read()
-                        break
-                if not entregue.strip():
-                    from deezer_dl.biblioteca.local import letra_embutida
-
-                    entregue = letra_embutida(caminho_tmp)
-                if entregue.strip() and not _letra_cabe_na_duracao(entregue, duracao):
+                # Só saída nova/alterada pelo motor conta: TTML
+                # embutido entra, LRC antigo herdado na cópia não
+                # reprova a candidata nem a valida por engano.
+                mudados = [
+                    texto
+                    for chave, texto in _textos_entregues(caminho_tmp).items()
+                    if texto.strip() and texto != textos_antes.get(chave, "")
+                ]
+                if mudados and any(not _letra_cabe_na_duracao(texto, duracao) for texto in mudados):
                     fonte = resultado.get("source") if isinstance(resultado, dict) else None
                     return {
                         "success": False,
@@ -288,22 +304,33 @@ def buscar_e_gravar(
         try:
             from deezer_dl.biblioteca.local import letra_embutida
 
-            texto_entregue = letra_embutida(caminho)
-            if not texto_entregue.strip():
+            # Só a saída pedida (formato x local) nomeia o idioma e
+            # é corrigida: completar só o sidecar não rotula pela
+            # embutida antiga nem regrava campo fora da seleção.
+            formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+            texto_entregue = ""
+            if settings.lyrics_location in ("embutida", "ambos"):
+                if "lrc" in formatos:
+                    texto_entregue = letra_embutida(caminho)
+                if not texto_entregue.strip() and "ttml" in formatos:
+                    from deezer_dl.biblioteca.local import _tags
+
+                    valores_ttml = _tags(caminho).get("lyrics_ttml") or []
+                    texto_entregue = valores_ttml[0] if valores_ttml else ""
+            if not texto_entregue.strip() and settings.lyrics_location in ("arquivo", "ambos"):
                 for extensao in (".lrc", ".ttml"):
+                    if extensao[1:] not in formatos:
+                        continue
                     lado = os.path.splitext(caminho)[0] + extensao
                     if os.path.isfile(lado):
                         with open(lado, encoding="utf-8", errors="replace") as fh:
                             texto_entregue = fh.read()
                         break
-            if not texto_entregue.strip():
-                from deezer_dl.biblioteca.local import _tags
-
-                valores_ttml = _tags(caminho).get("lyrics_ttml") or []
-                texto_entregue = valores_ttml[0] if valores_ttml else ""
             resultado["language"] = idioma_real(texto_entregue, resultado.get("language")) or "unknown"
-            _corrigir_lang_uslt(caminho, resultado["language"], bool(resultado.get("bilingual")))
-            _corrigir_xml_lang_ttml(caminho, resultado["language"])
+            if "lrc" in formatos and settings.lyrics_location in ("embutida", "ambos"):
+                _corrigir_lang_uslt(caminho, resultado["language"], bool(resultado.get("bilingual")))
+            if "ttml" in formatos:
+                _corrigir_xml_lang_ttml(caminho, resultado["language"], settings.lyrics_location)
         except Exception:
             pass
     if etapa is not None and resultado.get("success"):
@@ -312,6 +339,58 @@ def buscar_e_gravar(
         traducao = "|traducao" if resultado.get("bilingual") else ""
         etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado
+
+
+def buscar_e_gravar(
+    settings: Settings,
+    faixa: Faixa,
+    caminho: str,
+    *,
+    engine: Any = None,
+    etapa: Callable[[str], None] | None = None,
+    tempo_maximo: float | None = None,
+    exigir_sincronizada: bool = False,
+) -> dict[str, Any]:
+    """Cascata com nova tentativa sem a fonte divergente.
+
+    Candidata descartada por duração não encerra a busca: exclui o
+    provedor vencedor (rótulo -> nome da cascata do núcleo) e tenta
+    as outras fontes dentro do mesmo teto. Fonte repetida/desconhecida
+    ou sem provedor restante devolve o descarte verdadeiro.
+    """
+    import dataclasses
+
+    teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
+    prazo = time.monotonic() + teto
+    excluidos: set[str] = set()
+    atual = settings
+    while True:
+        resultado = _buscar_e_gravar_uma_vez(
+            atual,
+            faixa,
+            caminho,
+            engine=engine,
+            etapa=etapa,
+            tempo_maximo=max(0.0, prazo - time.monotonic()),
+            exigir_sincronizada=exigir_sincronizada,
+        )
+        if not resultado.get("descartada_duracao_divergente"):
+            return resultado
+        try:
+            from ultra_core.letras.provedores import PROVEDORES_DE_LETRA, PROVEDORES_ROTULOS
+
+            rotulo = str(resultado.get("source") or "")
+            nome = next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
+            todos = list(normalizar_provedores_de_letra(settings.lyrics_providers) or PROVEDORES_DE_LETRA)
+        except Exception:
+            return resultado
+        if nome not in todos or nome in excluidos or prazo - time.monotonic() <= 0:
+            return resultado
+        excluidos.add(nome)
+        restantes = [n for n in todos if n not in excluidos]
+        if not restantes:
+            return resultado
+        atual = dataclasses.replace(settings, lyrics_providers=",".join(restantes))
 
 
 def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
@@ -424,7 +503,7 @@ def _xml_lang(idioma: object) -> str:
     return "pt-BR" if original == "pt" else original
 
 
-def _corrigir_xml_lang_ttml(caminho: str, idioma: str) -> None:
+def _corrigir_xml_lang_ttml(caminho: str, idioma: str, local: str = "ambos") -> None:
     """Raiz do TTML entregue com o idioma real (PT não fica ``en``).
 
     O motor renderiza pelo metadado do provedor; se a detecção
@@ -444,14 +523,14 @@ def _corrigir_xml_lang_ttml(caminho: str, idioma: str) -> None:
         return padrao.sub(lambda m: f"{m.group(1)}{atributo}{m.group(3)}", texto, count=1)
 
     lado = os.path.splitext(caminho)[0] + ".ttml"
-    if os.path.isfile(lado):
+    if local in ("arquivo", "ambos") and os.path.isfile(lado):
         with open(lado, encoding="utf-8", errors="replace") as fh:
             atual = fh.read()
         novo = corrigir(atual)
         if novo != atual:
             with open(lado, "w", encoding="utf-8") as fh:
                 fh.write(novo)
-    if os.path.isfile(caminho):
+    if local in ("embutida", "ambos") and os.path.isfile(caminho):
         from deezer_dl.biblioteca.local import _tags
         from deezer_dl.tags.escrita import gravar_valores
 
@@ -469,6 +548,16 @@ def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
     """
     if faixa.duracao_segundos:
         return float(faixa.duracao_segundos)
+    try:
+        # Prévia oficial de 30s: o arquivo é recorte, não a faixa;
+        # sondar compararia a letra inteira com 30s e descartaria
+        # letra válida no retroativo.
+        from deezer_dl.tags.escrita import ler_comentario
+
+        if "prévia" in ler_comentario(caminho).lower():
+            return None
+    except Exception:
+        pass
     try:
         from mutagen import File as MutagenFile
 
@@ -499,8 +588,9 @@ def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:
     import re
 
     ultimo = 0.0
-    for achado in re.finditer(r'begin="(\d+):(\d{2}(?:\.\d+)?)"', texto):
-        ultimo = max(ultimo, int(achado.group(1)) * 60 + float(achado.group(2)))
+    for achado in re.finditer(r'begin="(?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)"', texto):
+        horas = int(achado.group(1) or 0)
+        ultimo = max(ultimo, horas * 3600 + int(achado.group(2)) * 60 + float(achado.group(3)))
     return ultimo <= duracao + 5
 
 
