@@ -1250,7 +1250,7 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument(
                 "argumentos",
                 nargs="*",
-                help="[listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]",
+                help="[listar|resumo|missing|history|review|reconcile|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]",
             )
         else:
             sp.add_argument("pasta", nargs="?", default="")
@@ -1346,6 +1346,11 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("--undo", action="store_true", help="desfaz pelo diário do organize")
             sp.add_argument("--desfazer", action="store_true", help="alias de --undo")
             sp.add_argument("--journal", default="", help="arquivo diário (undo)")
+            sp.add_argument(
+                "--include-playlists",
+                action="store_true",
+                help="inclui a pasta Playlist/ (preservada por padrão)",
+            )
         if nome == "inspect":
             sp.add_argument("comparar_com", nargs="?", default="", help="segundo arquivo/pasta p/ --comparar")
             sp.add_argument("--resumo", action="store_true")
@@ -1375,6 +1380,28 @@ def _parser() -> argparse.ArgumentParser:
                 help="autenticidade espectral detalhada (padrão no arquivo; na pasta, pede explícito)",
             )
             grupo_espectro.add_argument("--sem-espectro", action="store_true", help="sem análise espectral")
+        if nome == "library":
+            sp.add_argument("--fix", action="store_true", help="reconcile: grava o catálogo reconciliado")
+            sp.add_argument(
+                "--report",
+                nargs="?",
+                const="relatorio_biblioteca.html",
+                default="",
+                metavar="ARQUIVO",
+                help="com review, grava HTML/CSV sem sobrescrever (—force sobrescreve)",
+            )
+            sp.add_argument(
+                "--duplicates",
+                action="store_true",
+                help="com review, calcula duplicatas locais",
+            )
+            sp.add_argument(
+                "--catalogo",
+                "--catalog",
+                dest="catalogo",
+                default="",
+                help="catalogo-local.json do sync-db (padrão: o do perfil)",
+            )
         if nome == "stats":
             sp.add_argument("--artistas", action="store_true")
             sp.add_argument("--generos", action="store_true")
@@ -1392,6 +1419,20 @@ def _parser() -> argparse.ArgumentParser:
                 help="só biblioteca local, sem consultar os favoritos da conta",
             )
             sp.add_argument("--ordenar", choices=["faixas", "nome"], default="faixas")
+            sp.add_argument(
+                "--checklist",
+                nargs="?",
+                const="artistas-checklist.md",
+                default="",
+                metavar="ARQUIVO",
+                help="exporta a checklist de artistas (espelhável no Apple Notas)",
+            )
+            sp.add_argument(
+                "--sincronizar-checklist",
+                default="",
+                metavar="ARQUIVO",
+                help="traz os [x] da checklist p/ o estado local de conferidos",
+            )
             sp.add_argument("--minimo", type=_inteiro_positivo, default=1, help="mínimo de faixas")
         if nome == "duplicates":
             sp.add_argument("--por-isrc", action="store_true", help="agrupar pela mesma gravação (ISRC)")
@@ -1608,6 +1649,8 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
         proxy=settings.proxy,
         limite_taxa_bytes=settings_mod.limite_taxa_bytes(settings.limit_rate),
         catalog_provider=settings.catalog_provider,
+        retries=settings.retries,
+        requests_per_minute=settings.requests_per_minute,
     )
 
 
@@ -2671,6 +2714,26 @@ def _executar_plano(
             sentinela=not getattr(args, "no_sentinel", False),
             contexto=contexto or plano.contexto or (f"playlist:{subtitulo}" if playlist else ""),
             preview=settings.preview,
+        )
+        # Relatórios iguais aos irmãos (.report.json/report.html/
+        # collection_index.jsonl) + histórico da biblioteca; extra,
+        # nunca muda o resultado (aviso conciso na superfície certa).
+        from deezer_dl.biblioteca.catalogo import gravar_relatorios_download, registrar_historico
+
+        aviso_relatorio = gravar_relatorios_download(
+            settings, plano, resultados, titulo=titulo, subtitulo=subtitulo
+        )
+        if aviso_relatorio and not atalho and not quiet:
+            _aviso(aviso_relatorio)
+        registrar_historico(
+            _pasta_perfil(args) or settings_mod.pasta_config_padrao(),
+            "download",
+            pasta=plano.pasta,
+            detalhe=(
+                f"{titulo}: "
+                f"{sum(1 for r in resultados if not r.erro and getattr(r, 'estado', '') not in ('existente incompleto', 'existente corrompido'))}"
+                f"/{len(resultados)} faixa(s)"
+            ),
         )
         if playlist and not getattr(args, "no_m3u", False) and not settings.no_m3u:
             _gravar_m3u(plano, resultados, settings)
@@ -7798,7 +7861,13 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
 _ACOES_LIBRARY = (
     "listar",
+    "list",
     "resumo",
+    "status",
+    "missing",
+    "history",
+    "review",
+    "reconcile",
     "artistas",
     "albuns",
     "sem-letra",
@@ -7817,7 +7886,9 @@ def _pasta_local(args: argparse.Namespace, settings: settings_mod.Settings) -> s
         argumentos = list(getattr(args, "argumentos", []) or [])
         args.acao_library = "resumo"
         if argumentos and argumentos[0] in _ACOES_LIBRARY:
-            args.acao_library = argumentos.pop(0)
+            # Aliases do qobuz: status=resumo, list=listar.
+            acao_bruta = argumentos.pop(0)
+            args.acao_library = {"status": "resumo", "list": "listar"}.get(acao_bruta, acao_bruta)
         elif argumentos and not os.path.exists(os.path.expanduser(argumentos[0])):
             raise DeezerUltraError(
                 f"ação de library desconhecida: {argumentos[0]!r} (use {'|'.join(_ACOES_LIBRARY)} [pasta])"
@@ -8781,10 +8852,10 @@ def _comando_undo(args: argparse.Namespace, pasta: str, modo: str) -> str:
 
 def _validar_provedores_letra(settings: settings_mod.Settings) -> tuple[str, ...]:
     """Normaliza provedores antes do lote; inválido é erro de uso."""
-    from ultra_core.letras.provedores import normalizar_provedores_de_letra
+    from deezer_dl.letras.servico import normalizar_provedores_deezer
 
     try:
-        provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+        provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     except ValueError as exc:
         raise _ErroUso(f"uso: {exc}") from exc
     settings.lyrics_providers = ",".join(provedores)
@@ -8848,6 +8919,208 @@ def _rotulo_truncado(total: int, examinados: int, limite: int | None) -> str:
     return f"{examinados} de {total}"
 
 
+def _cmd_library_catalogo(
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    pasta: str,
+    ap: Apresentacao,
+    *,
+    trabalhadores: int,
+    limite_local: int | None,
+) -> int:
+    """``library missing|history|review|reconcile`` igual ao qobuz.
+
+    missing: pendências das sentinelas + sumidos do catálogo.
+    history: sincronizações registradas (sync-db/reconcile/download).
+    review: auditoria só leitura (+ ``--report`` HTML/CSV, ``--duplicates``).
+    reconcile: sentinelas/disco x catálogo; ``--fix``/``--force``
+    grava o catálogo reconciliado (dry-run só reporta), idempotente.
+    """
+    from deezer_dl.biblioteca import catalogo as catalogo_mod
+    from deezer_dl.ui import retroativos as _retro
+
+    acao = getattr(args, "acao_library", "resumo")
+    quer_json = bool(getattr(args, "json", False))
+    dry = bool(getattr(args, "dry_run", False))
+    pasta_perfil = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
+    catalogo_caminho = os.path.expanduser(getattr(args, "catalogo", "") or "") or os.path.join(
+        pasta_perfil, "catalogo-local.json"
+    )
+    catalogo, malformado = _ler_catalogo_local(catalogo_caminho)
+
+    def emitir(dados: dict[str, Any], titulo: str, itens: list, conclusao: str, codigo: int = 0) -> int:
+        if quer_json:
+            print(json.dumps(dados, ensure_ascii=False, indent=2, default=str))
+            return codigo
+        _retro.emitir(
+            ap.painel(titulo, pares=[("Pasta", _curto(pasta)), ("Ação", acao)]),
+            ap.legenda_cores(),
+            *_retro.blocos_itens_simples(ap, itens),
+            ap.resumo(
+                "Resumo",
+                [(titulo.title(), len(itens), "item(ns)")],
+                conclusao=conclusao,
+                status_conclusao="atencao" if codigo else "inalterado",
+            ),
+        )
+        return codigo
+
+    if acao == "history":
+        eventos = catalogo_mod.ler_historico(pasta_perfil, limite_local)
+        itens = [
+            (
+                f"{e.get('quando', '')} · {e.get('evento', '')}",
+                "inalterado",
+                [("Detalhe", str(e.get("detalhe") or e.get("pasta") or ""))],
+            )
+            for e in eventos
+        ]
+        return emitir(
+            {"acao": acao, "eventos": eventos},
+            "HISTÓRICO",
+            itens,
+            f"Histórico: {len(eventos)} evento(s)",
+        )
+    if acao == "missing":
+        pendentes = catalogo_mod.sentinelas(pasta)
+        comparacao = comparar_catalogo(pasta, catalogo, workers=trabalhadores, limite=limite_local)
+        sumidos: list[Any] = list(comparacao["sumidos_do_disco"])  # type: ignore[call-overload]
+        itens = [
+            (
+                f"{os.path.basename(p['pasta'])} · {len(p['ids'])} pendente(s)",
+                "atencao",
+                [("IDs", ", ".join(p["ids"][:10])), ("Ação", "dzdl retry")],
+            )
+            for p in pendentes
+        ] + [(str(c), "atencao", [("Estado", "sumiu do disco (catálogo)")]) for c in sumidos]
+        total = sum(len(p["ids"]) for p in pendentes)
+        return emitir(
+            {
+                "acao": acao,
+                "pendencias_sentinela": pendentes,
+                "total_pendencias": total,
+                "sumidos_do_disco": sumidos,
+                "catalogo_malformado": malformado or None,
+            },
+            "FALTANTES",
+            itens,
+            f"Faltantes: {total} pendência(s), {len(sumidos)} sumido(s)",
+            codigo=1 if (total or sumidos or malformado) else 0,
+        )
+    if acao == "review":
+        dados = catalogo_mod.dados_review(
+            pasta,
+            catalogo,
+            workers=trabalhadores,
+            limite=limite_local,
+            com_duplicatas=bool(getattr(args, "duplicates", False)),
+        )
+        dados["acao"] = acao
+        dados["catalogo_malformado"] = malformado or None
+        relatorio = getattr(args, "report", "") or ""
+        gravado = ""
+        if relatorio and not dry:
+            destino = os.path.abspath(os.path.expanduser(relatorio))
+            if os.path.exists(destino) and not getattr(args, "force", False):
+                raise DeezerUltraError(f"relatório já existe: {destino} (use --force p/ sobrescrever)")
+            conteudo = (
+                catalogo_mod.relatorio_review_csv(dados)
+                if destino.lower().endswith(".csv")
+                else catalogo_mod.relatorio_review_html(dados)
+            )
+            with open(destino, "w", encoding="utf-8") as fh:
+                fh.write(conteudo)
+            gravado = destino
+        dados["relatorio_gravado"] = gravado or None
+        resumo = dados["resumo"]
+        itens = [
+            (
+                "Sem letra",
+                "atencao" if resumo["sem_letra"] else "inalterado",
+                [("Total", str(len(resumo["sem_letra"])))],
+            ),
+            (
+                "Sem tags",
+                "atencao" if resumo["sem_tags"] else "inalterado",
+                [("Total", str(len(resumo["sem_tags"])))],
+            ),
+            (
+                "Sem capa",
+                "atencao" if resumo["sem_capa"] else "inalterado",
+                [("Total", str(len(resumo["sem_capa"])))],
+            ),
+            (
+                "Pendências",
+                "atencao" if dados["total_pendencias"] else "inalterado",
+                [("Total", str(dados["total_pendencias"]))],
+            ),
+        ]
+        if gravado:
+            itens.append(("Relatório", "alterado", [("Arquivo", _curto(gravado))]))
+        return emitir(dados, "REVISÃO", itens, f"Revisão: {resumo['arquivos']} arquivo(s) auditados")
+    # reconcile
+    comparacao = comparar_catalogo(pasta, catalogo, workers=trabalhadores, limite=limite_local)
+    pendentes = catalogo_mod.sentinelas(pasta)
+    corrigir = bool(getattr(args, "fix", False) or getattr(args, "force", False)) and not dry
+    gravado_reconcile = False
+    if corrigir:
+        entradas = indice_local(pasta, workers=trabalhadores, limite=limite_local)
+        _gravar_catalogo_local(
+            pasta,
+            catalogo_caminho,
+            entradas,
+            limite=limite_local,
+            erros_varredura=list(comparacao["erros_varredura"]),  # type: ignore[call-overload]
+            existente=catalogo,
+            malformado=malformado,
+            forcar=bool(getattr(args, "force", False)),
+        )
+        gravado_reconcile = True
+        catalogo_mod.registrar_historico(
+            pasta_perfil, "reconcile", pasta=pasta, detalhe=f"{len(entradas)} entrada(s)"
+        )
+    novos_reconcile: list[Any] = list(comparacao["novos_no_disco"])  # type: ignore[call-overload]
+    sumidos_reconcile: list[Any] = list(comparacao["sumidos_do_disco"])  # type: ignore[call-overload]
+    itens = [
+        ("Novos no disco", "info", [("Total", str(len(novos_reconcile)))]),
+        (
+            "Sumidos do disco",
+            "atencao" if sumidos_reconcile else "inalterado",
+            [("Total", str(len(sumidos_reconcile)))],
+        ),
+        (
+            "Pendências de sentinela",
+            "atencao" if pendentes else "inalterado",
+            [("Total", str(sum(len(p["ids"]) for p in pendentes)))],
+        ),
+        (
+            "Catálogo",
+            "alterado" if gravado_reconcile else "inalterado",
+            [
+                (
+                    "Estado",
+                    "reconciliado e gravado" if gravado_reconcile else "só leitura (use --fix p/ gravar)",
+                )
+            ],
+        ),
+    ]
+    return emitir(
+        {
+            "acao": acao,
+            "novos_no_disco": comparacao["novos_no_disco"],
+            "sumidos_do_disco": comparacao["sumidos_do_disco"],
+            "pendencias_sentinela": pendentes,
+            "gravado": gravado_reconcile,
+            "dry_run": dry,
+            "catalogo": catalogo_caminho,
+            "catalogo_malformado": malformado or None,
+        },
+        "RECONCILIAR",
+        itens,
+        "Reconciliar: catálogo gravado" if gravado_reconcile else "Reconciliar: só leitura",
+    )
+
+
 def _cmd_local(args: argparse.Namespace) -> int:
     if args.comando == "tags" and (getattr(args, "suggest_names", False) or getattr(args, "report", "")):
         # Só leitura desde o início: nem config/checkpoint grava.
@@ -8889,6 +9162,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
         from deezer_dl.ui import retroativos as _retro
 
         acao = getattr(args, "acao_library", "resumo")
+        if acao in ("missing", "history", "review", "reconcile"):
+            return _cmd_library_catalogo(
+                args, settings, pasta, ap, trabalhadores=trabalhadores, limite_local=limite_local
+            )
         resumo_bib: dict[str, Any] = biblioteca_resumo(pasta, workers=trabalhadores, limite=limite_local)
         if quer_json:
             print(
@@ -9561,6 +9838,44 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _vistos_conta.add(chave_conta)
                 conta_unica.append(nome_conta)
         conta = conta_unica
+        # Checklist sincronizado igual ao qobuz: importar os [x] p/ o
+        # estado local e/ou exportar a lista atual refletindo o estado.
+        from deezer_dl.biblioteca import catalogo as _catalogo_art
+
+        _perfil_art = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
+        if getattr(args, "sincronizar_checklist", "") and not dry:
+            _arquivo_checklist = os.path.expanduser(args.sincronizar_checklist)
+            try:
+                with open(_arquivo_checklist, encoding="utf-8") as _fh_checklist:
+                    _catalogo_art.sincronizar_checklist(_perfil_art, _fh_checklist.read())
+            except OSError as exc:
+                raise DeezerUltraError(f"checklist não lida: {_arquivo_checklist}: {exc}") from exc
+        _estado_checklist = _catalogo_art.estado_checklist(_perfil_art)
+        if getattr(args, "checklist", "") and not dry:
+            _nomes_checklist = sorted({nome for nome, _t in lista} | set(conta), key=str.lower)
+            _destino_checklist = os.path.abspath(os.path.expanduser(args.checklist))
+            if os.path.exists(_destino_checklist) and not getattr(args, "force", False):
+                raise DeezerUltraError(
+                    f"checklist já existe: {_destino_checklist} (use --force p/ sobrescrever)"
+                )
+            with open(_destino_checklist, "w", encoding="utf-8") as _fh_saida:
+                _fh_saida.write(_catalogo_art.exportar_checklist(_nomes_checklist, _estado_checklist))
+            if quer_json:
+                print(
+                    json.dumps(
+                        {
+                            "checklist": _destino_checklist,
+                            "artistas": len(_nomes_checklist),
+                            "conferidos": sum(
+                                1 for n in _nomes_checklist if _estado_checklist.get(n.casefold())
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 1 if erros_varredura_art else 0
+            _linha(f"Checklist: {_destino_checklist} ({len(_nomes_checklist)} artista(s))")
+            return 1 if erros_varredura_art else 0
         if getattr(args, "modo", "alfabetica") == "sorteio":
             import random
 
@@ -9611,6 +9926,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     {
                         "biblioteca": lista,
                         "conta": conta,
+                        "conferidos": sorted(
+                            nome for nome, _t in lista if _estado_checklist.get(nome.casefold())
+                        ),
                         "aviso": aviso_conta or None,
                         "total_arquivos": len(todos_artistas),
                         "examinados": examinados_art,
@@ -11132,6 +11450,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 limite=limite_local,
                 forcar=bool(getattr(args, "force", False)),
                 detalhes=detalhes_org,
+                include_playlists=bool(getattr(args, "include_playlists", False)),
             )
             verbo = "seriam movidos" if dry else "movido(s)"
         erros_organize = [*erros_varredura_org, *erros_organize]
@@ -11609,6 +11928,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
             )
             catalogo_total_sync = len(mesclado_sync)
             gravado_sync = True
+            from deezer_dl.biblioteca.catalogo import registrar_historico as _registrar_sync
+
+            _registrar_sync(
+                _pasta_perfil(args) or settings_mod.pasta_config_padrao(),
+                "sync-db",
+                pasta=pasta,
+                detalhe=f"{len(entradas)} entrada(s) examinadas",
+            )
         elif malformado_sync:
             # Prévia avisa o corrompido sem tocar nele.
             erros_varredura_sync = [*erros_varredura_sync, malformado_sync]
