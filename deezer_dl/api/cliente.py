@@ -1174,8 +1174,16 @@ class ClienteDeezer:
         gw = self.gateway
         item = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
         with vigiar("baixando faixa", servico="Deezer", item=item) as espera:
+            bytes_vistos = 0
 
             def _progresso(prog: ProgressoTransferencia) -> None:
+                nonlocal bytes_vistos
+                # Bytes fluindo não é demora (igual qobuz/tidal: a
+                # árvore/progresso já mostra vida); "Aguardando" só
+                # em stall/retry real, sem byte novo.
+                if prog.estado == "baixando" and prog.baixados > bytes_vistos:
+                    espera.registrar_bytes()
+                bytes_vistos = max(bytes_vistos, prog.baixados)
                 motivo = {
                     "aguardando": "reconectando",
                     "baixando": "rede",

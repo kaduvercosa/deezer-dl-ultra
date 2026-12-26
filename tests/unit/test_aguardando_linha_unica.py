@@ -1,0 +1,62 @@
+"""Foto 2026-12-26: "Aguardando" repetido a cada atualização do download.
+
+A linha viva estourava a largura (prefixo "[*] " fora da conta),
+quebrava no a-Shell e cada redesenho virava linha permanente, com o
+"[10/20] Baixando" colado no fim dela. Progresso agora é uma linha
+transitória única agregada; "Aguardando" só em stall/retry real.
+"""
+
+from __future__ import annotations
+
+import re
+
+from deezer_dl.cli import _escrever_linha_transitoria, _truncar_visivel
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def test_truncar_visivel_nunca_ocupa_ultima_coluna():
+    texto = "[*] Aguardando: 2 esperas · mais antiga: baixando faixa · Deezer · Doja Cat — slide · 2,6 MiB/17,6 MiB · 15% · 646 KiB/s · restam ~23s · aguardando a rede"
+    cortado = _truncar_visivel(texto, 79)
+    assert len(_ANSI.sub("", cortado)) <= 79
+    assert cortado.endswith("…\033[0m")
+
+
+def test_truncar_visivel_preserva_ansi_e_texto_curto():
+    curto = "\033[38;2;1;2;3m[*] Baixando: \033[0mslide · 15%"
+    assert _truncar_visivel(curto, 79) == curto
+    longo = "\033[38;2;1;2;3m[*] Baixando: \033[0m" + "x" * 200
+    cortado = _truncar_visivel(longo, 79)
+    assert len(_ANSI.sub("", cortado)) <= 79
+    assert cortado.startswith("\033[38;2;1;2;3m")
+
+
+def test_linha_transitoria_unica_sobrescreve_sem_quebra(monkeypatch, capsys):
+    monkeypatch.setattr("deezer_dl.cli._terminal_vivo", lambda: True)
+    monkeypatch.setattr("deezer_dl.cli._largura_terminal", lambda: 80)
+    for pct in (15, 20, 38, 51, 91):
+        _escrever_linha_transitoria(f"[*] [03/20] Baixando: slide · 2,6 MiB/17,6 MiB · {pct}% · 646 KiB/s")
+    saida = capsys.readouterr().err
+    assert "\n" not in saida  # nenhuma atualização vira linha permanente
+    assert saida.count("\r\033[K") == 5  # sempre a mesma linha, sobrescrita
+
+
+def test_arvore_ordenada_por_posicao_do_lote(capsys):
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.cli import _emitir_arvore
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
+    from deezer_dl.ui.apresentacao import apresentacao
+
+    faixas = [
+        Faixa(id=str(i), titulo=f"faixa{i}", artista="Artista", album="Disco", numero=i) for i in (1, 2, 3)
+    ]
+    plano = PlanoLote(faixas=faixas, pasta="/tmp")
+    resultados = [
+        ResultadoItem(faixa=faixas[i], caminho=f"/tmp/{i}.flac", posicao_lote=i + 1)
+        for i in (2, 0, 1)  # conclusão do paralelo fora de ordem
+    ]
+    _emitir_arvore(apresentacao(), Settings(), plano, resultados)
+    saida = capsys.readouterr().out
+    posicoes = [saida.index(f"faixa{i}") for i in (1, 2, 3)]
+    assert posicoes == sorted(posicoes)

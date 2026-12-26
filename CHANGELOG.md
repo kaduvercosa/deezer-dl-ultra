@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Progresso do download em uma linha transitória única (sem
+  publicar): álbum paralelo não despeja mais "Aguardando" repetido
+  a cada atualização -- bytes/percentual/velocidade/ETA agregados
+  numa linha só, sobrescrita no lugar e limpa antes de qualquer
+  linha permanente (`[10/20] Baixando` não cola mais nela).
+  "Aguardando" fica só para demora real (stall/retry/letra/capa),
+  também numa linha só que some depois, igual qobuz/tidal.
+
 - Letras só sincronizadas por padrão (sem publicar; segue 0.1.0,
   quem usa editável precisa atualizar a pasta):
   `only_synced_lyrics = true` é o padrão em Settings/tabela de
