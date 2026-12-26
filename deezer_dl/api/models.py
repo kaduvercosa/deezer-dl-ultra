@@ -1,6 +1,6 @@
 """Modelos do catálogo Deezer, no vocabulário comum da família ultra.
 
-Só campos que a API pública oficial (api.deezer.com) entrega e que o
+Campos que gateway (ARL) ou API pública entregam e que o
 programa usa; campo ausente fica ``None``/vazio e nunca é inventado
 nem apaga valor existente em tag (regra da família).
 """
@@ -39,6 +39,8 @@ class Faixa:
     bpm: float | None = None
     # Metadados opcionais do gateway autenticado (ARL) para download completo
     track_token: str = ""
+    fallback_id: str = ""  # faixa substituta indicada pelo gateway
+    fallback_token: str = ""
     md5_origin: str = ""
     media_version: str = ""
     filesize_flac: int = 0

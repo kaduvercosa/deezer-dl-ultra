@@ -181,6 +181,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
             elif str(papel).lower() in ("main_artist", "featured_artist", "artist"):
                 artistas.extend(limpos)
         artistas = list(dict.fromkeys(artistas))
+    fallback: dict[str, Any] = dados["FALLBACK"] if isinstance(dados.get("FALLBACK"), dict) else {}
     return Faixa(
         id=_texto(dados.get("SNG_ID")),
         titulo=titulo,
@@ -208,6 +209,8 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         if dados.get("ART_ID")
         else "",
         track_token=_texto(dados.get("TRACK_TOKEN")),
+        fallback_id=_texto(fallback.get("SNG_ID")),
+        fallback_token=_texto(fallback.get("TRACK_TOKEN")),
         md5_origin=_texto(dados.get("MD5_ORIGIN")),
         media_version=_texto(dados.get("MEDIA_VERSION")),
         filesize_flac=_inteiro(dados.get("FILESIZE_FLAC")) or 0,

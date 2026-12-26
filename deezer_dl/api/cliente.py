@@ -706,6 +706,10 @@ class ClienteDeezer:
                 completas = self.gateway.get_album_tracks(album_id)
                 if len(completas) > len(brutas):
                     brutas = completas
+            if album.total_faixas and len(brutas) < album.total_faixas:
+                raise DeezerUltraError(
+                    f"álbum parcial no gateway ({len(brutas)}/{album.total_faixas} faixas)"
+                )
             album.faixas = [faixa_de_gw(item) for item in brutas]
             for i, faixa in enumerate(album.faixas, 1):
                 if faixa.numero is None:
@@ -764,11 +768,30 @@ class ClienteDeezer:
         return [resultado_de_gw(a, "album") for a in itens[indice : indice + limite]]
 
     def artista_albuns(self, artista_id: str, limite: int = 100, *, indice: int = 0) -> list[ResultadoBusca]:
-        return self._catalogo(
+        albuns = self._catalogo(
             "discografia",
             lambda: self._artista_albuns_gateway(artista_id, limite, indice),
             lambda: self._artista_albuns_publico(artista_id, limite, indice=indice),
         )
+        # Gateway não distingue EP: completa só a classificação que
+        # falta na pública (filtro --eps não descarta tudo).
+        if (
+            self.ultima_fonte_catalogo == "gateway"
+            and "publica" in self.catalog_provider.split(",")
+            and any(not a.record_type for a in albuns)
+        ):
+            try:
+                publicos = {a.id: a for a in self._artista_albuns_publico(artista_id, limite, indice=indice)}
+            except DeezerUltraError:
+                publicos = {}
+            for album in albuns:
+                publico = publicos.get(album.id)
+                if publico is not None:
+                    album.record_type = album.record_type or publico.record_type
+                    album.total_faixas = album.total_faixas or publico.total_faixas
+            if publicos:
+                self.ultimo_fallback_catalogo = "record_type: API pública"
+        return albuns
 
     def album_faixas(self, album_id: str, limite: int = 1000) -> list[ResultadoBusca]:
         return self._catalogo(
@@ -802,6 +825,8 @@ class ClienteDeezer:
                 brutas = completas
         if not dados and not brutas:
             raise DeezerUltraError(f"playlist {playlist_id} não retornada pelo gateway Deezer")
+        if total and len(brutas) < total:
+            raise DeezerUltraError(f"playlist parcial no gateway ({len(brutas)}/{total} faixas)")
         faixas = [faixa_de_gw(item) for item in brutas]
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
@@ -1021,6 +1046,11 @@ class ClienteDeezer:
                 "SNG_ID": faixa.id,
                 "TRACK_TOKEN": faixa.track_token,
             }
+            if faixa.fallback_token:
+                track_data["FALLBACK"] = {
+                    "SNG_ID": faixa.fallback_id or faixa.id,
+                    "TRACK_TOKEN": faixa.fallback_token,
+                }
         else:
             track_data = gw.get_track(faixa.id)
 

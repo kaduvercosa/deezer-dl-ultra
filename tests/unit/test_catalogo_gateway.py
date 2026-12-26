@@ -179,3 +179,37 @@ def test_preview_com_arl_completa_url_na_publica():
     assert cliente.baixar_preview(faixa) == b"preview"
     assert faixa.preview_url.endswith("preview.mp3")
     assert "prévia" in cliente.ultimo_fallback_catalogo
+
+
+def test_parcial_gateway_cai_para_publica_e_ep_completa():
+    cliente = _cliente(_handler())
+    # Playlist parcial no gateway -> erro p/ fallback, nunca parcial.
+    cliente.gateway.get_playlist_info = lambda pid: {  # type: ignore[method-assign]
+        "DATA": {"PLAYLIST_ID": pid, "TITLE": "P", "NB_SONG": 3},
+        "SONGS": {"data": [TRACK_GW], "total": 3},
+    }
+    cliente.gateway.get_playlist_tracks = lambda pid: [TRACK_GW]  # type: ignore[method-assign]
+    with pytest.raises(DeezerUltraError, match="parcial"):
+        cliente._playlist_gateway("9")
+    # EP: gateway sem record_type completa na pública.
+    cliente.gateway.get_artist_discography = lambda aid: [  # type: ignore[method-assign]
+        {"ALB_ID": "55", "ALB_TITLE": "EP X", "ART_NAME": "A"}
+    ]
+    from deezer_dl.api.models import ResultadoBusca
+
+    cliente._artista_albuns_publico = lambda aid, limite=100, indice=0: [  # type: ignore[method-assign]
+        ResultadoBusca(id="55", tipo="album", titulo="EP X", record_type="ep", total_faixas=4)
+    ]
+    albuns = cliente.artista_albuns("27")
+    assert albuns[0].record_type == "ep"
+    assert albuns[0].total_faixas == 4
+
+
+def test_faixa_substituta_preservada():
+    from deezer_dl.api.gateway import faixa_de_gw
+
+    faixa = faixa_de_gw(
+        {**TRACK_GW, "TRACK_TOKEN": "tok", "FALLBACK": {"SNG_ID": "999", "TRACK_TOKEN": "tok2"}}
+    )
+    assert faixa.fallback_id == "999"
+    assert faixa.fallback_token == "tok2"
