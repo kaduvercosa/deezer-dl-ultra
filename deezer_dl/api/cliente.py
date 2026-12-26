@@ -702,6 +702,8 @@ class ClienteDeezer:
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
             faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("id"))
+            faixa.playlist_titulo = _texto(dados.get("title"))
         return Playlist(
             id=_texto(dados.get("id")),
             titulo=_texto(dados.get("title")),
@@ -936,6 +938,8 @@ class ClienteDeezer:
         for i, faixa in enumerate(faixas, 1):
             faixa.numero = i
             faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("PLAYLIST_ID")) or str(playlist_id)
+            faixa.playlist_titulo = _texto(dados.get("TITLE"))
         return Playlist(
             id=_texto(dados.get("PLAYLIST_ID")) or str(playlist_id),
             titulo=_texto(dados.get("TITLE")),

@@ -40,6 +40,8 @@ class Faixa:
     artistas: list[str] = field(default_factory=list)  # principal + featured
     artistas_album: list[str] = field(default_factory=list)
     record_type: str = ""  # album | ep | single | compilation
+    playlist_id: str = ""  # coleção de origem (numeração é dela)
+    playlist_titulo: str = ""
     generos: list[str] = field(default_factory=list)
     genero: str = ""
     gravadora: str = ""

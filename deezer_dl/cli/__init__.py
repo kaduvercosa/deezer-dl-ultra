@@ -4210,6 +4210,15 @@ def _tags_catalogo_retroativas(
             # briga com ela (oscilava a cada execução).
             faixa.numero = None
             faixa.total_faixas = None
+        tags_locais = _tags(caminho)
+        playlist_id_local = _primeira(tags_locais, "deezer_playlist_id")
+        if playlist_id_local:
+            # Playlist baixada: posição/total são da coleção,
+            # não do álbum; retag preserva e regrava a origem.
+            faixa.numero = None
+            faixa.total_faixas = None
+            faixa.playlist_id = playlist_id_local
+            faixa.playlist_titulo = _primeira(tags_locais, "deezer_playlist_title")
         grupo = f"{faixa.artista_album or faixa.artista} — {faixa.album}".strip(" —")
         return caminho, faixa, grupo, "", incompleto
 

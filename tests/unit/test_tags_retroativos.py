@@ -425,7 +425,7 @@ class _ClienteCompleto:
             numero=3,
             total_faixas=10,
             disco=1,
-            total_discos=1,
+            total_discos=None,
             data="2026-01-10",
             ano=2026,
             isrc="BRXXX2600001",
@@ -507,3 +507,49 @@ def test_tags_catalogo_completo_idempotente_multi_off(tmp_path):
     assert tags["genre"] == ["MPB, Pop"]
     alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=False)
     assert alterados2 == 0 and not erros2
+
+
+def test_tags_catalogo_preserva_notas_mp3_e_total_discos(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    caminho = str(raiz / "a.mp3")
+    from mutagen.id3 import COMM, TPOS
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    audio.tags.add(COMM(encoding=3, lang="por", desc="", text=["Fonte: Deezer", "Minha nota"]))
+    audio.tags.add(TPOS(encoding=3, text="1/3"))
+    audio.save()
+    alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
+    assert alterados == 1 and not erros
+    audio = MutagenMP3(caminho)
+    quadros = audio.tags.getall("COMM")
+    valores = [str(v) for q in quadros for v in q.text]
+    assert "Minha nota" in valores
+    assert str(audio.tags["TPOS"]) == "1/3"  # total local preservado
+
+
+def test_tags_catalogo_preserva_numeracao_playlist(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    caminho = str(raiz / "a.mp3")
+    from deezer_dl.tags.escrita import gravar_valores
+
+    gravar_valores(
+        caminho,
+        {"DEEZER_PLAYLIST_ID": ["55"], "DEEZER_PLAYLIST_TITLE": ["Minha Playlist"]},
+    )
+    from mutagen.id3 import TRCK
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    audio.tags.add(TRCK(encoding=3, text="8/30"))
+    audio.save()
+    alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
+    assert alterados == 1 and not erros
+    tags = _tags(caminho)
+    assert tags["tracknumber"] == ["8/30"]  # posição da playlist, não do álbum
+    assert tags["deezer_playlist_id"] == ["55"]
+    assert tags["deezer_playlist_title"] == ["Minha Playlist"]

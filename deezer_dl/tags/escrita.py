@@ -582,18 +582,41 @@ def _gravar_mp4(
         if valores and list(audio.tags.get(atomo, [])) != valores:
             audio.tags[atomo] = valores
             mudancas.append(chave)
-    if faixa.numero and "no_track_number_tag" not in omitir:
-        total = 0 if "no_track_total_tag" in omitir else (faixa.total_faixas or 0)
-        par = [(faixa.numero, total)]
-        if list(audio.tags.get("trkn", [])) != par:
-            audio.tags["trkn"] = par
-            mudancas.append("TRACKNUMBER")
-    if faixa.disco and "no_disc_number_tag" not in omitir:
-        total_discos = 0 if "no_disc_total_tag" in omitir else (faixa.total_discos or 0)
-        par_disco = [(faixa.disco, total_discos)]
-        if list(audio.tags.get("disk", [])) != par_disco:
-            audio.tags["disk"] = par_disco
-            mudancas.append("DISCNUMBER")
+    # Par número/total: componente ausente preserva o existente
+    # (catálogo sem total de discos não apaga o total local).
+    for atomo_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
+        (
+            "trkn",
+            faixa.numero,
+            faixa.total_faixas,
+            "TRACKNUMBER",
+            "TRACKTOTAL",
+            "no_track_number_tag",
+            "no_track_total_tag",
+        ),
+        (
+            "disk",
+            faixa.disco,
+            faixa.total_discos,
+            "DISCNUMBER",
+            "DISCTOTAL",
+            "no_disc_number_tag",
+            "no_disc_total_tag",
+        ),
+    ):
+        if not numero and not total_novo:
+            continue
+        atual_par = list(audio.tags.get(atomo_par, []))
+        num_atual, tot_atual = atual_par[0] if atual_par else (0, 0)
+        novo_par = [
+            (
+                0 if omit_num in omitir else (numero or num_atual),
+                0 if omit_tot in omitir else (total_novo or tot_atual),
+            )
+        ]
+        if atual_par != novo_par:
+            audio.tags[atomo_par] = novo_par
+            mudancas.append(chave_num if numero else chave_tot)
     if capa:
         formato = MP4Cover.FORMAT_PNG if _mime_capa(capa) == "image/png" else MP4Cover.FORMAT_JPEG
         audio.tags["covr"] = [MP4Cover(capa, imageformat=formato)]
@@ -682,20 +705,40 @@ def _gravar_mp3(
                 id3.delall(classe.__name__)
                 id3.add(novo)
                 mudancas.append(chave)
-    if faixa.numero and "no_track_number_tag" not in omitir:
-        com_total = faixa.total_faixas and "no_track_total_tag" not in omitir
-        texto = f"{faixa.numero}/{faixa.total_faixas}" if com_total else str(faixa.numero)
-        if str(id3.get("TRCK", "")) != texto:
-            id3.delall("TRCK")
-            id3.add(TRCK(encoding=3, text=texto))
-            mudancas.append("TRACKNUMBER")
-    if faixa.disco and "no_disc_number_tag" not in omitir:
-        com_total_disco = faixa.total_discos and "no_disc_total_tag" not in omitir
-        texto = f"{faixa.disco}/{faixa.total_discos}" if com_total_disco else str(faixa.disco)
-        if str(id3.get("TPOS", "")) != texto:
-            id3.delall("TPOS")
-            id3.add(TPOS(encoding=3, text=texto))
-            mudancas.append("DISCNUMBER")
+    # Par número/total: componente ausente preserva o existente.
+    for quadro_par, classe_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
+        (
+            "TRCK",
+            TRCK,
+            faixa.numero,
+            faixa.total_faixas,
+            "TRACKNUMBER",
+            "TRACKTOTAL",
+            "no_track_number_tag",
+            "no_track_total_tag",
+        ),
+        (
+            "TPOS",
+            TPOS,
+            faixa.disco,
+            faixa.total_discos,
+            "DISCNUMBER",
+            "DISCTOTAL",
+            "no_disc_number_tag",
+            "no_disc_total_tag",
+        ),
+    ):
+        if not numero and not total_novo:
+            continue
+        atual_texto = str(id3.get(quadro_par, ""))
+        num_atual, _, tot_atual = atual_texto.partition("/")
+        num_final = "" if omit_num in omitir else str(numero or num_atual or "")
+        tot_final = "" if omit_tot in omitir else str(total_novo or tot_atual or "")
+        texto = f"{num_final}/{tot_final}" if tot_final else num_final
+        if texto and atual_texto != texto:
+            id3.delall(quadro_par)
+            id3.add(classe_par(encoding=3, text=texto))
+            mudancas.append(chave_num if numero else chave_tot)
     # MusicBrainz no padrão Picard (igual ao núcleo/qobuz): track
     # em UFID http://musicbrainz.org, álbum/artista em TXXX.
     if tags.get("MUSICBRAINZ_TRACKID"):
@@ -751,8 +794,10 @@ def _gravar_mp3(
             if alvo is None and not getattr(quadro, "desc", ""):
                 alvo = quadro
         if alvo is not None:
-            if [str(v) for v in alvo.text] != tags["COMMENT"]:
-                alvo.text = tags["COMMENT"]
+            # Só o primeiro valor é gerenciado; notas adicionais
+            # do mesmo quadro ficam intactas.
+            if not alvo.text or str(alvo.text[0]) != tags["COMMENT"][0]:
+                alvo.text = [tags["COMMENT"][0], *[str(v) for v in alvo.text[1:]]]
                 mudancas.append("COMMENT")
         else:
             id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
