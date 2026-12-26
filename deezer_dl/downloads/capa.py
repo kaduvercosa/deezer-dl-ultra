@@ -158,7 +158,7 @@ async def _capa_apple(
     # Grupo completo tenta modo álbum (lista confirma) e, se não
     # confirmar, modo faixa (contagem exata veta) -- igual qobuz.
     modos = [True, False] if grupo_completo else [False]
-    motivo = ""
+    motivo: str | None = ""
     try:
         from ultra_core.apple.capa import get_apple_hq_cover
 
