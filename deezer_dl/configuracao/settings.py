@@ -213,11 +213,57 @@ def normalizar_pasta_download(caminho: str, chave: str = "directory") -> str:
     return expandido
 
 
-def pasta_perfil(nome: str) -> str:
+PERFIS_RESERVADOS = frozenset(
+    {"padrao", "padrão", "default", "perfis", "perfil", "config", "credentials", "credenciais"}
+)
+_RE_PERFIL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validar_nome_perfil(nome: str) -> str:
+    """Nome de perfil seguro em toda plataforma (pasta única).
+
+    Sem separador, sem ``..``, sem espaço nem caractere de shell:
+    o nome vira pasta e aparece em comando sugerido. Reservados
+    (``padrão``/``default``...) são o perfil sem nome, não um perfil.
+    """
     limpo = (nome or "").strip()
-    if not limpo or limpo in (".", "..") or "/" in limpo or "\\" in limpo:
-        raise ConfigError(f"nome de perfil inválido: {nome!r}")
-    return os.path.join(pasta_config_padrao(), "perfis", limpo)
+    if (
+        not _RE_PERFIL.fullmatch(limpo)
+        or limpo.endswith(".")
+        or ".." in limpo
+        or limpo.lower() in PERFIS_RESERVADOS
+    ):
+        raise ConfigError(
+            f"nome de perfil inválido: {nome!r} "
+            "(use 1-64 letras/números, '.', '_' ou '-', começando por letra/número)"
+        )
+    return limpo
+
+
+def perfil_do_ambiente() -> str:
+    """Perfil de ``DEEZER_DL_PERFIL``/``DEEZER_DL_PROFILE`` (validado)."""
+    bruto = os.environ.get("DEEZER_DL_PERFIL", "") or os.environ.get("DEEZER_DL_PROFILE", "")
+    return validar_nome_perfil(bruto) if bruto.strip() else ""
+
+
+def pasta_perfil(nome: str) -> str:
+    return os.path.join(pasta_config_padrao(), "perfis", validar_nome_perfil(nome))
+
+
+def listar_perfis() -> list[str]:
+    """Perfis nomeados existentes (só pastas com nome válido)."""
+    pasta = os.path.join(pasta_config_padrao(), "perfis")
+    if not os.path.isdir(pasta):
+        return []
+    nomes = []
+    for nome in sorted(os.listdir(pasta)):
+        if not os.path.isdir(os.path.join(pasta, nome)):
+            continue
+        try:
+            nomes.append(validar_nome_perfil(nome))
+        except ConfigError:
+            continue  # pasta alheia/inválida não vira perfil
+    return nomes
 
 
 def pasta_config_padrao() -> str:
@@ -741,14 +787,169 @@ def aviso_accent(pasta: str | None = None) -> str | None:
     return aviso
 
 
-def completar(pasta: str | None = None) -> list[str]:
+def chaves_faltantes(pasta: str | None = None) -> list[str]:
+    """Chaves completáveis ausentes no config.ini (só leitura).
+
+    É a prévia do ``config completar --dry-run``/``--json``: lista o
+    que seria acrescentado sem gravar nada. Config ausente = todas.
+    """
+    caminho = caminho_config(pasta)
+    tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
+    completaveis = [nome for nome, chave in tabela.items() if getattr(chave, "completavel", True)]
+    if not os.path.isfile(caminho):
+        return sorted(completaveis)
+    try:
+        cfg = cfg_core.ler_config(caminho)
+        secao = cfg_core.secao_padrao(cfg, SECAO)
+    except cfg_core.ErroConfig as exc:
+        raise ConfigError(str(exc)) from exc
+    return sorted(nome for nome in completaveis if not cfg.has_option(secao, nome))
+
+
+def completar(pasta: str | None = None, *, dry_run: bool = False) -> list[str]:
+    """Acrescenta chaves faltantes; idempotente (2ª vez: nada).
+
+    ``dry_run`` só lista as faltantes, sem criar nem tocar o arquivo.
+    """
+    if dry_run:
+        return chaves_faltantes(pasta)
     caminho = caminho_config(pasta)
     if not os.path.isfile(caminho):
         salvar(carregar(pasta), pasta)
-        return []
+        return chaves_faltantes(pasta)
     try:
         cfg = cfg_core.ler_config(caminho)
         _autocorrigir_container_antigo(cfg, cfg_core.secao_padrao(cfg, SECAO), caminho)
         return cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
+
+
+def exportar_config(pasta: str | None = None) -> dict[str, object]:
+    """Config atual em dict exportável, sem credencial nem segredo.
+
+    ``app_id`` sai redigido (presente/ausente) e as chaves-secretas
+    de automação nunca entram: exportar não vaza webhook/token.
+    """
+    settings = carregar(pasta)
+    dados: dict[str, object] = {
+        nome: getattr(settings, nome) for nome in sorted(_CAMPOS - {"ui_density", "app_id"})
+    }
+    dados["app_id"] = "<redacted>" if settings.app_id else ""
+    proxy = str(dados.get("proxy") or "")
+    if "@" in proxy:  # credencial de proxy nunca sai na exportação
+        from urllib.parse import urlsplit, urlunsplit
+
+        partes = urlsplit(proxy if "://" in proxy else f"//{proxy}")
+        host = partes.netloc.rsplit("@", 1)[-1]  # mantém colchetes IPv6
+        dados["proxy"] = urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
+    return {"programa": "deezer-dl-ultra", "secao": SECAO, "config": dados}
+
+
+def backup_config(destino: str = "", pasta: str | None = None, *, dry_run: bool = False) -> str:
+    """Cópia datada do config.ini (sem credenciais); devolve o caminho.
+
+    Destino vazio = ``config-backup-<data>.ini`` ao lado do config;
+    destino existente nunca é sobrescrito sem nome novo (sufixo).
+    ``dry_run`` devolve onde gravaria, sem gravar.
+    """
+    import datetime
+    import shutil
+
+    origem = caminho_config(pasta)
+    if not destino:
+        carimbo = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        destino = os.path.join(os.path.dirname(origem), f"config-backup-{carimbo}.ini")
+    destino = os.path.expanduser(destino)
+    base, ext = os.path.splitext(destino)
+    contador = 1
+    while os.path.exists(destino):
+        contador += 1
+        destino = f"{base}-{contador}{ext}"
+    if dry_run:
+        return destino
+    os.makedirs(os.path.dirname(os.path.abspath(destino)), exist_ok=True)
+    if not os.path.isfile(origem):
+        salvar(carregar(pasta), pasta)
+    # Backup pode conter segredos: nasce 0600 (sem janela legível
+    # entre copiar e chmod em pasta compartilhada).
+    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as saida, open(origem, "rb") as entrada:
+            shutil.copyfileobj(entrada, saida)
+    except BaseException:
+        try:
+            os.remove(destino)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(destino, 0o600)
+    except OSError:
+        pass
+    return destino
+
+
+def importar_config(origem: str, pasta: str | None = None, *, dry_run: bool = False) -> list[str]:
+    """Importa INI/JSON exportado validando cada chave antes de gravar.
+
+    JSON é o formato de ``config exportar``; INI é um config.ini.
+    Chave desconhecida/segredo é recusada nomeando a chave, sem
+    gravar nada. ``dry_run`` lista as chaves que entrariam.
+    Devolve as chaves importadas (ordenadas).
+    """
+    import json
+
+    caminho_origem = os.path.expanduser(origem or "")
+    if not caminho_origem or not os.path.isfile(caminho_origem):
+        raise ConfigError(f"arquivo de importação não encontrado: {origem!r}")
+    valores: dict[str, str] = {}
+    if caminho_origem.lower().endswith(".json"):
+        try:
+            with open(caminho_origem, encoding="utf-8") as fh:
+                bruto = json.load(fh)
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"JSON de importação ilegível: {exc}") from exc
+        fonte = bruto.get("config") if isinstance(bruto, dict) else None
+        if not isinstance(fonte, dict):
+            raise ConfigError('JSON de importação sem objeto "config" (use a saída de config exportar)')
+        valores = {str(k).lower(): str(v) for k, v in fonte.items()}
+    else:
+        try:
+            cfg = cfg_core.ler_config(caminho_origem)
+            secao = cfg_core.secao_padrao(cfg, SECAO)
+            valores = {nome: cfg.get(secao, nome) for nome in cfg.options(secao)}
+        except cfg_core.ErroConfig as exc:
+            raise ConfigError(str(exc)) from exc
+    # Redigido/segredo nunca importa: exportar não carrega segredo.
+    valores = {
+        k: v for k, v in valores.items() if v != "<redacted>" and not (k == "app_id" and not v.strip())
+    }
+    desconhecidas = sorted(
+        k for k in valores if k not in _CAMPOS or k in cfg_core.CHAVES_SENSIVEIS or k == "ui_density"
+    )
+    if desconhecidas:
+        raise ConfigError(f"chave(s) não importável(is): {', '.join(desconhecidas)} (nada foi gravado)")
+    if dry_run:
+        return sorted(valores)
+    # Valida tudo num Settings candidato antes de tocar o arquivo.
+    candidato = carregar(pasta)
+    for chave, valor in valores.items():
+        atual = getattr(candidato, chave)
+        if isinstance(atual, bool):
+            setattr(candidato, chave, valor.strip().lower() in ("1", "true", "sim", "yes", "on"))
+        elif isinstance(atual, int):
+            try:
+                setattr(candidato, chave, int(valor))
+            except ValueError as exc:
+                raise ConfigError(f"{chave} inválido na importação: {valor!r}") from exc
+        elif isinstance(atual, float):
+            try:
+                setattr(candidato, chave, float(valor.replace(",", ".")))
+            except ValueError as exc:
+                raise ConfigError(f"{chave} inválido na importação: {valor!r}") from exc
+        else:
+            setattr(candidato, chave, valor)
+    candidato.validate()
+    salvar(candidato, pasta)
+    return sorted(valores)

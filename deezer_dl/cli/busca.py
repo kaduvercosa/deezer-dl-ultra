@@ -258,7 +258,21 @@ def renderizar(
     elif layout == "cartao":
         for indice in visiveis:
             item = estado.itens[indice]
-            linhas.append(truncar(f"{_prefixo(estado, indice)}{indice + 1}. {item.rotulo()}", largura))
+            # [03/16] posição real, zero à esquerda; nome
+            # música-artista e explícita [E], sem caminho/[+].
+            largura_indice = max(2, len(str(len(estado.itens))))
+            rotulo = (
+                f"{item.titulo} - {item.artista}"
+                if item.artista and item.tipo in ("track", "album")
+                else item.titulo
+            ) + (" [E]" if item.explicita else "")
+            linhas.append(
+                truncar(
+                    f"{_prefixo(estado, indice)}"
+                    f"[{indice + 1:0{largura_indice}d}/{len(estado.itens):0{largura_indice}d}] {rotulo}",
+                    largura,
+                )
+            )
             detalhe = item.detalhe()
             if detalhe:
                 linhas.append(truncar(f"     {detalhe} · id {item.id}", largura))

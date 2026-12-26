@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -26,12 +27,21 @@ from deezer_dl.downloads.qualidade import (
     formato_entregue_confere,
     sanitizar_headers,
 )
+from deezer_dl.downloads.transferencia import (
+    PoliticaTransferencia,
+    ProgressoTransferencia,
+    baixar_url_controlado,
+    formatar_progresso,
+)
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 BASE = "https://api.deezer.com"
 _LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
 _LIMITE_AUDIO = 300 * 1024 * 1024  # FLAC longo: teto defensivo de 300 MiB
-_TAMANHO_BLOCO = 64 * 1024
+# Políticas de transferência: stream completo tem prazo generoso;
+# binário público (capa/prévia) é pequeno e não segura o lote.
+_POLITICA_STREAM = PoliticaTransferencia()
+_POLITICA_BINARIO = PoliticaTransferencia(tentativas=3, prazo_total_s=300.0)
 
 
 def _texto(valor: object) -> str:
@@ -485,8 +495,6 @@ class ClienteDeezer:
         registra ``ultimo_fallback_catalogo``. Fonte única que falha
         levanta o erro dela, sem mascarar.
         """
-        from collections.abc import Callable
-
         fontes: dict[str, Callable[[], Any]] = {"gateway": via_gateway, "publica": via_publica}
         ordem = self.catalog_provider.split(",")
         motivos: list[str] = []
@@ -1089,44 +1097,42 @@ class ClienteDeezer:
             return "", False
 
     # -- binários públicos e stream completo -------------------------------
-    def baixar_bytes(self, url: str, *, limite: int = _LIMITE_BINARIO) -> bytes:
-        """Baixa arquivo em blocos com teto defensivo, no cliente
+    def baixar_bytes(
+        self,
+        url: str,
+        *,
+        limite: int = _LIMITE_BINARIO,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | None = None,
+    ) -> bytes:
+        """Baixa arquivo com controle de transferência (timeout por
+        fase, stall, retry com Range, progresso), no cliente
         reutilizado (keep-alive) e com --limit-rate quando ligado."""
-        partes: list[bytes] = []
-        total = 0
-        inicio = time.monotonic()
-        try:
-            with self._cliente_http(60).stream("GET", url) as resposta:
-                resposta.raise_for_status()
-                declarado = resposta.headers.get("content-length")
-                if declarado:
-                    try:
-                        tamanho = int(declarado)
-                    except ValueError:
-                        tamanho = -1
-                    if tamanho > limite:
-                        raise DeezerUltraError(f"arquivo excede o limite de {limite // (1024 * 1024)} MiB")
-                for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
-                    if not bloco:
-                        continue
-                    total += len(bloco)
-                    if total > limite:
-                        raise DeezerUltraError(f"arquivo excede o limite de {limite // (1024 * 1024)} MiB")
-                    partes.append(bloco)
-                    if self.limite_taxa_bytes:
-                        # Ritmo médio desde o início <= taxa pedida.
-                        esperado = total / self.limite_taxa_bytes
-                        decorrido = time.monotonic() - inicio
-                        if esperado > decorrido:
-                            time.sleep(esperado - decorrido)
-            return b"".join(partes)
-        except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha ao baixar arquivo: {_erro_http_sem_url(exc)}") from exc
+        return baixar_url_controlado(
+            self._cliente_http(),
+            url,
+            limite_bytes=limite,
+            politica=_POLITICA_BINARIO,
+            progresso=progresso,
+            cancelar=cancelar,
+            limite_taxa_bytes=self.limite_taxa_bytes,
+        )
 
-    def baixar_capa(self, url: str) -> bytes:
-        return self.baixar_bytes(url)
+    def baixar_capa(
+        self,
+        url: str,
+        *,
+        cancelar: threading.Event | None = None,
+    ) -> bytes:
+        return self.baixar_bytes(url, cancelar=cancelar) if cancelar is not None else self.baixar_bytes(url)
 
-    def baixar_preview(self, faixa: Faixa) -> bytes:
+    def baixar_preview(
+        self,
+        faixa: Faixa,
+        *,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | None = None,
+    ) -> bytes:
         if not faixa.preview_url and "publica" in self.catalog_provider.split(","):
             # Prévia só existe na pública: completa só esse campo,
             # sem trocar os metadados que vieram do gateway.
@@ -1135,7 +1141,9 @@ class ClienteDeezer:
             self.ultimo_fallback_catalogo = "prévia: URL da API pública"
         if not faixa.preview_url:
             raise DeezerUltraError(f"faixa {faixa.id} sem prévia oficial (URL só da API pública)")
-        return self.baixar_bytes(faixa.preview_url)
+        if progresso is None and cancelar is None:
+            return self.baixar_bytes(faixa.preview_url)
+        return self.baixar_bytes(faixa.preview_url, progresso=progresso, cancelar=cancelar)
 
     def baixar_stream_completo(
         self,
@@ -1143,81 +1151,107 @@ class ClienteDeezer:
         *,
         qualidade: int = 2,
         allow_fallback: bool = True,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | None = None,
     ) -> tuple[bytes, str, str, str]:
         """Baixa e descriptografa o stream completo autorizado pelo plano.
 
         Devolve ``(audio_bytes, qualidade_real, extensao, codec)``.
+        A transferência é controlada (timeout por fase, stall, retry
+        com retomada Range, progresso real, cancelamento) e vigiada:
+        demora aparece na linha viva com bytes/velocidade/tentativa,
+        nunca "Baixando" mudo. URL assinada expirada (401/403/410) é
+        resolvida de novo entre tentativas.
         """
         if qualidade not in (0, 1, 2, 3):
             raise DeezerUltraError(f"qualidade inválida: {qualidade} (use 0, 1, 2 ou 3)")
         criptografia.exigir_backend()
         gw = self.gateway
-        if faixa.track_token:
-            track_data: dict[str, Any] = {
-                "SNG_ID": faixa.id,
-                "TRACK_TOKEN": faixa.track_token,
-            }
-            if faixa.fallback_token:
-                track_data["FALLBACK"] = {
-                    "SNG_ID": faixa.fallback_id or faixa.id,
-                    "TRACK_TOKEN": faixa.fallback_token,
-                }
-        else:
-            track_data = gw.get_track(faixa.id)
+        item = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+        with vigiar("baixando faixa", servico="Deezer", item=item) as espera:
 
-        url, formato_api, extensao, rotulo, track_id_efetivo = gw.resolve_stream_url(
-            track_data,
-            qualidade,
-            allow_fallback=allow_fallback,
-        )
-        with self._entregas_trava:
-            self.ultimas_entregas_stream[faixa.id] = {
-                **gw.ultima_resolucao_stream,
-                "qualidade_pedida": qualidade,
-                "allow_fallback": allow_fallback,
-            }
-        # Se a faixa tiver caído para FALLBACK, a chave Blowfish usa o ID efetivo!
-        chave = criptografia.gerar_chave_blowfish(track_id_efetivo)
-        bruto = bytearray()
-        total = 0
-        try:
+            def _progresso(prog: ProgressoTransferencia) -> None:
+                motivo = {
+                    "aguardando": "reconectando",
+                    "baixando": "rede",
+                    "concluido": "rede",
+                }.get(prog.estado, "rede")
+                if "HTTP 429" in prog.motivo:
+                    motivo = "limite"
+                elif "HTTP 5" in prog.motivo:
+                    motivo = "servidor_instavel"
+                espera.atualizar(
+                    item=f"{item} · {formatar_progresso(prog)}",
+                    motivo=motivo,
+                    tentativa=prog.tentativa,
+                    total_tentativas=prog.total_tentativas,
+                )
+                if progresso is not None:
+                    progresso(prog)
+
+            def _resolver() -> tuple[str, str, str, str, str]:
+                if faixa.track_token:
+                    track_data: dict[str, Any] = {
+                        "SNG_ID": faixa.id,
+                        "TRACK_TOKEN": faixa.track_token,
+                    }
+                    if faixa.fallback_token:
+                        track_data["FALLBACK"] = {
+                            "SNG_ID": faixa.fallback_id or faixa.id,
+                            "TRACK_TOKEN": faixa.fallback_token,
+                        }
+                else:
+                    track_data = gw.get_track(faixa.id)
+                resolvido = gw.resolve_stream_url(
+                    track_data,
+                    qualidade,
+                    allow_fallback=allow_fallback,
+                    cancelar=cancelar,
+                )
+                with self._entregas_trava:
+                    self.ultimas_entregas_stream[faixa.id] = {
+                        **gw.ultima_resolucao_stream,
+                        "qualidade_pedida": qualidade,
+                        "allow_fallback": allow_fallback,
+                    }
+                return resolvido
+
+            url, formato_api, extensao, rotulo, track_id_efetivo = _resolver()
+
+            def _renovar(_tentativa: int, categoria: str) -> tuple[str, str] | None:
+                # Só URL expirada/recusada resolve de novo; falha de
+                # rede retoma na mesma URL com Range.
+                nonlocal url, formato_api, extensao, rotulo, track_id_efetivo
+                if categoria != "acesso":
+                    return None
+                url, formato_api, extensao, rotulo, track_id_efetivo = _resolver()
+                # Chave do conteúdo: formato/faixa diferentes descartam
+                # o parcial cifrado (emenda corromperia o áudio).
+                return url, f"{formato_api}:{track_id_efetivo}"
+
             with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
-                timeout=120,
+                timeout=_POLITICA_STREAM.timeout_httpx(),
                 follow_redirects=True,
             ) as cliente:
-                with cliente.stream("GET", url) as resposta:
-                    resposta.raise_for_status()
-                    self.ultimos_headers_stream = sanitizar_headers(dict(resposta.headers))
-                    declarado = resposta.headers.get("content-length")
-                    if declarado:
-                        try:
-                            tamanho = int(declarado)
-                        except ValueError:
-                            tamanho = -1
-                        if tamanho > _LIMITE_AUDIO:
-                            raise DeezerUltraError(
-                                f"stream excede o limite de {_LIMITE_AUDIO // (1024 * 1024)} MiB"
-                            )
-                    for bloco in resposta.iter_bytes(_TAMANHO_BLOCO):
-                        if not bloco:
-                            continue
-                        total += len(bloco)
-                        if total > _LIMITE_AUDIO:
-                            raise DeezerUltraError(
-                                f"stream excede o limite de {_LIMITE_AUDIO // (1024 * 1024)} MiB"
-                            )
-                        bruto.extend(bloco)
-        except httpx.HTTPError as exc:
-            raise DeezerUltraError(
-                f"falha ao baixar stream de áudio da faixa {faixa.id}: "
-                f"{_erro_http_sem_url(exc)}; nada foi gravado nesta faixa"
-            ) from exc
-
+                bruto = baixar_url_controlado(
+                    cliente,
+                    url,
+                    limite_bytes=_LIMITE_AUDIO,
+                    politica=_POLITICA_STREAM,
+                    progresso=_progresso,
+                    cancelar=cancelar,
+                    renovar_url=_renovar,
+                    chave_conteudo_inicial=f"{formato_api}:{track_id_efetivo}",
+                    ao_responder=lambda headers: setattr(
+                        self, "ultimos_headers_stream", sanitizar_headers(headers)
+                    ),
+                )
         if not bruto:
             raise DeezerUltraError(f"stream vazio recebido para a faixa {faixa.id}")
-
+        # Se a faixa tiver caído para FALLBACK, a chave Blowfish usa o ID efetivo!
+        chave = criptografia.gerar_chave_blowfish(track_id_efetivo)
         cifrado = (
             "/mobile/" in url
             or "/media/" in url
@@ -1225,9 +1259,9 @@ class ClienteDeezer:
             or formato_api in ("FLAC", "MP3_320", "MP3_128")
         )
         if cifrado:
-            audio = b"".join(criptografia.descriptografar_stream([bytes(bruto)], chave))
+            audio = b"".join(criptografia.descriptografar_stream([bruto], chave))
         else:
-            audio = bytes(bruto)
+            audio = bruto
         audio = criptografia.remover_padding_inicial(audio)
         # DRM novo/estranho: detecta e para, sem bypass nem gravar
         # lixo como se fosse áudio (descriptografia atual intocada).
