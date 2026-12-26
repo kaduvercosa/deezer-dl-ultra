@@ -112,7 +112,7 @@ class EstadoNavegador:
         return item.caminho
 
     def voltar(self) -> None:
-        pai = os.path.dirname(self.diretorio.rstrip(os.sep))
+        pai = os.path.dirname(self.diretorio)  # raiz é pai de si mesma (C:\\)
         if pai and pai != self.diretorio:
             self.diretorio = pai
             self.cursor = 0
@@ -221,6 +221,9 @@ def navegar(diretorio_inicial: str, *, accent: str = "") -> str | None:
         for i, item in enumerate(estado.entradas):
             estilo = "class:hovered" if i == estado.cursor else ("class:item_title" if item.is_dir else "")
             prefixo = "▶ " if i == estado.cursor else "  "
+            if i == estado.cursor:
+                # Rolagem segue a seleção em pastas longas.
+                linhas.append(("[SetCursorPosition]", ""))
             linhas.append((estilo, f" {prefixo}{item.rotulo}\n"))
         return linhas
 

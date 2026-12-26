@@ -11,6 +11,7 @@ Falha de letra nunca derruba o download.
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import tempfile
@@ -133,9 +134,17 @@ def buscar_e_gravar(
                 except Exception:
                     pass
 
+            def _remover_tmp() -> None:
+                shutil.rmtree(pasta_tmp, ignore_errors=True)
+
+            # Mesmo se o processo sair com o fio tardio vivo
+            # (watch --uma-vez), a cópia não fica no disco.
+            atexit.register(_remover_tmp)
+
             def _limpar_tardio() -> None:
                 fio.join()
-                shutil.rmtree(pasta_tmp, ignore_errors=True)
+                _remover_tmp()
+                atexit.unregister(_remover_tmp)
 
             threading.Thread(target=_limpar_tardio, name="dzdl-letra-limpeza", daemon=True).start()
             return {
@@ -155,8 +164,21 @@ def buscar_e_gravar(
                     origem = os.path.splitext(caminho_tmp)[0] + extensao
                     if os.path.isfile(origem):
                         shutil.copy2(origem, os.path.splitext(caminho)[0] + extensao)
-                if existia and os.path.isfile(caminho_tmp):
-                    os.replace(caminho_tmp, caminho)
+                # Só arquivo: áudio não é tocado (nem link vira cópia).
+                if existia and os.path.isfile(caminho_tmp) and settings.lyrics_location != "arquivo":
+                    # Publica no alvo real (link preservado) via
+                    # staging na mesma pasta/volume do destino:
+                    # os.replace direto falharia com EXDEV entre
+                    # temporário e biblioteca em outro volume.
+                    alvo = os.path.realpath(caminho)
+                    fd, staging = tempfile.mkstemp(prefix=".dzdl-letra-", dir=os.path.dirname(alvo) or ".")
+                    os.close(fd)
+                    try:
+                        shutil.copy2(caminho_tmp, staging)
+                        os.replace(staging, alvo)
+                    finally:
+                        if os.path.exists(staging):
+                            os.remove(staging)
         finally:
             shutil.rmtree(pasta_tmp, ignore_errors=True)
     except Exception as exc:  # letra é extra: nunca derruba o lote

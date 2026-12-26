@@ -413,3 +413,45 @@ def test_navegador_inspect_nomes_curtos_e_teclas(tmp_path):
     curto = caminho_curto(longo)
     assert curto.startswith("…/") and len(curto) <= 48
     assert curto.endswith("01. Faixa.mp3")
+
+
+def test_letra_publica_no_alvo_do_link_e_so_arquivo_nao_toca(tmp_path):
+    import importlib
+
+    import deezer_dl.letras.servico as servico
+
+    importlib.reload(servico)
+
+    real = tmp_path / "real.mp3"
+    real.write_bytes(b"original")
+    link = tmp_path / "link.mp3"
+    link.symlink_to(real)
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            with open(caminho_motor, "wb") as fh:
+                fh.write(b"com letra")
+            return {"success": True, "source": "LRCLIB"}
+
+        def close(self):
+            pass
+
+    resultado = servico.buscar_e_gravar(Settings(), _faixa(), str(link), engine=Motor())
+    assert resultado["success"] is True
+    assert link.is_symlink()
+    assert real.read_bytes() == b"com letra"
+    # Só sidecar: áudio (e link) intocados.
+    resultado = servico.buscar_e_gravar(
+        Settings(lyrics_location="arquivo"), _faixa(), str(link), engine=Motor()
+    )
+    assert resultado["success"] is True
+    assert link.is_symlink()
+    assert real.read_bytes() == b"com letra"
+
+
+def test_navegador_voltar_na_raiz_fica(tmp_path):
+    from deezer_dl.cli.navegador import EstadoNavegador
+
+    estado = EstadoNavegador("/")
+    estado.tecla("left")
+    assert estado.diretorio == "/"

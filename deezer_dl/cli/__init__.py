@@ -4173,6 +4173,28 @@ def _desfazer_duplicatas(diario: str, *, dry_run: bool) -> int:
 def _cmd_local(args: argparse.Namespace) -> int:
     settings = _settings(args)
     _resolver_ui_layout(args, settings)
+    if (
+        args.comando == "inspect"
+        and not getattr(args, "pasta", "")
+        and not getattr(args, "json", False)
+        and not getattr(args, "resumo", False)
+        and not getattr(args, "completo", False)
+    ):
+        from deezer_dl.cli.busca import eh_interativo
+
+        if eh_interativo():
+            # Igual qobuz: navegador prompt_toolkit antes de validar
+            # a pasta padrão (que pode nem existir ainda).
+            from deezer_dl.cli.navegador import navegar
+
+            inicial = settings.directory
+            if not os.path.isdir(os.path.expanduser(inicial)):
+                inicial = os.getcwd() if os.path.isdir(os.getcwd()) else os.path.expanduser("~")
+            escolhido = navegar(inicial, accent=settings.accent_color)
+            if not escolhido:
+                print("inspect: cancelado")
+                return 0
+            args.pasta = escolhido
     pasta = _pasta_local(args, settings)
     dry = bool(getattr(args, "dry_run", False))
     quer_json = bool(getattr(args, "json", False))
@@ -4341,23 +4363,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             )
     elif args.comando == "inspect":
-        from deezer_dl.cli.busca import eh_interativo
-        from deezer_dl.cli.navegador import caminho_curto, navegar
+        from deezer_dl.cli.navegador import caminho_curto
 
-        if (
-            not getattr(args, "pasta", "")
-            and not quer_json
-            and not getattr(args, "resumo", False)
-            and not getattr(args, "completo", False)
-            and eh_interativo()
-        ):
-            # Igual qobuz: sem caminho, navegador prompt_toolkit de
-            # pastas/arquivos (nomes curtos), não lista absoluta.
-            escolhido = navegar(pasta, accent=settings.accent_color)
-            if not escolhido:
-                print("inspect: cancelado")
-                return 0
-            pasta = escolhido
         alvos = listar_audio(pasta)
         if limite_local is not None:
             alvos = alvos[: max(0, limite_local)]
@@ -4397,7 +4404,12 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     qualidade += f" {sonda.bitrate_kbps}kbps"
             except Exception:
                 pass
-            print(f"{caminho_curto(caminho)}: {dados['formato']}{qualidade} {nome}".rstrip())
+            # Relativo à pasta inspecionada: curto, mas distingue
+            # cópias em subpastas diferentes (nunca absoluto gigante).
+            exibido = os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
+            if exibido.startswith(".." + os.sep):
+                exibido = caminho_curto(caminho)
+            print(f"{exibido}: {dados['formato']}{qualidade} {nome}".rstrip())
             if getattr(args, "completo", False):
                 from deezer_dl.biblioteca.local import _tags
 

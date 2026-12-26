@@ -676,6 +676,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
         return _reutilizavel(settings, caminho)
 
     variantes_cache: dict[tuple[str, str, object], list[str]] = {}
+    legadas_vistas: list[str] = []
     ids_etiquetados_cache: dict[tuple[str, str, object], dict[str, str]] = {}
     for indice, faixa in enumerate(plano.faixas):
         destino = plano.destinos.get(indice, "")
@@ -773,6 +774,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             legadas = _pastas_legadas_ano_vazio(
                 settings, plano.pasta, faixa, excluir_preview=not settings.preview
             )
+            legadas_vistas.extend(x for x in legadas if x not in legadas_vistas)
             if legadas:
                 destino = _existente_etiquetado(settings, faixa, subpasta_disco, usados, legadas)
             if not destino and legadas:
@@ -798,6 +800,14 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             )
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
+    # Entrega inteira reaproveitada numa pasta legada (): capa e
+    # tracklist vão junto dos áudios, não numa pasta nova vazia.
+    for legada in legadas_vistas:
+        if plano.destinos and all(
+            destino == legada or destino.startswith(legada + os.sep) for destino in plano.destinos.values()
+        ):
+            plano.pasta = legada
+            break
     return plano.destinos
 
 
