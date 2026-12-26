@@ -1,20 +1,32 @@
 """Atalho do iOS: texto puro, telas de até 32 caracteres ordenadas.
 
-Mesmo desenho aprovado dos irmãos: durante a execução só o banner do
-iOS anda (comando nativo ``progress`` do a-Shell, só no iOS; nunca
-vaza p/ o terminal), cada tela cabe em 32 caracteres com nome
-``Artista — Título`` e etapa (inclusive provedor da letra), emitidas
-na ordem em que aconteceram, no máximo uma por segundo. No fim sai
-só o resumo total da rodada, em texto puro (sem JSON/ANSI/caixa),
+Mesmo desenho aprovado dos irmãos (Eduardo, 2026-12-25): durante a
+execução só o banner do iOS anda (comando nativo ``progress`` do
+a-Shell, só no iOS; nunca vaza p/ o terminal), cada tela cabe em 32
+caracteres no formato ``[01/10] Nome - Etapa`` -- nome cortado com
+``…``, etapa sempre inteira (Download, Capa, Letra, provedor +
+sincronia numa tela só, Tags, Pronta ✓/Falha/Já existia).
+
+O download roda em paralelo, mas a exibição é um buffer ordenado:
+as etapas completas de um item antes das do próximo, na ordem total
+do plano (numeração geral), 1 s por tela, sem intercalar, sem
+descartar/coalescer etapa e sem travar o download. O anel avança
+com o que foi *exibido* (monotônico na sessão) e só fecha em 100%
+depois que a última tela drenou -- nunca antes dos títulos. Sem
+tela nova por alguns segundos, um heartbeat renova título/anel só
+no banner (nunca no terminal nem no texto final).
+
+No fim sai só o resumo total da rodada, em texto puro (sem
+JSON/ANSI/caixa), com ``Artista — Título`` também no sucesso,
 independente do tipo baixado; a linha JSON interna só com
-``--atalho-json`` (delegação da fila única).
+``--atalho-json`` (delegação da fila única). Erro antes do plano
+entra como falha nomeada: resumo nunca é ``0 de 0`` com erro.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import queue
 import subprocess
 import sys
 import threading
@@ -23,8 +35,24 @@ import time
 from ultra_core.atalho import etapa_letra, tela_etapa_escalonada
 
 INTERVALO_S = 1.0
+BATIDA_S = 5.0
 TITULO_MAX = 32
 ESCALA_ANEL = 1000  # unidades finas por faixa, igual irmãos
+
+# Etapa livre antiga (compatibilidade) -> etapa escalonada inteira.
+_ETAPAS = {
+    "baixando": "Download",
+    "download": "Download",
+    "capa": "Capa",
+    "letra": "Letra",
+    "tags": "Tags",
+    "pronta": "Pronta ✓",
+    "pronto": "Pronta ✓",
+    "falha": "Falha",
+    "existente": "Já existia",
+    "ja_existia": "Já existia",
+}
+_TERMINAIS = {"Pronta ✓", "Falha", "Já existia"}
 
 
 def _base_anel() -> tuple[int, int]:
@@ -37,24 +65,77 @@ def _base_anel() -> tuple[int, int]:
         return 0, 0
 
 
+def _prefixo_sessao() -> str:
+    """``Fila i/N``/``Download i/N`` da delegação, só com >1 link."""
+    bruto = os.environ.get("ULTRA_DL_FILA_POSICAO", "").strip()
+    try:
+        indice, total = (int(parte) for parte in bruto.split("/", 1))
+    except ValueError:
+        return ""
+    if total <= 1 or indice < 1:
+        return ""
+    modo = os.environ.get("ULTRA_DL_FILA_MODO", "").strip().lower()
+    rotulo = "Download" if modo == "direto" else "Fila"
+    return f"{rotulo} {indice}/{total}"
+
+
 def ativo() -> bool:
     return os.environ.get("DEEZER_DL_ATALHO", "").strip() == "1"
 
 
+class _Plano:
+    """Um plano (álbum/playlist/faixa/retry) no buffer ordenado."""
+
+    def __init__(self, total: int) -> None:
+        self.total = max(0, total)
+        # indice (1-based) -> [(texto_tela, terminal), ...] na ordem
+        # em que as etapas aconteceram dentro do item.
+        self.eventos: dict[int, list[tuple[str, bool]]] = {}
+        self.terminais: set[int] = set()
+        self.liberado = False  # chamador encerrou: drena o que houver
+
+
 class Emissor:
-    """Fila ordenada de telas do banner (1/s, sem descartar etapa)."""
+    """Buffer ordenado de telas do banner (1 s/tela, sem descartar).
 
-    def __init__(self, *, intervalo: float = INTERVALO_S, executar=None) -> None:
-        self._fila: queue.Queue[str | None] = queue.Queue()
+    Eventos chegam de qualquer worker, em qualquer ordem; a thread
+    de exibição mostra um item por vez, na ordem total do plano,
+    todas as etapas dele antes do próximo. Item posterior espera no
+    buffer mesmo já pronto. ``fechar()`` drena tudo antes de fechar
+    o anel em 100% e mandar o ``--done``.
+    """
+
+    def __init__(
+        self,
+        *,
+        intervalo: float = INTERVALO_S,
+        batida_s: float = BATIDA_S,
+        executar=None,
+    ) -> None:
         self._intervalo = intervalo
-        self._executar = executar or self._progress
+        self._batida_s = batida_s
+        self._executar = executar or self._progress_titulo
+        self._cond = threading.Condition()
         self._thread: threading.Thread | None = None
+        self._planos: list[_Plano] = []
+        self._plano_atual = 0
+        self._item_atual = 1
+        self._pos_evento = 0
+        self._fechando = False
+        self._ultima_tela = ""
+        self._ultima_exibicao = 0.0
         self.telas: list[str] = []
-        self._anel_feito, self._anel_total = _base_anel()
-        self._anel_base = self._anel_feito
+        self.batidas: list[str] = []
+        self._anel_base, self._anel_total_base = _base_anel()
+        self._anel_feito = self._anel_base
+        self._anel_total = self._anel_total_base
+        self._itens_sessao = 0  # total de itens dos planos registrados
+        self._terminais_exibidos = 0
+        self._prefixo = _prefixo_sessao()
 
+    # -- progress do a-Shell (só iOS) ----------------------------------
     @staticmethod
-    def _progress(tela: str) -> None:
+    def _progress_titulo(tela: str) -> None:
         if sys.platform != "ios":
             return
         try:
@@ -62,160 +143,419 @@ class Emissor:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def iniciar(self) -> None:
-        if self._thread is not None:
-            return
-
-        def _rodar() -> None:
-            ultimo = 0.0
-            while True:
-                tela = self._fila.get()
-                if tela is None:
-                    return
-                espera = self._intervalo - (time.monotonic() - ultimo)
-                if espera > 0:
-                    time.sleep(espera)
-                self.telas.append(tela)
-                self._executar(tela)
-                ultimo = time.monotonic()
-
-        self._thread = threading.Thread(target=_rodar, daemon=True)
-        self._thread.start()
-
-    def anel(self, feito: int, total: int) -> None:
-        """Anel do iOS: ``progress feito/total`` monotônico na sessão.
-
-        Só título deixava o anel em 0% e o iOS fechava com erro
-        mesmo com o arquivo baixado. Nunca manda menor que o já
-        enviado (a-Shell rejeita e dá timeout).
-        """
-        if feito == 0 and self._anel_feito > self._anel_base:
-            # Novo plano/item da fila: base avança p/ o já feito,
-            # senão o total da sessão subconta os planos anteriores.
-            self._anel_base = self._anel_feito
-        total_unidades = self._anel_base + max(total, 1) * ESCALA_ANEL
-        feito_unidades = self._anel_base + min(max(feito, 0), max(total, 1)) * ESCALA_ANEL
-        if feito_unidades < self._anel_feito:
-            feito_unidades = self._anel_feito
-        if total_unidades < feito_unidades:
-            total_unidades = feito_unidades
-        self._anel_feito, self._anel_total = feito_unidades, total_unidades
-        if sys.platform != "ios":
+    def _progress_anel(self) -> None:
+        if sys.platform != "ios" or not self._anel_total:
             return
         try:
             subprocess.run(
-                ["progress", f"{feito_unidades}/{total_unidades}"],
+                ["progress", f"{self._anel_feito}/{self._anel_total}"],
                 timeout=5,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
             pass
 
+    # -- entrada de eventos ---------------------------------------------
+    def registrar_plano(self, total: int) -> int:
+        """Registra o plano antes do pool; devolve o id do plano.
+
+        A ordem total nasce aqui: item posterior nunca passa na
+        frente, mesmo terminando antes no paralelo.
+        """
+        with self._cond:
+            plano = _Plano(total)
+            self._planos.append(plano)
+            self._itens_sessao += plano.total
+            self._atualizar_anel()
+            self._iniciar_locked()
+            self._cond.notify_all()
+            return len(self._planos) - 1
+
+    def liberar_plano(self, plano_id: int) -> None:
+        """Encerra o plano: o que está no buffer drena na ordem.
+
+        Chamado depois de enfileirar o terminal de cada item (ou em
+        erro do plano inteiro): item sem terminal não segura o
+        banner para sempre.
+        """
+        with self._cond:
+            if 0 <= plano_id < len(self._planos):
+                self._planos[plano_id].liberado = True
+            self._cond.notify_all()
+
+    def etapa_item(
+        self,
+        plano_id: int,
+        indice: int,
+        total: int,
+        nome: str,
+        etapa: str,
+        *,
+        terminal: bool | None = None,
+    ) -> None:
+        """Uma etapa real de um item do plano, na ordem total."""
+        texto_etapa = _ETAPAS.get(etapa.strip().lower(), etapa.strip())
+        if not texto_etapa:
+            return
+        eh_terminal = texto_etapa in _TERMINAIS if terminal is None else terminal
+        tela = tela_etapa_escalonada(
+            indice,
+            total,
+            nome,
+            texto_etapa,
+            limite=TITULO_MAX,
+            prefixo=self._prefixo,
+        )[:TITULO_MAX]
+        with self._cond:
+            while plano_id >= len(self._planos):
+                self._planos.append(_Plano(total))
+                self._itens_sessao += max(0, total)
+            plano = self._planos[plano_id]
+            eventos = plano.eventos.setdefault(indice, [])
+            # Repetição consecutiva da mesma etapa não duplica a
+            # exibição; etapa repetida depois de outra volta.
+            if eventos and eventos[-1][0] == tela:
+                if eh_terminal:
+                    plano.terminais.add(indice)
+                self._cond.notify_all()
+                return
+            eventos.append((tela, eh_terminal))
+            if eh_terminal:
+                plano.terminais.add(indice)
+            self._iniciar_locked()
+            self._cond.notify_all()
+
+    def etapa_letra_item(
+        self,
+        plano_id: int,
+        indice: int,
+        total: int,
+        nome: str,
+        provedor: str,
+        **kwargs: object,
+    ) -> None:
+        """Tela da letra: provedor real + sincronia numa tela só."""
+        self.etapa_item(
+            plano_id,
+            indice,
+            total,
+            nome,
+            etapa_letra(provedor, **kwargs),  # type: ignore[arg-type]
+            terminal=False,
+        )
+
+    # Compatibilidade com a API anterior (plano implícito único).
     def tela(self, numero: int, total: int, nome: str, etapa: str) -> None:
-        texto = tela_etapa_escalonada(numero, total, nome, etapa, limite=TITULO_MAX)
-        self.iniciar()
-        # Etapa em andamento conta parcial; pronta/falha/existente
-        # fecha a unidade da faixa.
-        feito = numero if etapa in ("pronta", "falha", "existente") else max(numero - 1, 0)
-        self.anel(feito, total)
-        self._fila.put(texto[:TITULO_MAX])
+        with self._cond:
+            if not self._planos:
+                self._planos.append(_Plano(total))
+                self._itens_sessao += max(0, total)
+            plano_id = len(self._planos) - 1
+        self.etapa_item(plano_id, numero, total, nome, etapa)
 
     def etapa_letra(self, numero: int, total: int, nome: str, provedor: str, **kwargs: object) -> None:
-        self.tela(numero, total, nome, etapa_letra(provedor, **kwargs))  # type: ignore[arg-type]
+        with self._cond:
+            if not self._planos:
+                self._planos.append(_Plano(total))
+                self._itens_sessao += max(0, total)
+            plano_id = len(self._planos) - 1
+        self.etapa_letra_item(plano_id, numero, total, nome, provedor, **kwargs)
+
+    def anel(self, feito: int, total: int) -> None:
+        """Anel manual (compatibilidade): monotônico, sem regredir.
+
+        O caminho normal é o anel pela exibição; este método mantém
+        o contrato antigo de acumular planos sem zerar.
+        """
+        with self._cond:
+            if feito == 0 and self._anel_feito > self._anel_base:
+                self._anel_base = self._anel_feito
+            total_unidades = self._anel_base + max(total, 1) * ESCALA_ANEL
+            feito_unidades = self._anel_base + min(max(feito, 0), max(total, 1)) * ESCALA_ANEL
+            self._anel_feito = max(self._anel_feito, feito_unidades)
+            self._anel_total = max(self._anel_total, total_unidades, self._anel_feito)
+            self._progress_anel()
+
+    def absorver_anel(self, feito: int, total: int) -> None:
+        """Anel de item delegado (qobuz/tidal): piso monotônico."""
+        with self._cond:
+            self._anel_feito = max(self._anel_feito, max(0, feito))
+            self._anel_total = max(self._anel_total, max(0, total), self._anel_feito)
+
+    def _atualizar_anel(self, *, parcial: int = 0) -> None:
+        """Anel a partir do exibido: terminais + fração da etapa."""
+        total_unidades = self._anel_total_base + self._itens_sessao * ESCALA_ANEL
+        feito_unidades = (
+            self._anel_base + self._terminais_exibidos * ESCALA_ANEL + min(parcial, ESCALA_ANEL - 1)
+        )
+        # Monotônico: feito nunca regride; total só cresce com plano
+        # novo registrado (sessão cumulativa, igual aos irmãos).
+        # 100% só no fechar(), depois da última tela drenar.
+        teto = total_unidades - 1 if total_unidades > 0 else feito_unidades
+        self._anel_feito = max(self._anel_feito, min(feito_unidades, max(teto, 0)))
+        self._anel_total = max(self._anel_total, total_unidades, self._anel_feito)
+
+    # -- exibição ---------------------------------------------------------
+    def _iniciar_locked(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._rodar, name="dzdl-atalho", daemon=True)
+        self._thread.start()
+
+    def _proxima_tela_locked(self) -> tuple[str, bool] | None:
+        """Próxima tela na ordem total, ou ``None`` se deve esperar.
+
+        Espera quando o item atual ainda não tem a próxima etapa e
+        o plano não foi liberado: tela de item posterior fica no
+        buffer, sem intercalar.
+        """
+        while self._plano_atual < len(self._planos):
+            plano = self._planos[self._plano_atual]
+            if self._item_atual > plano.total:
+                self._plano_atual += 1
+                self._item_atual = 1
+                self._pos_evento = 0
+                continue
+            eventos = plano.eventos.get(self._item_atual, [])
+            if self._pos_evento < len(eventos):
+                tela, terminal = eventos[self._pos_evento]
+                self._pos_evento += 1
+                if terminal:
+                    self._item_atual += 1
+                    self._pos_evento = 0
+                return tela, terminal
+            if self._item_atual in plano.terminais or plano.liberado or self._fechando:
+                # Item encerrado sem tela (ou plano liberado/fechando):
+                # avança sem inventar etapa.
+                self._item_atual += 1
+                self._pos_evento = 0
+                continue
+            return None
+        return None
+
+    def _pendentes_locked(self) -> int:
+        pendentes = 0
+        for indice_plano, plano in enumerate(self._planos):
+            for indice_item, eventos in plano.eventos.items():
+                if indice_plano < self._plano_atual:
+                    continue
+                if indice_plano == self._plano_atual and indice_item < self._item_atual:
+                    continue
+                if indice_plano == self._plano_atual and indice_item == self._item_atual:
+                    pendentes += max(0, len(eventos) - self._pos_evento)
+                else:
+                    pendentes += len(eventos)
+        return pendentes
+
+    def _rodar(self) -> None:
+        ultimo = 0.0
+        while True:
+            with self._cond:
+                while True:
+                    proxima = self._proxima_tela_locked()
+                    if proxima is not None:
+                        break
+                    if self._fechando:
+                        return
+                    # Sem tela nova: heartbeat só no banner renova
+                    # título/anel p/ o iOS não dar timeout numa
+                    # etapa longa (letra/capa/rede). Nunca no
+                    # terminal nem no texto final.
+                    espera = self._batida_s if self._ultima_tela else 1.0
+                    if not self._cond.wait(timeout=espera):
+                        if self._ultima_tela and not self._fechando:
+                            self.batidas.append(self._ultima_tela)
+                            self._progress_titulo(self._ultima_tela)
+                            self._progress_anel()
+            tela, terminal = proxima
+            espera = self._intervalo - (time.monotonic() - ultimo)
+            if espera > 0:
+                time.sleep(espera)
+            with self._cond:
+                self.telas.append(tela)
+                self._ultima_tela = tela
+                self._ultima_exibicao = time.monotonic()
+                if terminal:
+                    self._terminais_exibidos += 1
+                    self._atualizar_anel()
+                else:
+                    # Fração da etapa dentro do item: anel anda sem
+                    # prometer item pronto antes do terminal exibido.
+                    self._atualizar_anel(parcial=ESCALA_ANEL // 2)
+            self._executar(tela)
+            self._progress_anel()
+            ultimo = time.monotonic()
 
     def fechar(self) -> None:
-        if self._thread is None:
-            return
-        self._fila.put(None)
-        self._thread.join(timeout=10)
-        self._thread = None
-        if self._anel_total:
-            # Fecha em 100% antes do --done: sem isso o iOS mostra
-            # erro no fim mesmo com tudo baixado.
-            self._anel_feito = self._anel_total
-            if sys.platform == "ios":
-                try:
-                    subprocess.run(
-                        ["progress", f"{self._anel_total}/{self._anel_total}"],
-                        timeout=5,
-                        check=False,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    pass
+        """Drena todas as telas (1 s cada) e só então fecha o anel.
+
+        O ``100%`` e o ``--done`` vêm depois da última tela: fechar
+        o anel síncrono antes dos títulos drenarem mostrava 100%
+        com banner atrasado. Sem plano nenhum (erro antes), não
+        inventa ``1/1``: só o ``--done``.
+        """
+        with self._cond:
+            pendentes = self._pendentes_locked()
+            self._fechando = True
+            for plano in self._planos:
+                plano.liberado = True
+            thread = self._thread
+            self._cond.notify_all()
+        if thread is not None:
+            thread.join(timeout=(pendentes + 2) * (self._intervalo + 1.0) + 10.0)
+            with self._cond:
+                if self._thread is thread:
+                    self._thread = None
+        with self._cond:
+            if self._anel_total:
+                self._anel_feito = self._anel_total
+                self._progress_anel()
         if sys.platform == "ios":
             try:
                 subprocess.run(["progress", "--done"], timeout=5, check=False)
             except (OSError, subprocess.SubprocessError):
                 pass
 
+    def reiniciar(self) -> None:
+        """Nova sessão/comando: zera buffer, anel e telas."""
+        with self._cond:
+            thread = self._thread
+            self._fechando = True
+            self._cond.notify_all()
+        if thread is not None:
+            thread.join(timeout=5)
+        with self._cond:
+            self._thread = None
+            self._planos = []
+            self._plano_atual = 0
+            self._item_atual = 1
+            self._pos_evento = 0
+            self._fechando = False
+            self._ultima_tela = ""
+            self.telas = []
+            self.batidas = []
+            self._anel_base, self._anel_total_base = _base_anel()
+            self._anel_feito = self._anel_base
+            self._anel_total = self._anel_total_base
+            self._itens_sessao = 0
+            self._terminais_exibidos = 0
+            self._prefixo = _prefixo_sessao()
+
 
 EMISSOR = Emissor()
 
 # Acumulador da rodada: o resumo final é UM só, total da fila/lote.
-_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0, "completados": 0, "incompletos": 0}
+_CONTAGEM = {"baixadas": 0, "existentes": 0, "falhas": 0}
 _ITENS: list[dict[str, str]] = []
 
 
+def reiniciar() -> None:
+    """Zera emissor e acumulador p/ o comando atual."""
+    EMISSOR.reiniciar()
+    _CONTAGEM.update(baixadas=0, existentes=0, falhas=0)
+    _ITENS.clear()
+
+
+def _registrar_item(
+    nome: str, estado: str, *, qualidade: str = "", aviso: str = "", erro: str = "", programa: str = "deezer"
+) -> None:
+    _CONTAGEM[{"baixada": "baixadas", "existente": "existentes", "falha": "falhas"}[estado]] += 1
+    _ITENS.append(
+        {
+            "nome": nome,
+            "estado": estado,
+            "qualidade_real": qualidade,
+            "aviso": aviso,
+            "erro": erro,
+            "programa": programa,
+        }
+    )
+
+
 def registrar(resultados: list) -> None:
-    itens = _ITENS
     for resultado in resultados:
         nome = f"{resultado.faixa.artista} — {resultado.faixa.titulo}".strip(" —") or resultado.faixa.id
-        # Mínimo da fatia E (buffer/fila é outra fatia): existente
-        # completado/incompleto/corrompido entra no resumo total com
-        # nome e motivo, nunca como sucesso silencioso.
-        estado_existente = getattr(resultado, "estado", "") or ""
         if resultado.erro:
-            _CONTAGEM["falhas"] += 1
-            estado = "falha"
-        elif estado_existente in ("existente incompleto", "existente corrompido"):
-            _CONTAGEM["incompletos"] += 1
-            estado = estado_existente
+            _registrar_item(nome, "falha", erro=resultado.erro)
         elif resultado.pulada:
-            _CONTAGEM["existentes"] += 1
-            estado = estado_existente or "existente"
+            _registrar_item(
+                nome,
+                "existente",
+                qualidade=resultado.qualidade_real,
+                aviso=getattr(resultado, "aviso", ""),
+            )
         else:
-            _CONTAGEM["baixadas"] += 1
-            estado = estado_existente or "baixada"
-        if estado_existente == "existente completado" and not resultado.erro:
-            _CONTAGEM["completados"] += 1
-        itens.append(
-            {
-                "nome": nome,
-                "estado": estado,
-                "qualidade_real": resultado.qualidade_real,
-                "aviso": getattr(resultado, "aviso", ""),
-                "erro": resultado.erro,
-                "detalhe_estado": getattr(resultado, "detalhe_estado", ""),
-            }
+            _registrar_item(
+                nome,
+                "baixada",
+                qualidade=resultado.qualidade_real,
+                aviso=getattr(resultado, "aviso", ""),
+            )
+
+
+def registrar_falha(nome: str, erro: str, *, programa: str = "deezer") -> None:
+    """Falha antes do plano (link/login/catálogo): entra no resumo.
+
+    Sem isto, erro antes de qualquer faixa virava ``0 de 0`` com
+    código de saída 1 -- falso vazio no Atalho.
+    """
+    _registrar_item(nome or "Download", "falha", erro=erro, programa=programa)
+
+
+def registrar_externo(programa: str, itens: list[dict[str, str]]) -> None:
+    """Itens de item delegado (qobuz/tidal) no mesmo resumo total."""
+    sinonimos = {
+        "baixada": "baixada",
+        "nova": "baixada",
+        "pronta": "baixada",
+        "concluida": "baixada",
+        "concluída": "baixada",
+        "existente": "existente",
+        "pulada": "existente",
+        "ja_existia": "existente",
+        "já existia": "existente",
+        "falha": "falha",
+        "faltou": "falha",
+        "erro": "falha",
+    }
+    for item in itens:
+        estado = sinonimos.get(str(item.get("estado", "falha")).strip().lower(), "falha")
+        _registrar_item(
+            item.get("nome") or programa,
+            estado,
+            qualidade=item.get("qualidade_real", ""),
+            aviso=item.get("aviso", ""),
+            erro=item.get("erro", ""),
+            programa=programa,
         )
+
+
+def contagem_total() -> int:
+    return sum(_CONTAGEM.values())
 
 
 def resumo_texto() -> str:
     baixadas = _CONTAGEM["baixadas"]
     existentes = _CONTAGEM["existentes"]
     falhas = _CONTAGEM["falhas"]
-    completados = _CONTAGEM.get("completados", 0)
-    incompletos = _CONTAGEM.get("incompletos", 0)
-    total = baixadas + existentes + incompletos + falhas
-    linha = f"Deezer: {baixadas} baixada(s), {existentes} existente(s)"
-    if completados:
-        linha += f", {completados} completado(s)"
-    if incompletos:
-        linha += f", {incompletos} incompleto(s)"
-    linha += f", {falhas} falha(s) de {total}."
-    linhas = [linha]
-    rotulos = {
-        "existente completado": "Completado",
-        "existente incompleto": "Incompleto",
-        "existente corrompido": "Corrompido",
-    }
+    total = baixadas + existentes + falhas
+    programas = {item.get("programa", "deezer") for item in _ITENS}
+    rotulo = "Fila" if len(programas) > 1 or (programas and programas != {"deezer"}) else "Deezer"
+    linhas = [f"{rotulo}: {baixadas} baixada(s), {existentes} existente(s), {falhas} falha(s) de {total}."]
     for item in _ITENS:
+        nome = item["nome"]
+        if rotulo == "Fila" and item.get("programa"):
+            nome = f"{nome} ({item['programa']})"
         if item["estado"] == "falha":
-            linhas.append(f"Falha: {item['nome']} — {item['erro']}")
-        elif item["estado"] in rotulos and item.get("detalhe_estado"):
-            linhas.append(f"{rotulos[item['estado']]}: {item['nome']} — {item['detalhe_estado']}")
-        elif item.get("aviso"):
-            linhas.append(f"Aviso: {item['nome']} — {item['aviso']}")
+            linhas.append(f"Falha: {nome} — {item['erro']}" if item["erro"] else f"Falha: {nome}")
+        elif item["estado"] == "existente":
+            detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
+            linhas.append(f"Existente: {nome}{detalhe}")
+        else:
+            detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
+            linhas.append(f"Baixada: {nome}{detalhe}")
+        if item.get("aviso") and item["estado"] != "falha":
+            linhas.append(f"Aviso: {nome} — {item['aviso']}")
     return "\n".join(linhas)
 
 
@@ -223,12 +563,13 @@ def resumo_json() -> str:
     return json.dumps(
         {
             "programa": "deezer",
+            "ok": _CONTAGEM["falhas"] == 0,
             "baixadas": _CONTAGEM["baixadas"],
             "existentes": _CONTAGEM["existentes"],
             "falhas": _CONTAGEM["falhas"],
-            "completados": _CONTAGEM.get("completados", 0),
-            "incompletos": _CONTAGEM.get("incompletos", 0),
+            "total": contagem_total(),
             "itens": _ITENS,
+            "nomes": [item["nome"] for item in _ITENS],
             "anel": {
                 "feito": EMISSOR._anel_feito,
                 "total": EMISSOR._anel_total,
