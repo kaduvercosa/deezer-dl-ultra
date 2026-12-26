@@ -1,8 +1,8 @@
-name: Canário -- API pública do Deezer
+name: Canário -- fallback público do Deezer
 
-# Sonda pública sem conta: busca + chart da API oficial. Se a Deezer
-# desligar a API pública (anunciado p/ 2027), este canário falha com
-# erro claro em vez de o programa quebrar em silêncio.
+# Sonda do fallback público sem conta: busca + chart. Se a Deezer
+# desligar a API pública (anunciado p/ 2027), falha com erro claro;
+# com ARL o catálogo é gateway primeiro.
 # O job de qualidade é só mock/contrato + sondagem de fixture, sem
 # segredo nem conta real no CI; o teste real é local, na conta do
 # Eduardo, via `dzdl doctor --canario-qualidade "<faixa>"`.
