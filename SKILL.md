@@ -66,6 +66,12 @@ de alterações a cada mudança; README só quando visível ao usuário.
   pública; resto degrada com fallback claro.
 - Merge só com tudo correto (CI verde, review resolvido); release só
   com decisão do Eduardo e notas do changelog automático.
+- Existente incompleto (fatia E): auditar integridade/capa/letra/
+  tags/COMMENT e completar com certeza sem rebaixar íntegro;
+  Apple provada > Deezer, sincronizada nunca regride (nem
+  `--force` dl/tags/lyrics, que sobrescreve pela config atual sem
+  prompt), truncado/prévia/corrompido rebaixa mantendo original
+  em falha, resumo `[03/16] Música - Artista [E]` + estado/motivo.
 - Homônimos: destino reservado por faixa antes do lote (sufixo
   `[ID]` no desempate) e `DEEZER_ID` lido do quadro nativo (TXXX no
   MP3); existente de outro ID nunca é pulado nem retagado.

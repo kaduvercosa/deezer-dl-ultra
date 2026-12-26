@@ -17,16 +17,21 @@ download:
 - `lyrics [pasta]` — letras retroativas (ver [[Letras]]).
 - `duplicates` — duplicatas por conteúdo ou `--por-isrc`;
   `cleanup` — limpeza (simula; `--apagar` remove).
-- `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags),
+- `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/sem-id/formatos/generos/anos),
   `stats`, `scan` (disco x catálogo)/`sync-db` — catálogo/índice local.
-- `inspect <arquivo|pasta>` — qualidade real sondada do arquivo.
+- `inspect <arquivo|pasta> [outro]` — qualidade real sondada;
+  `--auditar` aponta faltas, `--comparar` difere do outro lado,
+  `--espectro/--sem-espectro` e `--abrir` (fora do iOS).
 - `artists` — artistas da biblioteca.
 - `doctor` — diagnóstico: login, config, ultra-core, FFmpeg
   (`ffmpeg_location`), pasta e API.
 
 `tags` cobre FLAC/MP3/M4A/Opus/Ogg, com `--offline`,
 `--suggest-names`, `--continuous-track-numbers` e capas
-retroativas (`--covers-only`/`--both`/`--force-covers`);
+retroativas (`--covers-only`/`--both`/`--force-covers`) e
+`--force` (tags+capa Apple provada+COMMENT deduplicado pela
+config atual, sem prompt, ignorando resume/incremental;
+`--offline --force` só local);
 `--max-workers` e `--limit` valem nos modos locais.
 `duplicates --por-isrc` agrupa a mesma gravação. `library`
 aceita ações (`listar`, `resumo`, `artistas`, `albuns`,

@@ -115,6 +115,9 @@ def test_home_logo_versao_cinza():
 
 
 def test_atalho_telas_32_ordenadas_e_resumo():
+    from deezer_dl.cli import atalho as atalho_mod
+
+    atalho_mod.reiniciar()
     telas = []
     emissor = Emissor(intervalo=0, executar=telas.append)
     emissor.tela(1, 2, "Artista — Título bem longo mesmo", "baixando")
@@ -286,7 +289,8 @@ def test_letra_servico_motor_falso(tmp_path):
     resultado = buscar_e_gravar(
         Settings(), _faixa(), str(tmp_path / "x.mp3"), engine=Motor(), etapa=etapas.append
     )
-    assert resultado["success"] and etapas == ["letra: LRCLIB"]
+    # Provedor + sincronia real na etapa (tela única do Atalho).
+    assert resultado["success"] and etapas == ["letra: LRCLIB|sincronizada"]
 
 
 def test_devin_genero_lista_e_outras_notas(tmp_path):

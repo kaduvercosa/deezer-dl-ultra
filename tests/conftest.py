@@ -27,7 +27,12 @@ def _sem_rede_externa(monkeypatch, tmp_path):
     )
     import deezer_dl.cli as cli_mod
 
+    _catalogo_real = cli_mod._tags_catalogo_retroativas
+
     def _catalogo_fake(*args, **kwargs):
+        # --force explícito usa o catálogo real com cliente falso.
+        if args and getattr(args[0], "force", False):
+            return _catalogo_real(*args, **kwargs)
         ao = kwargs.get("ao_processar")
         arquivos = args[3] if len(args) > 3 else []
         if ao is not None and not kwargs.get("dry_run"):
@@ -46,6 +51,7 @@ def _sem_rede_externa(monkeypatch, tmp_path):
             getattr(args, "covers_only", False)
             or getattr(args, "both", False)
             or getattr(args, "force_covers", False)
+            or getattr(args, "force", False)
         ):
             return _capas_real(args, *a, **k)
         return 0, []

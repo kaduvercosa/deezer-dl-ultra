@@ -26,8 +26,10 @@ vai junto da origem exibida (``Deezer (Apple: ...)``).
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Any
 
 from ultra_core.biblioteca.nomes import classify_release_type
@@ -226,10 +228,23 @@ async def _capa_apple(
     return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
 
+def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> bytes:
+    funcao = cliente.baixar_capa
+    try:
+        parametros: dict[str, inspect.Parameter] = dict(inspect.signature(funcao).parameters)
+    except (TypeError, ValueError):
+        parametros = {}
+    if cancelar is not None and "cancelar" in parametros:
+        return funcao(url, cancelar=cancelar)
+    return funcao(url)
+
+
 def buscar_capas_album(
     settings: Settings,
     cliente: Any,
     faixas_album: list[Faixa],
+    *,
+    cancelar: threading.Event | None = None,
 ) -> tuple[bytes | None, bytes | None, str]:
     """Capas de um álbum (embutida, salva, origem), buscadas uma vez.
 
@@ -243,6 +258,8 @@ def buscar_capas_album(
     """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
         return None, None, ""
+    if cancelar is not None and cancelar.is_set():
+        return None, None, ""
     faixa = faixas_album[0]
     fontes = ordem_fontes(settings)
     # Só total comprovado do álbum: total_faixas pode ser o tamanho
@@ -254,6 +271,8 @@ def buscar_capas_album(
         total_album, upc, record_type = _enriquecer_album(cliente, faixas_album, total_album, upc)
     motivo_apple = ""
     for fonte in fontes:
+        if cancelar is not None and cancelar.is_set():
+            return None, None, ""
         if fonte == "apple":
             url, origem, motivo_apple = asyncio.run(
                 _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
@@ -268,10 +287,10 @@ def buscar_capas_album(
         tamanho_salva = getattr(settings, "saved_art_size", "org")
         try:
             with vigiar("baixando capa", servico=origem, item=faixa.album):
-                conteudo = cliente.baixar_capa(url_capa_tamanho(url, tamanho_embutida))
+                conteudo = _baixar_capa(cliente, url_capa_tamanho(url, tamanho_embutida), cancelar)
                 salva = conteudo
                 if settings.save_cover_file and str(tamanho_salva).lower() != str(tamanho_embutida).lower():
-                    salva = cliente.baixar_capa(url_capa_tamanho(url, tamanho_salva)) or conteudo
+                    salva = _baixar_capa(cliente, url_capa_tamanho(url, tamanho_salva), cancelar) or conteudo
         except Exception:
             if fonte == "apple" and not motivo_apple:
                 motivo_apple = "download da capa Apple falhou"
@@ -293,6 +312,21 @@ def buscar_capa_album(
     return conteudo, origem
 
 
+def _buscar_capas_album(
+    settings: Settings,
+    cliente: Any,
+    grupo: list[Faixa],
+    cancelar: threading.Event | None,
+) -> tuple[bytes | None, bytes | None, str]:
+    try:
+        parametros: dict[str, inspect.Parameter] = dict(inspect.signature(buscar_capas_album).parameters)
+    except (TypeError, ValueError):
+        parametros = {}
+    if "cancelar" in parametros:
+        return buscar_capas_album(settings, cliente, grupo, cancelar=cancelar)
+    return buscar_capas_album(settings, cliente, grupo)
+
+
 def capas_do_plano(
     settings: Settings,
     cliente: Any,
@@ -300,6 +334,7 @@ def capas_do_plano(
     *,
     trabalhadores: int = 4,
     salvas: dict[str, bytes] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     """Uma capa por álbum presente no lote (playlist agrupada).
 
@@ -314,16 +349,36 @@ def capas_do_plano(
         por_album.setdefault(faixa.album_id or faixa.id, []).append(faixa)
     if not por_album:
         return {}
+    if cancelar is not None and cancelar.is_set():
+        return {}
     limite = max(1, min(4, int(trabalhadores or 1), len(por_album)))
     if limite == 1:
-        resultados = {aid: buscar_capas_album(settings, cliente, grupo) for aid, grupo in por_album.items()}
+        resultados = {
+            aid: _buscar_capas_album(settings, cliente, grupo, cancelar) for aid, grupo in por_album.items()
+        }
     else:
-        with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa") as pool:
-            futuros = {
-                aid: pool.submit(buscar_capas_album, settings, cliente, grupo)
-                for aid, grupo in por_album.items()
-            }
-            resultados = {aid: futuro.result() for aid, futuro in futuros.items()}
+        resultados = {}
+        pool = ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa")
+        futuros = {
+            pool.submit(_buscar_capas_album, settings, cliente, grupo, cancelar): aid
+            for aid, grupo in por_album.items()
+        }
+        pendentes = set(futuros)
+        cancelado = False
+        while pendentes:
+            if cancelar is not None and cancelar.is_set():
+                # Ctrl+C: não inicia álbum pendente nem espera os em
+                # andamento além do cancelamento cooperativo da
+                # transferência de cada capa. Sem o ``with`` do
+                # executor: o exit dele esperaria todos os workers.
+                cancelado = True
+                break
+            concluidos, pendentes = wait(pendentes, timeout=0.5, return_when=FIRST_COMPLETED)
+            for futuro in concluidos:
+                resultados[futuros[futuro]] = futuro.result()
+        pool.shutdown(wait=not cancelado, cancel_futures=cancelado)
+        # Ordem de primeira aparição, como antes.
+        resultados = {aid: resultados[aid] for aid in por_album if aid in resultados}
     if salvas is not None:
         salvas.update({aid: salva for aid, (_c, salva, _o) in resultados.items() if salva})
     return {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in resultados.items() if conteudo}
