@@ -25,16 +25,24 @@ def test_blocos_tags_nome_uma_vez_dedup_local_catalogo():
             ("02. Outra.mp3", ["GENRE: Unknown Genre -> MPB"]),
         ]
     }
-    texto = juntar_blocos(*blocos_tags(ap, detalhes))
-    assert texto.count("01. Faixa.mp3") == 1
-    assert texto.count("02. Outra.mp3") == 1
+    texto = juntar_blocos(
+        *blocos_tags(
+            ap,
+            detalhes,
+            total_verificados=27,
+            nomes={"01. Faixa.mp3": "Artista - Faixa", "02. Outra.mp3": "Artista - Outra"},
+        )
+    )
+    # Igual qobuz: [01/27] Artista - Título, sem [+] e sem caminho.
+    assert "[1/27] ✓ Artista - Faixa" in texto
+    assert "[2/27] ✓ Artista - Outra" in texto
+    assert "[+]" not in texto
+    assert "01. Faixa.mp3" not in texto
     assert "ÁLBUM" in texto
     assert "~ GENRE:" in texto
     assert "- Unknown Genre" in texto
     assert "+ MPB" in texto
-    assert "[+]" in texto
-    # Caminho não repete por campo (foto do Eduardo).
-    assert texto.count("01. Faixa.mp3:") == 0
+    assert texto.count("Artista - Faixa") == 1
 
 
 def test_blocos_tags_remocao_textual_nao_vira_diff_quebrado():
