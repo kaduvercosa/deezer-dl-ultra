@@ -42,9 +42,11 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
         return motor, None
 
     def prebuscar_fake(
-        settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None, cliente=None
+        settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None, cliente=None, terminou=None
     ):
         ordem.append(f"prefetch:{faixa.id}")
+        if terminou is not None:
+            terminou.set()
         assert tempo_maximo and tempo_maximo <= servico.TEMPO_MAXIMO_LETRA_S
         return {"tipo": "entrega", "faixa": faixa.id}
 
