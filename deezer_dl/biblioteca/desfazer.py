@@ -501,15 +501,24 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
 
 
 def _gravar_bytes_atomico(caminho: str, dados: bytes) -> None:
-    """Publica via temporário+replace: hardlink fora do lote intacto."""
-    pasta = os.path.dirname(os.path.abspath(caminho))
+    """Publica via temporário+replace: hardlink fora do lote intacto.
+
+    Symlink é preservado: quem recebe os bytes é o destino dele.
+    O modo do arquivo existente é reaplicado no temporário.
+    """
+    alvo = os.path.realpath(caminho) if os.path.islink(caminho) else caminho
+    pasta = os.path.dirname(os.path.abspath(alvo))
     fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-undo-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(dados)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(temporario, caminho)
+        try:
+            os.chmod(temporario, os.stat(alvo).st_mode & 0o7777)
+        except OSError:
+            pass
+        os.replace(temporario, alvo)
     except BaseException:
         try:
             os.remove(temporario)
@@ -861,7 +870,9 @@ def desfazer(
                         if os.path.isfile(alvo_sidecar):
                             os.remove(alvo_sidecar)
                     else:
-                        _gravar_bytes_atomico(alvo_sidecar, str(texto).encode("utf-8"))
+                        _gravar_bytes_atomico(
+                            alvo_sidecar, str(texto).replace("\n", os.linesep).encode("utf-8")
+                        )
         except Exception as exc:
             restaurados.pop()
             erros.append(f"{caminho}: {exc}")

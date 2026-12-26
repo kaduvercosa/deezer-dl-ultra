@@ -364,3 +364,26 @@ def test_undo_sidecar_hardlink_fora_do_lote_intacto(tmp_path):
     assert restaurados and not erros
     assert (raiz / "01. Faixa.lrc").read_bytes() == b"original"
     assert arquivo.read_bytes() == b"nova"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlink/modo POSIX")
+def test_undo_sidecar_symlink_e_modo_preservados(tmp_path):
+    from deezer_dl.biblioteca import desfazer
+
+    raiz = tmp_path / "musica"
+    arq = raiz / "01. Faixa.mp3"
+    _mp3(arq)
+    destino = raiz / "letras" / "Faixa.lrc"
+    destino.parent.mkdir(parents=True)
+    destino.write_bytes(b"original")
+    os.chmod(destino, 0o644)
+    os.symlink(destino, raiz / "01. Faixa.lrc")
+    antes = desfazer.snapshot_arquivos([str(arq)])
+    destino.write_bytes(b"nova")
+    diario = str(tmp_path / "undo.jsonl")
+    assert desfazer.gravar_lote(diario, str(raiz), antes) == 1
+    restaurados, erros = desfazer.desfazer(diario, str(raiz))
+    assert restaurados and not erros
+    assert (raiz / "01. Faixa.lrc").is_symlink()
+    assert destino.read_bytes() == b"original"
+    assert (destino.stat().st_mode & 0o777) == 0o644
