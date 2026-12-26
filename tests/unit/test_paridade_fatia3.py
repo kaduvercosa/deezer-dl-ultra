@@ -345,3 +345,20 @@ def test_config_set_corrige_data_antiga_invalida(tmp_path):
     open(caminho, "w", encoding="utf-8").write(texto)
     settings_mod.definir("since_date", "2021-06-01", pasta)
     assert settings_mod.carregar(pasta).since_date == "2021-06-01"
+
+
+def test_config_set_data_ini_ilegivel_sem_traceback(tmp_path):
+    """Chave duplicada no INI: ConfigError, arquivo intacto (devin)."""
+    import pytest as _pytest
+
+    from deezer_dl.configuracao import settings as settings_mod
+    from deezer_dl.nucleo.exceptions import ConfigError
+
+    pasta = str(tmp_path)
+    settings_mod.definir("since_date", "2020-01-01", pasta)
+    caminho = settings_mod.caminho_config(pasta)
+    original = open(caminho, encoding="utf-8").read()
+    open(caminho, "a", encoding="utf-8").write("since_date = 2022-01-01\n")
+    with _pytest.raises(ConfigError):
+        settings_mod.definir("before_date", "2023-01-01", pasta)
+    assert open(caminho, encoding="utf-8").read() == original + "since_date = 2022-01-01\n"

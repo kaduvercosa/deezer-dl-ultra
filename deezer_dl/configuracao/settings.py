@@ -617,7 +617,12 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
         outra = ""
         caminho = caminho_config(pasta)
         if os.path.isfile(caminho):
-            cfg_cru = cfg_core.ler_config(caminho)
+            try:
+                cfg_cru = cfg_core.ler_config(caminho)
+            except cfg_core.ErroConfig as exc:
+                # INI ilegível vira diagnóstico da CLI, sem traceback
+                # e sem gravar (devin PR #10).
+                raise ConfigError(str(exc)) from exc
             secao_crua = cfg_core.secao_padrao(cfg_cru, SECAO)
             outra_chave = "before_date" if chave == "since_date" else "since_date"
             if cfg_cru.has_option(secao_crua, outra_chave):
