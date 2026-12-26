@@ -778,6 +778,21 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
     )
 
 
+def _comando_sem_dry_run() -> str:
+    """Comando sugerido = argv original sem --dry-run (devin PR #15).
+
+    Reproduz perfil, pasta real e todas as opções do lote revisado;
+    sem argv reconhecível, não sugere comando de gravação.
+    """
+    import shlex
+
+    argv = list(sys.argv[1:])
+    if "tags" not in argv and "cleanup" not in argv:
+        return ""
+    argv = [a for a in argv if a != "--dry-run"]
+    return "dzdl " + " ".join(shlex.quote(a) for a in argv)
+
+
 def _apresentacao(settings: settings_mod.Settings):
     """Painel no accent + densidade/layout resolvidos das flags/config."""
     return apresentacao(
@@ -4610,19 +4625,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
             ]
             for chave, caminhos in sorted(dups.items()):
                 blocos_dup.append(ap.painel("GRUPO", pares=[("Chave", chave), ("Arquivos", len(caminhos))]))
-                blocos_dup.extend(
-                    _retro.blocos_itens_simples(
-                        ap,
-                        [
-                            (
-                                _curto(caminho, pasta),
-                                "inalterado" if i == 0 else "atencao",
-                                [("Resultado", "mantido" if i == 0 else "sobra")],
-                            )
-                            for i, caminho in enumerate(caminhos)
-                        ],
-                    )
+                mantido = next(
+                    (c for c in caminhos if "_duplicatas" not in c.split(os.sep)),
+                    caminhos[0] if caminhos else "",
                 )
+                itens_dup = []
+                for caminho in caminhos:
+                    if "_duplicatas" in caminho.split(os.sep):
+                        itens_dup.append(
+                            (_curto(caminho, pasta), "inalterado", [("Resultado", "já em _duplicatas")])
+                        )
+                    elif caminho == mantido:
+                        itens_dup.append((_curto(caminho, pasta), "inalterado", [("Resultado", "mantido")]))
+                    else:
+                        itens_dup.append((_curto(caminho, pasta), "atencao", [("Resultado", "sobra")]))
+                blocos_dup.extend(_retro.blocos_itens_simples(ap, itens_dup))
             blocos_dup.append(
                 ap.resumo(
                     "Resumo",
@@ -5166,7 +5183,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         f"Tags: {alterados} arquivo(s) {'seriam alterados' if dry else 'alterado(s)'}"
                     ),
                     status_conclusao="atencao" if erros_tags else "alterado",
-                    comando=(f"dzdl tags {_curto(pasta)}" if dry and alterados else ""),
+                    comando=_comando_sem_dry_run() if dry and alterados else "",
                     rotulo_comando="Para aplicar",
                 )
             )
@@ -5224,7 +5241,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Pastas vazias", len(resultado["pastas_vazias"]), "pasta(s)"),
                     ],
                     conclusao=f"Cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}",
-                    comando="" if apagar or not total else f"dzdl cleanup {_curto(pasta)} --apagar",
+                    comando=(
+                        ""
+                        if apagar or not total
+                        else (_comando_sem_dry_run() + " --apagar" if _comando_sem_dry_run() else "")
+                    ),
                     rotulo_comando="Para apagar",
                 ),
             )

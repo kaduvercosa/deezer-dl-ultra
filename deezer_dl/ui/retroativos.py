@@ -68,15 +68,19 @@ def blocos_tags(ap: Any, detalhes: dict[str, list[tuple[str, list[str]]]]) -> li
             pares.append(("Álbum", album))
         pares.append(("Arquivos", f"{len(por_arquivo)} alterado(s)"))
         blocos.append(ap.painel("ÁLBUM", pares=pares))
-        itens = [
-            BlocoItem(
-                titulo=rel,
-                status="alterado",
-                indice=(i, len(por_arquivo)),
-                diffs=[diff_de_texto(d) for d in diffs],
+        itens = []
+        for i, (rel, diffs) in enumerate(sorted(por_arquivo.items()), 1):
+            estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
+            textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
+            itens.append(
+                BlocoItem(
+                    titulo=rel,
+                    status="alterado",
+                    indice=(i, len(por_arquivo)),
+                    detalhes=textos,
+                    diffs=estruturados,
+                )
             )
-            for i, (rel, diffs) in enumerate(sorted(por_arquivo.items()), 1)
-        ]
         blocos.append(ap.blocos_itens(itens))
     return blocos
 

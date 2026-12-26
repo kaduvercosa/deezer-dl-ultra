@@ -35,3 +35,16 @@ def test_blocos_tags_nome_uma_vez_dedup_local_catalogo():
     assert "[+]" in texto
     # Caminho não repete por campo (foto do Eduardo).
     assert texto.count("01. Faixa.mp3:") == 0
+
+
+def test_blocos_tags_remocao_textual_nao_vira_diff_quebrado():
+    ap = apresentacao("", largura=72)
+    texto = juntar_blocos(
+        *blocos_tags(
+            ap,
+            {"Artista — Álbum": [("01. Faixa.mp3", ["GENRE: removida (toggle)", "COMMENT: ordem canônica"])]},
+        )
+    )
+    assert "GENRE: removida (toggle)" in texto
+    assert "COMMENT: ordem canônica" in texto
+    assert "~ G:" not in texto
