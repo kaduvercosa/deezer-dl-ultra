@@ -73,6 +73,7 @@ class Album:
     link: str = ""
     artista_link: str = ""
     duracao_segundos: float | None = None
+    record_type: str = ""  # album | ep | single | compilation (API pública)
 
 
 @dataclass

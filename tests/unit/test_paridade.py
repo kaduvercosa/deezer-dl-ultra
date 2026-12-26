@@ -254,18 +254,16 @@ def test_capa_playlist_agrupa_por_album(monkeypatch):
 def test_capa_fallback_deezer(monkeypatch):
     from deezer_dl.downloads import capa as capa_mod
 
-    async def sem_apple(*a, **kw):
-        return None, "", "sem prova"
-
-    monkeypatch.setattr("ultra_core.apple.capa.get_apple_hq_cover", sem_apple)
-
+    # conftest troca a busca Apple por fake sem rede com motivo;
+    # o fallback Deezer exibe esse motivo em vez de escondê-lo.
     class Cliente:
         def baixar_capa(self, url, **kw):
             return b"jpg"
 
     faixa = _faixa(capa_url="https://x/y.jpg")
     dados, origem = capa_mod.buscar_capa_album(Settings(og_cover=True), Cliente(), [faixa])
-    assert dados == b"jpg" and origem == "Deezer"
+    assert dados == b"jpg"
+    assert origem == "Deezer (Apple: sem rede nos testes)"
 
 
 def test_letra_servico_motor_falso(tmp_path):

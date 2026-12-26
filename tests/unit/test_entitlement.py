@@ -260,7 +260,7 @@ def test_download_fallback_avisa_e_comment_real(tmp_path):
     faixa = Faixa(id="1", titulo="Faixa", artista="Artista", album="Álbum", numero=1)
     resultado = baixar_faixa(settings, _ClienteFake("MP3 128 kbps"), faixa, str(tmp_path / "dl"))
     assert resultado.qualidade_real == "MP3 128 kbps"
-    assert "fallback de qualidade" in resultado.aviso
+    assert "fallback:" in resultado.aviso
     comentario = ler_comentario(resultado.caminho)
     assert "MP3 128 kbps" in comentario
     assert "320" not in comentario
@@ -298,7 +298,7 @@ def test_atalho_resumo_traz_aviso_fallback():
     atalho_mod.registrar([resultado])
     resumo = atalho_mod.resumo_texto()
     assert "Aviso: Artista — Faixa" in resumo
-    assert "fallback de qualidade" in resumo
+    assert "fallback:" in resumo
     dados = json.loads(atalho_mod.resumo_json())
     assert dados["itens"][0]["aviso"] == resultado.aviso
     atalho_mod._CONTAGEM.update({"baixadas": 0, "existentes": 0, "falhas": 0})
@@ -401,7 +401,7 @@ def test_entitlement_valores_texto_e_numero():
 def test_aviso_fallback_rotulo_desconhecido_sem_falso_sucesso():
     aviso = aviso_fallback(2, "qualidade desconhecida", "")
     assert "não provada" in aviso
-    assert "sem falso sucesso" in aviso
+    assert "qualidade não provada" in aviso
 
 
 @pytest.mark.parametrize(

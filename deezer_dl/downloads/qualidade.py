@@ -218,28 +218,17 @@ def aviso_fallback(
     pedida = _ROTULOS_PEDIDOS.get(qualidade_pedida, str(qualidade_pedida))
     posto = posto_qualidade(qualidade_real, codec)
     if posto is None:
-        return (
-            f"qualidade real não provada: pedido {pedida}, entregue "
-            f"{qualidade_real or 'desconhecida'} sem bits/taxa/bitrate sondados "
-            "(não contar como sucesso na qualidade pedida; sem falso sucesso)"
-        )
+        return f"qualidade não provada: pedido {pedida}, entregue {qualidade_real or 'desconhecida'}"
     if posto >= qualidade_pedida:
         return ""
     if qualidade_pedida == QUALIDADE_HIRES and posto == 2:
         texto = (
-            f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
-            "(formato FLAC foi entregue, mas sem Hi-Res provado nesta faixa/conta; "
-            "a entrega até CD, sozinha, não prova se o limite é entitlement, "
-            "catálogo/formato ou região)"
+            f"fallback: pedido {pedida}, entregue {qualidade_real} (sem Hi-Res provado; causa não provada)"
         )
     else:
-        texto = (
-            f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
-            "(abaixo do pedido; sem o motivo da Media API não dá para afirmar "
-            "se foi entitlement, formato/catálogo ou região)"
-        )
+        texto = f"fallback: pedido {pedida}, entregue {qualidade_real} (causa não provada)"
     if motivo:
-        texto += f" Motivo registrado: {motivo}"
+        texto += f"; motivo: {motivo}"
     return texto
 
 

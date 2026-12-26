@@ -225,12 +225,5 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
     if relatorio.get("motivo"):
         linhas.append(f"resultado: falhou -- {relatorio['motivo']}")
     elif relatorio.get("aviso"):
-        linhas.append(
-            "resultado: baixou com fallback/aviso -- não é sucesso na qualidade pedida"
-            + (
-                " (Hi-Res não confirmado)"
-                if relatorio.get("qualidade_pedida") == 3 and relatorio.get("sucesso_hires") is False
-                else ""
-            )
-        )
+        linhas.append("resultado: fallback (não é a qualidade pedida)")
     return linhas
