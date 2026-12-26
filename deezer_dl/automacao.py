@@ -489,8 +489,16 @@ class Sessao:
             except Exception as exc:
                 logger.debug("Falha ao fechar o cliente HTTP: %s", exc)
 
-    def registrar_lancamento(self, ev: dict[str, Any]) -> None:
-        """Um lançamento terminou: on_complete/on_error + webhook/ntfy dele."""
+    def registrar_lancamento(
+        self, ev: dict[str, Any] | None = None, *, cfg: ConfigHooks | None = None
+    ) -> None:
+        """Um lançamento terminou: on_complete/on_error + webhook/ntfy dele.
+
+        ``cfg`` é a config efetiva deste lançamento (item da fila
+        com flags próprias); sem ela vale a da sessão.
+        """
+        ev = ev or {}
+        cfg = cfg or self.cfg
         self.lancamentos += 1
         resumo = ev.get("resumo") or {}
         self.faixas_novas += int(ev.get("faixas_novas") or 0)
@@ -498,15 +506,13 @@ class Sessao:
         if not ev.get("completo"):
             self.incompletos += 1
         try:
-            comando = self.cfg.on_complete if ev.get("completo") else self.cfg.on_error
+            comando = cfg.on_complete if ev.get("completo") else cfg.on_error
             if comando:
-                executar_comando(comando, ev, timeout=self.cfg.timeout_comando, avisar=self.avisar)
-            if self.cfg.webhook_url and "lancamento_concluido" in self.cfg.webhook_eventos:
-                enviar_webhook(
-                    self._http(), self.cfg.webhook_url, ev, self.cfg.webhook_segredo, avisar=self.avisar
-                )
-            if self.cfg.ntfy and "lancamento_concluido" in self.cfg.ntfy_eventos:
-                enviar_ntfy(self._http(), self.cfg.ntfy, ev, self.cfg.ntfy_token, avisar=self.avisar)
+                executar_comando(comando, ev, timeout=cfg.timeout_comando, avisar=self.avisar)
+            if cfg.webhook_url and "lancamento_concluido" in cfg.webhook_eventos:
+                enviar_webhook(self._http(), cfg.webhook_url, ev, cfg.webhook_segredo, avisar=self.avisar)
+            if cfg.ntfy and "lancamento_concluido" in cfg.ntfy_eventos:
+                enviar_ntfy(self._http(), cfg.ntfy, ev, cfg.ntfy_token, avisar=self.avisar)
         except Exception as exc:  # hook com defeito não derruba o download
             logger.warning("Hook falhou: %s", exc, exc_info=True)
 

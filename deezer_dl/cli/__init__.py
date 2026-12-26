@@ -518,7 +518,9 @@ def _parser() -> argparse.ArgumentParser:
     fila_repetir = fila_sub.add_parser("repetir", help="devolve à fila os que falharam")
     fila_repetir.add_argument("--atalho", action="store_true")
     fila_retry = fila_sub.add_parser("retry", help="baixa de novo só o que falhou")
-    fila_retry.add_argument("numero", nargs="?", type=int, default=0, help="só o N-ésimo falho")
+    fila_retry.add_argument(
+        "numero", nargs="?", type=int, default=None, help="só o item N da listagem (falho)"
+    )
     _flags_download(fila_retry)
     fila_retry.add_argument("--simular", action="store_true", help="só lista o que tentaria")
     fila_retry.add_argument("--atalho", action="store_true")
@@ -533,7 +535,9 @@ def _parser() -> argparse.ArgumentParser:
     fila_limpar.add_argument("--falhados", action="store_true")
     fila_limpar.add_argument("--atalho", action="store_true")
     fila_baixar = fila_sub.add_parser("baixar", help="baixa o que está na fila única")
-    fila_baixar.add_argument("numero", nargs="?", type=int, default=0, help="só o N-ésimo pendente")
+    fila_baixar.add_argument(
+        "numero", nargs="?", type=int, default=None, help="só o item N da listagem (pendente)"
+    )
     _flags_download(fila_baixar)
     fila_baixar.add_argument("--simular", action="store_true", help="só lista o que baixaria")
     fila_baixar.add_argument("--atalho", action="store_true")
@@ -1088,6 +1092,8 @@ def _indice_faixa(resultado: ResultadoItem, total: int) -> str:
 # igual ao juntar_blocos dos irmãos. O Atalho não usa isto (texto
 # puro próprio) e o primeiro bloco da execução não leva respiro.
 _bloco_emitido = False
+# (comando, ação) do último parse, p/ o resumo do Atalho no main.
+_COMANDO_ATUAL: tuple[str, str] = ("", "")
 
 
 def _respiro() -> None:
@@ -1620,25 +1626,37 @@ def _avisar_hook(mensagem: str, *, info: bool = False) -> None:
     print(mensagem if info else f"[!] {mensagem}", file=sys.stderr if not info else sys.stdout)
 
 
+_AVISOS_AUTOMACAO: set[str] = set()
+
+
 def _sessao_automacao(
     args: argparse.Namespace, settings: settings_mod.Settings
-) -> automacao_mod.Sessao | None:
+) -> tuple[automacao_mod.Sessao, automacao_mod.ConfigHooks] | None:
+    """Sessão única + config efetiva DESTE lançamento.
+
+    A sessão agrega e fecha uma vez (on_finish/rescan); já
+    on_complete/on_error/webhook/ntfy do lançamento usam a config
+    do item atual -- dois itens da fila com --on-complete
+    diferentes executam cada um o seu, não o do primeiro.
+    """
     global _SESSAO_AUTOMACAO
-    if _SESSAO_AUTOMACAO is not None:
-        return _SESSAO_AUTOMACAO
     cfg, avisos = automacao_mod.carregar(
         settings, args, segredos_ini=settings_mod.ler_segredos_automacao(_pasta_perfil(args))
     )
     for aviso in avisos:
-        _avisar_hook(aviso)
-    if not cfg.algo_ligado():
-        return None
-    _SESSAO_AUTOMACAO = automacao_mod.Sessao(cfg, avisar=_avisar_hook)
-    return _SESSAO_AUTOMACAO
+        if aviso not in _AVISOS_AUTOMACAO:
+            _AVISOS_AUTOMACAO.add(aviso)
+            _avisar_hook(aviso)
+    if _SESSAO_AUTOMACAO is None:
+        if not cfg.algo_ligado():
+            return None
+        _SESSAO_AUTOMACAO = automacao_mod.Sessao(cfg, avisar=_avisar_hook)
+    return _SESSAO_AUTOMACAO, cfg
 
 
 def _fechar_sessao_automacao(ok: bool = True) -> None:
     global _SESSAO_AUTOMACAO, _SESSAO_OK
+    _AVISOS_AUTOMACAO.clear()
     sessao, _SESSAO_AUTOMACAO = _SESSAO_AUTOMACAO, None
     ok_final, _SESSAO_OK = _SESSAO_OK, True
     if sessao is not None:
@@ -1688,9 +1706,10 @@ def _eventos_e_hooks(
                 ),
                 file=sys.stderr,
             )
-    sessao = _sessao_automacao(args, settings)
-    if sessao is None:
+    sessao_cfg = _sessao_automacao(args, settings)
+    if sessao_cfg is None:
         return
+    sessao, cfg_lancamento = sessao_cfg
     falhas = sum(1 for r in resultados if r.erro)
     novas = sum(1 for r in resultados if r.caminho and not r.pulada and not r.erro)
     puladas = sum(1 for r in resultados if r.pulada and not r.erro)
@@ -1700,7 +1719,8 @@ def _eventos_e_hooks(
     primeira = plano.faixas[0] if plano.faixas else None
     qualidades = sorted({r.qualidade_real for r in resultados if r.qualidade_real and not r.erro})
     sessao.registrar_lancamento(
-        {
+        cfg=cfg_lancamento,
+        ev={
             "evento": "lancamento_concluido",
             "titulo": subtitulo or titulo,
             "artista": (primeira.artista_album or primeira.artista) if primeira else "",
@@ -1717,7 +1737,7 @@ def _eventos_e_hooks(
                 "falhas": falhas,
                 "puladas": puladas,
             },
-        }
+        },
     )
 
 
@@ -2263,7 +2283,7 @@ def _cmd_dl(
         codigo_diretos = _cmd_dl(args, diretos, codigos_por_alvo) if diretos else 0
         args_fila = argparse.Namespace(**vars(args))
         args_fila.acao = "baixar"
-        args_fila.numero = 0
+        args_fila.numero = None
         args_fila.simular = False
         codigo_fila = _cmd_fila(args_fila)
         if codigo_diretos == 3 and codigo_fila == 0:
@@ -3665,7 +3685,14 @@ def _mapa_flags_download() -> dict[str, bool]:
             escolhas = getattr(acao, "choices", None)
             if isinstance(escolhas, dict) and "dl" in escolhas:
                 for sub_acao in escolhas["dl"]._actions:
-                    if sub_acao.dest in ("alvos", "tag_only", "atalho", "atalho_json", "no_sentinel"):
+                    if sub_acao.dest in (
+                        "alvos",
+                        "tag_only",
+                        "atalho",
+                        "atalho_json",
+                        "no_sentinel",
+                        "perfil",
+                    ):
                         continue
                     leva_valor = sub_acao.nargs != 0
                     for opcao in sub_acao.option_strings:
@@ -3761,11 +3788,44 @@ def _rotulo_link_fila(dono: str, tipo: str, ident: str, nome: str) -> str:
     return f"[ {dono.upper()} · {rotulo_tipo} ] {nome or ident}"
 
 
+# Pares liga/desliga com atributos distintos no parser: a opção da
+# rodada vence a guardada do mesmo grupo (senão a precedência fixa
+# de _aplicar_opcoes ignorava o pedido da rodada).
+_GRUPOS_CONFLITANTES: tuple[tuple[str, ...], ...] = (
+    ("--multi-tags", "--no-multi-tags"),
+    ("--check-storage", "--no-check-storage"),
+    ("--og-cover", "--no-og-cover"),
+    ("-e", "--embed-art", "--no-embed-art", "--no-cover"),
+    ("--no-credits", "--with-credits"),
+)
+
+
+def _sem_grupos_da_rodada(flags_item: list[str], flags_rodada: list[str]) -> list[str]:
+    """Tira do item os grupos conflitantes definidos na rodada."""
+    nomes_rodada = {flag.partition("=")[0] for flag in flags_rodada}
+    grupos = [g for g in _GRUPOS_CONFLITANTES if nomes_rodada.intersection(g)]
+    if not grupos:
+        return flags_item
+    proibidas = {flag for grupo in grupos for flag in grupo}
+    return [flag for flag in flags_item if flag.partition("=")[0] not in proibidas]
+
+
 def _flags_do_item(item: dict[str, object]) -> list[str]:
     flags = item.get("flags")
-    if isinstance(flags, (list, tuple)):
-        return [str(flag) for flag in flags]
-    return []
+    brutas = [str(flag) for flag in flags] if isinstance(flags, (list, tuple)) else []
+    # Perfil não é flag de download: o do item manda, e entrada
+    # antiga com --perfil guardado não pode trocar a configuração
+    # (item do perfil padrão baixava no perfil da rodada).
+    limpas: list[str] = []
+    indice = 0
+    while indice < len(brutas):
+        nome, igual, _valor = brutas[indice].partition("=")
+        if nome in ("--perfil", "--profile"):
+            indice += 1 if igual else 2
+            continue
+        limpas.append(brutas[indice])
+        indice += 1
+    return limpas
 
 
 def _args_item_deezer(
@@ -3778,7 +3838,7 @@ def _args_item_deezer(
     o parser atual não conhece degrada p/ as da rodada, sem travar
     a fila inteira.
     """
-    flags_item = _flags_do_item(item)
+    flags_item = _sem_grupos_da_rodada(_flags_do_item(item), flags_rodada)
     argv = ["dl", str(item["link"]), *flags_item, *flags_rodada]
     try:
         args_item = _parser().parse_args(argv)
@@ -3849,7 +3909,13 @@ def _delegar_item_fila(
         if not simulacao and not so_tags:
             _mover_item_fila(item, "falhou", erro=motivo)
         return 1
-    argv = [*comando, "dl", link, *_flags_do_item(item), *(flags_rodada or [])]
+    argv = [
+        *comando,
+        "dl",
+        link,
+        *_sem_grupos_da_rodada(_flags_do_item(item), flags_rodada or []),
+        *(flags_rodada or []),
+    ]
     # Restrições da rodada valem também p/ o dono: --tag-only nunca
     # vira download normal no programa delegado.
     if so_tags:
@@ -4137,16 +4203,26 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         # delegados intercalados na ordem em que entraram, nunca
         # "só Deezer primeiro" nem alheio esquecido na fila.
         alvos = [i for i in itens if i["estado"] == alvo_estado]
-        numero = int(getattr(args, "numero", 0) or 0)
-        if numero:
-            if not 1 <= numero <= len(alvos):
+        numero = getattr(args, "numero", None)
+        if numero is not None:
+            # Número é o da listagem (global, igual remover): copiar
+            # o número exibido nunca seleciona outro item, e 0/-1
+            # explícito é erro, não "todos".
+            if not 1 <= numero <= len(itens):
                 print(
-                    f"fila: {acao} {numero} não existe: {len(alvos)} item(ns) "
-                    f"{'falho(s)' if acao == 'retry' else 'pendente(s)'}",
+                    f"fila: {acao} {numero} não existe: {len(itens)} item(ns) na fila",
                     file=sys.stderr,
                 )
                 return 2
-            alvos = [alvos[numero - 1]]
+            escolhido = itens[numero - 1]
+            if escolhido["estado"] != alvo_estado:
+                print(
+                    f"fila: item {numero} está {escolhido['estado']}, "
+                    f"não {'falho' if acao == 'retry' else 'pendente'}",
+                    file=sys.stderr,
+                )
+                return 2
+            alvos = [escolhido]
         # --simular só lista; --dry-run simula o plano de verdade
         # (comportamento anterior, item legado inclusive).
         simular = bool(getattr(args, "simular", False))
@@ -7148,6 +7224,8 @@ def _main_interno(argv: list[str] | None = None) -> int:
         os.environ["NO_COLOR"] = "1"
     comando = _ALIASES.get(args.comando or "", args.comando or "")
     args.comando = comando or None
+    global _COMANDO_ATUAL
+    _COMANDO_ATUAL = (comando, str(getattr(args, "acao", "") or ""))
     try:
         if args.reset:
             return assistente.executar(_pasta_perfil(args), reiniciar=True)
@@ -7395,8 +7473,9 @@ def _configurar_logging(argv: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
-    global _bloco_emitido
+    global _bloco_emitido, _COMANDO_ATUAL
     _bloco_emitido = False
+    _COMANDO_ATUAL = ("", "")
     bruto = list(sys.argv[1:] if argv is None else argv)
     _configurar_demora_da_cli(bruto)
     _configurar_logging(bruto)
@@ -7415,9 +7494,9 @@ def main(argv: list[str] | None = None) -> int:
         # Resumo total só em comando de download; adicionar/listar/
         # config já imprimiram a confirmação em texto puro e um
         # resumo 0 de 0 por cima só confundia o Atalho.
-        tokens = [token for token in bruto if not token.startswith("-")]
-        comando = _ALIASES.get(tokens[0], tokens[0]) if tokens else ""
-        acao = tokens[1] if len(tokens) > 1 else ""
+        # Comando/ação já interpretados pelo parser: opção global
+        # com valor (--perfil Casa) não desloca a classificação.
+        comando, acao = _COMANDO_ATUAL
         eh_download = comando in ("dl", "retry") or (comando == "fila" and acao in ("baixar", "retry"))
         atalho_mod.EMISSOR.fechar()
         if eh_download:

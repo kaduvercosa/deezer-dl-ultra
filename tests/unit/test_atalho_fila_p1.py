@@ -298,3 +298,70 @@ def test_delegado_dry_run_sem_programa_nao_mexe_na_fila(tmp_path, monkeypatch) -
     assert codigo == 1
     assert caminho.exists()  # continua pendente, sem .falhou
     assert not list(tmp_path.glob("*.falhou"))
+
+
+def test_fila_numero_global_e_zero_invalido(tmp_path, monkeypatch, capsys):
+    """Devin integração: número da listagem é global; 0 não é todos."""
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr("deezer_dl.fila.buscar_nome", lambda link, **kw: "Artista — Álbum")
+    for album in ("111", "222", "333"):
+        assert cli.main(["adicionar", f"https://www.deezer.com/album/{album}"]) == 0
+    cli._mover_item_fila(cli._itens_fila()[0], "falhou", erro="rede")
+    capsys.readouterr()
+    baixados = []
+    monkeypatch.setattr(cli, "_cmd_dl", lambda args, alvos=None, codigos=None: baixados.append(alvos[0]) or 0)
+    # Listagem: 1 falhou, 2 pendente, 3 pendente. baixar 2 = item 2.
+    assert cli.main(["fila", "baixar", "2"]) == 0
+    assert baixados == ["https://www.deezer.com/album/222"]
+    # baixar 1 (falho) e retry 3 (pendente) são erro de estado.
+    assert cli.main(["fila", "baixar", "1"]) == 2
+    assert cli.main(["fila", "retry", "3"]) == 2
+    # 0/-1 explícitos não processam a fila inteira.
+    assert cli.main(["fila", "baixar", "0"]) == 2
+    assert cli.main(["fila", "retry", "0"]) == 2
+    assert len(baixados) == 1
+
+
+def test_flags_perfil_e_grupos_conflitantes():
+    """Devin integração: perfil fora das flags; rodada vence grupo."""
+    import argparse
+
+    from deezer_dl.cli import _args_item_deezer, _flags_do_item, _flags_guardadas
+
+    item = {
+        "link": "https://www.deezer.com/track/1",
+        "perfil": "",
+        "flags": ["--perfil", "Casa", "--no-embed-art"],
+    }
+    assert _flags_do_item(item) == ["--no-embed-art"]
+    item2 = {"link": "https://www.deezer.com/track/1", "perfil": "", "flags": ["--profile=Casa"]}
+    assert _flags_do_item(item2) == []
+    args = argparse.Namespace(_argv_bruto=["--perfil", "Casa", "fila", "baixar", "--embed-art"])
+    assert _flags_guardadas(args) == ["--embed-art"]
+    args_item = _args_item_deezer(argparse.Namespace(perfil="Casa"), item, ["--embed-art"])
+    assert args_item.embed_art and not args_item.no_embed_art
+    assert args_item.perfil == ""  # padrão do item, não o da rodada
+
+
+def test_on_complete_por_lancamento(monkeypatch):
+    """Devin integração: cada item executa o seu --on-complete."""
+    from deezer_dl import automacao
+
+    comandos = []
+    monkeypatch.setattr(automacao, "executar_comando", lambda comando, ev, **kw: comandos.append(comando))
+    sessao = automacao.Sessao(automacao.ConfigHooks(on_complete="echo A"))
+    sessao.registrar_lancamento({"completo": True, "resumo": {}})
+    sessao.registrar_lancamento(
+        {"completo": True, "resumo": {}}, cfg=automacao.ConfigHooks(on_complete="echo B")
+    )
+    assert comandos == ["echo A", "echo B"]
+
+
+def test_atalho_resumo_com_perfil_global(tmp_path, monkeypatch, capsys):
+    """Devin integração: --perfil Casa não desloca comando/ação."""
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    codigo = cli.main(["--perfil", "Casa", "dl", "--atalho-json", "https://example.com/quebrado"])
+    saida = capsys.readouterr().out
+    assert codigo == 1
+    assert "1 falha(s) de 1." in saida
+    assert '"ok": false' in saida
