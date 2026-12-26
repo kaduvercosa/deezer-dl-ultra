@@ -83,7 +83,19 @@ def destino_curto(caminho: str) -> str:
         partes = resto.split("/", 1)
         if len(partes) == 2 and partes[1].startswith("Documents"):
             return "~/" + partes[1]
-    casa = os.path.expanduser("~").replace("\\", "/").rstrip("/")
-    if casa and (texto == casa or texto.startswith(casa + "/")):
-        return "~" + texto[len(casa) :]
+    # Home no Windows é USERPROFILE (expanduser ignora HOME lá) e
+    # shells tipo Git Bash definem HOME: aceitar os dois, o prefixo
+    # mais longo primeiro. Comparação sem caixa só em caminho com
+    # drive/UNC ou no próprio Windows (POSIX é sensível a caixa).
+    candidatas = {
+        valor.replace("\\", "/").rstrip("/")
+        for valor in (os.path.expanduser("~"), os.environ.get("HOME", ""), os.environ.get("USERPROFILE", ""))
+        if valor and valor != "~"
+    }
+    sem_caixa = os.name == "nt" or texto[1:3] == ":/" or texto.startswith("//")
+    comparavel = texto.casefold() if sem_caixa else texto
+    for casa in sorted(candidatas, key=len, reverse=True):
+        prefixo = casa.casefold() if sem_caixa else casa
+        if comparavel == prefixo or comparavel.startswith(prefixo + "/"):
+            return "~" + texto[len(casa) :]
     return texto

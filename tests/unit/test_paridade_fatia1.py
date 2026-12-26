@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -245,6 +246,25 @@ def _settings_hooks(tmp_path, **kw):
     return Settings(directory=str(tmp_path), **kw)
 
 
+def _comando_hook(marcador, prefixo, variavel=None):
+    """Comando de hook válido no sh e no cmd.exe, gravando UTF-8.
+
+    ``echo completo-$VAR >> caminho`` é sintaxe só do sh: no
+    Windows o cmd.exe grava ``$VAR`` literal (lá é ``%VAR%``) e o
+    ``echo`` sai na codepage OEM, não em UTF-8. O que está sob
+    teste é o hook rodar no shell com as variáveis DEEZER_DL_* no
+    ambiente -- então o comando é o próprio Python lendo o
+    ambiente e anexando ao marcador (caminho em as_posix p/ não
+    virar escape dentro da string do -c no Windows).
+    """
+    valor = f"os.environ['{variavel}']" if variavel else "''"
+    codigo = (
+        f"import os; open('{marcador.as_posix()}', 'a', encoding='utf-8')"
+        f".write('{prefixo}' + {valor} + chr(10))"
+    )
+    return f'"{sys.executable}" -c "{codigo}"'
+
+
 def test_on_flags_honradas_e_sessao_uma_vez(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
     marcador = tmp_path / "hooks.log"
@@ -253,14 +273,14 @@ def test_on_flags_honradas_e_sessao_uma_vez(tmp_path, monkeypatch):
             "dl",
             "x",
             "--on-complete",
-            f"echo completo-$DEEZER_DL_TITULO >> {marcador}",
+            _comando_hook(marcador, "completo-", "DEEZER_DL_TITULO"),
             "--on-finish",
-            f"echo fim-$DEEZER_DL_LANCAMENTOS >> {marcador}",
+            _comando_hook(marcador, "fim-", "DEEZER_DL_LANCAMENTOS"),
         ]
     )
     settings = _settings_hooks(tmp_path)
     cli._aplicar_flags(args, settings)
-    assert settings.on_complete.startswith("echo completo")
+    assert "DEEZER_DL_TITULO" in settings.on_complete and marcador.as_posix() in settings.on_complete
     from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
 
     plano = PlanoLote(faixas=[_faixa()], pasta=str(tmp_path))
@@ -275,7 +295,7 @@ def test_on_flags_honradas_e_sessao_uma_vez(tmp_path, monkeypatch):
 def test_on_error_quando_incompleto(tmp_path, monkeypatch):
     monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
     marcador = tmp_path / "erro.log"
-    args = cli._parser().parse_args(["dl", "x", "--on-error", f"echo erro >> {marcador}"])
+    args = cli._parser().parse_args(["dl", "x", "--on-error", _comando_hook(marcador, "erro")])
     settings = _settings_hooks(tmp_path)
     cli._aplicar_flags(args, settings)
     from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem

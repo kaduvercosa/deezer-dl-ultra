@@ -123,8 +123,15 @@ def _executar(tmp_path, monkeypatch, capsys, *, largura, workers, tipo="album", 
 def test_destino_curto_container_ios_e_home(monkeypatch, tmp_path):
     assert destino_curto(CONTAINER) == "~/Documents/Deezer Downloads"
     assert destino_curto(CONTAINER + "/Artista - Álbum") == "~/Documents/Deezer Downloads/Artista - Álbum"
+    # HOME e USERPROFILE juntos: expanduser no Windows usa
+    # USERPROFILE e ignora HOME (mesmo padrão de test_container_ios).
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert destino_curto(str(tmp_path / "Musica")) == "~/Musica"
+    # Caminho Windows com drive e caixa diferente da home gravada.
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\Eduardo")
+    assert destino_curto(r"C:\Users\Eduardo\Music\Deezer Downloads") == "~/Music/Deezer Downloads"
+    assert destino_curto(r"c:\users\eduardo\Music") == "~/Music"
     assert destino_curto("/Volumes/Externo/Musica") == "/Volumes/Externo/Musica"
     assert destino_curto("") == ""
 
