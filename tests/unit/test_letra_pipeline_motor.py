@@ -332,3 +332,35 @@ def test_kwargs_prazo_e_motor_do_lote(monkeypatch):
     motor, sessao = real.criar_motor(Settings())
     real.fechar_motor(motor, sessao)
     real.fechar_motor(None, None)
+
+
+def test_deadline_exceeded_sem_letra_limita_nativa_a_reserva(tmp_path, monkeypatch):
+    """Devin #31: cascata esgotada não dá 45s novos à nativa."""
+    import importlib
+
+    real = importlib.reload(servico)
+    monkeypatch.setattr(real, "RESERVA_NATIVA_S", 0.2)
+    faixa = _faixas(1)[0]
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+
+    class ClienteNativoLento:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            time.sleep(2)
+            return "[00:01.00]linha", True
+
+    inicio = time.monotonic()
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativoLento(),
+        prefetch={
+            "tipo": "sem_letra",
+            "result": {"success": False, "deadline_exceeded": True},
+        },
+    )
+    assert time.monotonic() - inicio < 1.0
+    assert resultado["success"] is False

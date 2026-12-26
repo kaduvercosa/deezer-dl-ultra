@@ -1335,7 +1335,13 @@ def completar_letra(
     # Teto total da faixa vale somando cascata + nativa e as saídas
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
-    expirada = isinstance(prefetch, dict) and prefetch.get("tipo") in ("expirada", "abandonada")
+    expirada = isinstance(prefetch, dict) and (
+        prefetch.get("tipo") in ("expirada", "abandonada")
+        or (
+            prefetch.get("tipo") == "sem_letra"
+            and bool((prefetch.get("result") or {}).get("deadline_exceeded"))
+        )
+    )
     prazo = time.monotonic() + (RESERVA_NATIVA_S if expirada else TEMPO_MAXIMO_LETRA_S)
     tem_nativa = (
         cliente is not None
