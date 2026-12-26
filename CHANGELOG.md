@@ -2,6 +2,13 @@
 
 ## Em desenvolvimento
 
+- Telas básicas/design igual qobuz/tidal em todos os modos:
+  comandos e rótulos antes de `:` em `accent_color`, explicações
+  na cor padrão, respiro entre painéis/etapas/blocos e quebra
+  alinhada na tela estreita — inclusive avisos de demora (com o
+  accent do usuário), fallback, erro, prompt e resumo. Erro de
+  uso em pt-BR com comandos quebrados; home respeita `COLUMNS`
+  (DZDL no estreito). JSON/completion/Atalho seguem texto puro.
 - Existente incompleto é auditado e completado com certeza, sem
   rebaixar áudio íntegro: integridade por tamanho/duração/codec/
   bits/taxa (ffprobe e decode `ffmpeg -xerror` quando disponível,

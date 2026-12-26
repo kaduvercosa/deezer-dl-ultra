@@ -299,7 +299,7 @@ def test_devin_busca_dry_run_nao_grava_fila_nem_historico(tmp_path, monkeypatch,
     monkeypatch.setattr("builtins.input", lambda _p="": "f 1")
     assert cli.main(["search", "daft", "-t", "artist", "--interativo", "--enfileirar", "--dry-run"]) == 0
     saida = capsys.readouterr().out
-    assert "dry-run" in saida
+    assert "Simulação:" in saida
     assert not list((tmp_path / "fila-unica").glob("*.link"))
     assert not (cfg / "search-history.txt").exists()
 

@@ -17,7 +17,7 @@ import threading
 from collections.abc import Callable
 
 from deezer_dl import __version__
-from deezer_dl.ui.apresentacao import apresentacao, terminal
+from deezer_dl.ui.apresentacao import apresentacao, largura_terminal, terminal
 
 _LOGO_FONT = {
     "A": ["01110", "10001", "11111", "10001", "10001"],
@@ -287,11 +287,9 @@ def _largura_terminal(largura: int | None, ui_density: str) -> int:
         return max(24, int(largura))
     if ui_density == "compact":
         return 48
-    try:
-        cols = os.get_terminal_size().columns
-    except OSError:
-        cols = 72
-    return max(24, min(cols, 110))
+    # shutil respeita COLUMNS e o fd; os.get_terminal_size() sozinho
+    # ignorava COLUMNS e a home estourava a tela estreita (a-Shell).
+    return largura_terminal()
 
 
 def home_texto(

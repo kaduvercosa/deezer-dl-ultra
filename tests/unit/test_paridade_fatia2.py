@@ -249,7 +249,7 @@ def test_search_interativo_drilldown_e_baixar(cli_busca, monkeypatch, capsys):
     assert codigo == 0
     achados = [os.path.join(r, f) for r, _d, fs in os.walk(destino) for f in fs]
     assert any(f.endswith(".mp3") for f in achados)
-    assert "baixando" in capsys.readouterr().out
+    assert "Baixando:" in capsys.readouterr().out
 
 
 def test_search_interativo_enfileirar(cli_busca, monkeypatch, capsys):
@@ -260,7 +260,7 @@ def test_search_interativo_enfileirar(cli_busca, monkeypatch, capsys):
     itens = [json.loads(p.read_text()) for p in fila.glob("*.link")]
     assert itens and itens[0]["programa"] == "deezer"
     assert itens[0]["nome"] == "Daft Punk"
-    assert "fila: adicionado" in capsys.readouterr().out
+    assert "Fila: adicionado" in capsys.readouterr().out
 
 
 # -- pipeline -------------------------------------------------------------------

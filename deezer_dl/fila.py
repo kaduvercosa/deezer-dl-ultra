@@ -142,8 +142,12 @@ def main(argv: list[str] | None = None) -> int:
 
         acao = "adicionar" if args[0] == "add" else args[0]
         return cli_main(["fila", acao, *args[1:]])
+    from deezer_dl.ui.apresentacao import linha as _linha
+
     print(
-        "uso: python3 -m deezer_dl.fila nome|adicionar|listar|baixar|retry|repetir|remover|limpar ...",
+        _linha(
+            "Uso: python3 -m deezer_dl.fila nome|adicionar|listar|baixar|retry|repetir|remover|limpar ..."
+        ),
         file=sys.stderr,
     )
     return 2
