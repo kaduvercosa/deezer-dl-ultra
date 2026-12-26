@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- `tags` retroativo igual irmãos: além da normalização local,
+  busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
+  gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e
+  toggles (`--offline` fica só local); painel mostra examinados,
+  alterados, sem alteração, fonte e diff por arquivo/grupo
+  (incl. COMMENT ordem canônica), sem caminho absoluto gigante.
+  Todos os modos retroativos (library/stats/scan/duplicates/
+  cleanup/organize/lyrics/sync-db/retry/inspect) mostram caminho
+  curto/relativo no painel e nas listas; JSON segue completo.
+
 - Painel inicial com conteúdo igual qobuz/tidal (título, artista,
   tipo, ano, gravadora, gênero, faixas, duração; faixa/playlist/
   artista idem), buscando antes e reaproveitando no download.
