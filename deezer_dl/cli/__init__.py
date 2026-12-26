@@ -564,9 +564,13 @@ def _parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="não troca posição/total locais (playlist legada sem sentinela)",
             )
-            sp.add_argument("--tags-only", action="store_true")
-            sp.add_argument("--covers-only", action="store_true")
-            sp.add_argument("--both", action="store_true")
+            sp.add_argument(
+                "--tags-only", action="store_true", help="só tags (capa não é pesquisada nem alterada)"
+            )
+            sp.add_argument("--covers-only", action="store_true", help="só capas (nenhuma tag é regravada)")
+            sp.add_argument(
+                "--both", action="store_true", help="tags e capas (padrão; sem flag, pergunta no terminal)"
+            )
             sp.add_argument("--force-covers", action="store_true")
             sp.add_argument("--musicbrainz", action="store_true", help="grava IDs do MusicBrainz conferidos")
             sp.add_argument("--ffmpeg-location", default="", metavar="PASTA_OU_ARQUIVO")
@@ -798,6 +802,46 @@ def _nome_musica_artista(caminho: str) -> str:
     nome = f"{artista} - {titulo}" if artista else titulo
     nome = re.sub(r"\s+", " ", nome).strip()
     return nome[:53].rstrip() + "…" if len(nome) > 54 else nome
+
+
+def _escolher_modo_tags(args: argparse.Namespace) -> None:
+    """Pergunta só tags/só capas/ambos igual qobuz/tidal (só terminal).
+
+    Com --tags-only/--covers-only/--both, --offline, --json ou
+    --report não pergunta: flag manda, padrão é ambos. Sem terminal
+    interativo (script/cron/pipe/Atalho) também não pergunta.
+    """
+    if (
+        getattr(args, "tags_only", False)
+        or getattr(args, "covers_only", False)
+        or getattr(args, "both", False)
+        or getattr(args, "offline", False)
+        or getattr(args, "json", False)
+        or getattr(args, "report", "")
+    ):
+        return
+    try:
+        interativo = sys.stdin.isatty() and sys.stdout.isatty()
+    except (AttributeError, ValueError):
+        interativo = False
+    if not interativo:
+        return
+    print()
+    print("O que atualizar?")
+    print("  1) tags e capas   (padrão)")
+    print("  2) só tags        (a capa não é pesquisada nem alterada)")
+    print("  3) só capas       (nenhuma tag é regravada)")
+    try:
+        resposta = input("Escolha [1-3, Enter = 1]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        resposta = ""
+        print()
+    if resposta == "2":
+        args.tags_only = True
+    elif resposta == "3":
+        args.covers_only = True
+    elif resposta not in ("", "1"):
+        print(f"[!] Opção '{resposta}' não reconhecida: usando tags e capas.", file=sys.stderr)
 
 
 def _comando_sem_dry_run() -> str:
@@ -2721,17 +2765,26 @@ def _cmd_auth(args: argparse.Namespace) -> int:
         print(json.dumps(estado, ensure_ascii=False, indent=2))
         return 0 if estado.get("logado") else 1
     ap = _apresentacao(settings)
+    from deezer_dl.ui import retroativos as _retro
+
     if not estado.get("logado"):
-        print(
-            "\n".join(
-                ap.painel(
-                    "Conta Deezer",
-                    linhas=[
-                        "Login: sem sessão guardada (catálogo pela API pública; com ARL, gateway primeiro)",
-                        "Para baixar faixas completas: dzdl login --browser, --from-browser, --web ou --arl",
-                    ],
-                )
-            )
+        _retro.emitir(
+            ap.painel(
+                "CONTA",
+                pares=[
+                    ("Login", "sem sessão guardada"),
+                    ("Catálogo", "API pública; com ARL, gateway primeiro"),
+                ],
+            ),
+            ap.resumo(
+                "Resumo",
+                [("Sessão", "ausente", "login necessário p/ faixas completas")],
+                conclusao="Conta Deezer: sem login",
+                status_conclusao="atencao",
+                comando="dzdl login --browser",
+                rotulo_comando="Para entrar",
+                sufixo_comando="(ou --from-browser, --web, --arl)",
+            ),
         )
         return 1
     guardado = estado.get("guardado_em")
@@ -2755,14 +2808,16 @@ def _cmd_auth(args: argparse.Namespace) -> int:
             nota_validacao or "a API valida o token no uso da conta",
         )
     )
-    print(
-        "\n".join(
-            ap.painel(
-                "Conta Deezer",
-                pares=pares,
-                linhas=["Trocar de conta: dzdl login · Sair: dzdl logout"],
-            )
-        )
+    _retro.emitir(
+        ap.painel("CONTA", pares=pares),
+        ap.resumo(
+            "Resumo",
+            [("Sessão", "guardada", "valor nunca exibido")],
+            conclusao="Conta Deezer: logado",
+            comando="dzdl login",
+            rotulo_comando="Trocar de conta",
+            sufixo_comando="(sair: dzdl logout)",
+        ),
     )
     return 0
 
@@ -2772,15 +2827,38 @@ def _cmd_config(args: argparse.Namespace) -> int:
     if args.acao == "reset":
         return assistente.executar(pasta)
     if args.acao == "path":
-        print(settings_mod.caminho_config(pasta))
+        settings_path = _settings(args)
+        ap_path = _apresentacao(settings_path)
+        from deezer_dl.ui import retroativos as _retro
+
+        _retro.emitir(
+            ap_path.painel("CONFIGURAÇÃO", pares=[("Arquivo", _curto(settings_mod.caminho_config(pasta)))]),
+            ap_path.resumo(
+                "Resumo",
+                [("Arquivo", settings_mod.caminho_config(pasta), "")],
+                conclusao="Config: caminho do arquivo",
+            ),
+        )
         return 0
     if args.acao == "perfis":
         return _cmd_perfis(args)
     if args.acao == "completar":
         acrescentadas = settings_mod.completar(pasta)
-        print(
-            f"config completar: {len(acrescentadas)} chave(s) acrescentada(s)"
-            + (f" ({', '.join(acrescentadas)})" if acrescentadas else " -- nada faltava")
+        settings_comp = _settings(args)
+        ap_comp = _apresentacao(settings_comp)
+        from deezer_dl.ui import retroativos as _retro
+
+        _retro.emitir(
+            ap_comp.painel(
+                "CONFIGURAÇÃO",
+                pares=[("Arquivo", _curto(settings_mod.caminho_config(pasta)))],
+                linhas=[f"{chave}: acrescentada" for chave in acrescentadas],
+            ),
+            ap_comp.resumo(
+                "Resumo",
+                [("Acrescentadas", len(acrescentadas), "chave(s)")],
+                conclusao=f"Config completar: {len(acrescentadas)} chave(s) acrescentada(s)",
+            ),
         )
         return 0
     if args.acao == "preferencias":
@@ -2792,8 +2870,23 @@ def _cmd_config(args: argparse.Namespace) -> int:
         # ``definir`` valida o novo valor antes de gravar.
         if not args.chave or args.valor == "":
             raise DeezerUltraError("uso: dzdl config set <chave> <valor>")
+        antigo_valor = ""
+        try:
+            antigo_valor = str(getattr(_settings(args), args.chave, ""))
+        except Exception:
+            antigo_valor = ""
         novo = settings_mod.definir(args.chave, args.valor, pasta)
-        print(f"{args.chave}: {getattr(novo, args.chave)}")
+        ap_set = _apresentacao(novo)
+        from deezer_dl.ui import retroativos as _retro
+
+        _retro.emitir(
+            ap_set.painel_opcao_alterada(args.chave, antigo_valor, str(getattr(novo, args.chave))),
+            ap_set.resumo(
+                "Resumo",
+                [(args.chave, str(getattr(novo, args.chave)), "valor gravado")],
+                conclusao=f"Config: {args.chave} atualizado",
+            ),
+        )
         return 0
     settings = _settings(args)
     if args.acao == "get":
@@ -2819,17 +2912,21 @@ def _cmd_config(args: argparse.Namespace) -> int:
         print(json.dumps(dados, ensure_ascii=False, indent=2, default=str))
     else:
         ap = _apresentacao(settings)
-        print(
-            "\n".join(
-                ap.painel(
-                    "Configuração",
-                    pares=[(nome, str(valor)) for nome, valor in dados.items()],
-                    linhas=[
-                        f"Arquivo: {settings_mod.caminho_config(pasta)}",
-                        "Credencial não mora aqui: dzdl login / dzdl auth",
-                    ],
-                )
-            )
+        from deezer_dl.ui import retroativos as _retro
+
+        _retro.emitir(
+            ap.painel(
+                "CONFIGURAÇÃO",
+                pares=[("Arquivo", _curto(settings_mod.caminho_config(pasta)))]
+                + [(nome, str(valor) if str(valor).strip() else "(vazio)") for nome, valor in dados.items()],
+            ),
+            ap.resumo(
+                "Resumo",
+                [("Chaves", len(dados), "opção(ões)")],
+                conclusao="Configuração exibida (credencial não mora aqui)",
+                comando="dzdl config set <chave> <valor>",
+                rotulo_comando="Para alterar",
+            ),
         )
     return 0
 
@@ -2977,17 +3074,37 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     from deezer_dl.ui.apresentacao import terminal
 
+    term_doctor = terminal(settings.accent_color)
     print(
         render_doctor(
-            "Doctor -- deezer-dl-ultra",
+            "Doctor · saúde do ambiente",
             itens,
             acoes=[
                 ("dzdl login --browser", "abrir navegador e capturar ARL automaticamente"),
                 ("dzdl login --web", "página local 127.0.0.1:11113 (sem Playwright)"),
                 ("dzdl dl <url>", "baixar completo (ARL) ou --preview para 30s"),
             ],
-            largura=72,
-            terminal=terminal(settings.accent_color),
+            largura=term_doctor.width(max_width=110),
+            terminal=term_doctor,
+        )
+    )
+    ap_doctor = _apresentacao(settings)
+    from deezer_dl.ui import retroativos as _retro
+
+    falhas_doctor = sum(1 for nivel, _n, _d in itens if nivel == "FALHA")
+    avisos_doctor = sum(1 for nivel, _n, _d in itens if nivel == "aviso")
+    _retro.emitir(
+        ap_doctor.resumo(
+            "Resumo",
+            [
+                ("OK", sum(1 for nivel, _n, _d in itens if nivel == "ok"), "item(ns)"),
+                ("Avisos", avisos_doctor, "item(ns)"),
+                ("Falhas", falhas_doctor, "item(ns)"),
+            ],
+            conclusao=f"Doctor: {falhas_doctor} falha(s), {avisos_doctor} aviso(s)",
+            status_conclusao="erro" if falhas_doctor else ("atencao" if avisos_doctor else "alterado"),
+            comando="dzdl doctor --fix" if avisos_doctor or falhas_doctor else "",
+            rotulo_comando="Para corrigir",
         )
     )
     if canario is not None:
@@ -3000,25 +3117,76 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 def _cmd_perfis(args: argparse.Namespace) -> int:
     base = settings_mod.pasta_config_padrao()
-    print("padrão")
+    nomes = ["padrão"]
     pasta_perfis = os.path.join(base, "perfis")
     if os.path.isdir(pasta_perfis):
-        for nome in sorted(os.listdir(pasta_perfis)):
-            if os.path.isdir(os.path.join(pasta_perfis, nome)):
-                print(nome)
+        nomes += [
+            nome
+            for nome in sorted(os.listdir(pasta_perfis))
+            if os.path.isdir(os.path.join(pasta_perfis, nome))
+        ]
+    settings = _settings(args)
+    ap = _apresentacao(settings)
+    from deezer_dl.ui import retroativos as _retro
+
+    _retro.emitir(
+        ap.painel(
+            "PERFIS", pares=[("Atual", getattr(args, "perfil", "") or "padrão"), ("Total", len(nomes))]
+        ),
+        ap.legenda_cores(),
+        *_retro.blocos_itens_simples(
+            ap,
+            [
+                (
+                    nome,
+                    "alterado" if nome == (getattr(args, "perfil", "") or "padrão") else "inalterado",
+                    [("Uso", f"dzdl --perfil {nome} dl <url>" if nome != "padrão" else "sem --perfil")],
+                )
+                for nome in nomes
+            ],
+            total_verificados=len(nomes),
+        ),
+        ap.resumo(
+            "Resumo",
+            [("Perfis", len(nomes), "perfil(is)")],
+            conclusao=f"Perfis: {len(nomes)}",
+        ),
+    )
     return 0
 
 
 def _cmd_perfil(args: argparse.Namespace) -> int:
     if not args.nome:
-        print(f"perfil atual: {args.perfil or 'padrão'}")
         return _cmd_perfis(args)
     pasta = settings_mod.pasta_perfil(args.nome)
+    settings = _settings(args)
+    ap = _apresentacao(settings)
+    from deezer_dl.ui import retroativos as _retro
+
     if os.path.isfile(settings_mod.caminho_config(pasta)):
-        print(f"perfil já existe: {args.nome} (use --perfil {args.nome})")
+        _retro.emitir(
+            ap.painel("PERFIL", pares=[("Nome", args.nome), ("Estado", "já existe")]),
+            ap.resumo(
+                "Resumo",
+                [("Perfil", args.nome, "já existe")],
+                conclusao=f"Perfil {args.nome} já existe",
+                status_conclusao="atencao",
+                comando=f"dzdl --perfil {args.nome} dl <url>",
+                rotulo_comando="Para usar",
+            ),
+        )
         return 0
-    settings_mod.salvar(_settings(args), pasta)
-    print(f"perfil criado: {args.nome} (use --perfil {args.nome})")
+    settings_mod.salvar(settings, pasta)
+    _retro.emitir(
+        ap.painel("PERFIL", pares=[("Nome", args.nome), ("Estado", "criado")]),
+        ap.resumo(
+            "Resumo",
+            [("Perfil", args.nome, "criado")],
+            conclusao=f"Perfil {args.nome} criado",
+            comando=f"dzdl --perfil {args.nome} dl <url>",
+            rotulo_comando="Para usar",
+        ),
+    )
     return 0
 
 
@@ -3032,8 +3200,15 @@ def _cmd_completion(args: argparse.Namespace) -> int:
         for comando in COMANDOS:
             print(f"complete -c dzdl -n '__fish_use_subcommand' -a {comando}")
             print(f"complete -c deezer-dl -n '__fish_use_subcommand' -a {comando}")
+    elif args.shell in ("powershell", "pwsh"):
+        lista_ps = ",".join(f"'{c}'" for c in COMANDOS)
+        print(
+            "Register-ArgumentCompleter -CommandName dzdl,deezer-dl -ScriptBlock { "
+            f'param($wordToComplete) @({lista_ps}) | Where-Object {{ $_ -like "$wordToComplete*" }} | '
+            "ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) } }"
+        )
     else:
-        raise DeezerUltraError(f"shell não suportado: {args.shell} (use bash, zsh ou fish)")
+        raise DeezerUltraError(f"shell não suportado: {args.shell} (use bash, zsh, fish ou powershell)")
     return 0
 
 
@@ -3353,13 +3528,37 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 removidos += 1
             except OSError:
                 pass
-        print(f"fila: {removidos} link(s) removido(s)")
+        if atalho:
+            print(f"fila: {removidos} link(s) removido(s)")
+        else:
+            ap_limpar = _apresentacao(_settings(args))
+            from deezer_dl.ui import retroativos as _retro
+
+            _retro.emitir(
+                ap_limpar.resumo(
+                    "Resumo",
+                    [("Removidos", removidos, "link(s)")],
+                    conclusao=f"Fila: {removidos} link(s) removido(s)",
+                )
+            )
         return 0
     if acao == "remover":
         if not 1 <= args.numero <= len(itens):
             raise DeezerUltraError(f"fila: número fora da lista: {args.numero}")
         os.remove(str(itens[args.numero - 1]["caminho"]))
-        print(f"fila: item {args.numero} removido")
+        if atalho:
+            print(f"fila: item {args.numero} removido")
+        else:
+            ap_remover = _apresentacao(_settings(args))
+            from deezer_dl.ui import retroativos as _retro
+
+            _retro.emitir(
+                ap_remover.resumo(
+                    "Resumo",
+                    [("Removido", args.numero, "item da fila")],
+                    conclusao=f"Fila: item {args.numero} removido",
+                )
+            )
         return 0
     if acao == "repetir":
         voltaram = 0
@@ -3367,7 +3566,21 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             if item["estado"] == "falhou":
                 _mover_item_fila(item, "pendente")
                 voltaram += 1
-        print(f"fila: {voltaram} falho(s) de volta a pendente (baixar: dzdl fila baixar)")
+        if atalho:
+            print(f"fila: {voltaram} falho(s) de volta a pendente (baixar: dzdl fila baixar)")
+        else:
+            ap_repetir = _apresentacao(_settings(args))
+            from deezer_dl.ui import retroativos as _retro
+
+            _retro.emitir(
+                ap_repetir.resumo(
+                    "Resumo",
+                    [("Pendentes de novo", voltaram, "falho(s)")],
+                    conclusao=f"Fila: {voltaram} falho(s) de volta a pendente",
+                    comando="dzdl fila baixar",
+                    rotulo_comando="Para baixar",
+                )
+            )
         return 0
     if acao in ("baixar", "retry"):
         alvo_estado = "falhou" if acao == "retry" else "pendente"
@@ -3412,13 +3625,68 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             if codigo_item != 3:
                 codigo |= codigo_item
         return codigo
+    settings_fila = _settings(args)
+    ap_fila = _apresentacao(settings_fila)
+    from deezer_dl.ui import retroativos as _retro
+
     if not itens:
-        print("fila vazia. Adicione com: dzdl fila adicionar <url>")
+        _retro.emitir(
+            ap_fila.resumo(
+                "Resumo",
+                [("Itens", 0, "na fila única")],
+                conclusao="Fila vazia",
+                comando="dzdl fila adicionar <url>",
+                rotulo_comando="Para adicionar",
+            )
+        )
         return 0
-    for i, item in enumerate(itens, 1):
-        nome = str(item["nome"] or item["link"])
-        detalhe = f" ({item['link']})" if nome != str(item["link"]) else ""
-        print(f"{i:02d}. [{item['estado']}] [{str(item['programa']).upper()}] {nome}{detalhe}")
+    blocos_fila: list = [
+        ap_fila.painel(
+            "FILA ÚNICA",
+            pares=[
+                ("Itens", len(itens)),
+                ("Pendentes", sum(1 for i in itens if i["estado"] == "pendente")),
+                ("Falharam", sum(1 for i in itens if i["estado"] == "falhou")),
+            ],
+        ),
+        ap_fila.legenda_cores(),
+    ]
+    for estado_fila, titulo_fila in (("pendente", "ESPERANDO"), ("falhou", "FALHARAM")):
+        grupo_fila = [(i, item) for i, item in enumerate(itens, 1) if item["estado"] == estado_fila]
+        if not grupo_fila:
+            continue
+        blocos_fila.append(ap_fila.painel(titulo_fila, pares=[("Itens", len(grupo_fila))]))
+        for numero_fila, item in grupo_fila:
+            nome_fila = str(item["nome"] or item["link"])
+            detalhes_fila = [
+                ("Programa", str(item["programa"]).upper()),
+                ("Estado", str(item["estado"])),
+            ]
+            if item.get("perfil"):
+                detalhes_fila.append(("Perfil", str(item["perfil"])))
+            if nome_fila != str(item["link"]):
+                detalhes_fila.append(("Link", str(item["link"])))
+            blocos_fila.extend(
+                _retro.blocos_itens_simples(
+                    ap_fila,
+                    [(nome_fila, "atencao" if estado_fila == "falhou" else "info", detalhes_fila)],
+                    total_verificados=len(itens),
+                    inicio=numero_fila,
+                )
+            )
+    blocos_fila.append(
+        ap_fila.resumo(
+            "Resumo",
+            [
+                ("Pendentes", sum(1 for i in itens if i["estado"] == "pendente"), "item(ns)"),
+                ("Falharam", sum(1 for i in itens if i["estado"] == "falhou"), "item(ns)"),
+            ],
+            conclusao=f"Fila: {len(itens)} item(ns)",
+            comando="dzdl fila baixar",
+            rotulo_comando="Para baixar",
+        )
+    )
+    _retro.emitir(*blocos_fila)
     return 0
 
 
@@ -3800,10 +4068,18 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
         ("jellyfin_url", cfg.jellyfin_url or "(desligado)"),
         ("blacklist", settings.blacklist),
     ]
-    print("\n".join(ap.painel("Hooks", pares=pares, linhas=avisos)))
-    print(
-        "Configurar: dzdl config set on_complete <comando> (idem on_error/on_finish/"
-        "events_file/rescan); segredos por DEEZER_DL_WEBHOOK_URL, DEEZER_DL_NTFY etc."
+    from deezer_dl.ui import retroativos as _retro
+
+    _retro.emitir(
+        ap.painel("HOOKS", pares=pares, linhas=avisos),
+        ap.resumo(
+            "Resumo",
+            [("Hooks", sum(1 for _n, v in pares if v != "(desligado)"), "ligado(s)")],
+            conclusao="Hooks exibidos (segredo nunca aparece)",
+            comando="dzdl config set on_complete <comando>",
+            rotulo_comando="Para configurar",
+            sufixo_comando="(idem on_error/on_finish/events_file/rescan)",
+        ),
     )
     return 0
 
@@ -3833,9 +4109,23 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({"atual": __version__, "ultima": ultima, "nova": nova}, ensure_ascii=False))
     else:
-        print(
-            f"update: atual {__version__}, última {ultima or 'desconhecida'}"
-            + (" -- há versão nova: pip install -U deezer-dl-ultra" if nova else "")
+        settings_up = _settings(args)
+        ap_up = _apresentacao(settings_up)
+        from deezer_dl.ui import retroativos as _retro
+
+        _retro.emitir(
+            ap_up.painel(
+                "ATUALIZAÇÃO",
+                pares=[("Atual", __version__), ("Última", ultima or "desconhecida")],
+            ),
+            ap_up.resumo(
+                "Resumo",
+                [("Nova versão", "sim" if nova else "não", "")],
+                conclusao=f"Update: atual {__version__}, última {ultima or 'desconhecida'}",
+                status_conclusao="atencao" if nova else "alterado",
+                comando="pip install -U deezer-dl-ultra" if nova else "",
+                rotulo_comando="Para atualizar",
+            ),
         )
     return 10 if (args.check and nova) else 0
 
@@ -5086,12 +5376,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
             _retro.emitir(*blocos_inspect)
         return 1 if erros_inspect else 0
     elif args.comando == "tags":
-        # --offline: retag 100% local (sem catálogo); capas do
-        # catálogo (--covers-only/--both/--force-covers) pedem rede.
-        quer_capas = bool(
-            getattr(args, "covers_only", False)
-            or getattr(args, "both", False)
-            or getattr(args, "force_covers", False)
+        if getattr(args, "tags_only", False) and getattr(args, "covers_only", False):
+            raise DeezerUltraError(
+                "tags: --tags-only e --covers-only juntos não fazem sentido (nada foi alterado)"
+            )
+        _escolher_modo_tags(args)
+        # Padrão igual qobuz/tidal: tags e capas. --tags-only não
+        # pesquisa capa; --covers-only não regrava tag; --offline
+        # fica só no retag local (capa preservada).
+        quer_capas = bool(not getattr(args, "tags_only", False)) and (
+            bool(
+                getattr(args, "covers_only", False)
+                or getattr(args, "both", False)
+                or getattr(args, "force_covers", False)
+            )
+            or not getattr(args, "offline", False)
         )
         if quer_capas and getattr(args, "offline", False):
             raise DeezerUltraError(
@@ -5465,10 +5764,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     detalhes_tags,
                     total_verificados=len(catalogo_tags),
                     nomes={
-                        rel: _nome_musica_artista(os.path.join(pasta, rel))
-                        for itens in detalhes_tags.values()
-                        for rel, _diffs in itens
+                        _curto(caminho, pasta): _nome_musica_artista(caminho) for caminho in catalogo_tags
                     },
+                    verificados=[_curto(caminho, pasta) for caminho in catalogo_tags],
                 ),
             ]
             if sugestoes:
@@ -5832,26 +6130,79 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 f"{len(sem_letra)} faixa(s) continuam sem letra nos provedores configurados"
             )
     elif args.comando == "sync-db":
+        from deezer_dl.ui import retroativos as _retro
+
         if settings.no_database and not dry:
-            print("sync-db: no_database ligado no config; índice não gravado")
+            _retro.emitir(
+                ap.resumo(
+                    "Resumo",
+                    [("Índice", "não gravado", "no_database ligado")],
+                    conclusao="Sync-db: índice não gravado (no_database)",
+                    status_conclusao="atencao",
+                )
+            )
             return 0
         entradas = indice_local(pasta, workers=trabalhadores, limite=limite_local)
-        if dry:
-            print(f"[dry-run] sync-db: {len(entradas)} faixa(s) seriam indexadas")
-        else:
+        destino = ""
+        if not dry:
             destino_pasta = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
             os.makedirs(destino_pasta, exist_ok=True)
             destino = os.path.join(destino_pasta, "catalogo-local.json")
             with open(destino, "w", encoding="utf-8") as fh:
                 json.dump(entradas, fh, ensure_ascii=False, indent=2)
-            print(f"sync-db: {len(entradas)} faixa(s) indexadas em {_curto(destino)}")
+        _retro.emitir(
+            ap.painel(
+                "SYNC-DB",
+                pares=[
+                    ("Pasta", _curto(pasta)),
+                    ("Faixas", len(entradas)),
+                    ("Modo", "simulação" if dry else "gravação"),
+                    ("Destino", _curto(destino) if destino else "-"),
+                ],
+            ),
+            ap.resumo(
+                "Resumo",
+                [("Indexadas", len(entradas), "faixa(s)")],
+                conclusao=f"Sync-db: {len(entradas)} faixa(s) {'seriam indexadas' if dry else 'indexadas'}",
+            ),
+        )
     elif args.comando == "retry":
+        from deezer_dl.ui import retroativos as _retro
+
         pendencias = pendencias_retry(pasta)
         if not pendencias:
-            print(f"retry: nada pendente em {_curto(pasta)}")
+            _retro.emitir(
+                ap.resumo(
+                    "Resumo",
+                    [("Pendências", 0, "na sentinela")],
+                    conclusao=f"Retry: nada pendente em {_curto(pasta)}",
+                )
+            )
             return 0
-        for pendencia in pendencias:
-            print(f"  {pendencia}")
+        _retro.emitir(
+            ap.painel("RETRY", pares=[("Pasta", _curto(pasta)), ("Pendências", len(pendencias))]),
+            ap.legenda_cores(),
+            *_retro.blocos_itens_simples(
+                ap,
+                [
+                    (
+                        _nome_musica_artista(str(p)) if os.path.isfile(str(p)) else str(p),
+                        "atencao",
+                        [("Resultado", "pendente na sentinela")],
+                    )
+                    for p in pendencias
+                ],
+                total_verificados=len(pendencias),
+            ),
+            ap.resumo(
+                "Resumo",
+                [("Pendências", len(pendencias), "na sentinela")],
+                conclusao=f"Retry: {len(pendencias)} pendência(s)",
+                status_conclusao="atencao",
+                comando="dzdl fila retry",
+                rotulo_comando="Para baixar",
+            ),
+        )
         raise DeezerUltraError(f"retry: {len(pendencias)} pendência(s) na sentinela")
     return 0
 

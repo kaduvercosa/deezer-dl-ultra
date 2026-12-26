@@ -72,9 +72,15 @@ def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado
     if not linhas:
         return linhas
     simbolo = (_SIMBOLOS if unicode_ligado else _SIMBOLOS_ASCII).get(status, "•" if unicode_ligado else "-")
+
+    def _trocar(m: re.Match[str]) -> str:
+        numero, total = m.group(4)[1:-1].split("/")
+        indice = f"[{int(numero):0{len(total)}d}/{total}]"
+        return f"{m.group(1)}{m.group(2)}{indice} {simbolo}{m.group(3) or ''}"
+
     primeira = re.sub(
         r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
-        lambda m: f"{m.group(1)}{m.group(2)}{m.group(4)} {simbolo}{m.group(3) or ''}",
+        _trocar,
         linhas[0],
     )
     return [primeira, *linhas[1:]]
@@ -86,6 +92,7 @@ def blocos_tags(
     *,
     total_verificados: int | None = None,
     nomes: dict[str, str] | None = None,
+    verificados: list[str] | None = None,
 ) -> list[list[str]]:
     """Painel ÁLBUM + bloco por arquivo, diffs deduplicados.
 
@@ -97,7 +104,50 @@ def blocos_tags(
     blocos: list[list[str]] = []
     contador = 0
     total_itens = sum(len({rel for rel, _d in itens}) for itens in detalhes.values())
-    total_geral = total_verificados or total_itens
+    total_geral = total_verificados or (len(verificados) if verificados else total_itens)
+    if verificados:
+        # Posição real de cada verificado, alterado ou não:
+        # sem alteração também sai, com •, no seu [03/16].
+        diffs_por_rel: dict[str, list[str]] = {}
+        grupo_por_rel: dict[str, str] = {}
+        for grupo_v, itens_v in detalhes.items():
+            for rel_v, diffs_v in itens_v:
+                grupo_por_rel[rel_v] = grupo_v
+                vistos_v = diffs_por_rel.setdefault(rel_v, [])
+                for diff_v in diffs_v:
+                    if diff_v not in vistos_v:
+                        vistos_v.append(diff_v)
+        grupo_atual = ""
+        for posicao, rel in enumerate(verificados, 1):
+            diffs = diffs_por_rel.get(rel, [])
+            grupo = grupo_por_rel.get(rel, "")
+            if diffs and grupo and grupo != grupo_atual:
+                grupo_atual = grupo
+                artista_g, _, album_g = grupo.partition(" — ")
+                pares_g = [("Artista", artista_g)] if artista_g else []
+                if album_g:
+                    pares_g.append(("Álbum", album_g))
+                blocos.append(ap.painel("ÁLBUM", pares=pares_g))
+            titulo = (nomes or {}).get(rel) or os.path.splitext(os.path.basename(rel))[0]
+            estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
+            textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
+            status = "alterado" if diffs else "inalterado"
+            blocos.append(
+                _sem_marcador(
+                    ap.bloco_item(
+                        BlocoItem(
+                            titulo=titulo,
+                            status=status,
+                            indice=(posicao, total_geral),
+                            detalhes=textos or ([("Resultado", "sem alteração")] if not diffs else []),
+                            diffs=estruturados,
+                        )
+                    ),
+                    status,
+                    unicode_ligado=ap.terminal.unicode_ligado,
+                )
+            )
+        return blocos
     for grupo in sorted(detalhes):
         por_arquivo: dict[str, list[str]] = {}
         for rel, diffs in detalhes[grupo]:
@@ -142,6 +192,7 @@ def blocos_itens_simples(
     *,
     total_verificados: int | None = None,
     inicio: int = 1,
+    indices: list[int] | None = None,
 ) -> list[list[str]]:
     """Blocos ``(título, status, detalhes)`` no desenho qobuz.
 
@@ -157,7 +208,7 @@ def blocos_itens_simples(
                     titulo=titulo,
                     status=status,
                     detalhes=detalhes,
-                    indice=(inicio + i, total_geral),
+                    indice=((indices[i] if indices and i < len(indices) else inicio + i), total_geral),
                 )
             ),
             status,
@@ -170,4 +221,8 @@ def blocos_itens_simples(
 def emitir(*blocos: Any) -> None:
     texto = juntar_blocos(*[b for b in blocos if b])
     if texto:
+        # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.
+        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[\+\]", r"\1✓", texto)
+        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[-\]", r"\1•", texto)
+        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[!\]", r"\1⚠", texto)
         print(texto)
