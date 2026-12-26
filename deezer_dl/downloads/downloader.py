@@ -42,9 +42,11 @@ from deezer_dl.configuracao.constants import QUALITY_NAMES
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.qualidade import (
     QUALIDADE_HIRES,
+    assinatura_audio,
     aviso_fallback,
     detectar_drm,
     etiqueta_pasta,
+    formato_entregue_confere,
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.tags import escrita as tags_escrita
@@ -101,6 +103,14 @@ class PlanoLote:
     # faixa já baixada sai do M3U e pendência não selecionada some do
     # retry (review devin PR #7). Vazia = ``faixas`` é a coleção.
     colecao_completa: list[Faixa] = field(default_factory=list)
+    # Tipo do destino, explícito (review devin PR #8): ``album``
+    # (álbum inteiro ou faixa avulsa, pasta do álbum), ``playlist``
+    # ou ``retry`` (pasta da sentinela, onde quer que ela esteja).
+    # Só ``album`` ganha a etiqueta de qualidade real na pasta;
+    # ``ordem_completa`` é da reconciliação da sentinela e não diz
+    # o tipo -- álbum completo e playlist a ligam, retry de playlist
+    # não, e usar um pelo outro quebrava os dois lados.
+    tipo_destino: str = "album"
 
 
 def _limpar_nome(nome: str) -> str:
@@ -291,6 +301,7 @@ def planejar_playlist(
     """
     plano = planejar_album(settings, cliente, faixas)
     plano.pasta = pasta_playlist(settings, nome)
+    plano.tipo_destino = "playlist"
     plano.ordem_completa = True
     plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
     return plano
@@ -408,6 +419,74 @@ def _destino_livre(
     return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}{extensao}")
 
 
+def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
+    """Pasta pode ganhar/reconhecer a etiqueta de qualidade real?"""
+    return (
+        settings.quality == QUALIDADE_HIRES
+        and not settings.preview
+        and plano.tipo_destino == "album"
+        and "{quality_tag}" in settings.folder_format
+    )
+
+
+def _pastas_variantes_etiqueta(settings: Settings, pasta_base: str, faixa: Faixa) -> list[str]:
+    """Pastas irmãs da base com alguma etiqueta no lugar de ``{quality_tag}``.
+
+    A entrega anterior renomeou ``Artista - Álbum (2026)`` para
+    ``... [FLAC 24／192]`` (ou a etiqueta mista); sem reconhecer a
+    variante, repetir o download procurava só na pasta sem etiqueta
+    e baixava uma cópia extra (review devin PR #8). O prefixo/sufixo
+    em volta de ``{quality_tag}`` vem do próprio formato; quem
+    decide se o arquivo de lá é desta faixa é o DEEZER_ID da tag.
+    """
+    marcador = "ZZETIQUETAZZ"
+    nome_marcador = os.path.basename(pasta_album(settings, faixa, quality_tag=marcador))
+    if marcador not in nome_marcador:
+        return []
+    prefixo, sufixo = nome_marcador.split(marcador, 1)
+    pai = os.path.dirname(pasta_base) or "."
+    base = os.path.basename(pasta_base)
+    variantes: list[str] = []
+    try:
+        entradas = sorted(os.listdir(pai))
+    except OSError:
+        return []
+    for entrada in entradas:
+        if entrada == base or not entrada.startswith(prefixo):
+            continue
+        if sufixo and not entrada.endswith(sufixo):
+            continue
+        meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+        if meio in ("", "[]", "[ ]"):
+            continue
+        caminho = os.path.join(pai, entrada)
+        if os.path.isdir(caminho):
+            variantes.append(caminho)
+    return variantes
+
+
+def _existente_etiquetado(
+    settings: Settings,
+    faixa: Faixa,
+    subpasta: str,
+    usados: set[str],
+    variantes: list[str],
+) -> str:
+    """Arquivo desta faixa já entregue numa pasta etiquetada, ou ``""``.
+
+    Identidade inequívoca: só vale com DEEZER_ID da tag igual ao da
+    faixa (homônimo sem ID ou de outra faixa nunca é reconhecido).
+    """
+    nome = nome_arquivo(settings, faixa)
+    for variante in variantes:
+        pasta = os.path.join(variante, subpasta) if subpasta else variante
+        for candidato_nome in (nome, f"{nome} [{faixa.id}]"):
+            achado = _existente(pasta, candidato_nome, faixa.id)
+            if achado and id_da_tag(achado) == faixa.id and _chave_caminho(achado) not in usados:
+                return achado
+    return ""
+
+
 def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     """Reserva um destino por faixa antes de despachar o lote.
 
@@ -418,6 +497,8 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     """
     usados: set[str] = set()
     ext = _extensao_padrao(settings)
+    elegivel = _elegivel_etiqueta_real(settings, plano)
+    variantes_cache: dict[tuple[str, str, object], list[str]] = {}
     for indice, faixa in enumerate(plano.faixas):
         destino = plano.destinos.get(indice, "")
         if destino:
@@ -434,12 +515,28 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             usados.add(_chave_caminho(novo))
             continue
         pasta_faixa = plano.pasta
+        subpasta_disco = ""
         if (faixa.total_discos or 1) > 1 and not settings.multiple_disc_one_dir:
             # Álbum multidisco: subpasta por disco (prefixo do config),
             # igual aos irmãos; multiple_disc_one_dir junta tudo.
             prefixo = settings.multiple_disc_prefix.format(disc_number=faixa.disco or 1)
-            pasta_faixa = os.path.join(plano.pasta, _limpar_nome(prefixo))
-        destino = _destino_livre(pasta_faixa, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext)
+            subpasta_disco = _limpar_nome(prefixo)
+            pasta_faixa = os.path.join(plano.pasta, subpasta_disco)
+        destino = ""
+        if elegivel:
+            # Entrega anterior já etiquetada é o destino final:
+            # reconhecer por identidade antes de baixar outra cópia
+            # para a pasta sem etiqueta (review devin PR #8).
+            chave_album = (faixa.artista_album or faixa.artista, faixa.album, faixa.ano)
+            if chave_album not in variantes_cache:
+                variantes_cache[chave_album] = _pastas_variantes_etiqueta(settings, plano.pasta, faixa)
+            destino = _existente_etiquetado(
+                settings, faixa, subpasta_disco, usados, variantes_cache[chave_album]
+            )
+        if not destino:
+            destino = _destino_livre(
+                pasta_faixa, nome_arquivo(settings, faixa), faixa.id, usados, extensao=ext
+            )
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
     return plano.destinos
@@ -525,6 +622,56 @@ def trabalhadores_efetivos(settings: Settings, total: int) -> int:
     if not settings.adaptive_workers:
         return min(teto, total)
     return max(1, min(teto, total, math.ceil(math.sqrt(total))))
+
+
+def _aviso_entrega(
+    settings: Settings,
+    cliente: Any,
+    faixa: Faixa,
+    qualidade_real: str,
+    codec: str,
+) -> str:
+    """Aviso da entrega: fallback com motivo real + faixa substituta.
+
+    O motivo vem das tentativas recusadas registradas pelo cliente
+    (categoria da Media API: entitlement/formato/DRM/região/...);
+    sem registro, o aviso não afirma causa. Faixa substituta
+    (``FALLBACK`` do Deezer) avisa mesmo na qualidade pedida --
+    sucesso silencioso com outra faixa é falso sucesso.
+    """
+    entregas = getattr(cliente, "ultimas_entregas_stream", None)
+    info = entregas.get(faixa.id, {}) if isinstance(entregas, dict) else {}
+    if not isinstance(info, dict):
+        info = {}
+    motivo = ""
+    tentativas = info.get("tentativas_recusadas")
+    if isinstance(tentativas, list) and tentativas:
+        pedido = str(info.get("formato_pedido") or "")
+        relevantes = [
+            item
+            for item in tentativas
+            if isinstance(item, dict) and (not pedido or item.get("formato") == pedido)
+        ] or [item for item in tentativas if isinstance(item, dict)]
+        motivo = "; ".join(
+            dict.fromkeys(
+                f"{item.get('formato')} [{item.get('categoria')}] {item.get('erro')}".strip()
+                for item in relevantes
+            )
+        )
+    avisos = []
+    aviso = aviso_fallback(settings.quality, qualidade_real, codec, motivo=motivo)
+    if aviso:
+        avisos.append(aviso)
+    elif motivo and info.get("formato_entregue") not in (None, "", info.get("formato_pedido")):
+        avisos.append(f"fallback de formato registrado: {motivo}")
+    if info.get("faixa_substituta"):
+        avisos.append(
+            "faixa substituta entregue pelo Deezer "
+            f"(pedida {info.get('faixa_original') or faixa.id}, "
+            f"entregue {info.get('faixa_efetiva')}); "
+            "nome/tags/pasta são da faixa pedida -- confira se é a mesma gravação"
+        )
+    return "; ".join(avisos)
 
 
 def baixar_faixa(
@@ -651,8 +798,10 @@ def baixar_faixa(
                 qualidade_real=_formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
                 tier=QUALITY_NAMES[settings.quality],
                 codec=codec,
-                aviso=aviso_fallback(
-                    settings.quality,
+                aviso=_aviso_entrega(
+                    settings,
+                    cliente,
+                    faixa,
                     _formatar_qualidade_real(destino, qualidade_da_tag(destino) or qualidade_real),
                     codec,
                 ),
@@ -671,10 +820,16 @@ def baixar_faixa(
         marcadores_drm = detectar_drm(conteudo, getattr(cliente, "ultimos_headers_stream", None))
         if marcadores_drm:
             raise DownloadError(
-                f"{faixa.titulo or faixa.id}: DRM detectado na entrega ("
+                f"{faixa.titulo or faixa.id}: DRM/proteção -- DRM detectado na entrega ("
                 + ", ".join(marcadores_drm)
                 + "); nada foi gravado e nenhum contorno é tentado"
             )
+    if not formato_entregue_confere(conteudo, codec):
+        raise DownloadError(
+            f"{faixa.titulo or faixa.id}: formato entregue não confere "
+            f"(esperado {codec}, assinatura {assinatura_audio(conteudo)}); "
+            "nada foi gravado e a entrega não conta como sucesso"
+        )
     os.makedirs(pasta, exist_ok=True)
     fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=extensao)
     try:
@@ -722,7 +877,7 @@ def baixar_faixa(
         qualidade_real=qualidade_real,
         tier=QUALITY_NAMES[settings.quality],
         codec=codec,
-        aviso="" if settings.preview else aviso_fallback(settings.quality, qualidade_real, codec),
+        aviso="" if settings.preview else _aviso_entrega(settings, cliente, faixa, qualidade_real, codec),
         capa_origem=capa_origem if capa and settings.embed_art else "",
         letra_origem=letra_origem,
     )
@@ -888,22 +1043,21 @@ def gravar_capa_e_sentinela(
 def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
     """Pasta do álbum/faixa com a qualidade **real** no teto Hi-Res.
 
-    Só com ``quality=3`` (os outros tiers mantêm o nome atual):
-    sonda cada arquivo entregue/existente e renomeia para
+    Só com ``quality=3`` (os outros tiers mantêm o nome atual) e só
+    destino ``album`` (álbum inteiro ou faixa avulsa): playlist e
+    retry nunca são renomeados -- a pasta da playlist/sentinela fica
+    onde está (review devin PR #8; ``ordem_completa`` não é o tipo).
+    Sonda cada arquivo entregue/existente e renomeia para
     ``... [FLAC 24/192]`` (uniforme) ou a etiqueta mista do núcleo
     (``[FLAC 24/192 · 16/44.1]``). Desconhecida em qualquer faixa,
-    playlist, prévia ou template sem ``{quality_tag}``: não renomeia
-    -- pasta nunca promete o teto. Destino já existente recebe os
-    arquivos sem sobrescrever homônimo (conflito fica na origem).
+    prévia ou template sem ``{quality_tag}``: não renomeia -- pasta
+    nunca promete o teto. Destino já existente recebe os arquivos
+    sem sobrescrever homônimo (conflito fica na origem e o resultado
+    continua apontando para a origem, nunca para o homônimo alheio).
+    Entregue reconhecido numa variante etiquetada anterior também
+    consolida no destino final quando a etiqueta muda (mista).
     """
-    if (
-        settings.quality != QUALIDADE_HIRES
-        or settings.preview
-        or plano.ordem_completa
-        or not plano.faixas
-        or "{quality_tag}" not in settings.folder_format
-        or not os.path.isdir(plano.pasta)
-    ):
+    if not _elegivel_etiqueta_real(settings, plano) or not plano.faixas:
         return
     entregues = [r for r in resultados if not r.erro and r.caminho and os.path.isfile(r.caminho)]
     if not entregues:
@@ -913,41 +1067,90 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
-    if os.path.abspath(destino_pasta) == os.path.abspath(origem):
-        return
+    destino_abs = os.path.abspath(destino_pasta)
+    movidos: dict[str, str] = {}
     try:
-        if not os.path.exists(destino_pasta):
-            os.rename(origem, destino_pasta)
-        else:
-            for raiz, _pastas, arquivos in os.walk(origem):
-                for nome in arquivos:
-                    de = os.path.join(raiz, nome)
-                    para = os.path.join(destino_pasta, os.path.relpath(de, origem))
-                    if os.path.exists(para):
-                        continue  # nunca sobrescreve homônimo
-                    os.makedirs(os.path.dirname(para), exist_ok=True)
-                    shutil.move(de, para)
-            for raiz, _pastas, _arquivos in os.walk(origem, topdown=False):
-                try:
-                    os.rmdir(raiz)
-                except OSError:
-                    pass  # conflito/desconhecido fica e é visível
+        if os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
+            if not os.path.exists(destino_pasta):
+                os.rename(origem, destino_pasta)
+                for resultado in entregues:
+                    relativo = os.path.relpath(resultado.caminho, origem)
+                    if not relativo.startswith(".." + os.sep) and relativo != "..":
+                        movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
+            else:
+                for raiz, _pastas, arquivos in os.walk(origem):
+                    for nome in arquivos:
+                        de = os.path.join(raiz, nome)
+                        para = os.path.join(destino_pasta, os.path.relpath(de, origem))
+                        if os.path.exists(para):
+                            continue  # nunca sobrescreve homônimo
+                        os.makedirs(os.path.dirname(para), exist_ok=True)
+                        shutil.move(de, para)
+                        movidos[os.path.abspath(de)] = para
+                for raiz, _pastas, _arquivos in os.walk(origem, topdown=False):
+                    try:
+                        os.rmdir(raiz)
+                    except OSError:
+                        pass  # conflito/desconhecido fica e é visível
+        # Entregues fora da origem e do destino (variante etiquetada
+        # anterior, ex.: [FLAC 16/44.1] virando etiqueta mista) só
+        # consolidam com identidade provada e sem homônimo no destino.
+        variantes = {
+            os.path.abspath(v) for v in _pastas_variantes_etiqueta(settings, origem, plano.faixas[0])
+        }
+        for resultado in entregues:
+            caminho_abs = os.path.abspath(resultado.caminho)
+            if caminho_abs in movidos or caminho_abs.startswith(destino_abs + os.sep):
+                continue
+            pasta_do_arquivo = os.path.dirname(caminho_abs)
+            # A variante é a pasta do álbum; subpasta de disco fica um
+            # nível abaixo dela.
+            raiz_variante = (
+                pasta_do_arquivo
+                if pasta_do_arquivo in variantes
+                else os.path.dirname(pasta_do_arquivo)
+                if os.path.dirname(pasta_do_arquivo) in variantes
+                else ""
+            )
+            if not raiz_variante or id_da_tag(resultado.caminho) != resultado.faixa.id:
+                continue
+            para = os.path.join(destino_pasta, os.path.relpath(caminho_abs, raiz_variante))
+            if os.path.exists(para):
+                continue  # homônimo no destino: nada se move nem se aponta
+            os.makedirs(os.path.dirname(para), exist_ok=True)
+            shutil.move(resultado.caminho, para)
+            movidos[caminho_abs] = para
     except OSError:
         return  # renomear é organização: falha não perde download
 
-    def _novo(caminho: str) -> str:
+    def _novo(caminho: str, faixa_id: str = "") -> str:
         if not caminho:
             return caminho
+        caminho_abs = os.path.abspath(caminho)
+        if caminho_abs in movidos:
+            return movidos[caminho_abs]
+        if caminho_abs.startswith(destino_abs + os.sep):
+            return caminho  # já estava no destino final
+        # Não movido (conflito): só aponta para o destino se o arquivo
+        # de lá for inequivocamente esta faixa (mesmo DEEZER_ID);
+        # homônimo alheio nunca vira o caminho do resultado.
         relativo = os.path.relpath(caminho, origem)
         if relativo.startswith(".." + os.sep) or relativo == "..":
             return caminho
         candidato = os.path.join(destino_pasta, relativo)
-        return candidato if os.path.isfile(candidato) else caminho
+        if faixa_id and os.path.isfile(candidato) and id_da_tag(candidato) == faixa_id:
+            return candidato
+        return caminho
 
     for resultado in resultados:
-        resultado.caminho = _novo(resultado.caminho)
-    plano.destinos = {i: _novo(c) for i, c in plano.destinos.items()}
-    if not os.path.isdir(origem):
+        resultado.caminho = _novo(resultado.caminho, resultado.faixa.id)
+    plano.destinos = {
+        i: _novo(c, plano.faixas[i].id if i < len(plano.faixas) else "") for i, c in plano.destinos.items()
+    }
+    # A pasta do plano é a final quando tudo que foi entregue mora
+    # nela (sentinela/capa/resumo vão para lá), mesmo se a origem
+    # sobrou com conflito ou nem existia (tudo já etiquetado).
+    if entregues and all(os.path.abspath(r.caminho).startswith(destino_abs + os.sep) for r in entregues):
         plano.pasta = destino_pasta
 
 

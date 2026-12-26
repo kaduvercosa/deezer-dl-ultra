@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Qualidade 3 com erro certo e sem falso sucesso: recusa da Media
+  API é classificada pelo que a resposta diz (entitlement/plano,
+  formato indisponível, DRM/proteção, região/direitos, sessão/
+  token; código desconhecido = causa não classificada, HTTP 403 =
+  ambíguo), com tentativas `FLAC -> MP3_320 -> MP3_128` listadas
+  no erro final e motivo registrado no aviso de fallback; FLAC até
+  CD avisa sem Hi-Res provado sem inventar causa, qualidade não
+  sondada avisa "não provada", faixa substituta do Deezer avisa
+  mesmo em Hi-Res, assinatura divergente do formato liberado não
+  grava nada e o canário separa `ok` do diagnóstico de
+  `sucesso_hires`.
+
 - Terminal na organização do qobuz: respiro entre painel, etapa de
   capa, largadas (`Baixando:`), árvore de downloads (bloco atômico
   por faixa com Arquivo/Letras/Capa/Qualidade, sequencial e

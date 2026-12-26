@@ -13,6 +13,7 @@ clientes de plataforma do ``tidal-dl-ultra`` / ``qobuz-dl-ultra``:
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass
 from typing import Any
@@ -36,7 +37,15 @@ FORMATOS_ORDEM: list[tuple[str, str, str]] = [
     ("MP3_320", ".mp3", "MP3 320 kbps"),
     ("MP3_128", ".mp3", "MP3 128 kbps"),
 ]
-FORMATOS_POR_QUALIDADE: dict[int, str] = {0: "MP3_128", 1: "MP3_320", 2: "FLAC"}
+FORMATOS_POR_QUALIDADE: dict[int, str] = {0: "MP3_128", 1: "MP3_320", 2: "FLAC", 3: "FLAC"}
+# Rótulo do pedido p/ erro/aviso: o 3 é teto Hi-Res sobre o mesmo
+# formato API conhecido FLAC, nunca um formato inventado.
+ROTULOS_QUALIDADE: dict[int, str] = {
+    0: "qualidade 0 (MP3_128)",
+    1: "qualidade 1 (MP3_320)",
+    2: "qualidade 2 (FLAC)",
+    3: "qualidade 3 (FLAC Hi-Res, teto 24bit/192kHz; formato API FLAC)",
+}
 
 
 def _texto(valor: object) -> str:
@@ -184,8 +193,147 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     )
 
 
+def _sanitizar_erro_servidor(texto: object) -> str:
+    """Erro do servidor pronto p/ tela: sem URL/token, curto.
+
+    Só código/mensagem/tipo da resposta entram; URL assinada,
+    ``license_token``/``track_token``/ARL e sequências longas que
+    pareçam credencial são removidos, nunca ecoados.
+    """
+    limpo = " ".join(str(texto or "").split())
+    limpo = re.sub(r"https?://\S+", "<url omitida>", limpo)
+    limpo = re.sub(
+        r"(?i)\b(license_token|track_token|access_token|api_token|arl|token|secret|signature|sig)"
+        r"\s*[:=]\s*\S+",
+        r"\1=<omitido>",
+        limpo,
+    )
+    limpo = re.sub(r"\b[A-Za-z0-9_\-]{40,}\b", "<omitido>", limpo)
+    return limpo[:200].strip()
+
+
+def classificar_erro_stream(texto: object, *, http_status: int | None = None) -> str:
+    """Categoria do erro **pelo que a resposta diz**, sem inventar causa.
+
+    Entitlement, formato, DRM, região/direitos e sessão só são
+    afirmados quando a mensagem do Deezer (ou o status, quando ele
+    é inequívoco) diz isso; código pelado/desconhecido fica
+    "causa não classificada" -- nunca vira "plano sem lossless"
+    por chute. HTTP 403 sozinho é ambíguo (entitlement, região ou
+    URL/licença expirada) e é dito como ambíguo.
+    """
+    bruto = str(texto or "").lower()
+    if http_status == 429 or "rate limit" in bruto or "too many" in bruto:
+        return "limite de requisições"
+    if any(
+        termo in bruto
+        for termo in ("drm", "widevine", "playready", "fairplay", "protected content", "conteúdo protegido")
+    ):
+        return "DRM/proteção"
+    if any(
+        termo in bruto
+        for termo in (
+            "territor",
+            "country",
+            "region",
+            "região",
+            "geo",
+            "rights",
+            "direitos",
+            "not available in your",
+            "unavailable in your",
+        )
+    ):
+        return "região/direitos territoriais"
+    if (
+        any(
+            termo in bruto
+            for termo in (
+                "license_token",
+                "track_token",
+                "invalid token",
+                "token expired",
+                "expired token",
+                "unauthorized",
+                "not logged",
+                "invalid user",
+                "session",
+                "sessão",
+                "login",
+            )
+        )
+        or http_status == 401
+    ):
+        return "sessão/token"
+    if any(
+        termo in bruto
+        for termo in (
+            "subscription",
+            "premium",
+            "entitlement",
+            "not entitled",
+            "upgrade",
+            "plan",
+            "plano",
+            "assinatura",
+            "license",
+            "licença",
+            "not allowed",
+            "forbidden",
+        )
+    ):
+        return "entitlement/plano da conta"
+    if http_status == 403:
+        return "acesso negado (entitlement, região ou licença/URL expirada; HTTP 403 não distingue)"
+    if http_status in (404, 410) or any(
+        termo in bruto
+        for termo in (
+            "format",
+            "formato",
+            "not available",
+            "unavailable",
+            "indisponível",
+            "no media",
+            "no source",
+            "unsupported",
+            "not found",
+        )
+    ):
+        return "formato indisponível para a faixa"
+    if http_status is not None and http_status >= 500:
+        return "servidor do Deezer"
+    if any(termo in bruto for termo in ("timeout", "timed out", "connection", "network", "rede")):
+        return "rede"
+    return "causa não classificada pela resposta do Deezer"
+
+
+def _extrair_erros_midia(item: dict[str, Any]) -> list[str]:
+    """Mensagens de ``errors`` da Media API, sanitizadas (código+texto)."""
+    erros = item.get("errors")
+    if not isinstance(erros, list):
+        return []
+    mensagens: list[str] = []
+    for erro in erros:
+        if isinstance(erro, dict):
+            partes = []
+            codigo = erro.get("code")
+            if codigo not in (None, ""):
+                partes.append(f"código {_sanitizar_erro_servidor(codigo)}")
+            for chave in ("message", "msg", "type", "name", "error"):
+                valor = erro.get(chave)
+                if valor not in (None, ""):
+                    partes.append(_sanitizar_erro_servidor(valor))
+                    break
+            mensagens.append(": ".join(partes) if partes else "erro sem código/mensagem")
+        elif erro not in (None, ""):
+            mensagens.append(_sanitizar_erro_servidor(erro))
+    return [m for m in mensagens if m]
+
+
 def _formatos_candidatos(qualidade: int, *, allow_fallback: bool) -> list[tuple[str, str, str]]:
-    desejado = FORMATOS_POR_QUALIDADE.get(qualidade, "FLAC")
+    if qualidade not in FORMATOS_POR_QUALIDADE:
+        raise DeezerUltraError(f"qualidade inválida: {qualidade} (use 0, 1, 2 ou 3)")
+    desejado = FORMATOS_POR_QUALIDADE[qualidade]
     indice = next((i for i, f in enumerate(FORMATOS_ORDEM) if f[0] == desejado), 0)
     if allow_fallback:
         return FORMATOS_ORDEM[indice:]
@@ -220,6 +368,10 @@ class ClienteGateway:
         self._api_token: str | None = None
         self._usuario: UsuarioGateway | None = None
         self._lock = threading.RLock()
+        # Tentativas/resolução do stream por thread: downloads em
+        # paralelo compartilham o cliente e o motivo de uma faixa
+        # nunca pode colar no aviso de outra.
+        self._local_stream = threading.local()
         self._cookies: dict[str, str] = {"arl": valor}
 
     def __repr__(self) -> str:
@@ -271,7 +423,13 @@ class ClienteGateway:
                             self._cookies[cookie.name] = cookie.value
                     self._cookies["arl"] = self._arl
         except httpx.HTTPError as exc:
-            raise AuthError(
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status:
+                categoria = classificar_erro_stream("", http_status=int(status))
+                raise DeezerUltraError(
+                    f"API Gateway do Deezer ({metodo}) respondeu HTTP {status} [{categoria}]"
+                ) from exc
+            raise DeezerUltraError(
                 f"falha de rede na API Gateway do Deezer ({metodo}): {type(exc).__name__}"
             ) from exc
         except ValueError as exc:
@@ -295,8 +453,11 @@ class ClienteGateway:
                         self.get_user_data()
                 return self._gw_call(metodo, payload, permitir_renovar_token=False)
             if "NOT_LOGGED" in erro_msg.upper() or "INVALID_USER" in erro_msg.upper():
-                raise AuthError("sessão ARL inválida ou expirada; rode `dzdl login` de novo")
-            raise DeezerUltraError(f"API Gateway Deezer ({metodo}): {erro_msg}")
+                raise AuthError("sessão/token: sessão ARL inválida ou expirada; rode `dzdl login` de novo")
+            categoria = classificar_erro_stream(erro_msg)
+            raise DeezerUltraError(
+                f"API Gateway Deezer ({metodo}) [{categoria}]: {_sanitizar_erro_servidor(erro_msg)}"
+            )
 
         return dados.get("results")
 
@@ -458,12 +619,56 @@ class ClienteGateway:
         return "", False
 
     # -- mídia --------------------------------------------------------------
-    def get_track_url(self, track_token: str, formato: str) -> str | None:
-        """Obtém URL de stream assinada via ``media.deezer.com/v1/get_url``."""
+    # -- tentativas do stream (motivo real, por thread) --------------------
+    @property
+    def ultimas_tentativas_stream(self) -> list[dict[str, str]]:
+        """Tentativas recusadas da resolução nesta thread (cópia)."""
+        return [dict(item) for item in getattr(self._local_stream, "tentativas", [])]
+
+    @property
+    def ultima_resolucao_stream(self) -> dict[str, Any]:
+        """Resolução que deu certo nesta thread (formato/faixa/motivos)."""
+        resolucao = getattr(self._local_stream, "resolucao", None)
+        return dict(resolucao) if isinstance(resolucao, dict) else {}
+
+    def _registrar_tentativa(
+        self, formato: str, erro: str, *, categoria: str = "", faixa_id: str = ""
+    ) -> None:
+        tentativas = getattr(self._local_stream, "tentativas", None)
+        if tentativas is None:
+            tentativas = []
+            self._local_stream.tentativas = tentativas
+        tentativas.append(
+            {
+                "formato": formato,
+                "faixa_id": faixa_id,
+                "categoria": categoria or classificar_erro_stream(erro),
+                "erro": _sanitizar_erro_servidor(erro),
+            }
+        )
+
+    def get_track_url(self, track_token: str, formato: str, *, faixa_id: str = "") -> str | None:
+        """Obtém URL de stream assinada via ``media.deezer.com/v1/get_url``.
+
+        Recusa da Media API (``errors`` no corpo, HTTP de erro, rede)
+        não some: fica registrada em ``ultimas_tentativas_stream``
+        com categoria (entitlement/formato/DRM/região/sessão/...) e
+        devolve ``None`` p/ o fallback tentar o próximo formato.
+        Só sessão sem ``license_token`` levanta de imediato.
+        """
         usuario = self._garantir_usuario()
         if not usuario.license_token:
-            raise AuthError("conta sem license_token no Deezer; faça login novamente com `dzdl login`")
+            raise AuthError(
+                "entitlement/sessão: conta sem license_token no Deezer; faça login novamente com `dzdl login`"
+            )
         if not track_token:
+            self._registrar_tentativa(
+                formato,
+                "catálogo não devolveu TRACK_TOKEN para esta faixa "
+                "(pode ser região/direitos ou catálogo; a resposta não diz)",
+                categoria="formato indisponível para a faixa",
+                faixa_id=faixa_id,
+            )
             return None
         try:
             with make_sync_client(
@@ -486,20 +691,48 @@ class ClienteGateway:
                         "track_tokens": [track_token],
                     },
                 )
-                resposta.raise_for_status()
+                status = resposta.status_code
+                if status >= 400:
+                    self._registrar_tentativa(
+                        formato,
+                        f"Media API respondeu HTTP {status} para {formato}",
+                        categoria=classificar_erro_stream("", http_status=status),
+                        faixa_id=faixa_id,
+                    )
+                    return None
                 corpo = resposta.json()
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha de rede na Media API do Deezer: {type(exc).__name__}") from exc
-        except ValueError as exc:
-            raise DeezerUltraError("resposta JSON inválida da Media API do Deezer") from exc
+            self._registrar_tentativa(
+                formato,
+                f"falha de rede na Media API do Deezer ({type(exc).__name__})",
+                categoria="rede",
+                faixa_id=faixa_id,
+            )
+            return None
+        except ValueError:
+            self._registrar_tentativa(
+                formato,
+                "resposta JSON inválida da Media API do Deezer",
+                categoria="resposta inválida do Deezer",
+                faixa_id=faixa_id,
+            )
+            return None
 
-        if not isinstance(corpo, dict):
+        if not isinstance(corpo, dict) or not isinstance(corpo.get("data"), list):
+            self._registrar_tentativa(
+                formato,
+                "resposta da Media API sem lista de mídias",
+                categoria="resposta inválida do Deezer",
+                faixa_id=faixa_id,
+            )
             return None
-        dados = corpo.get("data")
-        if not isinstance(dados, list):
-            return None
-        for item in dados:
-            if not isinstance(item, dict) or item.get("errors"):
+        for item in corpo["data"]:
+            if not isinstance(item, dict):
+                continue
+            erros = _extrair_erros_midia(item)
+            if erros:
+                for erro in erros:
+                    self._registrar_tentativa(formato, erro, faixa_id=faixa_id)
                 continue
             midias = item.get("media")
             if not isinstance(midias, list) or not midias:
@@ -510,6 +743,16 @@ class ClienteGateway:
             url = _texto(fontes[0].get("url")) if isinstance(fontes[0], dict) else ""
             if url:
                 return url
+        if not any(
+            tentativa["formato"] == formato and tentativa["faixa_id"] == faixa_id
+            for tentativa in self.ultimas_tentativas_stream
+        ):
+            self._registrar_tentativa(
+                formato,
+                "Media API não devolveu fonte de stream nem erro explicativo",
+                categoria="causa não classificada pela resposta do Deezer",
+                faixa_id=faixa_id,
+            )
         return None
 
     def resolve_stream_url(
@@ -524,8 +767,14 @@ class ClienteGateway:
         Tenta o formato pedido e, se ``allow_fallback=True``, degrada até
         ``MP3_128`` conforme o plano da conta. Se a faixa principal não
         estiver disponível e houver ``FALLBACK.TRACK_TOKEN``, tenta a faixa
-        substituta indicada pelo próprio Deezer.
+        substituta indicada pelo próprio Deezer -- e registra a troca em
+        ``ultima_resolucao_stream`` p/ o aviso nunca fingir que veio a
+        faixa original. Falha total levanta com cada tentativa recusada
+        e sua categoria; entitlement só é afirmado com prova/resposta.
         """
+        formatos = _formatos_candidatos(qualidade, allow_fallback=allow_fallback)
+        self._local_stream.tentativas = []
+        self._local_stream.resolucao = {}
         sng_id = _texto(track_data.get("SNG_ID"))
         candidatos_faixa: list[tuple[str, str]] = []
         token_principal = _texto(track_data.get("TRACK_TOKEN"))
@@ -537,25 +786,64 @@ class ClienteGateway:
             fb_token = _texto(fallback.get("TRACK_TOKEN"))
             if fb_token and fb_id != sng_id:
                 candidatos_faixa.append((fb_id, fb_token))
+        if not candidatos_faixa:
+            self._registrar_tentativa(
+                formatos[0][0],
+                "catálogo não devolveu TRACK_TOKEN nem faixa substituta "
+                "(pode ser região/direitos ou catálogo; a resposta não diz)",
+                categoria="formato indisponível para a faixa",
+                faixa_id=sng_id,
+            )
 
-        formatos = _formatos_candidatos(qualidade, allow_fallback=allow_fallback)
         for id_faixa, track_token in candidatos_faixa:
             for formato_api, extensao, rotulo in formatos:
-                url = self.get_track_url(track_token, formato_api)
+                url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa)
                 if url:
+                    self._local_stream.resolucao = {
+                        "qualidade_pedida": qualidade,
+                        "formato_pedido": formatos[0][0],
+                        "formato_entregue": formato_api,
+                        "faixa_original": sng_id,
+                        "faixa_efetiva": id_faixa,
+                        "faixa_substituta": id_faixa != sng_id,
+                        "allow_fallback": allow_fallback,
+                        "tentativas_recusadas": self.ultimas_tentativas_stream,
+                    }
                     return url, formato_api, extensao, rotulo, id_faixa
 
         usuario = self._garantir_usuario()
-        desejado = FORMATOS_POR_QUALIDADE.get(qualidade, "FLAC")
-        dica = ""
-        if desejado == "FLAC" and usuario.can_stream_lossless is False:
-            dica = " (a conta não tem lossless confirmado no media.deezer.com)"
-        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
-            dica = " (lossless não confirmado na sessão; confira com `dzdl auth`)"
-        elif desejado == "MP3_320" and usuario.can_stream_hq is False:
-            dica = " (a conta não tem HQ confirmado no media.deezer.com)"
-        elif desejado == "MP3_320" and usuario.can_stream_hq is None:
-            dica = " (HQ não confirmado na sessão; confira com `dzdl auth`)"
-        raise DeezerUltraError(
-            f"o Deezer não liberou stream para a faixa {sng_id or '?'} em {desejado}{dica}"
+        desejado = FORMATOS_POR_QUALIDADE[qualidade]
+        pedido = ROTULOS_QUALIDADE[qualidade]
+        tentativas = self.ultimas_tentativas_stream
+        resumo_tentativas = "; ".join(
+            dict.fromkeys(f"{t['formato']} [{t['categoria']}] {t['erro']}".strip() for t in tentativas)
         )
+        # Contexto de entitlement: prova ou ausência de prova, nunca
+        # causa afirmada sem a resposta dizer isso.
+        if desejado == "FLAC" and usuario.can_stream_lossless is False:
+            contexto = "entitlement provado: a conta não tem lossless confirmado (can_stream_lossless=false)"
+        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
+            contexto = "entitlement: lossless não confirmado na sessão (confira com `dzdl auth`)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is False:
+            contexto = "entitlement provado: a conta não tem HQ confirmado (can_stream_hq=false)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is None:
+            contexto = "entitlement: HQ não confirmado na sessão (confira com `dzdl auth`)"
+        else:
+            contexto = ""
+        if usuario.country:
+            contexto = f"{contexto}; país da licença: {usuario.country}".strip("; ")
+        if allow_fallback and len(formatos) > 1:
+            ordem = " -> ".join(f[0] for f in formatos)
+            fallback_txt = f"Fallback permitido foi tentado ({ordem}) e também recusado."
+        elif not allow_fallback:
+            fallback_txt = "Fallback desligado (--no-fallback): formato menor não foi tentado."
+        else:
+            fallback_txt = "Sem formato menor para tentar nesta qualidade."
+        partes = [f"{pedido}: o Deezer não liberou stream para a faixa {sng_id or '?'} em {desejado}."]
+        if resumo_tentativas:
+            partes.append(f"Tentativas recusadas: {resumo_tentativas}.")
+        partes.append(fallback_txt)
+        if contexto:
+            partes.append(contexto + ".")
+        partes.append("Nada foi baixado nem gravado nesta faixa.")
+        raise DeezerUltraError(" ".join(partes))

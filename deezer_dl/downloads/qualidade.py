@@ -170,16 +170,77 @@ _ROTULOS_PEDIDOS = {
 }
 
 
-def aviso_fallback(qualidade_pedida: int, qualidade_real: str, codec: str = "") -> str:
-    """Aviso quando o entregue ficou abaixo do pedido/teto (nunca mudo)."""
-    posto = posto_qualidade(qualidade_real, codec)
-    if posto is None or posto >= qualidade_pedida:
-        return ""
+def assinatura_audio(dados: bytes) -> str:
+    """Assinatura do contêiner entregue, sem inventar codec."""
+    if dados.startswith(b"fLaC"):
+        return "fLaC (FLAC)"
+    if dados.startswith(b"ID3"):
+        return "ID3 (MP3 com tag)"
+    if len(dados) >= 2 and dados[0] == 0xFF and dados[1] & 0xE0 == 0xE0:
+        return "frame sync MPEG (MP3)"
+    if len(dados) > 8 and dados[4:8] == b"ftyp":
+        return "ftyp (MP4/M4A)"
+    if dados.lstrip()[:1] in (b"<", b"{"):
+        return "texto/HTML/JSON (não é áudio)"
+    return "desconhecida"
+
+
+def formato_entregue_confere(dados: bytes, formato_api: str) -> bool:
+    """A assinatura confere com o formato que a Media API liberou?
+
+    FLAC exige ``fLaC``; MP3 exige ID3 ou frame sync. Página de
+    erro/lixo descriptografado nunca vira sucesso com extensão
+    de áudio.
+    """
+    formato = (formato_api or "").upper()
+    if formato == "FLAC":
+        return dados.startswith(b"fLaC")
+    if formato.startswith("MP3"):
+        return dados.startswith(b"ID3") or (len(dados) >= 2 and dados[0] == 0xFF and dados[1] & 0xE0 == 0xE0)
+    return False
+
+
+def aviso_fallback(
+    qualidade_pedida: int,
+    qualidade_real: str,
+    codec: str = "",
+    *,
+    motivo: str = "",
+) -> str:
+    """Aviso quando o entregue ficou abaixo do pedido/teto (nunca mudo).
+
+    Qualidade real desconhecida também avisa: sem bits/taxa/bitrate
+    sondados não há sucesso provado, sobretudo no teto Hi-Res.
+    FLAC entregue até CD é dito como formato entregue sem Hi-Res --
+    isso, sozinho, não prova entitlement, catálogo nem região.
+    ``motivo`` é a recusa registrada da Media API, quando houver.
+    """
     pedida = _ROTULOS_PEDIDOS.get(qualidade_pedida, str(qualidade_pedida))
-    return (
-        f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
-        "(o Deezer não liberou o formato pedido para esta faixa/conta)"
-    )
+    posto = posto_qualidade(qualidade_real, codec)
+    if posto is None:
+        return (
+            f"qualidade real não provada: pedido {pedida}, entregue "
+            f"{qualidade_real or 'desconhecida'} sem bits/taxa/bitrate sondados "
+            "(não contar como sucesso na qualidade pedida; sem falso sucesso)"
+        )
+    if posto >= qualidade_pedida:
+        return ""
+    if qualidade_pedida == QUALIDADE_HIRES and posto == 2:
+        texto = (
+            f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
+            "(formato FLAC foi entregue, mas sem Hi-Res provado nesta faixa/conta; "
+            "a entrega até CD, sozinha, não prova se o limite é entitlement, "
+            "catálogo/formato ou região)"
+        )
+    else:
+        texto = (
+            f"fallback de qualidade: pedido {pedida}, entregue {qualidade_real} "
+            "(abaixo do pedido; sem o motivo da Media API não dá para afirmar "
+            "se foi entitlement, formato/catálogo ou região)"
+        )
+    if motivo:
+        texto += f" Motivo registrado: {motivo}"
+    return texto
 
 
 def etiqueta_pasta(qualidades: Iterable[QualidadeReal | None]) -> str:

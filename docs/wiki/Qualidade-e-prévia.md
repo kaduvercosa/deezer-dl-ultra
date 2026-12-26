@@ -26,10 +26,33 @@ faixa, álbum e playlist com qualidades mistas.
 
 Se o Deezer não liberar o formato pedido e o fallback entregar
 qualidade menor, a faixa sai com aviso de fallback na árvore, no
-resumo e no Atalho (pedido × entregue); COMMENT e pasta seguem só
-com a qualidade real, sem o teto configurado. O programa consulta
-apenas a Media API com o `license_token` da própria conta, sem
-forjar URLs legadas para contornar o plano.
+resumo e no Atalho (pedido × entregue) **com o motivo registrado
+da Media API**; COMMENT e pasta seguem só com a qualidade real,
+sem o teto configurado. O programa consulta apenas a Media API
+com o `license_token` da própria conta, sem forjar URLs legadas
+para contornar o plano.
+
+## Erro certo, sem falso sucesso
+
+Recusa da Media API não some nem vira chute: cada tentativa
+recusada aparece com formato, categoria e código/mensagem
+sanitizados — **entitlement/plano**, **formato indisponível para
+a faixa**, **DRM/proteção**, **região/direitos territoriais** ou
+**sessão/token** só são afirmados quando a resposta do Deezer diz
+isso; código desconhecido fica "causa não classificada" e HTTP
+403 é dito como ambíguo (entitlement, região ou licença/URL
+expirada). Com fallback permitido, o erro final lista
+`FLAC -> MP3_320 -> MP3_128` recusados; com `--no-fallback`, diz
+que formato menor não foi tentado. Entitlement provado/não
+confirmado e país da licença entram como contexto, nunca como
+causa inventada. FLAC entregue até CD avisa "formato FLAC foi
+entregue, mas sem Hi-Res provado" (a entrega, sozinha, não prova
+se o limite é entitlement, catálogo/formato ou região); qualidade
+real não sondada avisa "não provada" em vez de contar como
+sucesso; faixa substituta (`FALLBACK` do Deezer) avisa mesmo na
+qualidade pedida; e conteúdo cuja assinatura não confere com o
+formato liberado (HTML/lixo no lugar de FLAC/MP3) para com erro
+de formato, nada gravado.
 
 ## Sem login
 

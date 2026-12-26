@@ -327,7 +327,7 @@ def test_resolve_sem_stream_dica_tri_state(qualidade):
 
     gw = gateway.ClienteGateway("arl-teste", transporte=httpx.MockTransport(handler))
     gw.get_user_data()
-    gw.get_track_url = lambda token, formato: None  # type: ignore[method-assign]
+    gw.get_track_url = lambda token, formato, **_kw: None  # type: ignore[method-assign]
     with pytest.raises(Exception, match="não confirmado"):
         gw.resolve_stream_url({"SNG_ID": "1", "TRACK_TOKEN": "tt"}, qualidade, allow_fallback=False)
 
@@ -398,8 +398,10 @@ def test_entitlement_valores_texto_e_numero():
     assert estranho.can_stream_hq is None
 
 
-def test_aviso_fallback_rotulo_desconhecido_sem_aviso():
-    assert aviso_fallback(2, "qualidade desconhecida", "") == ""
+def test_aviso_fallback_rotulo_desconhecido_sem_falso_sucesso():
+    aviso = aviso_fallback(2, "qualidade desconhecida", "")
+    assert "não provada" in aviso
+    assert "sem falso sucesso" in aviso
 
 
 @pytest.mark.parametrize(
@@ -431,7 +433,7 @@ def test_resolve_sem_stream_dica_false_provado(qualidade, trecho):
 
     gw = gateway.ClienteGateway("arl-teste", transporte=httpx.MockTransport(handler))
     gw.get_user_data()
-    gw.get_track_url = lambda token, formato: None  # type: ignore[method-assign]
+    gw.get_track_url = lambda token, formato, **_kw: None  # type: ignore[method-assign]
     with pytest.raises(Exception, match=trecho):
         gw.resolve_stream_url({"SNG_ID": "1", "TRACK_TOKEN": "tt"}, qualidade, allow_fallback=False)
 

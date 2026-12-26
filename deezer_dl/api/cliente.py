@@ -17,10 +17,15 @@ import httpx
 from ultra_core.demora import vigiar
 from ultra_core.http_cliente import make_sync_client
 
-from deezer_dl.api.gateway import ClienteGateway, faixa_de_gw
+from deezer_dl.api.gateway import ClienteGateway, classificar_erro_stream, faixa_de_gw
 from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
 from deezer_dl.downloads import criptografia
-from deezer_dl.downloads.qualidade import detectar_drm, sanitizar_headers
+from deezer_dl.downloads.qualidade import (
+    assinatura_audio,
+    detectar_drm,
+    formato_entregue_confere,
+    sanitizar_headers,
+)
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 
 BASE = "https://api.deezer.com"
@@ -189,6 +194,15 @@ class _Limitador:
 _LIMITADOR = _Limitador()
 
 
+def _erro_http_sem_url(exc: httpx.HTTPError) -> str:
+    """Status/tipo do erro HTTP, nunca a URL (pode ter token/assinatura)."""
+    resposta = getattr(exc, "response", None)
+    status = getattr(resposta, "status_code", None)
+    if status:
+        return f"HTTP {status} [{classificar_erro_stream('', http_status=int(status))}]"
+    return type(exc).__name__
+
+
 class ClienteDeezer:
     def __init__(
         self,
@@ -215,6 +229,12 @@ class ClienteDeezer:
         # Headers do último stream, já sanitizados (allowlist sem
         # credencial/URL assinada) p/ o canário do doctor.
         self.ultimos_headers_stream: dict[str, str] = {}
+        # Resolução de cada entrega por ID da faixa (formato pedido/
+        # entregue, faixa substituta, tentativas recusadas com
+        # categoria): o aviso mostra o motivo real sem misturar
+        # faixas do download paralelo.
+        self.ultimas_entregas_stream: dict[str, dict[str, Any]] = {}
+        self._entregas_trava = threading.Lock()
 
     def _cliente_http(self, timeout: float = 30) -> httpx.Client:
         with self._http_trava:
@@ -290,7 +310,7 @@ class ClienteDeezer:
             with vigiar("consultando a API do Deezer", servico="Deezer", item=caminho):
                 resposta = self._cliente_http(30).get(BASE + caminho, params=consulta)
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha de rede na API do Deezer: {exc}") from exc
+            raise DeezerUltraError(f"falha de rede na API do Deezer: {_erro_http_sem_url(exc)}") from exc
         try:
             dados = resposta.json()
         except ValueError:
@@ -520,7 +540,9 @@ class ClienteDeezer:
                 resposta = self._cliente_http(30).head(alvo)
                 final = str(resposta.url)
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha ao resolver link curto do Deezer: {exc}") from exc
+            raise DeezerUltraError(
+                f"falha ao resolver link curto do Deezer: {_erro_http_sem_url(exc)}"
+            ) from exc
         from urllib.parse import urlparse
 
         host = (urlparse(final).hostname or "").lower()
@@ -570,7 +592,7 @@ class ClienteDeezer:
                             time.sleep(esperado - decorrido)
             return b"".join(partes)
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha ao baixar arquivo: {exc}") from exc
+            raise DeezerUltraError(f"falha ao baixar arquivo: {_erro_http_sem_url(exc)}") from exc
 
     def baixar_capa(self, url: str) -> bytes:
         return self.baixar_bytes(url)
@@ -591,6 +613,8 @@ class ClienteDeezer:
 
         Devolve ``(audio_bytes, qualidade_real, extensao, codec)``.
         """
+        if qualidade not in (0, 1, 2, 3):
+            raise DeezerUltraError(f"qualidade inválida: {qualidade} (use 0, 1, 2 ou 3)")
         criptografia.exigir_backend()
         gw = self.gateway
         if faixa.track_token:
@@ -606,6 +630,12 @@ class ClienteDeezer:
             qualidade,
             allow_fallback=allow_fallback,
         )
+        with self._entregas_trava:
+            self.ultimas_entregas_stream[faixa.id] = {
+                **gw.ultima_resolucao_stream,
+                "qualidade_pedida": qualidade,
+                "allow_fallback": allow_fallback,
+            }
         # Se a faixa tiver caído para FALLBACK, a chave Blowfish usa o ID efetivo!
         chave = criptografia.gerar_chave_blowfish(track_id_efetivo)
         bruto = bytearray()
@@ -640,7 +670,10 @@ class ClienteDeezer:
                             )
                         bruto.extend(bloco)
         except httpx.HTTPError as exc:
-            raise DeezerUltraError(f"falha ao baixar stream de áudio: {type(exc).__name__}") from exc
+            raise DeezerUltraError(
+                f"falha ao baixar stream de áudio da faixa {faixa.id}: "
+                f"{_erro_http_sem_url(exc)}; nada foi gravado nesta faixa"
+            ) from exc
 
         if not bruto:
             raise DeezerUltraError(f"stream vazio recebido para a faixa {faixa.id}")
@@ -661,9 +694,17 @@ class ClienteDeezer:
         marcadores_drm = detectar_drm(audio, self.ultimos_headers_stream)
         if marcadores_drm:
             raise DeezerUltraError(
-                "stream entregue com DRM detectado ("
+                "DRM/proteção: stream entregue com DRM detectado ("
                 + ", ".join(marcadores_drm)
                 + "); nada foi gravado e nenhum contorno é tentado"
+            )
+        if not formato_entregue_confere(audio, formato_api):
+            tipo_conteudo = self.ultimos_headers_stream.get("content-type", "")
+            raise DeezerUltraError(
+                f"formato entregue não confere: a Media API liberou {formato_api}, "
+                f"mas a assinatura do conteúdo é {assinatura_audio(audio)}"
+                + (f" (Content-Type: {tipo_conteudo})" if tipo_conteudo else "")
+                + "; nada foi gravado e a entrega não conta como sucesso"
             )
         codec = "FLAC" if extensao == ".flac" else "MP3"
         return audio, rotulo, extensao, codec
