@@ -59,7 +59,7 @@ from deezer_dl.downloads.downloader import (
     ResultadoItem,
     baixar_plano,
     gravar_capa_e_sentinela,
-    nome_arquivo,
+    localizar_arquivos_existentes,
     nomes_m3u_colecao,
     planejar_album,
     planejar_playlist,
@@ -1410,7 +1410,8 @@ def _baixar_ref(
         faixa = _buscar_catalogo(args, cliente, "track", ref.track_id or ref.id)
         if not _filtrar_blacklist(args, settings, [faixa]):
             return 0
-        plano = planejar_album(settings, cliente, [faixa])
+        # Faixa avulsa: pedido parcial, não desmembra álbum etiquetado.
+        plano = planejar_album(settings, cliente, [faixa], completo=False)
         return _executar_plano(
             args,
             settings,
@@ -1429,7 +1430,9 @@ def _baixar_ref(
         if not faixas_album:
             print(f"álbum {album.titulo}: todas as faixas na blacklist; nada a baixar")
             return 0
-        plano = planejar_album(settings, cliente, faixas_album)
+        plano = planejar_album(
+            settings, cliente, faixas_album, completo=len(faixas_album) == len(album.faixas)
+        )
         plano.ordem_completa = True  # álbum inteiro substitui a ordem
         return _executar_plano(
             args,
@@ -1658,43 +1661,33 @@ def _retag_ref(
         plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
     elif ref.tipo == "track" or ref.track_id:
         faixas = [cliente.faixa(ref.track_id or ref.id)]
-        plano = planejar_album(settings, cliente, faixas)
+        plano = planejar_album(settings, cliente, faixas, completo=False)
     else:
         faixas = cliente.album(ref.id).faixas
         plano = planejar_album(settings, cliente, faixas)
+    # Busca somente leitura também nas variantes etiquetadas
+    # ([FLAC 24／192]/mista): álbum baixado em qualidade 3 mora lá,
+    # e procurar só na pasta sem etiqueta retagava zero arquivos
+    # com sucesso (review devin PR #8). Identidade por DEEZER_ID na
+    # variante; nome igual de outra faixa nunca é sobrescrito.
+    achados, raizes = localizar_arquivos_existentes(settings, plano)
     alterados = 0
     for faixa in faixas:
-        # Mesmo nome de outra faixa (playlist): arquivo com sufixo
-        # [ID] é o desta; sem sufixo, só retaga se a tag não disser
-        # outro ID -- nunca sobrescreve tags da faixa vizinha.
-        nomes = [nome_arquivo(settings, faixa)]
-        nomes.append(f"{nomes[0]} [{faixa.id}]")
-        for nome in nomes:
-            achou = False
-            for extensao in (".mp3", ".flac", ".opus", ".m4a", ".mp4"):
-                caminho = os.path.join(plano.pasta, nome + extensao)
-                if not os.path.isfile(caminho):
-                    continue
-                from deezer_dl.downloads.downloader import id_da_tag
-
-                id_tag = id_da_tag(caminho)
-                if id_tag and id_tag != faixa.id:
-                    continue
-                achou = True
-                if tags_escrita.gravar(
-                    caminho,
-                    faixa,
-                    multi=settings.multi_value_tags,
-                    qualidade_real="",  # sem download: COMMENT real preservado
-                    dry_run=bool(getattr(args, "dry_run", False)),
-                    omitir=tags_escrita.toggles_ligados(settings),
-                ):
-                    alterados += 1
-                break
-            if achou:
-                break
+        caminho = achados.get(faixa.id, "")
+        if not caminho:
+            continue
+        if tags_escrita.gravar(
+            caminho,
+            faixa,
+            multi=settings.multi_value_tags,
+            qualidade_real="",  # sem download: COMMENT real preservado
+            dry_run=bool(getattr(args, "dry_run", False)),
+            omitir=tags_escrita.toggles_ligados(settings),
+        ):
+            alterados += 1
     verbo = "seriam retagados" if getattr(args, "dry_run", False) else "retagado(s)"
-    print(f"tag-only: {alterados} arquivo(s) {verbo} em {plano.pasta}")
+    pastas = sorted(set(raizes.values())) or [plano.pasta]
+    print(f"tag-only: {alterados} arquivo(s) {verbo} em {', '.join(pastas)}")
     return 0
 
 
@@ -3786,13 +3779,30 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # sozinho não zera estado nenhum.
         catalogo_tags = listar_audio(pasta)
         quer_retag = not getattr(args, "covers_only", False)
+        continuo = bool(getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers)
+        # Chave do retag amarrada às opções efetivas que mudam a
+        # saída (multi, numeração contínua, toggles omitir): com a
+        # chave única, `tags --calcular-replaygain` renovava o
+        # checkpoint e o `--incremental --no-replaygain-tag`
+        # seguinte pulava as faixas, mantendo o ReplayGain que
+        # devia remover (review devin PR #8). Opções iguais
+        # continuam pulando o inalterado; o checkpoint de
+        # ReplayGain segue separado.
+        modo_tags = ":".join(
+            [
+                "tags",
+                "multi" if multi else "single",
+                "continuo" if continuo else "por-disco",
+                "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
+            ]
+        )
         progresso_tags = None
         progresso_rg = None
         arquivos_tags: list[str] = []
         arquivos_rg: list[str] = []
         if quer_retag:
             progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
-                args, pasta, "tags", catalogo_tags, dry=dry
+                args, pasta, modo_tags, catalogo_tags, dry=dry
             )
         if calcular_rg:
             progresso_rg, arquivos_rg, _pulados_rg = _progresso_retroativo(
@@ -3843,9 +3853,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 dry_run=dry,
                 multi=multi,
                 workers=trabalhadores,
-                continuo=bool(
-                    getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers
-                ),
+                continuo=continuo,
                 arquivos=arquivos_tags,
                 catalogo=catalogo_tags,
                 omitir=omitir,

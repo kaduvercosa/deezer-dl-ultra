@@ -1,11 +1,16 @@
-"""Regressões dos 9 apontamentos do devin no PR #8.
+"""Regressões dos apontamentos do devin no PR #8 (9 + 5 novos).
 
 Tipo de destino explícito (álbum/playlist/retry) x etiqueta de
 qualidade real, repetição Hi-Res sem cópia extra, retag incremental
 com catálogo completo, ``cover_priority`` validado antes de gravar,
 checkpoint por arquivo/etapa, ReplayGain pendente fora do progresso,
 letra incremental por formato/local e logs sem URL assinada/token.
-Tudo offline, cliente falso.
+Novos: completo não reaproveita prévia/MP3 de fallback
+(``--no-fallback``), retry de álbum parcial dentro da pasta
+etiquetada, faixa avulsa sem desmembrar álbum misto, retag
+``--tag-only`` encontrando a pasta etiquetada e retag incremental
+amarrado às opções efetivas (``--no-replaygain-tag`` remove o
+ReplayGain). Tudo offline, cliente falso.
 """
 
 from __future__ import annotations
@@ -231,7 +236,7 @@ def test_devin_tags_interrompido_mantem_checkpoint_dos_concluidos(tmp_path, monk
 
     monkeypatch.setattr(local_mod, "_normalizar_arquivo", interrompe_no_segundo)
     assert cli.main(["tags", str(raiz), "--max-workers", "1"]) == 130
-    progresso = Progresso.abrir(str(tmp_path / "cfg"), str(raiz), "tags")
+    progresso = Progresso.abrir(str(tmp_path / "cfg"), str(raiz), "tags:single:por-disco:sem-omitir")
     assert progresso.interrompido
     progresso.ligar_pulo()
     restantes, pulados = progresso.filtrar(caminhos)
@@ -418,3 +423,254 @@ def test_devin_logs_padrao_sem_url_assinada_nem_token():
     finally:
         for nome, nivel in niveis.items():
             logging.getLogger(nome).setLevel(nivel)
+
+
+# -- 10. completo não reaproveita prévia nem MP3 de fallback -------------------
+
+
+def test_devin_completo_nao_reaproveita_preview(tmp_path):
+    faixa = _faixa("1", "Um", 1, total_faixas=1)
+
+    class ClientePreview:
+        tem_arl = False
+
+        def baixar_preview(self, faixa_preview):
+            return MP3
+
+    settings_preview = Settings(directory=str(tmp_path / "dl"), quality=3, preview=True, lyrics=False)
+    plano_preview = downloader.planejar_album(settings_preview, None, [faixa])
+    resultados_preview = asyncio.run(
+        downloader.baixar_plano(settings_preview, ClientePreview(), plano_preview)
+    )
+    pasta_preview = tmp_path / "dl" / "Artista - Álbum (2026) [MP3 prévia]"
+    assert resultados_preview[0].caminho == str(pasta_preview / "01. Um.mp3")
+    assert "prévia" in downloader.qualidade_da_tag(resultados_preview[0].caminho)
+
+    # Pedir a faixa completa depois: a prévia (mesmo ID) não pula a
+    # transferência; o FLAC nasce na pasta etiquetada e a prévia fica.
+    settings = Settings(directory=str(tmp_path / "dl"), quality=3, lyrics=False)
+    cliente = _ClienteFlac({"1": (24, 192000)})
+    plano = downloader.planejar_album(settings, None, [faixa])
+    resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
+    assert cliente.qualidades == [3]
+    assert resultados[0].pulada is False
+    assert resultados[0].caminho == str(
+        tmp_path / "dl" / "Artista - Álbum (2026) [FLAC 24／192]" / "01. Um.flac"
+    )
+    assert (pasta_preview / "01. Um.mp3").is_file()
+
+    # Prévia identificada pelo COMMENT dentro de pasta etiquetada
+    # também não satisfaz o pedido completo.
+    destino2 = tmp_path / "dl2"
+    etiquetada = destino2 / "Artista - Álbum (2026) [FLAC 24／192]"
+    _mp3(etiquetada / "01. Um.mp3", faixa, qualidade_real="MP3 prévia 30s · 128 kbps")
+    settings2 = Settings(directory=str(destino2), quality=3, lyrics=False)
+    cliente2 = _ClienteFlac({"1": (24, 192000)})
+    plano2 = downloader.planejar_album(settings2, None, [faixa])
+    resultados2 = asyncio.run(downloader.baixar_plano(settings2, cliente2, plano2))
+    assert cliente2.qualidades == [3] and resultados2[0].pulada is False
+    assert resultados2[0].caminho == str(etiquetada / "01. Um.flac")
+    assert (etiquetada / "01. Um.mp3").is_file()
+
+
+def test_devin_no_fallback_nao_reaproveita_mp3_de_fallback(tmp_path):
+    faixa = _faixa("1", "Um", 1, total_faixas=1)
+    etiquetada = tmp_path / "dl" / "Artista - Álbum (2026) [MP3 320]"
+    _mp3(etiquetada / "01. Um.mp3", faixa, qualidade_real="MP3 320 kbps")
+    settings = Settings(directory=str(tmp_path / "dl"), quality=3, lyrics=False, allow_quality_fallback=False)
+    cliente = _ClienteFlac({"1": (24, 192000)})
+    plano = downloader.planejar_album(settings, None, [faixa])
+    resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
+    # --no-fallback: o MP3 anterior não substitui o FLAC pedido.
+    assert cliente.qualidades == [3] and resultados[0].pulada is False
+    assert resultados[0].caminho.endswith("[FLAC 24／192]/01. Um.flac")
+    assert (etiquetada / "01. Um.mp3").is_file()
+
+
+# -- 11. retry de álbum parcial grava dentro da pasta etiquetada --------------
+
+
+def test_devin_retry_album_parcial_quality3_fica_na_etiquetada(tmp_path, monkeypatch):
+    destino = tmp_path / "saida"
+    _config(tmp_path, monkeypatch, destino)
+    for chave, valor in (("lyrics", "false"), ("embed_art", "false"), ("save_cover_file", "false")):
+        assert cli.main(["config", "set", chave, valor]) == 0
+    faixas = [_faixa("1", "Um", 1, total_faixas=2), _faixa("2", "Dois", 2, total_faixas=2)]
+
+    class ClienteParcial(_ClienteFlac):
+        def album(self, album_id):
+            return Album(id=album_id, titulo="Álbum", artista="Artista", ano=2026, faixas=list(faixas))
+
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            if faixa.id == "2":
+                raise RuntimeError("indisponível agora")
+            return super().baixar_stream_completo(faixa, qualidade=qualidade, allow_fallback=allow_fallback)
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteParcial({"1": (24, 192000)}))
+    assert cli.main(["dl", "https://www.deezer.com/album/9", "--quality", "3"]) == 1
+    etiquetada = destino / "Artista - Álbum (2026) [FLAC 24／192]"
+    assert (etiquetada / "01. Um.flac").is_file()
+    sentinela = (etiquetada / ".missing.txt").read_text(encoding="utf-8")
+    # Destino pendente remapeado p/ dentro da pasta etiquetada.
+    assert "#faixa:2|2|2|02. Dois.flac" in sentinela
+    assert ".." not in sentinela
+
+    class ClienteRetry(_ClienteFlac):
+        def faixa(self, faixa_id):
+            return _faixa(faixa_id, "Dois", 2, total_faixas=2)
+
+    # Retry na qualidade padrão (2): a recuperada entra no álbum.
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteRetry({"2": (16, 44100)}))
+    assert cli.main(["retry", str(destino)]) == 0
+    assert (etiquetada / "02. Dois.flac").is_file()
+    assert not (destino / "Artista - Álbum (2026)").exists()
+    assert not (etiquetada / ".missing.txt").exists()
+
+
+# -- 12. faixa avulsa não desmembra álbum misto --------------------------------
+
+
+def test_devin_faixa_avulsa_nao_desmembra_album_misto(tmp_path, monkeypatch):
+    destino = tmp_path / "saida"
+    _config(tmp_path, monkeypatch, destino)
+    for chave, valor in (("lyrics", "false"), ("embed_art", "false"), ("save_cover_file", "false")):
+        assert cli.main(["config", "set", chave, valor]) == 0
+    mista = destino / "Artista - Álbum (2026) [FLAC 24／192 · 16／44.1]"
+    mista.mkdir(parents=True)
+    um = mista / "01. Um.flac"
+    um.write_bytes(_flac(24, 192000))
+    escrita.gravar(str(um), _faixa("1", "Um", 1, total_faixas=3))
+    dois = mista / "02. Dois.flac"
+    dois.write_bytes(_flac(16, 44100))
+    escrita.gravar(str(dois), _faixa("2", "Dois", 2, total_faixas=3))
+    (mista / "01. Um.lrc").write_text("[00:01.00]oi", encoding="utf-8")
+
+    class ClienteFake(_ClienteFlac):
+        def faixa(self, faixa_id):
+            return _faixa(faixa_id, "Um", 1, total_faixas=3)
+
+    cliente = ClienteFake({"1": (24, 192000)})
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: cliente)
+    assert cli.main(["dl", "https://www.deezer.com/track/1", "--quality", "3"]) == 0
+    # Reutilizada no lugar: álbum misto intacto, nenhuma pasta nova.
+    assert cliente.qualidades == []
+    assert um.is_file() and dois.is_file() and (mista / "01. Um.lrc").is_file()
+    assert not (destino / "Artista - Álbum (2026) [FLAC 24／192]").exists()
+
+    # Faixa que falta no álbum etiquetado entra na pasta dele.
+    settings = Settings(directory=str(destino), quality=3, lyrics=False)
+    tres = _faixa("3", "Tres", 3, total_faixas=3)
+    plano = downloader.planejar_album(settings, None, [tres], completo=False)
+    cliente3 = _ClienteFlac({"3": (24, 192000)})
+    resultados = asyncio.run(downloader.baixar_plano(settings, cliente3, plano))
+    assert resultados[0].caminho == str(mista / "03. Tres.flac")
+    assert plano.pasta == str(mista)
+
+
+# -- 13. retag encontra álbum etiquetado em qualidade 3 ------------------------
+
+
+def test_devin_retag_tag_only_encontra_pasta_etiquetada(tmp_path, monkeypatch, capsys):
+    destino = tmp_path / "saida"
+    _config(tmp_path, monkeypatch, destino)
+    faixas = [_faixa("1", "Um", 1, total_faixas=2), _faixa("2", "Dois", 2, total_faixas=2)]
+    etiquetada = destino / "Artista - Álbum (2026) [FLAC 24／192]"
+    etiquetada.mkdir(parents=True)
+    caminhos = []
+    for faixa in faixas:
+        caminho = etiquetada / f"{faixa.numero:02d}. {faixa.titulo}.flac"
+        caminho.write_bytes(_flac(24, 192000))
+        escrita.gravar(str(caminho), faixa)
+        escrita.gravar_valores(str(caminho), {"GENRE": ["Outro"]})
+        caminhos.append(str(caminho))
+
+    class ClienteFake(_ClienteFlac):
+        def album(self, album_id):
+            return Album(id=album_id, titulo="Álbum", artista="Artista", ano=2026, faixas=list(faixas))
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteFake({}))
+    # Dry-run: encontra nas variantes sem gravar nada.
+    assert cli.main(["dl", "https://www.deezer.com/album/9", "--tag-only", "--dry-run"]) == 0
+    saida = capsys.readouterr().out
+    assert "2 arquivo(s) seriam retagados" in saida and "[FLAC 24／192]" in saida
+    assert local_mod._tags(caminhos[0])["genre"] == ["Outro"]
+    # Qualidade padrão (2): mesmo assim retaga o álbum etiquetado.
+    assert cli.main(["dl", "https://www.deezer.com/album/9", "--tag-only"]) == 0
+    assert "2 arquivo(s) retagado(s)" in capsys.readouterr().out
+    assert [local_mod._tags(c)["genre"] for c in caminhos] == [["Rock"], ["Rock"]]
+
+
+# -- 14. retag incremental respeita as opções efetivas --------------------------
+
+
+def test_devin_retag_incremental_remove_replaygain_com_no_replaygain(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    caminho = _mp3(raiz / "01. Um.mp3", _faixa("1", "Um", 1))
+    monkeypatch.setattr(
+        replaygain,
+        "_medir_padrao",
+        lambda c, *, ffmpeg_location="", tolerante=False: (
+            SimpleNamespace(ganho_db=-4.0, pico=0.89125094, medicao_tolerante=False),
+            "",
+        ),
+    )
+    assert cli.main(["tags", str(raiz), "--calcular-replaygain", "--json"]) == 0
+    capsys.readouterr()
+    assert local_mod._tags(caminho)["replaygain_track_gain"] == ["-4.00 dB"]
+    # Opção nova muda a saída: não pula pelo checkpoint anterior e
+    # remove o ReplayGain já calculado.
+    assert cli.main(["tags", str(raiz), "--incremental", "--no-replaygain-tag", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    assert dados["pulados_resume"] == 0
+    assert "replaygain_track_gain" not in local_mod._tags(caminho)
+    assert "replaygain_track_peak" not in local_mod._tags(caminho)
+    # Mesmas opções de novo: pula o inalterado.
+    assert cli.main(["tags", str(raiz), "--incremental", "--no-replaygain-tag", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pulados_resume"] == 1
+    # Multi também é outra saída: reprocessa uma vez e depois pula.
+    assert cli.main(["tags", str(raiz), "--incremental", "--multi-tags", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pulados_resume"] == 0
+    assert cli.main(["tags", str(raiz), "--incremental", "--multi-tags", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["pulados_resume"] == 1
+
+
+def test_devin_preview_sem_quality_tag_nao_bloqueia_completo(tmp_path):
+    # Template sem {quality_tag}: prévia e completo dividem a pasta;
+    # a prévia identificada pelo COMMENT não pula o download.
+    faixa = _faixa("1", "Um", 1, total_faixas=1)
+    pasta = tmp_path / "dl" / "Artista - Álbum (2026)"
+    _mp3(pasta / "01. Um.mp3", faixa, qualidade_real="MP3 prévia 30s · 128 kbps")
+    settings = Settings(
+        directory=str(tmp_path / "dl"),
+        quality=2,
+        lyrics=False,
+        folder_format="{album_artist} - {album} ({year})",
+    )
+    cliente = _ClienteFlac({"1": (16, 44100)})
+    plano = downloader.planejar_album(settings, None, [faixa])
+    resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
+    assert cliente.qualidades == [2] and resultados[0].pulada is False
+    assert resultados[0].caminho == str(pasta / "01. Um.flac")
+    assert (pasta / "01. Um.mp3").is_file()
+
+
+def test_devin_faixa_avulsa_nao_renomeia_pasta_com_outras_faixas(tmp_path):
+    # Álbum sem etiqueta com outras faixas: pedir uma avulsa em
+    # qualidade 3 reutiliza no lugar, sem renomear a pasta inteira
+    # pela qualidade de uma faixa só.
+    pasta = tmp_path / "dl" / "Artista - Álbum (2026)"
+    pasta.mkdir(parents=True)
+    um = pasta / "01. Um.flac"
+    um.write_bytes(_flac(24, 192000))
+    escrita.gravar(str(um), _faixa("1", "Um", 1, total_faixas=2))
+    dois = pasta / "02. Dois.flac"
+    dois.write_bytes(_flac(16, 44100))
+    escrita.gravar(str(dois), _faixa("2", "Dois", 2, total_faixas=2))
+    settings = Settings(directory=str(tmp_path / "dl"), quality=3, lyrics=False)
+    plano = downloader.planejar_album(settings, None, [_faixa("1", "Um", 1, total_faixas=2)], completo=False)
+    cliente = _ClienteFlac({"1": (24, 192000)})
+    resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
+    assert cliente.qualidades == [] and resultados[0].caminho == str(um)
+    assert plano.pasta == str(pasta) and dois.is_file()
+    assert not list((tmp_path / "dl").glob("*[FLAC*"))

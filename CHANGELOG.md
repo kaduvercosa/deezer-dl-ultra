@@ -17,7 +17,18 @@
   externa ausente volta para a fila e `--force` ignora o
   checkpoint; logs padrão sem HTTP de terceiros em INFO e com
   URL/segredo redigidos (URL assinada e token de webhook fora do
-  stderr).
+  stderr). Segunda rodada do mesmo review: download completo não
+  reaproveita prévia de 30s (pasta `[MP3 prévia]` fora da busca e
+  prévia identificada no COMMENT recusada) nem MP3 de fallback com
+  `--no-fallback`; destino pendente de álbum parcial remapeia para
+  a pasta etiquetada, então o `retry` na qualidade padrão grava a
+  faixa recuperada dentro do álbum; faixa avulsa não desmembra
+  álbum misto etiquetado (reutiliza no lugar e a que falta entra na
+  pasta dele); `--tag-only` encontra o álbum na pasta etiquetada
+  pelo `DEEZER_ID`, em somente leitura; e a chave do progresso de
+  retag inclui as opções efetivas (`multi`, numeração contínua,
+  toggles `omitir`), então `--incremental --no-replaygain-tag`
+  remove o ReplayGain já calculado em vez de pular as faixas.
 
 - Qualidade 3 com erro certo e sem falso sucesso: recusa da Media
   API é classificada pelo que a resposta diz (entitlement/plano,
