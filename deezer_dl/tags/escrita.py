@@ -364,6 +364,7 @@ def gravar(
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
     musicbrainz_ids: dict[str, Any] | None = None,
+    comentario_anterior: str = "",
 ) -> list[str]:
     """Grava só o que mudou; devolve os campos alterados (diff real).
 
@@ -376,6 +377,10 @@ def gravar(
     """
     extensao = os.path.splitext(caminho)[1].lower()
     comentarios = ler_comentarios(caminho)
+    if not comentarios and comentario_anterior:
+        # Substituição (force/reparo): notas 08 do arquivo antigo
+        # entram na mescla do novo, deduplicadas.
+        comentarios = [comentario_anterior]
     tags = montar_tags(
         faixa,
         multi=multi,

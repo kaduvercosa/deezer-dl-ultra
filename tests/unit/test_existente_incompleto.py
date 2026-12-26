@@ -101,15 +101,16 @@ class _Cliente:
     tem_arl = True
     ultimos_headers_stream: dict = {}
 
-    def __init__(self, *, erro_stream: str = ""):
+    def __init__(self, *, erro_stream: str = "", conteudo: bytes | None = None):
         self.streams = 0
         self.erro_stream = erro_stream
+        self.conteudo = conteudo
 
     def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
         self.streams += 1
         if self.erro_stream:
             raise RuntimeError(self.erro_stream)
-        return MP3, "MP3", ".mp3", "MP3 128kbps"
+        return self.conteudo or MP3, "MP3", ".mp3", "MP3 128kbps"
 
     def baixar_capa(self, url):
         return CAPA_DEEZER
@@ -312,7 +313,8 @@ def test_previa_sem_marca_e_truncado_rebaixam(tmp_path, monkeypatch):
     settings = _settings(tmp_path)
     faixa = _faixa(duracao_segundos=200)
     caminho = _existente(tmp_path, faixa)
-    cliente = _Cliente()
+    # Substituto com a duração do catálogo (frames MP3 ~26ms cada).
+    cliente = _Cliente(conteudo=(b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8000)
     resultado = baixar_faixa(
         settings,
         cliente,
@@ -577,3 +579,125 @@ def test_force_sem_prompt(comando, tmp_path, monkeypatch):
     else:
         _letra_fake(monkeypatch, sincronizada=True)
         assert cli.main(["lyrics", str(raiz), "--force"]) == 0
+
+
+def test_force_preserva_nota_08_e_tag_local(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    caminho = _existente(tmp_path, faixa)
+    from mutagen.id3 import TXXX
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    quadro = audio.tags.getall("COMM")[0]
+    quadro.text = [str(quadro.text[0]) + "\nMinha edição ao vivo"]
+    audio.tags.add(TXXX(encoding=3, desc="MINHA_TAG", text="valor local"))
+    audio.save()
+    resultado = baixar_faixa(
+        settings,
+        _Cliente(),
+        faixa,
+        str(tmp_path),
+        capa=CAPA_APPLE,
+        capa_origem="Apple HQ 3000×3000",
+        destino_reservado=caminho,
+        forcar=True,
+    )
+    assert not resultado.erro
+    assert "Minha edição ao vivo" in escrita.ler_comentario(caminho)
+    from deezer_dl.biblioteca.local import _tags
+
+    assert _tags(caminho).get("minha_tag") == ["valor local"]
+
+
+def test_reparo_recusa_substituto_truncado_e_mantem_original(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch)
+    settings = _settings(tmp_path)
+    faixa = _faixa(duracao_segundos=200)
+    caminho = _existente(tmp_path, faixa)
+    original = open(caminho, "rb").read()
+    from deezer_dl.nucleo.exceptions import DownloadError
+
+    # Stream curto reproduzível (prévia) não conta como reparo.
+    with pytest.raises(DownloadError, match="substituto também incompleto.*original mantido"):
+        baixar_faixa(
+            settings,
+            _Cliente(),
+            faixa,
+            str(tmp_path),
+            capa=CAPA_APPLE,
+            capa_origem="Apple HQ 3000×3000",
+            destino_reservado=caminho,
+        )
+    assert open(caminho, "rb").read() == original
+
+
+def test_verificacao_ffprobe_e_decode(tmp_path, monkeypatch):
+    import deezer_dl.downloads.verificacao as verificacao
+
+    caminho = _existente(tmp_path)
+    dados, motivo = verificacao.sondar_ffprobe(caminho)
+    if dados is None:
+        assert motivo  # sem ffprobe: degrada honesto, sem inventar
+    else:
+        assert dados["codec"] == "MP3"
+        assert dados["duracao"]
+    import wave
+
+    wav = str(tmp_path / "tom.wav")
+    with wave.open(wav, "wb") as fh:
+        fh.setnchannels(1)
+        fh.setsampwidth(2)
+        fh.setframerate(44100)
+        fh.writeframes(b"\x00\x00" * 44100)
+    ok, _motivo = verificacao.decodificar_audio(wav)
+    assert ok in (True, None)
+    lixo = str(tmp_path / "lixo.mp3")
+    with open(lixo, "wb") as fh:
+        fh.write(b"nao e audio")
+    dados2, motivo2 = verificacao.sondar_ffprobe(lixo)
+    assert dados2 is None and motivo2
+    ok2, motivo_decode = verificacao.decodificar_audio(lixo)
+    assert ok2 in (False, None)
+    if ok2 is False:
+        assert "decode" in motivo_decode
+
+    # Sem ffmpeg: tri-state None, nunca corrompido inventado.
+    class _SemFfmpeg:
+        ffmpeg = None
+        ffprobe = None
+        motivo = "FFmpeg não encontrado"
+
+    monkeypatch.setattr(verificacao, "descobrir_ffmpeg", lambda _loc=None: _SemFfmpeg())
+    assert verificacao.sondar_ffprobe(caminho)[0] is None
+    assert verificacao.decodificar_audio(caminho)[0] is None
+    ok3, _m3 = verificacao.verificar_audio(caminho)
+    assert ok3 is True
+
+
+def test_existente_dimensoes_e_auditorias(tmp_path):
+    from deezer_dl.downloads.existente import (
+        auditar_capa,
+        auditar_letra,
+        capa_precisa_completar,
+        dimensoes_imagem,
+    )
+
+    assert dimensoes_imagem(_jpeg(1200, 800)) == "1200×800"
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8 + (640).to_bytes(4, "big") + (480).to_bytes(4, "big")
+    assert dimensoes_imagem(png) == "640×480"
+    assert dimensoes_imagem(b"lixo") == ""
+    settings = _settings(tmp_path)
+    caminho = _existente(tmp_path, capa=CAPA_DEEZER, capa_origem="Deezer (Apple: sem prova)")
+    auditoria = auditar_capa(settings, caminho)
+    assert auditoria.estado == "deezer"  # motivo Apple não vira capa Apple
+    assert capa_precisa_completar(settings, auditoria)
+    assert auditar_letra(settings, caminho).estado == "sincronizada"
+    sem_letra = _existente(tmp_path, letra="", letra_origem="", nome="05. Sem.mp3")
+    assert auditar_letra(settings, sem_letra).estado == "ausente"
+    # Arquivo vazio/ilegível é corrompido provado.
+    vazio = str(tmp_path / "vazio.mp3")
+    open(vazio, "wb").close()
+    assert auditar_audio(settings, _faixa(), vazio).estado == "corrompido"
+    assert auditar_audio(settings, _faixa(), str(tmp_path / "sumiu.mp3")).estado == "corrompido"

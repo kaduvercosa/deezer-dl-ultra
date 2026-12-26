@@ -1366,6 +1366,8 @@ def baixar_faixa(
     forcar_existente = False
     letra_sync_antiga: dict[str, Any] = {}
     letra_restaurada = False
+    comentario_antigo = ""
+    tags_antigas: dict[str, list[str]] = {}
 
     def _letra(destino_letra: str, qualidade_letra: str) -> str:
         if letra_no_worker or motivo_rebaixar or forcar:
@@ -1387,6 +1389,20 @@ def baixar_faixa(
     def _existente(destino_existente: str) -> ResultadoItem | None:
         """Completa o existente ou marca rebaixar (None)."""
         nonlocal motivo_rebaixar, substituir_antigo, forcar_existente, letra_sync_antiga
+        nonlocal comentario_antigo, tags_antigas
+        if os.path.isfile(destino_existente):
+            # Force/reparo não apaga nota 08 nem tag local que o
+            # catálogo não fornece (review devin PR #23).
+            try:
+                from deezer_dl.biblioteca.local import _tags as _tags_snapshot
+
+                comentario_antigo = tags_escrita.ler_comentario(destino_existente)
+                tags_antigas = {
+                    str(k): [str(v) for v in valores]
+                    for k, valores in _tags_snapshot(destino_existente).items()
+                }
+            except Exception:
+                comentario_antigo, tags_antigas = "", {}
         if settings.lyrics and os.path.isfile(destino_existente):
             # Sincronizada nunca regride, nem com --force: se a
             # rebusca não entregar sincronizada, a antiga volta.
@@ -1568,6 +1584,19 @@ def baixar_faixa(
                 capa, capa_origem = capa_pendente()
             except Exception:
                 capa, capa_origem = None, ""  # capa é extra
+        if motivo_rebaixar or forcar_existente:
+            # Substituto também é auditado antes de descartar o
+            # original: download curto reproduzível não conta como
+            # reparo (review devin PR #23).
+            from deezer_dl.downloads.existente import auditar_audio as _auditar_substituto
+
+            auditoria_substituto = _auditar_substituto(settings, faixa, temporario)
+            if auditoria_substituto.rebaixar:
+                raise DownloadError(
+                    f"{motivo_rebaixar or 'existente com --force'}; substituto também "
+                    f"incompleto ({auditoria_substituto.estado}: {auditoria_substituto.motivo}); "
+                    "arquivo original mantido"
+                )
         tags_escrita.gravar(
             temporario,
             faixa,
@@ -1580,7 +1609,25 @@ def baixar_faixa(
             apple_album=apple_album,
             omitir=tags_escrita.toggles_ligados(settings),
             musicbrainz_ids=ids_musicbrainz(settings, faixa),
+            comentario_anterior=comentario_antigo if (motivo_rebaixar or forcar_existente) else "",
         )
+        if (motivo_rebaixar or forcar_existente) and tags_antigas:
+            # Tag local que o catálogo/config atual não fornece
+            # volta p/ o substituto (sem ressuscitar omitida).
+            omitidas = tags_escrita.chaves_removidas(tags_escrita.toggles_ligados(settings))
+            fornecidas = tags_escrita.montar_tags(
+                faixa, multi=settings.multi_value_tags, qualidade_real=qualidade_real
+            )
+            preservar = {
+                chave.upper(): valores
+                for chave, valores in tags_antigas.items()
+                if chave.upper() not in fornecidas
+                and chave.upper() not in omitidas
+                and chave.lower() not in ("comment", "description", "lyrics", "unsyncedlyrics")
+                and valores
+            }
+            if preservar:
+                tags_escrita.gravar_valores(temporario, preservar)
         os.replace(temporario, destino)
         temporario = ""
     finally:
