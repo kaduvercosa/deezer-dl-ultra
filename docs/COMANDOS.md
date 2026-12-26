@@ -12,8 +12,10 @@ clean, rename, add, artist-review, profile, profiles...).
   `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
 - `auth` / `user` / `me` / `profile` — estado do login, sem expor segredo
 - `logout` — apagar a sessão guardada
-- `config` — show/set/reset/path; `config reset` é o assistente
-- `doctor` — diagnóstico (login, stream, ultra-core, pasta)
+- `config` — show/get/set/path/completar/backup/exportar/importar/validar/reset
+  (`reset -y` grava padrão com backup; sem terminal nunca trava esperando prompt)
+- `doctor` — diagnóstico (login, stream, ultra-core, origem pip/editável/clone;
+  `--json` sai 1 com falha, `--fix --dry-run` é prévia)
 - `perfil` / `perfis` — perfis de configuração
 
 ## Baixar e buscar
@@ -76,9 +78,9 @@ clean, rename, add, artist-review, profile, profiles...).
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
   --max-workers, --resume/--incremental)
 - `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags] [pasta]`, `stats`,
+  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]`, `stats [--artistas|--generos|--anos]`,
   `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
-  `inspect <arquivo|pasta>` (`--resumo`/`--completo`)
+  `inspect <arquivo|pasta> [outro]` (`--resumo`/`--completo`/`--auditar`/`--comparar`/`--abrir`/`--espectro`/`--sem-espectro`)
 
 ## Automação e seleção (download)
 - `-b/--blacklist <arquivo>` — palavras-chave (uma por linha, `#` comenta) para pular
@@ -99,7 +101,9 @@ clean, rename, add, artist-review, profile, profiles...).
   `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
 
 ## Sistema
-- `completion`, `update`, `hooks`
+- `completion` (gerado do parser: comandos/aliases/flags), `update [-y|--force|--dry-run]`,
+  `hooks [--exemplos|--json]`; modos locais aceitam `--force` (config atual, sem
+  prompt, vence resume) e `tags`/`lyrics`/`organize`/`duplicates` têm `--undo`
 
 ## Ajuda completa (`dzdl --help`)
 

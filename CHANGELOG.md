@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- Biblioteca/retroativos (fatia C): `library` com
+  sem-capa/sem-id/sem-isrc/formatos/generos/anos e resumo completo;
+  `inspect --auditar/--comparar/--abrir/--espectro/--sem-espectro`;
+  `tags`/`lyrics --undo` por diário (organize já tinha) e `--force`
+  em todos os modos locais aplicáveis (config atual, sem prompt,
+  vence resume/incremental, dry-run continua prévia, JSON puro);
+  índices `[03/16]` na posição real do total verificado, erros
+  antes do resumo, flags/JSON antes ignorados agora valem
+  (lyrics/duplicates/scan/organize/sync-db). `completion` gerado
+  do parser (aliases/subcomandos/flags); `config
+  backup/exportar/importar/validar`, completar com prévia/JSON e
+  reset/importar com `-y/--force` sem travar sem terminal; `hooks
+  --exemplos/--json`; `update -y/--force/--dry-run` conforme a
+  origem (pip x editável/clone); `doctor --json` sai 1 com falha e
+  mostra origem editável/clone; perfis por
+  `DEEZER_DL_PERFIL` com validação completa e `--json`.
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e

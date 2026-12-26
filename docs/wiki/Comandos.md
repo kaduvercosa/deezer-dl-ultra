@@ -48,8 +48,10 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
 - `lyrics [pasta]` — letras retroativas (`--resume`/`--incremental`;
   ver [[Letras]])
 - `duplicates` (`--por-isrc`), `cleanup`, `organize` (relacionados,
-  `--undo`), `library` (listar/artistas/albuns/sem-letra/sem-tags),
-  `stats`, `scan` (disco x catálogo), `inspect <arquivo|pasta>`
+  `--undo`), `library` (listar/artistas/albuns/sem-letra/sem-tags/sem-capa/formatos),
+  `stats [--generos|--anos]`, `scan [--gravar]`,
+  `inspect [--auditar|--comparar|--espectro]`; `tags`/`lyrics --undo`
+  desfaz o último lote e `--force` refaz com a config atual
   (`--resumo`/`--completo`)
 
 ## Automação e seleção (download)

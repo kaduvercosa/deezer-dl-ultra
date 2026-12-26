@@ -68,8 +68,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (`--download-new/--download-missing/--every`), `watch` de letras
   na pasta, `inspect` (qualidade sondada), `artists`, `fila` única
   udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
-  `export-playlist`, `retry`, perfis, hooks, `config`, `doctor`
-  (sonda FFmpeg), `completion`, `update`, Atalho do iOS
+  `export-playlist`, `retry`, perfis (também `DEEZER_DL_PERFIL`),
+  hooks (`--exemplos`), `config` (backup/exportar/importar), `doctor`
+  (sonda FFmpeg e origem pip/clone), `completion` do parser,
+  `update -y`, Atalho do iOS; `tags`/`lyrics --undo` e `--force`
+  nos modos locais
   (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
   motivo. API pública pode desligar em 2027 (anunciado): com ARL o
