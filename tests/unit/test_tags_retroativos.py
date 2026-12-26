@@ -406,3 +406,104 @@ def test_tags_dry_run_sem_retomada_escolhe_mesmo_lote(tmp_path, monkeypatch):
     cliente.faixas_consultadas.clear()
     assert cli.main(["tags", str(raiz), "--limit", "1"]) == 0
     assert cliente.faixas_consultadas == ["1"]
+
+
+class _ClienteCompleto:
+    def __init__(self):
+        self.capas_baixadas = 0
+
+    def faixa(self, faixa_id):
+        return Faixa(
+            id=faixa_id,
+            titulo="Faixa Nova",
+            artista="Artista",
+            artista_id="7",
+            artistas=["Artista", "Convidada"],
+            album="Álbum",
+            album_id="9",
+            artista_album="Artista",
+            numero=3,
+            total_faixas=10,
+            disco=1,
+            total_discos=1,
+            data="2026-01-10",
+            ano=2026,
+            isrc="BRXXX2600001",
+            generos=["MPB", "Pop"],
+            genero="MPB, Pop",
+            gravadora="Gravadora X",
+            copyright="℗ 2026 Gravadora X",
+            compositores=["Compositora"],
+            creditos={"LYRICIST": ["Letrista"], "PRODUCER": ["Produtora"]},
+            upc="123456789012",
+            bpm=120.0,
+            explicita=True,
+            record_type="album",
+            capa_url="https://example.invalid/capa.jpg",
+            link="https://www.deezer.com/track/1",
+            album_link="https://www.deezer.com/album/9",
+            artista_link="https://www.deezer.com/artist/7",
+        )
+
+    def baixar_capa(self, url):
+        self.capas_baixadas += 1
+        return b"\xff\xd8\xff\xe0capa-jpeg"
+
+
+def _retag_catalogo(raiz, cliente, *, multi):
+    return cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=multi,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=cliente,
+    )
+
+
+def test_tags_catalogo_completo_idempotente_multi_on(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    cliente = _ClienteCompleto()
+    alterados, erros, _g = _retag_catalogo(raiz, cliente, multi=True)
+    assert alterados == 1 and not erros
+    tags = _tags(str(raiz / "a.mp3"))
+    assert tags["title"] == ["Faixa Nova"]
+    assert tags["artist"] == ["Artista", "Convidada"]
+    assert tags["albumartist"] == ["Artista"]
+    assert tags["album"] == ["Álbum"]
+    assert tags["genre"] == ["MPB", "Pop"]
+    assert tags["date"] == ["2026-01-10"]
+    assert tags["label"] == ["Gravadora X"]
+    assert tags["composer"] == ["Compositora"]
+    assert tags["lyricist"] == ["Letrista"]
+    assert tags["producer"] == ["Produtora"]
+    assert tags["isrc"] == ["BRXXX2600001"]
+    assert tags["upc"] == ["123456789012"]
+    assert "comment" in tags and "Deezer" in tags["comment"][0]
+    from deezer_dl.biblioteca.local import tem_capa
+
+    assert tem_capa(str(raiz / "a.mp3"))
+    # Segunda passada: nada muda, capa não é rebaixada.
+    alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=True)
+    assert alterados2 == 0 and not erros2
+    assert cliente.capas_baixadas == 1
+
+
+def test_tags_catalogo_completo_idempotente_multi_off(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    cliente = _ClienteCompleto()
+    alterados, erros, _g = _retag_catalogo(raiz, cliente, multi=False)
+    assert alterados == 1 and not erros
+    tags = _tags(str(raiz / "a.mp3"))
+    assert tags["artist"] == ["Artista, Convidada"]
+    assert tags["genre"] == ["MPB, Pop"]
+    alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=False)
+    assert alterados2 == 0 and not erros2

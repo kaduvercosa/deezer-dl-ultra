@@ -213,15 +213,29 @@ def montar_tags(
 
     por("TITLE", faixa.titulo)
     lista("ARTIST", faixa.artistas or [faixa.artista])
-    por("ALBUMARTIST", faixa.artista_album or faixa.artista)
+    lista(
+        "ALBUMARTIST",
+        faixa.artistas_album or [faixa.artista_album or faixa.artista],
+    )
     por("ALBUM", faixa.album)
     por("DATE", faixa.data or faixa.ano)
     por("ISRC", faixa.isrc)
     por("DEEZER_ID", faixa.id)
-    lista("GENRE", faixa.generos or ([faixa.genero] if faixa.genero else []))
+    por("DEEZER_ALBUM_ID", faixa.album_id)
+    por("DEEZER_ARTIST_ID", faixa.artista_id)
+    por("DEEZER_TRACK_URL", faixa.link)
+    por("DEEZER_ALBUM_URL", faixa.album_link)
+    por("DEEZER_ARTIST_URL", faixa.artista_link)
+    lista(
+        "GENRE",
+        faixa.generos or [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()],
+    )
     por("LABEL", faixa.gravadora)
     por("COPYRIGHT", faixa.copyright)
+    por("RELEASETYPE", faixa.record_type)
     lista("COMPOSER", faixa.compositores)
+    for papel in ("LYRICIST", "PRODUCER", "MIXER", "ENGINEER", "ARRANGER", "CONDUCTOR"):
+        lista(papel, list(faixa.creditos.get(papel, [])))
     if faixa.numero:
         por("TRACKNUMBER", faixa.numero)
     if faixa.total_faixas:
@@ -534,17 +548,17 @@ def _gravar_mp4(
             mudancas.extend(
                 c for c in ("DISCNUMBER", "DISCTOTAL") if c in (removidas or []) and c not in mudancas
             )
-    for chave in (
-        "LYRICS_TTML",
-        "UPC",
-        "DEEZER_ID",
-        "ISRC",
-        "BPM",
-        "LABEL",
-        "EXPLICIT",
-        "REPLAYGAIN_TRACK_GAIN",
-        "REPLAYGAIN_TRACK_PEAK",
-    ):
+    _tratadas_mp4 = set(_ATOMOS_MP4) | {
+        "TRACKNUMBER",
+        "TRACKTOTAL",
+        "DISCNUMBER",
+        "DISCTOTAL",
+        "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_ARTISTID",
+        "COVER",
+    }
+    for chave in [c for c in tags if c not in _tratadas_mp4]:
         valores = tags.get(chave)
         if valores:
             atomo_livre = f"----:com.apple.iTunes:{chave}"
@@ -706,16 +720,19 @@ def _gravar_mp3(
                 id3.delall(f"TXXX:{descricao}")
                 id3.add(TXXX(encoding=3, desc=descricao, text=tags[chave]))
                 mudancas.append(chave)
-    for chave in (
-        "DEEZER_ID",
-        "ISRC",
-        "UPC",
-        "BPM",
-        "LYRICS_TTML",
-        "EXPLICIT",
-        "REPLAYGAIN_TRACK_GAIN",
-        "REPLAYGAIN_TRACK_PEAK",
-    ):
+    _tratadas_mp3 = set(simples) | {
+        "TRACKNUMBER",
+        "TRACKTOTAL",
+        "DISCNUMBER",
+        "DISCTOTAL",
+        "COMMENT",
+        "LYRICS",
+        "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_ARTISTID",
+        "COVER",
+    }
+    for chave in [c for c in tags if c not in _tratadas_mp3]:
         if tags.get(chave):
             atuais = [str(v) for q in id3.getall(f"TXXX:{chave}") for v in q.text]
             if atuais != tags[chave]:

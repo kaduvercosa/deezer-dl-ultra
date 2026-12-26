@@ -945,6 +945,7 @@ def retag_agrupado(
     ao_processar: object = None,
     catalogo: list[str] | None = None,
     detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
+    arquivos_sem_voto: set[str] | None = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
 
@@ -1065,7 +1066,9 @@ def retag_agrupado(
                 (
                     rotulo,
                     caminho,
-                    genero_lista,
+                    # Quem o catálogo vai retagar não recebe voto
+                    # local de gênero: brigava e oscilava por run.
+                    [] if arquivos_sem_voto and caminho in arquivos_sem_voto else genero_lista,
                     posicao if continuo and identidade_album.get(grupo) else None,
                     len(ordenados) if continuo and identidade_album.get(grupo) else None,
                 )
