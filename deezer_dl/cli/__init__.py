@@ -4095,6 +4095,7 @@ def _tags_catalogo_retroativas(
     trabalhadores: int,
     detalhes: dict[str, list[tuple[str, list[str]]]],
     cliente: object = None,
+    ao_processar: object = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag pelo catálogo Deezer, agrupado por álbum (igual irmãos).
 
@@ -4115,6 +4116,25 @@ def _tags_catalogo_retroativas(
         return 0, [], {}
     cliente_real = cliente or _cliente(args, settings)
     removidas = set(_escrita.chaves_removidas(omitir))
+    import threading
+
+    trava_album = threading.Lock()
+    albuns_cache: dict[str, object] = {}
+
+    def _album_info(album_id: str) -> object:
+        with trava_album:
+            if album_id in albuns_cache:
+                return albuns_cache[album_id]
+        info = None
+        buscar_info = getattr(cliente_real, "album_info", None)
+        if album_id and callable(buscar_info):
+            try:
+                info = buscar_info(album_id)
+            except Exception:
+                info = None
+        with trava_album:
+            albuns_cache[album_id] = info
+        return info
 
     def buscar(candidato: tuple[str, str]) -> tuple[str, dict[str, list[str]], str, str]:
         caminho, faixa_id = candidato
@@ -4122,6 +4142,16 @@ def _tags_catalogo_retroativas(
             faixa = cliente_real.faixa(faixa_id)  # type: ignore[attr-defined]
         except Exception as exc:
             return caminho, {}, "", f"{caminho}: catálogo: {exc}"
+        # Faixa pública vem sem gênero/gravadora/UPC do álbum:
+        # completa uma vez por album_id via album_info.
+        if not (faixa.genero and faixa.gravadora and faixa.upc):
+            info = _album_info(str(faixa.album_id or ""))
+            if info is not None:
+                faixa.genero = faixa.genero or str(getattr(info, "genero", "") or "")
+                faixa.gravadora = faixa.gravadora or str(getattr(info, "gravadora", "") or "")
+                faixa.upc = faixa.upc or str(getattr(info, "upc", "") or "")
+                faixa.data = faixa.data or str(getattr(info, "data", "") or "")
+                faixa.ano = faixa.ano or getattr(info, "ano", None)
         generos = [g.strip() for g in str(faixa.genero or "").split(";") if g.strip()]
         valores: dict[str, list[str]] = {}
         if generos:
@@ -4148,6 +4178,8 @@ def _tags_catalogo_retroativas(
             falhas_catalogo.append(erro)
             continue
         if not valores:
+            if ao_processar is not None and not dry_run:
+                ao_processar(caminho)  # type: ignore[operator]
             continue
         antes = _tags(caminho)
         try:
@@ -4156,6 +4188,8 @@ def _tags_catalogo_retroativas(
             erros.append(f"{caminho}: {exc}")
             continue
         if not mudancas:
+            if ao_processar is not None and not dry_run:
+                ao_processar(caminho)  # type: ignore[operator]
             continue
         alterados += 1
         por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
@@ -4165,6 +4199,8 @@ def _tags_catalogo_retroativas(
             novo = "; ".join(valores.get(chave, []))
             diffs.append(f"{chave}: {antigo} -> {novo}")
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
+        if ao_processar is not None and not dry_run:
+            ao_processar(caminho)  # type: ignore[operator]
     if falhas_catalogo:
         erros.append(
             f"catálogo: {len(falhas_catalogo)} arquivo(s) sem retag de catálogo "
@@ -4603,11 +4639,20 @@ def _cmd_local(args: argparse.Namespace) -> int:
         )
         progresso_tags = None
         progresso_rg = None
+        progresso_catalogo = None
         arquivos_tags: list[str] = []
         arquivos_rg: list[str] = []
+        arquivos_catalogo: list[str] = []
+        quer_catalogo = quer_retag and not getattr(args, "offline", False)
         if quer_retag:
             progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
                 args, pasta, modo_tags, catalogo_tags, dry=dry
+            )
+        if quer_catalogo:
+            # Progresso de catálogo separado do local (igual
+            # ReplayGain): --offline feito não pula o online.
+            progresso_catalogo, arquivos_catalogo, _pulados_cat = _progresso_retroativo(
+                args, pasta, modo_tags + ":catalogo", catalogo_tags, dry=dry
             )
         if calcular_rg:
             progresso_rg, arquivos_rg, _pulados_rg = _progresso_retroativo(
@@ -4617,7 +4662,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # os arquivos tocados pelo comando (união das etapas, na
         # ordem do catálogo); o cálculo do retag continua no
         # catálogo inteiro (numeração/gênero, review devin PR #8).
-        candidatos = set(arquivos_tags) | set(arquivos_rg)
+        candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
         pulados = len(catalogo_tags) - len(candidatos) if (quer_retag or calcular_rg) else 0
         # Quem o filtro pulou já tinha o retag feito: etapa posterior
         # que regrava o arquivo (capa/ReplayGain) renova a assinatura
@@ -4625,20 +4670,36 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # falhou ou ficou fora do --limit nunca entra aqui (fora do
         # limite continua candidato, só não é tocado agora).
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
+        catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
             tocados = set([c for c in catalogo_tags if c in candidatos][: max(0, limite_local)])
             arquivos_tags = [c for c in arquivos_tags if c in tocados]
             arquivos_rg = [c for c in arquivos_rg if c in tocados]
+            arquivos_catalogo = [c for c in arquivos_catalogo if c in tocados]
         import threading
 
         trava_prontos = threading.Lock()
 
         def _renovar_tags(caminho: str) -> None:
-            if progresso_tags is None or dry:
+            if dry:
                 return
             with trava_prontos:
                 pronto = caminho in tags_prontos
-            if pronto:
+                pronto_cat = caminho in catalogo_prontos
+            if pronto and progresso_tags is not None:
+                progresso_tags.marcar(caminho)
+            if pronto_cat and progresso_catalogo is not None:
+                progresso_catalogo.marcar(caminho)
+
+        def _ao_processar_catalogo(caminho: str) -> None:
+            if dry:
+                return
+            with trava_prontos:
+                catalogo_prontos.add(caminho)
+                tags_prontos.add(caminho)
+            if progresso_catalogo is not None:
+                progresso_catalogo.marcar(caminho)
+            if progresso_tags is not None:
                 progresso_tags.marcar(caminho)
 
         def _ao_processar(caminho: str, erro: bool) -> None:
@@ -4666,7 +4727,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 ao_processar=_ao_processar,
                 detalhes=detalhes_tags,
             )
-            if not getattr(args, "offline", False):
+            if quer_catalogo:
                 # Igual qobuz/tidal: retag também pelo catálogo
                 # (gênero/data/gravadora/UPC/ISRC por DEEZER_ID),
                 # agrupado por álbum; --offline fica só local.
@@ -4674,12 +4735,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     args,
                     settings,
                     pasta,
-                    arquivos_tags,
+                    arquivos_catalogo,
                     multi=multi,
                     dry_run=dry,
                     omitir=omitir,
                     trabalhadores=trabalhadores,
                     detalhes=detalhes_tags,
+                    ao_processar=_ao_processar_catalogo,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
@@ -4759,6 +4821,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if not dry:
             if progresso_tags is not None:
                 progresso_tags.terminar()
+            if progresso_catalogo is not None:
+                progresso_catalogo.terminar()
             if progresso_rg is not None:
                 progresso_rg.terminar()
         relatorio = {

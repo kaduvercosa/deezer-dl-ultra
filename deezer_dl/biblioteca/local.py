@@ -889,15 +889,21 @@ def gravar_lrc_embutido(caminho: str) -> bool:
 _PASTA_DISCO = re.compile(r"^(?:cd|disc|disco|disk|vol(?:ume)?)\s*[-_. ]?\d+$", re.IGNORECASE)
 
 
-def _identificador_edicao(tags: dict[str, list[str]]) -> tuple[str, str] | None:
-    """UPC da tag ou link do álbum no COMMENT, se a faixa tiver um."""
+def _identificadores_edicao(tags: dict[str, list[str]]) -> tuple[str, str]:
+    """(UPC, id do link do álbum), cada um vazio se ausente."""
     upc = re.sub(r"[^0-9A-Za-z]", "", _primeira(tags, "upc")).upper()
-    if upc:
-        return ("upc", upc)
     comentario = _primeira(tags, "comment", "description")
     achado = re.search(r"deezer\.com/(?:[a-z]{2}/)?album/(\d+)", comentario)
-    if achado:
-        return ("album", achado.group(1))
+    return upc, (achado.group(1) if achado else "")
+
+
+def _identificador_edicao(tags: dict[str, list[str]]) -> tuple[str, str] | None:
+    """UPC da tag ou link do álbum no COMMENT, se a faixa tiver um."""
+    upc, album_id = _identificadores_edicao(tags)
+    if upc:
+        return ("upc", upc)
+    if album_id:
+        return ("album", album_id)
     return None
 
 
@@ -994,11 +1000,26 @@ def retag_agrupado(
         identificador = _identificador_edicao(tags)
         if identificador:
             identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
+    # Reconcilia UPC x link: retag parcial grava UPC só em parte
+    # do álbum; quem só tem o link herda o UPC inequívoco dele,
+    # senão a numeração contínua parte a edição em 1/1 + 1/1.
+    upcs_por_link: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for caminho in universo:
+        rotulo_link, _tem = dados_arquivo[caminho]
+        upc_link, album_link = _identificadores_edicao(tags_por_arquivo[caminho])
+        if upc_link and album_link:
+            upcs_por_link[(rotulo_link, album_link)].add(upc_link)
     grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
     identidade_album: dict[tuple[str, ...], bool] = {}
     for caminho in universo:
         rotulo, tem_identidade = dados_arquivo[caminho]
-        if _identificador_edicao(tags_por_arquivo[caminho]):
+        upc_c, album_c = _identificadores_edicao(tags_por_arquivo[caminho])
+        grupo: tuple[str, ...]
+        if upc_c:
+            grupo = (rotulo, "upc", upc_c)
+        elif album_c and len(upcs_por_link.get((rotulo, album_c), set())) == 1:
+            grupo = (rotulo, "upc", next(iter(upcs_por_link[(rotulo, album_c)])))
+        elif _identificador_edicao(tags_por_arquivo[caminho]):
             grupo = _chave_edicao(caminho, tags_por_arquivo[caminho], rotulo)
         else:
             herdados = identificadores_pasta.get((rotulo, _pasta_edicao(caminho)), set())

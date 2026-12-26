@@ -135,3 +135,65 @@ def test_painel_tags_examinados_sem_alteracao_caminho_curto(tmp_path, monkeypatc
     assert "Sem alteração" in saida
     assert "Multi-tags" in saida
     assert str(tmp_path) not in saida  # nada de caminho absoluto gigante
+
+
+def test_tags_catalogo_publico_completa_pelo_album_info(tmp_path):
+    importlib.reload(cli)
+    from deezer_dl.api.models import Album
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+
+    class ClientePublico:
+        def faixa(self, faixa_id):
+            return Faixa(
+                id=faixa_id,
+                titulo="Faixa",
+                artista="Artista",
+                album="Álbum",
+                album_id="9",
+                isrc="BRXXX2600001",
+            )
+
+        def album_info(self, album_id):
+            return Album(
+                id=album_id,
+                titulo="Álbum",
+                genero="MPB",
+                gravadora="Gravadora X",
+                upc="123456789012",
+                data="2026-01-10",
+            )
+
+    alterados, erros, _g = cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(raiz / "a.mp3")],
+        multi=False,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=ClientePublico(),
+    )
+    assert alterados == 1 and not erros
+    tags = _tags(str(raiz / "a.mp3"))
+    assert tags["genre"] == ["MPB"]
+    assert tags["label"] == ["Gravadora X"]
+    assert tags["upc"] == ["123456789012"]
+
+
+def test_upc_parcial_nao_parte_numeracao_continua(tmp_path):
+    raiz = tmp_path / "musica"
+    link = "Fonte: Deezer\nhttps://www.deezer.com/album/9"
+    _mp3(raiz / "a.mp3", deezer_id="1", comentario=link)
+    _mp3(raiz / "b.mp3", deezer_id="2", comentario=link)
+    from deezer_dl.tags.escrita import gravar_valores
+
+    gravar_valores(str(raiz / "a.mp3"), {"UPC": ["123456789012"]})
+    alterados, erros, _g = retag_agrupado(str(raiz), continuo=True)
+    assert not erros
+    assert _tags(str(raiz / "a.mp3"))["tracknumber"] == ["1/2"]
+    assert _tags(str(raiz / "b.mp3"))["tracknumber"] == ["2/2"]
+    assert alterados >= 1
