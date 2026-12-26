@@ -787,9 +787,13 @@ def _comando_sem_dry_run() -> str:
     import shlex
 
     argv = list(sys.argv[1:])
-    if "tags" not in argv and "cleanup" not in argv:
+    if not {"tags", "cleanup", "clean"} & set(argv):
         return ""
     argv = [a for a in argv if a != "--dry-run"]
+    if os.name == "nt":
+        import subprocess
+
+        return "dzdl " + subprocess.list2cmdline(argv)
     return "dzdl " + " ".join(shlex.quote(a) for a in argv)
 
 
