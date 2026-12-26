@@ -180,6 +180,17 @@ def registrar(resultados: list) -> None:
         )
 
 
+def registrar_aviso(nome: str, aviso: str) -> None:
+    """Nome + aviso no resumo total, sem contar como faixa baixada.
+
+    P/ search/lucky/sync/import no Atalho: nada encontrado, órfã
+    movida p/ ``_removidas/`` e já sincronizada aparecem com o nome
+    no resumo, sem inflar baixadas/existentes/falhas.
+    """
+    if nome:
+        _ITENS.append({"nome": nome, "estado": "aviso", "qualidade_real": "", "aviso": aviso, "erro": ""})
+
+
 def resumo_texto() -> str:
     baixadas = _CONTAGEM["baixadas"]
     existentes = _CONTAGEM["existentes"]

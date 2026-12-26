@@ -2,6 +2,28 @@
 
 ## Em desenvolvimento
 
+- Sync/import/busca no desenho dos irmãos (sem publicar): `search`
+  sem termo abre menu tipo/favoritos (com submenu) e cartão com
+  `[01/02] Música - Artista [E]`; `lucky -n N` baixa os N primeiros
+  (teto 100, falha não aborta); `sync-playlist`/`sync-favorites`
+  com diff nominal `[03/16]`, confirmação (`-y/--force/--every`
+  sem prompt), `--dry-run`, órfãs com `DEEZER_ID` p/ `_removidas/`
+  com sidecars só após download ok, sem ID nunca removida
+  (reconhecida por ISRC/título+artista) e repetição idempotente;
+  `import-playlist` TXT/CSV/JSON com matching ID/ISRC exato e
+  fuzzy 75/60, menu, `--name` nomeando a pasta, `--auto/--force/
+  --dry-run`; `export-playlist` Ultra Playlist v1 com
+  `--force` idempotente, `--dry-run` e `--json` puro. `--atalho`
+  em search/lucky/sync/import sem painel/lista/prompt, resumo
+  total com nome. Sem rota verificada p/ criar playlist na conta
+  Deezer: import baixa p/ pasta local.
+  Review devin PR #21: pasta homônima de outra coleção recusada,
+  legada sem dono e lista truncada preservam órfãs, prévia não
+  dispensa download completo, reconhecida entra no M3U, matching
+  preserva alfabetos não latinos, `search --atalho --listar` só lê,
+  import respeita data/gravadora/`albums_only`, export ignora
+  `_removidas/`.
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e

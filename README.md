@@ -65,12 +65,17 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   `organize` (relacionados + diário/`--undo`), `library`
   (listar/artistas/albuns/sem-letra/sem-tags), `stats`, `scan`
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
-  (`--download-new/--download-missing/--every`), `watch` de letras
-  na pasta, `inspect` (qualidade sondada), `artists`, `fila` única
-  udl/Qobuz/Tidal/Deezer, `adicionar`, `import-playlist`,
-  `export-playlist`, `retry`, perfis, hooks, `config`, `doctor`
+  nominal e órfãs p/ `_removidas/`
+  (`-y/--force/--download-new/--download-missing/--every`), `watch`
+  de letras na pasta, `inspect` (qualidade sondada), `artists`,
+  `fila` única udl/Qobuz/Tidal/Deezer, `adicionar`,
+  `import-playlist` (matching ISRC/fuzzy 75/60 p/ pasta local),
+  `export-playlist` Ultra Playlist v1 (`--force/--dry-run/--json`),
+  `search` sem termo com menu tipo/favoritos, `lucky -n N` com os N
+  primeiros, `retry`, perfis, hooks, `config`, `doctor`
   (sonda FFmpeg), `completion`, `update`, Atalho do iOS
-  (`dl --atalho`, telas de 32 ordenadas, resumo total em texto puro).
+  (`--atalho` em dl/search/lucky/sync/import/retry, telas de 32
+  ordenadas, resumo total em texto puro).
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
   motivo. API pública pode desligar em 2027 (anunciado): com ARL o
   catálogo segue pelo gateway; sem login, erro claro. Canário diário

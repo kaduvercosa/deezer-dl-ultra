@@ -32,8 +32,9 @@ retroativas (`--covers-only`/`--both`/`--force-covers`);
 aceita ações (`listar`, `resumo`, `artistas`, `albuns`,
 `sem-letra`, `sem-tags`) e `scan` compara disco x catálogo do
 `sync-db` (novos, sumidos, sem `DEEZER_ID`, sem ISRC).
-`sync-favorites`/`sync-playlist` têm diff (`--download-new`,
-`--download-missing`, `--every MIN`) e `watch [pasta]` observa a
+`sync-favorites`/`sync-playlist` têm diff nominal com confirmação
+e órfãs p/ `_removidas/` (`-y/--force`, `--download-new`,
+`--download-missing`, `--every MIN`, `--dry-run`) e `watch [pasta]` observa a
 pasta completando letras de áudios novos/alterados.
 `tags --calcular-replaygain` mede o áudio com FFmpeg/EBU R128
 (-18 LUFS, via ultra-core) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK`

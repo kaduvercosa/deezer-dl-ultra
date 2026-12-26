@@ -27,16 +27,23 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
   drill-down artista→álbuns→faixas e álbum/playlist→faixas,
   baixar/enfileirar, histórico ↑↓, layouts tabela/cartão/compacto,
   fallback textual sem TTY/tela estreita; `-t`, `-n`, `-sq`,
-  `--layout`, `--multiplo`, `--listar`/`--interativo`)
-- `lucky <termo>` — primeiro resultado da busca
-- `sync-playlist <url>` / `sync-favorites` — sync com diff conta x
-  disco (`--download-new`, `--download-missing`, `--every MIN`)
+  `--layout`, `--multiplo`, `--listar`/`--interativo`); sem termo,
+  menu de tipo/favoritos com submenu
+- `lucky <termo> [-n N]` — baixa os N primeiros resultados (teto 100)
+- `sync-playlist <url>` / `sync-favorites` — diff nominal conta x
+  pasta, confirmação (`-y/--force` sem prompt), órfãs p/
+  `_removidas/` (`--download-new`, `--download-missing`,
+  `--every MIN`, `--dry-run`)
 - `watch [pasta]` — observa a pasta e completa letras de áudios
   novos/alterados (não é alias de favoritos)
-- `import-playlist <arquivo>` / `export-playlist <url>`
+- `import-playlist <arquivo> [--name NOME]` — matching ID/ISRC e
+  fuzzy 75/60 p/ pasta local (`--auto/--force/--dry-run`)
+- `export-playlist <url|pasta>` — Ultra Playlist v1
+  (`--force/--dry-run/--json`)
 - `artists`, `fila` (única — ver [[Fila-única]]), `adicionar <url>`,
   `retry [pasta]`, `atalho`, `sync-db`
-- `dl --atalho <url|@fila>` — Atalho do iOS (ver [[Atalho-iOS]])
+- `--atalho` em dl/search/lucky/sync/import/retry — Atalho do iOS
+  (ver [[Atalho-iOS]])
 
 ## Biblioteca local
 

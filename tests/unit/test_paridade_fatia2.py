@@ -162,7 +162,7 @@ def test_renderizar_layouts_e_fallback_estreito():
     assert any("DURAÇÃO" in linha for linha in tabela)
     assert any("┌" in linha for linha in tabela)
     cartao = busca_mod.renderizar(estado, largura=80, preferencia="cartao")
-    assert any("1. Artista — Item 1" in linha for linha in cartao)
+    assert any("[01/05] Item 1 - Artista" in linha for linha in cartao)
     compacto = busca_mod.renderizar(estado, largura=40)  # a-Shell estreito
     assert "[compacto]" in compacto[0]
     assert all(len(linha) <= 41 for linha in compacto)
@@ -249,7 +249,7 @@ def test_search_interativo_drilldown_e_baixar(cli_busca, monkeypatch, capsys):
     assert codigo == 0
     achados = [os.path.join(r, f) for r, _d, fs in os.walk(destino) for f in fs]
     assert any(f.endswith(".mp3") for f in achados)
-    assert "baixando" in capsys.readouterr().out
+    assert "Baixando:" in capsys.readouterr().out
 
 
 def test_search_interativo_enfileirar(cli_busca, monkeypatch, capsys):
@@ -520,7 +520,7 @@ def test_scan_dispara_comparacao_e_library_acoes(tmp_path, monkeypatch, capsys):
     assert cli.main(["library", "albuns", str(raiz)]) == 0
     assert "Artista — Álbum" in capsys.readouterr().out
     assert cli.main(["library", "sem-tags", str(raiz)]) == 0
-    assert "[1/1] ⚠ Dois" in capsys.readouterr().out
+    assert "[01/01] ⚠ Dois" in capsys.readouterr().out
     assert cli.main(["library", str(raiz)]) == 0  # forma antiga segue valendo
 
 
@@ -600,13 +600,14 @@ def test_sync_favorites_diff_e_every(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteFake())
     # Primeira sync --download-new: todos novos; estado gravado.
     assert cli.main(["sync-favorites", "--preview", "--download-new"]) == 0
-    assert "2 novo(s)" in capsys.readouterr().out
+    saida = capsys.readouterr().out
+    assert "[01/02] • Um - A" in saida and "[02/02] • Dois - A" in saida
     # Segunda: nada novo, nada baixa.
     assert cli.main(["sync-favorites", "--preview", "--download-new"]) == 0
-    assert "nada novo/faltante" in capsys.readouterr().out
+    assert "já sincronizada (2 faixa(s))" in capsys.readouterr().out
     # --download-missing com tudo no disco: nada faltante.
     assert cli.main(["sync-favorites", "--preview", "--download-missing"]) == 0
-    assert "0 faltante(s)" in capsys.readouterr().out
+    assert "já sincronizada (2 faixa(s))" in capsys.readouterr().out
     # --every repete (sono falso interrompe na 2ª volta).
     dormidas = []
 
