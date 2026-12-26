@@ -952,3 +952,25 @@ def test_incompleto_entra_na_sentinela_e_nao_dispara_sucesso(tmp_path, monkeypat
     cli._eventos_e_hooks(args, settings, plano, [resultado], titulo="Álbum", subtitulo="Artista")
     assert eventos and eventos[0]["completo"] is False and eventos[0]["ok"] is False
     assert eventos[0]["resumo"]["incompletos"] == 1
+
+
+def test_sentinela_guarda_cover_priority_e_nome_entregue(tmp_path):
+    """Devin integração: retry não apaga pendência apple nem duplica formato."""
+    from deezer_dl.downloads import downloader
+
+    settings = _settings(tmp_path, lyrics=False, cover_priority="apple,deezer")
+    faixa = _faixa()
+    plano = downloader.planejar_album(settings, None, [faixa])
+    entregue = os.path.join(plano.pasta, "03. Música.flac")
+    resultado = ResultadoItem(
+        faixa=faixa,
+        caminho=entregue,
+        pulada=True,
+        estado="existente incompleto",
+        detalhe_estado="restante capa Deezer",
+    )
+    downloader.gravar_capa_e_sentinela(settings, plano, [resultado], None)
+    dados = downloader._ler_sentinela(os.path.join(plano.pasta, ".missing.txt"))
+    assert dados["cover_priority"] == "apple,deezer"
+    assert dados["ordem"][0][3] == "03. Música.flac"
+    assert dados["ids"] == [faixa.id]

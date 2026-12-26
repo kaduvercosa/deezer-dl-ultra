@@ -1853,7 +1853,7 @@ def baixar_faixa(
 
 
 def _ler_sentinela(caminho: str) -> dict[str, Any]:
-    dados: dict[str, Any] = {"contexto": "", "preview": None, "ordem": [], "ids": []}
+    dados: dict[str, Any] = {"contexto": "", "preview": None, "cover_priority": "", "ordem": [], "ids": []}
     if not os.path.isfile(caminho):
         return dados
     with open(caminho, encoding="utf-8", errors="replace") as fh:
@@ -1863,6 +1863,8 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
                 dados["contexto"] = linha[len("#contexto:") :]
             elif linha.startswith("#preview:"):
                 dados["preview"] = linha[len("#preview:") :] == "1"
+            elif linha.startswith("#cover-priority:"):
+                dados["cover_priority"] = linha[len("#cover-priority:") :]
             elif linha.startswith("#faixa:"):
                 partes = linha[len("#faixa:") :].split("|", 3)
                 if len(partes) == 3 and partes[0]:
@@ -1971,17 +1973,31 @@ def gravar_capa_e_sentinela(
                 preview_final = settings.preview
             # Ordem completa do lote (posição + nome reservado) para o
             # retry retomar no destino original e o M3U não encolher.
+            # Nome na sentinela é o arquivo entregue (resultado),
+            # não o destino reservado: --force pode trocar o
+            # formato e o retry não recria o formato removido.
+            resultado_por_id = {r.faixa.id: r for r in resultados}
             atuais = [
                 [
                     faixa.id,
                     str(faixa.numero or ""),
                     str(faixa.total_faixas or ""),
-                    os.path.relpath(plano.destinos[indice], plano.pasta)
-                    if plano.destinos.get(indice)
-                    else nome_arquivo(settings, faixa) + _extensao_padrao(settings),
+                    os.path.relpath(resultado_por_id[faixa.id].caminho, plano.pasta)
+                    if faixa.id in resultado_por_id and resultado_por_id[faixa.id].caminho
+                    else (
+                        os.path.relpath(plano.destinos[indice], plano.pasta)
+                        if plano.destinos.get(indice)
+                        else nome_arquivo(settings, faixa) + _extensao_padrao(settings)
+                    ),
                 ]
                 for indice, faixa in enumerate(plano.faixas)
             ]
+            # Requisito de capa que gerou a pendência sobrevive na
+            # sentinela: retry com perfil deezer-first não apaga
+            # pendência apple sem instalar a capa Apple.
+            cover_final = settings.cover_priority
+            if anterior["cover_priority"].startswith("apple") and not cover_final.startswith("apple"):
+                cover_final = anterior["cover_priority"]
 
             # Identidade inequívoca da coleção: playlist-id:<id>:<título>
             # (favoritos = playlist-id:favoritos:...). Sentinela antiga
@@ -2068,6 +2084,8 @@ def gravar_capa_e_sentinela(
                 if contexto_final:
                     linhas.append(f"#contexto:{contexto_final}")
                 linhas.append(f"#preview:{1 if preview_final else 0}")
+                if cover_final:
+                    linhas.append(f"#cover-priority:{cover_final}")
                 linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}|{p[3]}" for p in ordem]
                 linhas += faltantes
                 with open(caminho, "w", encoding="utf-8") as arquivo:

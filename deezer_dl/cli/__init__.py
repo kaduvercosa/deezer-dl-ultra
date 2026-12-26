@@ -2878,6 +2878,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                     continue
                 contexto = ""
                 preview: bool | None = None
+                cover_priority = ""
                 ordem: list[tuple[str, str, str, str]] = []
                 ids: list[str] = []
                 with open(os.path.join(pasta, nome), encoding="utf-8", errors="replace") as fh:
@@ -2887,6 +2888,8 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                             contexto = linha[len("#contexto:") :]
                         elif linha.startswith("#preview:"):
                             preview = linha[len("#preview:") :] == "1"
+                        elif linha.startswith("#cover-priority:"):
+                            cover_priority = linha[len("#cover-priority:") :]
                         elif linha.startswith("#faixa:"):
                             partes = linha[len("#faixa:") :].split("|", 3)
                             if len(partes) == 3 and partes[0]:
@@ -2901,6 +2904,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                             "pasta": pasta,
                             "contexto": contexto,
                             "preview": preview,
+                            "cover_priority": cover_priority,
                             "ordem": ordem,
                             "ids": ids,
                         }
@@ -2925,7 +2929,11 @@ def _cmd_retry(args: argparse.Namespace) -> int:
         por_id = {fid: (numero, total, nome) for fid, numero, total, nome in ordem_grupo}
         settings_grupo = settings
         if grupo["preview"] is not None and not getattr(args, "preview", False):
-            settings_grupo = dataclasses.replace(settings, preview=bool(grupo["preview"]))
+            settings_grupo = dataclasses.replace(settings_grupo, preview=bool(grupo["preview"]))
+        # Requisito de capa da sentinela vale no retry (flag
+        # explícita da rodada vence).
+        if grupo.get("cover_priority") and not getattr(args, "cover_priority", ""):
+            settings_grupo = dataclasses.replace(settings_grupo, cover_priority=str(grupo["cover_priority"]))
         faixas: list[Faixa] = []
         destinos: dict[int, str] = {}
 
