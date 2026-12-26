@@ -1639,9 +1639,15 @@ def _baixar_ref(
                 [f"https://www.deezer.com/album/{album_id}" for album_id in albuns],
             )
             codigo = 0
+            filtrado = False
             for album_id in albuns:
-                codigo |= _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=album_id))
-            return codigo
+                codigo_album = _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=album_id))
+                if codigo_album == 3:
+                    filtrado = True
+                else:
+                    codigo |= codigo_album
+            # 3 só se TODOS filtrados; sucesso/erro real vence.
+            return codigo if codigo else (3 if filtrado and albuns else 0)
         faixas = _filtrar_blacklist(args, settings, playlist.faixas)
         if settings.since_date or settings.before_date:
             # A resposta resumida da playlist não traz a data:
@@ -1665,7 +1671,9 @@ def _baixar_ref(
                 print(f"playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
         if not faixas:
             print(f"playlist {playlist.titulo}: nada a baixar após os filtros")
-            return 3
+            # Bloqueio total é decisão permanente (0); filtro de
+            # data é temporário, a fila mantém o link (3).
+            return 3 if (settings.since_date or settings.before_date) else 0
         plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
         return _executar_plano(
             args,
@@ -1955,6 +1963,7 @@ def _cmd_dl(
             _prefetch_alvos(args, settings, cliente, expandidos_prefetch)
     codigo = 0
     filtrado = False
+    baixou = False
     for bruto, perfil, item_fila in alvos_perfil:
         if perfil != perfil_atual:
             args_perfil = argparse.Namespace(**vars(args))
@@ -2055,9 +2064,10 @@ def _cmd_dl(
             filtrado = True
         else:
             codigo |= codigo_bruto
+            baixou = baixou or codigo_bruto == 0
     # 3 = tudo filtrado, nada baixado (a fila mantém o link); com
     # download ou erro de verdade, o código real vence.
-    return codigo if codigo else (3 if filtrado else 0)
+    return codigo if codigo else (3 if filtrado and not baixou else 0)
 
 
 def _retag_ref(
@@ -3219,11 +3229,11 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             args_item = argparse.Namespace(**vars(args))
             args_item.perfil = str(item["perfil"] or "")
             codigo_item = _cmd_dl(args_item, [link], codigos)
-            codigo |= codigo_item
             # --tag-only não baixa: item continua pendente/falho.
-            # Código 3 = filtrado: continua pendente, sem virar falha.
+            # Código 3 = filtrado: continua pendente, sem virar
+            # falha nem apagar falhas anteriores do lote.
             if codigo_item == 3:
-                codigo &= ~3
+                pass
             elif not getattr(args, "dry_run", False) and not getattr(args, "tag_only", False):
                 if codigo_item == 0:
                     try:
@@ -3232,6 +3242,8 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                         pass
                 else:
                     _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
+            if codigo_item != 3:
+                codigo |= codigo_item
         return codigo
     if not itens:
         print("fila vazia. Adicione com: dzdl fila adicionar <url>")

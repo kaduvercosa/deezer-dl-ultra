@@ -544,15 +544,24 @@ def _gravar_mp4(
         "EXPLICIT",
         "REPLAYGAIN_TRACK_GAIN",
         "REPLAYGAIN_TRACK_PEAK",
-        "MUSICBRAINZ_TRACKID",
-        "MUSICBRAINZ_ALBUMID",
-        "MUSICBRAINZ_ARTISTID",
     ):
         valores = tags.get(chave)
         if valores:
             atomo_livre = f"----:com.apple.iTunes:{chave}"
             if list(audio.tags.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
                 audio.tags[atomo_livre] = [v.encode("utf-8") for v in valores]
+                mudancas.append(chave)
+    # MusicBrainz no M4A com os nomes do Picard (devin PR #10).
+    for chave, nome_picard in (
+        ("MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"),
+        ("MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"),
+        ("MUSICBRAINZ_ARTISTID", "MusicBrainz Artist Id"),
+    ):
+        valores_mb = tags.get(chave)
+        if valores_mb:
+            atomo_mb = f"----:com.apple.iTunes:{nome_picard}"
+            if list(audio.tags.get(atomo_mb, [])) != [v.encode("utf-8") for v in valores_mb]:
+                audio.tags[atomo_mb] = [v.encode("utf-8") for v in valores_mb]
                 mudancas.append(chave)
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)

@@ -612,9 +612,20 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
         valor_limpo = valor.strip()
         if valor_limpo and not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", valor_limpo):
             raise ConfigError(f"{chave} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
-        atual = carregar(pasta) if os.path.isfile(caminho_config(pasta)) else Settings()
-        desde = valor_limpo if chave == "since_date" else atual.since_date
-        ate = valor_limpo if chave == "before_date" else atual.before_date
+        # Lê a outra data crua, sem validar o arquivo: data antiga
+        # inválida não pode impedir a própria correção (devin).
+        outra = ""
+        caminho = caminho_config(pasta)
+        if os.path.isfile(caminho):
+            cfg_cru = cfg_core.ler_config(caminho)
+            secao_crua = cfg_core.secao_padrao(cfg_cru, SECAO)
+            outra_chave = "before_date" if chave == "since_date" else "since_date"
+            if cfg_cru.has_option(secao_crua, outra_chave):
+                outra = cfg_cru.get(secao_crua, outra_chave).strip()
+                if not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", outra):
+                    outra = ""  # inválida antiga não trava a correção
+        desde = valor_limpo if chave == "since_date" else outra
+        ate = valor_limpo if chave == "before_date" else outra
         if desde and ate and desde > ate:
             raise ConfigError(f"since_date ({desde}) depois de before_date ({ate}): intervalo vazio")
         valor = valor_limpo

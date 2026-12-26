@@ -332,3 +332,16 @@ def test_musicbrainz_mp3_e_m4a(tmp_path):
     ufid = [q for q in id3.getall("UFID") if q.owner == "http://musicbrainz.org"]
     assert ufid and ufid[0].data.decode() == ids["track"]
     assert str(id3.get("TXXX:MusicBrainz Album Id").text[0]) == ids["album"]
+
+
+def test_config_set_corrige_data_antiga_invalida(tmp_path):
+    """Data inválida salva não impede a própria correção (devin)."""
+    from deezer_dl.configuracao import settings as settings_mod
+
+    pasta = str(tmp_path)
+    settings_mod.definir("since_date", "2020-01-01", pasta)
+    caminho = settings_mod.caminho_config(pasta)
+    texto = open(caminho, encoding="utf-8").read().replace("2020-01-01", "lixo")
+    open(caminho, "w", encoding="utf-8").write(texto)
+    settings_mod.definir("since_date", "2021-06-01", pasta)
+    assert settings_mod.carregar(pasta).since_date == "2021-06-01"
