@@ -4753,7 +4753,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # sozinho não zera estado nenhum.
         catalogo_tags = listar_audio(pasta)
         quer_retag = not getattr(args, "covers_only", False)
-        continuo = bool(getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers)
+        preservar_numeracao = bool(getattr(args, "preserve_track_numbers", False))
+        # Preservação explícita vence a preferência persistida de
+        # numeração contínua (devin PR #14).
+        continuo = bool(
+            (getattr(args, "continuous_track_numbers", False) or settings.continuous_track_numbers)
+            and not preservar_numeracao
+        )
         # Chave do retag amarrada às opções efetivas que mudam a
         # saída (multi, numeração contínua, toggles omitir): com a
         # chave única, `tags --calcular-replaygain` renovava o
@@ -4766,7 +4772,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             [
                 "tags",
                 "multi" if multi else "single",
-                "continuo" if continuo else "por-disco",
+                "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
             ]
         )
@@ -4922,7 +4928,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ao_processar=_ao_processar_catalogo,
                     ao_falhar=_ao_falhar_catalogo,
                     continuo=continuo,
-                    preservar_numeracao=bool(getattr(args, "preserve_track_numbers", False)),
+                    preservar_numeracao=preservar_numeracao,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
