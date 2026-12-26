@@ -279,3 +279,107 @@ def test_gateway_enriquece_genero_data_ano_gravadora_upc_na_publica():
     assert faixa.gravadora == "Gravadora X"
     assert faixa.upc == "123456789012"
     assert cliente.ultimo_fallback_catalogo == "metadados: API pública"
+
+
+def test_every_limpa_cache_catalogo_entre_rodadas(monkeypatch):
+    args = argparse.Namespace(every=1, _cache_catalogo={("playlist", "5"): "antiga"})
+    vistos = []
+
+    def executar():
+        vistos.append(dict(args._cache_catalogo))
+        args._cache_catalogo[("playlist", "5")] = "nova"
+        return 0
+
+    dormidas = {"n": 0}
+
+    def dormir(segundos):
+        dormidas["n"] += 1
+        if dormidas["n"] > 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli.time, "sleep", dormir)
+    try:
+        cli._repetir_every(args, "sync-playlist", executar)
+    except KeyboardInterrupt:
+        pass
+    assert vistos[0] == {("playlist", "5"): "antiga"}
+    assert vistos[1] == {}
+
+
+def test_letra_tardia_nao_sobrescreve_fallback(tmp_path):
+    import importlib
+
+    import deezer_dl.letras.servico as servico
+
+    importlib.reload(servico)
+    caminho = tmp_path / "faixa.mp3"
+    caminho.write_bytes(b"audio")
+
+    class MotorTardio:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            time.sleep(0.6)
+            # Grava onde o motor recebeu: tem que ser a cópia isolada.
+            with open(os.path.splitext(caminho_motor)[0] + ".lrc", "w", encoding="utf-8") as fh:
+                fh.write("letra tardia")
+            return {"success": True, "source": "LRCLIB"}
+
+        def close(self):
+            pass
+
+    resultado = servico.buscar_e_gravar(
+        Settings(), _faixa(), str(caminho), engine=MotorTardio(), tempo_maximo=0.1
+    )
+    assert resultado["success"] is False
+    # Fallback grava depois do timeout; a tardia não pode trocar.
+    (tmp_path / "faixa.lrc").write_text("letra nativa", encoding="utf-8")
+    time.sleep(0.8)
+    assert (tmp_path / "faixa.lrc").read_text(encoding="utf-8") == "letra nativa"
+    assert caminho.read_bytes() == b"audio"
+
+
+def test_pasta_legada_ano_vazio_reconhecida(tmp_path):
+    from deezer_dl.downloads.downloader import (
+        localizar_arquivos_existentes,
+        planejar_album,
+        reservar_destinos,
+    )
+    from deezer_dl.tags import escrita as tags_escrita
+
+    settings = Settings(directory=str(tmp_path))
+    faixa = _faixa(ano=None, data="")
+    legada = tmp_path / "Delacruz - Álbum Teste ()"
+    legada.mkdir()
+    arquivo = legada / "03. tão bem.mp3"
+    # MP3 mínimo com DEEZER_ID p/ identidade provada.
+    from mutagen.id3 import ID3, TIT2, TXXX
+
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text="tão bem"))
+    tags.add(TXXX(encoding=3, desc="DEEZER_ID", text="1"))
+    arquivo.write_bytes(b"\xff\xfb\x90\x00" + b"\x00" * 200)
+    tags.save(str(arquivo))
+    plano = planejar_album(settings, object(), [faixa])
+    achados, raizes = localizar_arquivos_existentes(settings, plano)
+    assert achados["1"] == str(arquivo)
+    assert raizes["1"] == str(legada)
+    destinos = reservar_destinos(settings, plano)
+    assert destinos[0] == str(arquivo)
+    assert tags_escrita is not None
+
+
+def test_capa_playlist_total_album_separado(monkeypatch):
+    import deezer_dl.downloads.capa as capa_mod
+
+    faixa = _faixa(total_faixas=20, total_faixas_album=None, upc="123456789012")
+    cliente = _Cliente()
+
+    def album_info(album_id):
+        from deezer_dl.api.models import Album
+
+        return Album(id=album_id, titulo="Álbum Teste", total_faixas=13, upc="123456789012")
+
+    cliente.album_info = album_info
+    total, upc, _ = capa_mod._enriquecer_album(cliente, [faixa], None, faixa.upc)
+    assert total == 13
+    assert faixa.total_faixas == 20  # numeração da playlist intacta
+    assert faixa.total_faixas_album == 13

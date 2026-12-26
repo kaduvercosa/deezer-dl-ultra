@@ -11,6 +11,9 @@ Falha de letra nunca derruba o download.
 
 from __future__ import annotations
 
+import os
+import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -59,7 +62,9 @@ def buscar_e_gravar(
     Orçamento por fonte (``network_budget``, igual qobuz) e teto
     total por faixa: vencido, fecha a sessão (cancela requisições
     em voo), ignora resultado tardio e devolve falha p/ o fallback
-    nativo entrar sem travar o download.
+    nativo entrar sem travar o download. O motor grava numa cópia
+    temporária isolada: só publica no caminho real se chegar no
+    prazo, então letra tardia nunca sobrescreve o fallback.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
@@ -77,12 +82,21 @@ def buscar_e_gravar(
                 timeout=15,
             )
             motor = LyricsEngine(settings=opcoes(settings), session=sessao)
+        # Isolamento: motor busca E grava numa cópia temporária;
+        # publicar é decisão do chamador, só dentro do prazo.
+        pasta_tmp = tempfile.mkdtemp(prefix="dzdl-letra-")
+        caminho_tmp = os.path.join(pasta_tmp, os.path.basename(caminho) or "faixa")
+        existia = os.path.isfile(caminho)
+        if existia:
+            shutil.copy2(caminho, caminho_tmp)
+        else:
+            open(caminho_tmp, "wb").close()
         caixa: dict[str, Any] = {}
 
         def _buscar() -> None:
             try:
                 caixa["resultado"] = motor.fetch_and_inject(
-                    caminho,
+                    caminho_tmp,
                     faixa.artista,
                     faixa.titulo,
                     faixa.album,
@@ -110,22 +124,41 @@ def buscar_e_gravar(
             fio.start()
             fio.join(teto)
         if fio.is_alive():
-            # Cancela o que está em voo; o fio daemon termina sozinho
-            # e o resultado tardio é ignorado (caixa descartada).
+            # Cancela o que está em voo; o fio daemon só escreve na
+            # cópia temporária, nunca no caminho real nem no fallback.
             for alvo in (motor, sessao):
                 try:
                     if alvo is not None:
                         alvo.close()
                 except Exception:
                     pass
+
+            def _limpar_tardio() -> None:
+                fio.join()
+                shutil.rmtree(pasta_tmp, ignore_errors=True)
+
+            threading.Thread(target=_limpar_tardio, name="dzdl-letra-limpeza", daemon=True).start()
             return {
                 "success": False,
                 "source": None,
                 "error": f"letra: tempo esgotado ({int(teto)}s)",
             }
-        if "erro" in caixa:
-            raise caixa["erro"]
-        resultado = caixa.get("resultado")
+        try:
+            if "erro" in caixa:
+                raise caixa["erro"]
+            resultado = caixa.get("resultado")
+            sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            if sucesso:
+                # Publica só o que o motor gravou na cópia: sidecars
+                # e o áudio com a letra embutida.
+                for extensao in (".lrc", ".ttml"):
+                    origem = os.path.splitext(caminho_tmp)[0] + extensao
+                    if os.path.isfile(origem):
+                        shutil.copy2(origem, os.path.splitext(caminho)[0] + extensao)
+                if existia and os.path.isfile(caminho_tmp):
+                    os.replace(caminho_tmp, caminho)
+        finally:
+            shutil.rmtree(pasta_tmp, ignore_errors=True)
     except Exception as exc:  # letra é extra: nunca derruba o lote
         return {"success": False, "source": None, "error": str(exc)}
     finally:

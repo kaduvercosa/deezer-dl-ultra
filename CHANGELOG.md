@@ -14,6 +14,9 @@
   gateway sem gênero/data/ano/gravadora/UPC completam na API
   pública (1 requisição por álbum, sem apagar valor existente),
   p/ tags, pasta, painel e tracklist sem Unknown Genre/Date.
+  Letra tardia grava isolada e não sobrescreve o fallback; pasta
+  antiga com `()` segue reconhecida; sync periódica relê a
+  playlist; capa Apple usa total do álbum, não o da playlist.
 
 - Catálogo substituível: com ARL, gateway primeiro e API pública
   como fallback (`catalog_provider`); sem login, pública. Busca,

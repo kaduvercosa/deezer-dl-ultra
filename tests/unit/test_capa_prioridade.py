@@ -135,7 +135,7 @@ def _capturar_apple(monkeypatch, resultado=("https://apple/capa.jpg", "upc", Non
 def test_faixa_avulsa_usa_total_real_do_album(monkeypatch):
     pedidos = _capturar_apple(monkeypatch)
     faixa = _faixa()
-    faixa.total_faixas = 13
+    faixa.total_faixas_album = 13
     faixa.upc = "00602400000000"
     _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert origem.startswith("Apple Music HQ")
@@ -157,7 +157,7 @@ def test_album_inteiro_lista_faixas_e_busca_profunda(monkeypatch):
         faixa.id = str(numero)
         faixa.titulo = f"Faixa {numero}"
         faixa.numero = numero
-        faixa.total_faixas = 13
+        faixa.total_faixas_album = 13
         faixa.upc = "00602400000000"
         faixas.append(faixa)
     capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
@@ -176,7 +176,7 @@ def test_album_inteiro_lista_faixas_e_busca_profunda(monkeypatch):
 def test_single_release_kind_single(monkeypatch):
     pedidos = _capturar_apple(monkeypatch)
     faixa = _faixa()
-    faixa.total_faixas = 1
+    faixa.total_faixas_album = 1
     faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert pedidos[0]["release_kind"] == "single"
@@ -228,7 +228,7 @@ def test_erro_na_busca_apple_vira_motivo_exibido(monkeypatch):
     monkeypatch.setattr(apple_capa, "get_apple_hq_cover", _explode)
     monkeypatch.setattr(capa_mod, "_capa_apple", _CAPA_APPLE_REAL)
     faixa = _faixa()
-    faixa.total_faixas = 13
+    faixa.total_faixas_album = 13
     faixa.upc = "00602400000000"
     _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert origem == "Deezer (Apple: erro na busca Apple (RuntimeError))"
@@ -244,7 +244,7 @@ def test_album_curto_record_type_manda(monkeypatch):
             return Album(id="a1", titulo="Álbum", total_faixas=2, upc="00602400000000", record_type="album")
 
     faixa = _faixa()
-    faixa.total_faixas = 2
+    faixa.total_faixas_album = 2
     faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), [faixa])
     assert pedidos[0]["release_kind"] == "full"  # 2 faixas != single
@@ -253,7 +253,7 @@ def test_album_curto_record_type_manda(monkeypatch):
 def test_album_curto_sem_record_type_nao_veta(monkeypatch):
     pedidos = _capturar_apple(monkeypatch)
     faixa = _faixa()
-    faixa.total_faixas = 3
+    faixa.total_faixas_album = 3
     faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert pedidos[0]["release_kind"] is None
@@ -280,7 +280,7 @@ def test_playlist_repetida_nao_e_album_completo(monkeypatch):
     pedidos = _capturar_apple(monkeypatch)
     faixas = [_faixa(), _faixa()]  # mesma faixa 2x, álbum de 2
     for faixa in faixas:
-        faixa.total_faixas = 2
+        faixa.total_faixas_album = 2
         faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
     assert pedidos[0]["album_tracks"] is None
@@ -291,7 +291,7 @@ def test_ep_de_uma_faixa_nao_e_single(monkeypatch):
     pedidos = _capturar_apple(monkeypatch)
     faixa = _faixa()
     faixa.album = "Meu EP"
-    faixa.total_faixas = 1
+    faixa.total_faixas_album = 1
     faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert pedidos[0]["release_kind"] == "full"
@@ -305,7 +305,7 @@ def test_homonimas_distintas_contam_na_lista(monkeypatch):
         faixa.id = str(numero)
         faixa.titulo = titulo
         faixa.numero = numero
-        faixa.total_faixas = 3
+        faixa.total_faixas_album = 3
         faixa.upc = "00602400000000"
         faixas.append(faixa)
     capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)

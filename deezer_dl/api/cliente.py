@@ -137,6 +137,7 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         artista_album=(album.artista if album else _texto(artista.get("name"))),
         numero=_inteiro(dados.get("track_position")),
         total_faixas=album.total_faixas if album else None,
+        total_faixas_album=album.total_faixas if album else None,
         disco=_inteiro(dados.get("disk_number")),
         duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
         ano=_ano(data),
@@ -516,6 +517,7 @@ class ClienteDeezer:
         faixa.data = faixa.data or album.data
         faixa.ano = faixa.ano or album.ano
         faixa.total_faixas = faixa.total_faixas or album.total_faixas
+        faixa.total_faixas_album = faixa.total_faixas_album or album.total_faixas
         faixa.capa_url = faixa.capa_url or album.capa_url
         faixa.album = faixa.album or album.titulo
         faixa.artista_album = faixa.artista_album or album.artista
@@ -797,6 +799,7 @@ class ClienteDeezer:
                 if faixa.numero is None:
                     faixa.numero = i
                 faixa.total_faixas = album.total_faixas or len(album.faixas)
+                faixa.total_faixas_album = album.total_faixas or len(album.faixas)
                 faixa.artista_album = faixa.artista_album or album.artista
                 faixa.generos = faixa.generos or list(album.generos)
                 faixa.genero = faixa.genero or album.genero

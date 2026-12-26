@@ -576,6 +576,66 @@ def _pastas_variantes_etiqueta(
     return variantes
 
 
+def _pastas_legadas_ano_vazio(
+    settings: Settings, pasta_base: str, faixa: Faixa, *, excluir_preview: bool = False
+) -> list[str]:
+    """Pastas antigas com ``()`` de ano vazio, p/ reconhecer entrega.
+
+    Antes do colapso, álbum sem ano morava em ``Artista - Álbum ()``
+    (e variantes etiquetadas). Repetir download/retag procura lá
+    também, com identidade por DEEZER_ID; entrega nova usa o nome
+    novo, sem ``()`` (devin PR #12).
+    """
+    if _ano_faixa(faixa) or "{year}" not in settings.folder_format:
+        return []
+    valores = {
+        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "artist": faixa.artista,
+        "album": faixa.album,
+        "year": "",
+    }
+
+    def legado(quality_tag: str) -> str:
+        try:
+            nome = settings.folder_format.format(**valores, quality_tag=quality_tag).strip()
+        except (KeyError, IndexError, ValueError):
+            return ""
+        if not quality_tag:
+            nome = nome.replace("[]", "").replace("[ ]", "").strip()
+        return _limpar_nome(nome)
+
+    pai = os.path.dirname(pasta_base) or "."
+    base = os.path.basename(pasta_base)
+    nome_preview = legado("MP3 prévia")
+    candidatas: list[str] = []
+    exata = legado("")
+    if exata and exata != base:
+        candidatas.append(os.path.join(pai, exata))
+    marcador = "ZZETIQUETAZZ"
+    nome_marcador = legado(marcador)
+    if marcador in nome_marcador:
+        prefixo, sufixo = nome_marcador.split(marcador, 1)
+        try:
+            entradas = sorted(os.listdir(pai))
+        except OSError:
+            entradas = []
+        for entrada in entradas:
+            if entrada in (base, exata) or not entrada.startswith(prefixo):
+                continue
+            if sufixo and not entrada.endswith(sufixo):
+                continue
+            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+            if meio in ("", "[]", "[ ]"):
+                continue
+            candidatas.append(os.path.join(pai, entrada))
+    saida = [c for c in dict.fromkeys(candidatas) if os.path.isdir(c)]
+    if excluir_preview:
+        saida = [c for c in saida if os.path.basename(c) != nome_preview]
+    else:
+        saida.sort(key=lambda c: os.path.basename(c) == nome_preview)
+    return saida
+
+
 def _existente_etiquetado(
     settings: Settings,
     faixa: Faixa,
@@ -707,6 +767,26 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                     extensao=ext,
                     reutilizavel=reutilizavel,
                 )
+        if not destino and plano.tipo_destino == "album":
+            # Entrega antiga em pasta com () de ano vazio é a mesma
+            # faixa (DEEZER_ID prova): reconhecer, não duplicar.
+            legadas = _pastas_legadas_ano_vazio(
+                settings, plano.pasta, faixa, excluir_preview=not settings.preview
+            )
+            if legadas:
+                destino = _existente_etiquetado(settings, faixa, subpasta_disco, usados, legadas)
+            if not destino and legadas:
+                for legada in legadas:
+                    achado_id = _existentes_por_id(legada).get(faixa.id, "")
+                    caminho_id = os.path.join(legada, achado_id) if achado_id else ""
+                    if (
+                        caminho_id
+                        and os.path.isfile(caminho_id)
+                        and reutilizavel(caminho_id)
+                        and _chave_caminho(caminho_id) not in usados
+                    ):
+                        destino = caminho_id
+                        break
         if not destino:
             destino = _destino_livre(
                 pasta_faixa,
@@ -747,7 +827,12 @@ def localizar_arquivos_existentes(
         nome_preview = _nome_pasta_preview(settings, plano.faixas[0])
         # Completa etiquetada vence a prévia quando as duas existem.
         variantes.sort(key=lambda v: os.path.basename(v) == nome_preview)
-    pastas = [plano.pasta, *variantes]
+    legadas = (
+        _pastas_legadas_ano_vazio(settings, plano.pasta, plano.faixas[0])
+        if plano.tipo_destino == "album"
+        else []
+    )
+    pastas = [plano.pasta, *variantes, *[p for p in legadas if p not in variantes]]
     ids_cache: dict[str, dict[str, str]] = {}
     for faixa in plano.faixas:
         subpasta_disco = ""

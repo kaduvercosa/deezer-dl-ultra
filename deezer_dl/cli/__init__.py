@@ -3453,6 +3453,9 @@ def _repetir_every(args: argparse.Namespace, rotulo: str, executar: Callable[[],
     print(f"{rotulo}: repetindo a cada {minutos} min (Ctrl+C para parar)")
     while True:
         time.sleep(max(1, int(minutos)) * 60)
+        # Rodada nova busca catálogo novo: cache da rodada anterior
+        # escondia faixa adicionada/removida da playlist (devin).
+        args._cache_catalogo = {}
         codigo = executar()
 
 
@@ -3529,7 +3532,9 @@ def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
     _aplicar_flags(args, settings)
     cliente = _cliente(args, settings)
     ref = resolver_referencia(args.alvo, proxy=settings.proxy)
-    playlist = _buscar_catalogo(args, cliente, "playlist", ref.id)
+    # Sync sempre consulta a playlist atual, nunca o cache de
+    # planejamento (rodada --every precisa ver mudança na conta).
+    playlist = cliente.playlist(ref.id)
     selecionadas = _diff_sync(args, settings, f"playlist:{playlist.id}", playlist.faixas, "sync-playlist")
     if not selecionadas:
         print("sync-playlist: nada novo/faltante para baixar")
