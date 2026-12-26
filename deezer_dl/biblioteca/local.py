@@ -67,10 +67,24 @@ def _limitar(arquivos: list[str], limite: int | None) -> list[str]:
     return arquivos[: max(0, limite)] if limite is not None else arquivos
 
 
-def stats(raiz: str, *, limite: int | None = None) -> dict[str, object]:
+def stats(raiz: str, *, limite: int | None = None, workers: int = 1) -> dict[str, object]:
     arquivos = _limitar(listar_audio(raiz), limite)
     total = sum(os.path.getsize(c) for c in arquivos)
-    return {"arquivos": len(arquivos), "bytes": total, "pasta": raiz}
+    resumo = biblioteca_resumo(raiz, workers=workers, limite=limite)
+    return {
+        "arquivos": len(arquivos),
+        "bytes": total,
+        "pasta": raiz,
+        "formatos": resumo["formatos"],
+        "albuns": len(resumo["albuns"]),  # type: ignore[arg-type]
+        "artistas": len(resumo["artistas"]),  # type: ignore[arg-type]
+        "anos": resumo["anos"],
+        "generos": resumo["generos"],
+        "explicitas": resumo["explicitas"],
+        "sem_letra": len(resumo["sem_letra"]),  # type: ignore[arg-type]
+        "sem_capa": len(resumo["sem_capa"]),  # type: ignore[arg-type]
+        "sem_id": len(resumo["sem_id"]),  # type: ignore[arg-type]
+    }
 
 
 def duplicatas(
@@ -319,6 +333,7 @@ def organizar(
     journal: str = "",
     workers: int = 1,
     limite: int | None = None,
+    forcar: bool = False,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem sobrescrever.
 
@@ -423,13 +438,21 @@ def organizar(
             rel_origem = os.path.splitext(caminho)[0] + extensao_rel
             if os.path.isfile(rel_origem):
                 pares.append((rel_origem, os.path.splitext(destino)[0] + extensao_rel))
-        colisao = next(
-            (d for _o, d in pares if os.path.exists(d) or os.path.abspath(d) in reservados),
-            "",
-        )
-        if colisao:
+        # Destino reservado por outra faixa do MESMO lote nunca é
+        # sobrescrito, nem com --force (apagaria a faixa recém-movida).
+        colisao_lote = next((d for _o, d in pares if os.path.abspath(d) in reservados), "")
+        if colisao_lote:
+            erros.append(f"{caminho}: destino já usado no lote: {colisao_lote}")
+            continue
+        colisao = next((d for _o, d in pares if os.path.exists(d)), "")
+        if colisao and not forcar:
             erros.append(f"{caminho}: destino já existe: {colisao}")
             continue
+        if colisao and forcar and not dry_run:
+            # --force sobrescreve o destino pré-existente (pedido explícito).
+            for _origem_par, destino_par in pares:
+                if os.path.isfile(destino_par):
+                    os.remove(destino_par)
         for origem, alvo in pares:
             reservados.add(os.path.abspath(alvo))
             movidos.append((origem, alvo))
@@ -1292,29 +1315,180 @@ def comparar_catalogo(
 
 
 def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None) -> dict[str, object]:
-    """Ações básicas da ``library``: álbuns, sem letra, sem tags."""
+    """Resumo da ``library``: álbuns/artistas/formatos/anos/gêneros e faltas.
+
+    Uma leitura de tags por arquivo alimenta tudo (sem reler p/
+    artistas): sem-letra/sem-tags/sem-capa/sem-id/sem-isrc são
+    listas de caminhos p/ as ações da library e p/ o JSON.
+    """
     arquivos = _limitar(listar_audio(raiz), limite)
     tags_lidas = _paralelo(arquivos, _tags, workers)
     albuns: Counter[str] = Counter()
+    contagem_artistas: Counter[str] = Counter()
+    formatos: Counter[str] = Counter()
+    anos: Counter[str] = Counter()
+    generos: Counter[str] = Counter()
     sem_tags: list[str] = []
+    sem_id: list[str] = []
+    sem_isrc: list[str] = []
+    explicitas = 0
     for caminho, tags in zip(arquivos, tags_lidas, strict=True):
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
         titulo = _primeira(tags, "title")
+        contagem_artistas[artista or "(sem artista)"] += 1
+        formatos[os.path.splitext(caminho)[1].upper().lstrip(".") or "?"] += 1
+        ano = _primeira(tags, "date", "year")[:4]
+        if ano.isdigit():
+            anos[ano] += 1
+        for genero in tags.get("genre", []):
+            for parte in str(genero).split(";"):
+                if parte.strip():
+                    generos[parte.strip()] += 1
+        if _primeira(tags, "explicit").lower() in ("1", "true", "yes", "sim"):
+            explicitas += 1
         if artista and album:
             albuns[f"{artista} — {album}"] += 1
         if not (artista and album and titulo):
             sem_tags.append(caminho)
+        if not _primeira(tags, "deezer_id"):
+            sem_id.append(caminho)
+        if not _primeira(tags, "isrc"):
+            sem_isrc.append(caminho)
     sem_letra = [
         caminho
         for caminho in arquivos
         if not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc") and not letra_embutida(caminho)
     ]
+    sem_capa = [caminho for caminho in arquivos if not tem_capa(caminho)]
+    ordenado = lambda contador: sorted(contador.items(), key=lambda item: (-item[1], item[0].lower()))  # noqa: E731
     return {
         "pasta": raiz,
         "arquivos": len(arquivos),
-        "albuns": sorted(albuns.items(), key=lambda item: (-item[1], item[0].lower())),
-        "artistas": artistas(raiz, workers=workers, limite=limite),
+        "bytes": sum(os.path.getsize(c) for c in arquivos),
+        "albuns": ordenado(albuns),
+        "artistas": ordenado(contagem_artistas),
+        "formatos": dict(sorted(formatos.items())),
+        "anos": sorted(anos.items()),
+        "generos": ordenado(generos),
+        "explicitas": explicitas,
         "sem_letra": sem_letra,
         "sem_tags": sem_tags,
+        "sem_capa": sem_capa,
+        "sem_id": sem_id,
+        "sem_isrc": sem_isrc,
+    }
+
+
+def auditar_arquivo(caminho: str, dados: dict[str, object] | None = None) -> list[str]:
+    """Problemas de um arquivo p/ ``inspect --auditar`` (conciso).
+
+    Só fato local: tag essencial ausente, sem capa/letra/ID/ISRC,
+    explícita sem marcação não é inferida. Vazio = nada apontado.
+    """
+    dados = dados or inspecionar(caminho)
+    tags = _tags(caminho)
+    problemas: list[str] = []
+    for rotulo, chaves in (
+        ("sem título", ("title",)),
+        ("sem artista", ("artist", "albumartist")),
+        ("sem álbum", ("album",)),
+        ("sem DEEZER_ID", ("deezer_id",)),
+        ("sem ISRC", ("isrc",)),
+        ("sem gênero", ("genre",)),
+        ("sem data", ("date", "year")),
+    ):
+        if not _primeira(tags, *chaves):
+            problemas.append(rotulo)
+    if not dados.get("tem_capa"):
+        problemas.append("sem capa embutida")
+    if not dados.get("tem_letra") and not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc"):
+        problemas.append("sem letra")
+    return problemas
+
+
+def espectro_arquivo(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
+    """Espectro resumido via FFmpeg (bandas), degradando com motivo.
+
+    Decodifica até 30s mono e mede energia em bandas com FFT pura
+    (sem numpy: a-Shell). Sem FFmpeg/erro de decode devolve
+    ``disponivel=False`` + motivo curto -- nunca "corrompido".
+    """
+    import math
+    import struct
+    import subprocess
+
+    try:
+        from ultra_core.ffmpeg import descobrir_ffmpeg
+
+        descoberta = descobrir_ffmpeg(ffmpeg_location or None)
+        ffmpeg = descoberta.ffmpeg
+    except Exception:
+        ffmpeg = ""
+    if not ffmpeg:
+        return {"disponivel": False, "motivo": "FFmpeg não encontrado (espectro opcional)"}
+    try:
+        processo = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-t",
+                "30",
+                "-i",
+                caminho,
+                "-ac",
+                "1",
+                "-ar",
+                "44100",
+                "-f",
+                "s16le",
+                "-",
+            ],
+            capture_output=True,
+            timeout=60,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"disponivel": False, "motivo": f"FFmpeg não decodificou: {exc}"}
+    bruto = processo.stdout or b""
+    if processo.returncode != 0 or len(bruto) < 8192:
+        detalhe = (processo.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        return {"disponivel": False, "motivo": (detalhe[-1][:120] if detalhe else "áudio curto demais")}
+    amostras = struct.unpack(f"<{len(bruto) // 2}h", bruto[: len(bruto) // 2 * 2])
+    tamanho = 4096
+    bandas = {"graves": 0.0, "medios": 0.0, "agudos": 0.0, "brilho": 0.0}
+    janelas = 0
+    pico_hz = 0.0
+    pico_energia = -1.0
+    for inicio in range(0, min(len(amostras) - tamanho, tamanho * 8), tamanho):
+        trecho = amostras[inicio : inicio + tamanho]
+        # DFT por banda (Goertzel em frequências representativas):
+        # barato, sem numpy, suficiente p/ resumo honesto.
+        for nome, frequencias in (
+            ("graves", (60, 120, 250)),
+            ("medios", (500, 1000, 2000)),
+            ("agudos", (4000, 8000)),
+            ("brilho", (12000, 16000)),
+        ):
+            for freq in frequencias:
+                omega = 2 * math.pi * freq / 44100
+                coeficiente = 2 * math.cos(omega)
+                s1 = s2 = 0.0
+                for amostra in trecho:
+                    s0 = amostra + coeficiente * s1 - s2
+                    s2, s1 = s1, s0
+                energia = s1 * s1 + s2 * s2 - coeficiente * s1 * s2
+                bandas[nome] += energia
+                if energia > pico_energia:
+                    pico_energia, pico_hz = energia, float(freq)
+        janelas += 1
+    total = sum(bandas.values()) or 1.0
+    return {
+        "disponivel": True,
+        "bandas_pct": {nome: round(100 * valor / total, 1) for nome, valor in bandas.items()},
+        "pico_hz": int(pico_hz),
+        "janelas": janelas,
+        "segundos": round(len(amostras) / 44100, 1),
     }
