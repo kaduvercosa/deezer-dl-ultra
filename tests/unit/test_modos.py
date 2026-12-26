@@ -69,7 +69,7 @@ def test_fila_config_perfis_completion(biblioteca, capsys):
     assert main(["fila", "adicionar", "https://www.deezer.com/album/302127"]) == 0
     assert main(["fila", "listar"]) == 0
     assert "302127" in capsys.readouterr().out
-    assert main(["fila", "limpar"]) == 0
+    assert main(["fila", "limpar", "-y"]) == 0
     assert main(["config", "set", "preview", "true"]) == 0
     assert main(["config", "show", "--json"]) == 0
     assert '"preview": true' in capsys.readouterr().out
@@ -234,7 +234,7 @@ def test_cli_lucky_sync_e_track(biblioteca, monkeypatch):
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: cliente(rotas))
     assert cli.main(["config", "set", "directory", str(tmp_path / "s2")]) == 0
     assert cli.main(["lucky", "one", "more", "time", "--preview"]) == 0
-    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview"]) == 0
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview", "-y"]) == 0
     assert cli.main(["dl", "3135556", "--dry-run"]) == 0
     assert cli.main(["atalho"]) in (0, 1)
     assert cli.main(["update"]) in (0, 1)
@@ -260,8 +260,8 @@ def test_biblioteca_direto(biblioteca, tmp_path):
     assert local.pendencias_retry(raiz) == []
     (pasta / ".missing.txt").write_text("999\n")
     assert local.pendencias_retry(raiz)
-    mudancas = local.normalizar_tags(raiz, dry_run=True)
-    assert isinstance(mudancas, (list, dict, int, tuple))
+    mudancas = local.retag_agrupado(raiz, dry_run=True)
+    assert isinstance(mudancas, tuple) and len(mudancas) == 3
     plano = local.organizar(raiz, dry_run=True)
     assert plano is not None
 
@@ -282,7 +282,7 @@ def test_cli_logout_perfil_config(biblioteca, capsys):
     auth.salvar_sessao(auth.Sessao(access_token="tok", nome="Eduardo"), str(tmp / "cfg"))
     assert main(["auth"]) == 0
     assert "Eduardo" in capsys.readouterr().out
-    assert main(["logout"]) == 0
+    assert main(["logout", "-y"]) == 0
     assert main(["auth"]) == 1
     assert main(["perfil", "casa"]) in (0, 1)
     assert main(["perfis"]) == 0

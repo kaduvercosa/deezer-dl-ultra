@@ -148,6 +148,12 @@ def capturar_arl_playwright(
                 for cookie in cookies:
                     if cookie.get("name") != "arl":
                         continue
+                    dominio = str(cookie.get("domain") or "").lower().lstrip(".")
+                    if dominio and dominio != "deezer.com" and not dominio.endswith(".deezer.com"):
+                        continue
+                    expira = cookie.get("expires")
+                    if isinstance(expira, (int, float)) and 0 < expira < time.time():
+                        continue  # cookie expirado/transitório não é sessão
                     candidato = str(cookie.get("value") or "").strip()
                     if not candidato or candidato == ultimo_rejeitado:
                         continue
@@ -207,8 +213,12 @@ def capturar_arl_navegador_instalado(
         for cookie in jar:
             if getattr(cookie, "name", "") != "arl":
                 continue
-            dominio = str(getattr(cookie, "domain", "")).lower()
-            if "deezer.com" not in dominio:
+            dominio = str(getattr(cookie, "domain", "")).lower().lstrip(".")
+            # Sufixo de verdade: notdeezer.com/deezer.com.evil não passam.
+            if dominio and dominio != "deezer.com" and not dominio.endswith(".deezer.com"):
+                continue
+            expira = getattr(cookie, "expires", None)
+            if isinstance(expira, (int, float)) and 0 < expira < time.time():
                 continue
             candidato = str(getattr(cookie, "value", "") or "").strip()
             if not candidato:
@@ -229,9 +239,9 @@ def _pagina_login(csrf: str, *, erro: str = "", sucesso_conta: str = "") -> byte
     bloco_erro = f'<div class="msg err">{html.escape(erro)}</div>' if erro else ""
     if sucesso_conta:
         conteudo = (
-            f'<div class="msg ok">Login validado e salvo localmente para '
+            f'<div class="msg ok">Login validado para '
             f"<strong>{html.escape(sucesso_conta)}</strong>.</div>"
-            '<p class="hint">Você já pode fechar esta aba e voltar ao terminal.</p>'
+            '<p class="hint">Volte ao terminal: é lá que a sessão é salva (confirme a mensagem de guardado).</p>'
         )
     else:
         conteudo = f"""
@@ -359,8 +369,13 @@ def executar_login_web(
 
     try:
         servidor = ThreadingHTTPServer(("127.0.0.1", int(porta)), _Handler)
-    except OSError:
-        servidor = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    except OSError as exc:
+        # Porta ocupada não vira outra em silêncio: quem abriu a URL
+        # anunciada iria parar em outro programa.
+        raise AuthError(
+            f"porta local {porta} ocupada ou indisponível ({exc.strerror or exc}); "
+            "feche o que a usa ou rode com --port <outra porta>"
+        ) from exc
 
     porta_real = servidor.server_address[1]
     url_local = f"http://127.0.0.1:{porta_real}/"

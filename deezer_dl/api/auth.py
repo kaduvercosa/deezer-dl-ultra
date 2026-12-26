@@ -87,14 +87,18 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         lido = bool_guardado(valor)
         return lido if confirmado or lido is not False else None
 
+    try:
+        guardado = int(float(dados.get("guardado_em")))  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        guardado = 0  # arquivo editado à mão não derruba a leitura
     return Sessao(
         access_token=str(dados.get("access_token") or ""),
         arl=str(dados.get("arl") or ""),
-        app_id=str(dados.get("app_id") or ""),
+        app_id="" if str(dados.get("app_id") or "") == "<redacted>" else str(dados.get("app_id") or ""),
         usuario_id=str(dados.get("usuario_id") or ""),
         nome=str(dados.get("nome") or ""),
         metodo=str(dados.get("metodo") or "oauth"),
-        guardado_em=int(dados.get("guardado_em") or 0),
+        guardado_em=max(0, guardado),
         can_stream_hq=_entitlement(dados.get("can_stream_hq")),
         can_stream_lossless=_entitlement(dados.get("can_stream_lossless")),
         # Campo novo: ausente/ilegível é None; bool gravado por esta
@@ -112,6 +116,8 @@ def salvar_sessao(sessao: Sessao, pasta: str | None = None) -> str:
     dados = {
         "access_token": sessao.access_token,
         "arl": sessao.arl,
+        # Arquivo protegido (0600): app_id real fica p/ manter a
+        # sessão sem perder o ID; máscara só no estado exibido/JSON.
         "app_id": sessao.app_id,
         "usuario_id": sessao.usuario_id,
         "nome": sessao.nome,
@@ -169,7 +175,8 @@ def estado_login(pasta: str | None = None) -> dict[str, object]:
         "metodo": sessao.metodo if logado else "",
         "nome": sessao.nome,
         "usuario_id": sessao.usuario_id,
-        "app_id": sessao.app_id,
+        # app_id nunca sai no estado exibido/JSON: só presença.
+        "app_id": "<redacted>" if sessao.app_id else "",
         "guardado_em": sessao.guardado_em or None,
         "origem": _rotulo_origem(sessao),
         "can_stream_hq": sessao.can_stream_hq if logado else None,

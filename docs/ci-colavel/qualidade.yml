@@ -7,6 +7,7 @@ on:
     branches: [main, master]
   # Sem schedule semanal (igual aos irmãos): mypy/Vulture são
   # estáticos, rodar de novo sem commit novo não prova nada.
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -17,7 +18,7 @@ permissions:
 # branch padrão, tag, schedule e workflow_dispatch nunca cancelam
 # (grupo único por run). Mesmo desenho do tests-crossplatform.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: qualidade-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -34,15 +35,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
 
-      # Só o que este job roda: mypy e vulture (piso do vulture igual
-      # ao do extra dev-full). O dev-full também puxava pytest,
-      # pytest-cov, pytest-randomly e ruff, que aqui não executam.
-      # O extra keyring fica: com ele instalado o mypy tipa essas
-      # chamadas de verdade. playwright/browser_cookie3/cryptography
-      # são opcionais de desktop e estão no ignore_missing_imports.
+      # Só o que este job roda: mypy e vulture (mesmas faixas do
+      # extra dev-full do pyproject.toml; major novo só provado).
+      # Sem extras: nenhum caminho importa keyring/numpy/acoustid
+      # hoje, e playwright/browser_cookie3/cryptography são
+      # opcionais de desktop no ignore_missing_imports do mypy.
       - name: Instala o projeto e as ferramentas
-        run: python -m pip install -e ".[keyring]" mypy "vulture>=2.11"
+        run: python -m pip install -e "." "mypy>=1.15,<2" "vulture>=2.11,<3"
 
       # Bloqueia: mypy limpo fora dos overrides de import opcional;
       # erro novo reprova o job.

@@ -94,6 +94,8 @@ def blocos_tags(
     total_verificados: int | None = None,
     nomes: dict[str, str] | None = None,
     verificados: list[str] | None = None,
+    indices: list[int] | None = None,
+    resultados_sem_diff: dict[str, str] | None = None,
 ) -> list[list[str]]:
     """Painel ÁLBUM + bloco por arquivo, diffs deduplicados.
 
@@ -119,7 +121,8 @@ def blocos_tags(
                     if diff_v not in vistos_v:
                         vistos_v.append(diff_v)
         grupo_atual = ""
-        for posicao, rel in enumerate(verificados, 1):
+        for ordem, rel in enumerate(verificados):
+            posicao = indices[ordem] if indices and ordem < len(indices) else ordem + 1
             diffs = diffs_por_rel.get(rel, [])
             grupo = grupo_por_rel.get(rel, "")
             if diffs and grupo and grupo != grupo_atual:
@@ -132,7 +135,8 @@ def blocos_tags(
             titulo = (nomes or {}).get(rel) or os.path.splitext(os.path.basename(rel))[0]
             estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
             textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
-            status = "alterado" if diffs else "inalterado"
+            resultado = (resultados_sem_diff or {}).get(rel, "sem alteração")
+            status = "alterado" if diffs else ("atencao" if resultado != "sem alteração" else "inalterado")
             blocos.append(
                 _sem_marcador(
                     ap.bloco_item(
@@ -140,7 +144,7 @@ def blocos_tags(
                             titulo=titulo,
                             status=status,
                             indice=(posicao, total_geral),
-                            detalhes=textos or ([("Resultado", "sem alteração")] if not diffs else []),
+                            detalhes=textos or ([("Resultado", resultado)] if not diffs else []),
                             diffs=estruturados,
                         )
                     ),
@@ -220,6 +224,10 @@ def blocos_itens_simples(
 
 
 def emitir(*blocos: Any) -> None:
+    from deezer_dl.ui.apresentacao import quiet_ativo
+
+    if quiet_ativo():
+        return
     texto = juntar_blocos(*[b for b in blocos if b])
     if texto:
         # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.

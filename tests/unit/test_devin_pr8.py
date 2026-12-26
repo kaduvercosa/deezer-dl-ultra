@@ -236,7 +236,9 @@ def test_devin_tags_interrompido_mantem_checkpoint_dos_concluidos(tmp_path, monk
 
     monkeypatch.setattr(local_mod, "_normalizar_arquivo", interrompe_no_segundo)
     assert cli.main(["tags", str(raiz), "--max-workers", "1"]) == 130
-    progresso = Progresso.abrir(str(tmp_path / "cfg"), str(raiz), "tags:single:por-disco:sem-omitir")
+    progresso = Progresso.abrir(
+        str(tmp_path / "cfg"), str(raiz), "tags:single:por-disco:sem-omitir:capa:apple,deezer:embed:sem-mb"
+    )
     assert progresso.interrompido
     progresso.ligar_pulo()
     restantes, pulados = progresso.filtrar(caminhos)

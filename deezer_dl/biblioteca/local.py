@@ -17,11 +17,13 @@ import json
 import os
 import re
 import shutil
+import tempfile
 import time
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import TypeVar
+from typing import Any, TypeVar, cast
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -41,17 +43,108 @@ def _ajustar_multi(valores: list[str], multi: bool) -> list[str]:
     return partes if multi else [", ".join(partes)]
 
 
+_PASTAS_ARQUIVADAS = {"_duplicatas", "_removidas", "_organize-substituidos"}
+
+
+def _chave_caminho(caminho: str) -> str:
+    """Identidade de caminho p/ colisão em FS case-insensitive.
+
+    ``normcase`` cobre Windows; ``casefold`` + NFC cobre macOS/iOS
+    (APFS) mesmo rodando o planejamento em Linux/Termux.
+    """
+    return unicodedata.normalize("NFC", os.path.normcase(os.path.abspath(caminho))).casefold()
+
+
+def _tamanho_seguro(caminho: str) -> int:
+    try:
+        return os.path.getsize(caminho)
+    except OSError:
+        return 0
+
+
+def listar_audio_com_erros(raiz: str) -> tuple[list[str], list[str]]:
+    """Áudios sob ``raiz`` + erros de varredura (pasta ilegível etc.).
+
+    Segue symlink de pasta com proteção anti-ciclo (inode visitado),
+    ignora link quebrado e não conta cópia arquivada em
+    ``_duplicatas``/``_removidas`` como biblioteca viva -- apontar a
+    raiz direto p/ uma dessas pastas continua listando o conteúdo.
+    """
+    if os.path.isfile(raiz):
+        return ([raiz] if raiz.lower().endswith(EXTENSOES) else []), []
+    achados: list[str] = []
+    erros: list[str] = []
+    raiz_abs = os.path.abspath(raiz)
+    pilha = [raiz]
+    visitadas: set[tuple[int, int]] = set()
+    while pilha:
+        pasta = pilha.pop()
+        try:
+            info = os.stat(pasta)
+        except OSError as exc:
+            erros.append(f"{pasta}: {exc}")
+            continue
+        identidade = (info.st_dev, info.st_ino)
+        if identidade in visitadas:
+            continue
+        visitadas.add(identidade)
+        try:
+            nomes = sorted(os.listdir(pasta))
+        except OSError as exc:
+            erros.append(f"{pasta}: {exc}")
+            continue
+        subpastas: list[str] = []
+        for nome in nomes:
+            caminho = os.path.join(pasta, nome)
+            if os.path.isdir(caminho):
+                if nome.casefold() in _PASTAS_ARQUIVADAS and os.path.abspath(pasta) != raiz_abs:
+                    continue
+                if nome.casefold() in _PASTAS_ARQUIVADAS and os.path.abspath(caminho) != raiz_abs:
+                    # Arquivada sob a raiz examinada não é biblioteca
+                    # viva; só entra se a raiz for ela mesma.
+                    continue
+                subpastas.append(caminho)
+            elif nome.lower().endswith(EXTENSOES) and os.path.isfile(caminho):
+                achados.append(caminho)
+        pilha.extend(reversed(subpastas))
+    return sorted(achados), erros
+
+
 def listar_audio(raiz: str) -> list[str]:
     """Áudios sob ``raiz`` (ou a própria ``raiz``, se for um arquivo)."""
-    if os.path.isfile(raiz):
-        return [raiz] if raiz.lower().endswith(EXTENSOES) else []
-    achados: list[str] = []
-    for pasta, _sub, arquivos in os.walk(raiz):
-        for nome in sorted(arquivos):
-            caminho = os.path.join(pasta, nome)
-            if nome.lower().endswith(EXTENSOES) and os.path.isfile(caminho):
-                achados.append(caminho)
-    return sorted(achados)
+    return listar_audio_com_erros(raiz)[0]
+
+
+def gravar_json_atomico(caminho: str, dados: object) -> None:
+    """Grava JSON via temporário + rename (queda não trunca o alvo)."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    os.makedirs(pasta, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".~tmp_", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(dados, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, caminho)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _contador_casefold(nomes: list[str]) -> list[tuple[str, int]]:
+    """Agrupa por ``casefold`` preservando a grafia mais frequente."""
+    grupos: dict[str, Counter[str]] = defaultdict(Counter)
+    for nome in nomes:
+        grupos[nome.casefold()][nome] += 1
+    saida: list[tuple[str, int]] = []
+    for variantes in grupos.values():
+        exibido = sorted(variantes.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))[0][0]
+        saida.append((exibido, sum(variantes.values())))
+    return sorted(saida, key=lambda item: (-item[1], item[0].casefold()))
 
 
 def _paralelo(itens: list[_T], funcao: Callable[[_T], _R], workers: int = 1) -> list[_R]:
@@ -68,22 +161,25 @@ def _limitar(arquivos: list[str], limite: int | None) -> list[str]:
 
 
 def stats(raiz: str, *, limite: int | None = None, workers: int = 1) -> dict[str, object]:
-    arquivos = _limitar(listar_audio(raiz), limite)
-    total = sum(os.path.getsize(c) for c in arquivos)
     resumo = biblioteca_resumo(raiz, workers=workers, limite=limite)
     return {
-        "arquivos": len(arquivos),
-        "bytes": total,
+        "arquivos": resumo["arquivos"],
+        "total_arquivos": resumo["total_arquivos"],
+        "truncado": resumo["truncado"],
+        "limite": limite,
+        "bytes": resumo["bytes"],
         "pasta": raiz,
         "formatos": resumo["formatos"],
         "albuns": len(resumo["albuns"]),  # type: ignore[arg-type]
         "artistas": len(resumo["artistas"]),  # type: ignore[arg-type]
+        "artistas_lista": resumo["artistas"],
         "anos": resumo["anos"],
         "generos": resumo["generos"],
         "explicitas": resumo["explicitas"],
         "sem_letra": len(resumo["sem_letra"]),  # type: ignore[arg-type]
         "sem_capa": len(resumo["sem_capa"]),  # type: ignore[arg-type]
         "sem_id": len(resumo["sem_id"]),  # type: ignore[arg-type]
+        "erros_varredura": resumo["erros_varredura"],
     }
 
 
@@ -98,6 +194,23 @@ def duplicatas(
     gravação (ISRC normalizado, mesmo em álbuns/formatos diferentes).
     Sem apagar nada; ISRC vazio nunca agrupa."""
     arquivos = _limitar(listar_audio(raiz), limite)
+
+    def _sem_mesmo_inode(caminhos: list[str]) -> list[str]:
+        """Link/hardlink p/ o mesmo arquivo não é cópia movível."""
+        vistos: set[tuple[int, int]] = set()
+        saida: list[str] = []
+        for caminho in sorted(caminhos, key=lambda c: (os.path.islink(c), c)):
+            try:
+                info = os.stat(caminho)
+                identidade = (info.st_dev, info.st_ino)
+            except OSError:
+                continue
+            if identidade in vistos:
+                continue
+            vistos.add(identidade)
+            saida.append(caminho)
+        return sorted(saida)
+
     if por_isrc:
 
         def chave_isrc(caminho: str) -> tuple[str, str]:
@@ -108,19 +221,28 @@ def duplicatas(
         for chave, caminho in _paralelo(arquivos, chave_isrc, workers):
             if chave:
                 grupos[chave].append(caminho)
-        return {chave: sorted(cs) for chave, cs in sorted(grupos.items()) if len(cs) > 1}
+        return {
+            chave: limpos for chave, cs in sorted(grupos.items()) if len(limpos := _sem_mesmo_inode(cs)) > 1
+        }
 
     def chave_hash(caminho: str) -> tuple[str, str]:
+        # Vazio/corrompido não é duplicata; ilegível/sumido idem.
+        if _tamanho_seguro(caminho) == 0:
+            return "", caminho
         h = hashlib.md5()
-        with open(caminho, "rb") as fh:
-            for bloco in iter(lambda: fh.read(1 << 20), b""):
-                h.update(bloco)
+        try:
+            with open(caminho, "rb") as fh:
+                for bloco in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(bloco)
+        except OSError:
+            return "", caminho
         return h.hexdigest(), caminho
 
     por_hash: dict[str, list[str]] = defaultdict(list)
     for chave, caminho in _paralelo(arquivos, chave_hash, workers):
-        por_hash[chave].append(caminho)
-    return {h: cs for h, cs in por_hash.items() if len(cs) > 1}
+        if chave:
+            por_hash[chave].append(caminho)
+    return {h: limpos for h, cs in sorted(por_hash.items()) if len(limpos := _sem_mesmo_inode(cs)) > 1}
 
 
 def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
@@ -181,11 +303,14 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
     return saida
 
 
-def letra_embutida(caminho: str) -> str:
+def letra_embutida(caminho: str, *, incluir_ttml: bool = False) -> str:
     """Letra embutida nas tags nativas (FLAC, MP3 USLT, M4A ©lyr)."""
     from mutagen import File, MutagenError
 
-    simples = _primeira(_tags(caminho), "lyrics", "unsyncedlyrics")
+    tags = _tags(caminho)
+    simples = _primeira(tags, "lyrics", "unsyncedlyrics")
+    if not simples and incluir_ttml:
+        simples = _primeira(tags, "lyrics_ttml")
     if simples:
         return simples
     try:
@@ -205,6 +330,33 @@ def letra_embutida(caminho: str) -> str:
                 if str(item).strip():
                     return str(item).strip()
     return ""
+
+
+def sidecars_letra(caminho: str) -> list[str]:
+    """Sidecars ``.lrc``/``.ttml`` ao lado, qualquer caixa, não vazios."""
+    pasta = os.path.dirname(caminho) or "."
+    base = os.path.splitext(os.path.basename(caminho))[0].casefold()
+    achados: list[str] = []
+    try:
+        nomes = os.listdir(pasta)
+    except OSError:
+        return achados
+    for nome in sorted(nomes):
+        tronco, ext = os.path.splitext(nome)
+        if tronco.casefold() == base and ext.casefold() in (".lrc", ".ttml"):
+            alvo = os.path.join(pasta, nome)
+            if os.path.isfile(alvo) and _tamanho_seguro(alvo) > 0:
+                achados.append(alvo)
+    return achados
+
+
+def tem_letra(caminho: str, tags: dict[str, list[str]] | None = None) -> bool:
+    """Letra embutida (incl. TTML) ou sidecar não vazio, qualquer caixa."""
+    if tags is not None and _primeira(tags, "lyrics", "unsyncedlyrics", "lyrics_ttml"):
+        return True
+    if letra_embutida(caminho, incluir_ttml=True):
+        return True
+    return bool(sidecars_letra(caminho))
 
 
 def _primeira(tags: dict[str, list[str]], *chaves: str) -> str:
@@ -241,9 +393,11 @@ def inspecionar(caminho: str) -> dict[str, object]:
         "bitrate": getattr(info, "bitrate", None),
         "duracao": getattr(info, "length", None),
         "canais": getattr(info, "channels", None),
-        "tamanho_bytes": os.path.getsize(caminho),
+        "tamanho_bytes": _tamanho_seguro(caminho),
         "tem_capa": tem_capa(caminho),
-        "tem_letra": bool(letra_embutida(caminho)),
+        "tem_letra": tem_letra(caminho, tags),
+        "letra_embutida": bool(letra_embutida(caminho, incluir_ttml=True)),
+        "letra_externa": sidecars_letra(caminho),
         "total_tags": len(tags),
     }
 
@@ -256,16 +410,26 @@ def artistas(raiz: str, *, workers: int = 1, limite: int | None = None) -> list[
         lambda c: _primeira(_tags(c), "albumartist", "artist") or "(sem artista)",
         workers,
     )
-    contagem: Counter[str] = Counter(nomes)
-    return sorted(contagem.items(), key=lambda item: (-item[1], item[0].lower()))
+    return _contador_casefold(nomes)
 
 
 def limpeza(
     raiz: str, *, apagar: bool = False, idade_horas: float | None = None, limite: int | None = None
-) -> dict[str, list[str]]:
-    """Temporários de download e pastas vazias; só apaga com ``apagar``."""
-    temporarios: list[str] = []
-    for pasta, _sub, arquivos in os.walk(raiz):
+) -> dict[str, object]:
+    """Temporários de download e pastas vazias; só apaga com ``apagar``.
+
+    ``limite`` é orçamento único de itens (temporários primeiro, em
+    ordem alfabética estável; pastas vazias com o que sobrar) e só
+    anuncia pasta que realmente esvazia com os temporários escolhidos.
+    """
+    todos_temporarios: list[str] = []
+    erros: list[str] = []
+
+    def _erro_varredura(exc: OSError) -> None:
+        erros.append(f"{exc.filename or raiz}: {exc.strerror or exc}")
+
+    for pasta, subpastas, arquivos in os.walk(raiz, onerror=_erro_varredura):
+        subpastas.sort()
         for nome in sorted(arquivos):
             caminho = os.path.join(pasta, nome)
             # Só sobra identificável de download de áudio (ex.:
@@ -274,36 +438,73 @@ def limpeza(
             eh_sobra = any(base.endswith(ext + temp) for ext in EXTENSOES for temp in TEMPORARIOS)
             if eh_sobra and os.path.isfile(caminho):
                 if idade_horas is not None:
-                    idade = (time.time() - os.path.getmtime(caminho)) / 3600
+                    try:
+                        idade = (time.time() - os.path.getmtime(caminho)) / 3600
+                    except OSError:
+                        continue
                     if idade < idade_horas:
                         continue
-                temporarios.append(caminho)
-    vazias: list[str] = []
-    for pasta, subpastas, arquivos in os.walk(raiz, topdown=False):
+                todos_temporarios.append(caminho)
+    todos_temporarios.sort()
+    orcamento = max(0, limite) if limite is not None else None
+    temporarios = todos_temporarios[:orcamento] if orcamento is not None else todos_temporarios
+    escolhidos = set(temporarios)
+    todas_vazias: list[str] = []
+    for pasta, subpastas, arquivos in os.walk(raiz, topdown=False, onerror=_erro_varredura):
         if os.path.abspath(pasta) == os.path.abspath(raiz):
             continue
-        restantes = [a for a in arquivos if os.path.join(pasta, a) not in temporarios]
-        if not restantes and not [s for s in subpastas if os.path.join(pasta, s) not in vazias]:
-            vazias.append(pasta)
-    if limite is not None:
-        temporarios = temporarios[: max(0, limite)]
-        vazias = vazias[: max(0, limite)]
+        restantes = [a for a in arquivos if os.path.join(pasta, a) not in escolhidos]
+        if not restantes and not [s for s in subpastas if os.path.join(pasta, s) not in todas_vazias]:
+            todas_vazias.append(pasta)
+    todas_vazias.sort(key=lambda p: (-p.count(os.sep), p))
+    if orcamento is not None:
+        vazias = todas_vazias[: max(0, orcamento - len(temporarios))]
+    else:
+        vazias = todas_vazias
+    removidos_temp: list[str] = []
+    removidas_vazias: list[str] = []
     if apagar:
         for caminho in temporarios:
-            os.remove(caminho)
+            try:
+                os.remove(caminho)
+                removidos_temp.append(caminho)
+            except OSError as exc:
+                erros.append(f"{caminho}: {exc}")
         for pasta in vazias:
-            if os.path.isdir(pasta) and not os.listdir(pasta):
-                os.rmdir(pasta)
-    return {"temporarios": temporarios, "pastas_vazias": vazias}
+            try:
+                if os.path.isdir(pasta) and not os.listdir(pasta):
+                    os.rmdir(pasta)
+                    removidas_vazias.append(pasta)
+                elif os.path.isdir(pasta):
+                    erros.append(f"{pasta}: pasta não esvaziou (restou conteúdo)")
+            except OSError as exc:
+                erros.append(f"{pasta}: {exc}")
+        temporarios, vazias = removidos_temp, removidas_vazias
+    total_candidatos = len(todos_temporarios) + len(todas_vazias)
+    return {
+        "temporarios": temporarios,
+        "pastas_vazias": vazias,
+        "erros": erros,
+        "total_candidatos": total_candidatos,
+        "truncado": bool(orcamento is not None and total_candidatos > orcamento),
+        "limite": limite,
+    }
 
 
 def _nome_seguro(texto: str) -> str:
-    return re.sub(r'[/\\:*?"<>|]', "／", texto).strip(" .")
+    limpo = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "／", texto).strip(" .")
+    # Reservados do Windows (CON, PRN, AUX, NUL, COM1..., LPT1...).
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?", limpo):
+        limpo += "_"
+    return limpo
 
 
 def _mover(origem: str, destino: str) -> None:
     """Move arquivo ou link; link relativo é recriado válido no destino."""
-    os.makedirs(os.path.dirname(destino), exist_ok=True)
+    pai = os.path.dirname(os.path.abspath(destino))
+    if os.path.exists(pai) and not os.path.isdir(pai):
+        raise NotADirectoryError(f"destino bloqueado por arquivo: {pai}")
+    os.makedirs(pai, exist_ok=True)
     if os.path.islink(origem):
         alvo = os.readlink(origem)
         if not os.path.isabs(alvo):
@@ -319,9 +520,102 @@ RELACIONADOS_ALBUM = (
     "cover.jpg",
     "cover.png",
     "folder.jpg",
+    "folder.png",
+    "front.jpg",
+    "front.png",
+    "back.jpg",
+    "back.png",
+    "disc.jpg",
+    "disc.png",
     "playlist.m3u",
+    "playlist.m3u8",
     ".missing.txt",
 )
+_RELACIONADOS_ALBUM_CF = {nome.casefold() for nome in RELACIONADOS_ALBUM}
+
+
+def _relacionados_faixa(caminho: str) -> list[str]:
+    """Sidecars da faixa em qualquer caixa (``.LRC`` acompanha)."""
+    pasta = os.path.dirname(caminho) or "."
+    base = os.path.splitext(os.path.basename(caminho))[0].casefold()
+    achados: list[str] = []
+    try:
+        nomes = sorted(os.listdir(pasta))
+    except OSError:
+        return achados
+    for nome in nomes:
+        tronco, ext = os.path.splitext(nome)
+        if tronco.casefold() == base and ext.casefold() in RELACIONADOS_FAIXA:
+            alvo = os.path.join(pasta, nome)
+            if os.path.isfile(alvo):
+                achados.append(alvo)
+    return achados
+
+
+def _eh_relacionado_album(nome: str) -> bool:
+    minusculo = nome.casefold()
+    return (
+        minusculo in _RELACIONADOS_ALBUM_CF
+        or minusculo.endswith((" - tracklist.txt", ".report.json"))
+        or minusculo == "report.html"
+    )
+
+
+def anexar_journal(caminho: str, registro: dict[str, object]) -> None:
+    """Append JSONL seguro: cauda parcial ganha ``\\n`` antes, com fsync."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    os.makedirs(pasta, exist_ok=True)
+    prefixo = ""
+    try:
+        if os.path.getsize(caminho) > 0:
+            with open(caminho, "rb") as fh:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    prefixo = "\n"
+    except OSError:
+        prefixo = ""
+    with open(caminho, "a", encoding="utf-8") as fh:
+        fh.write(prefixo + json.dumps(registro, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def ler_journal(caminho: str) -> list[dict[str, object]]:
+    """Registros dict válidos do JSONL; lixo/linha rasgada é ignorado."""
+    registros: list[dict[str, object]] = []
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            linhas = fh.readlines()
+    except OSError:
+        return registros
+    for linha in linhas:
+        try:
+            dados = json.loads(linha)
+        except ValueError:
+            continue
+        if isinstance(dados, dict):
+            registros.append(dados)
+    return registros
+
+
+def reescrever_journal(caminho: str, registros: list[dict[str, object]]) -> None:
+    """Reescrita atômica do diário (temporário + rename + fsync)."""
+    pasta = os.path.dirname(os.path.abspath(caminho))
+    os.makedirs(pasta, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=pasta, prefix=".~tmp_", suffix=".jsonl")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            for registro in registros:
+                fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, caminho)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def organizar(
@@ -334,23 +628,29 @@ def organizar(
     workers: int = 1,
     limite: int | None = None,
     forcar: bool = False,
+    detalhes: dict[str, object] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem sobrescrever.
+    """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem apagar.
 
-    Relacionados da faixa (``.lrc``/``.ttml``) acompanham; relacionados
-    do álbum (capa solta, M3U, sentinela, Tracklist/relatório) vão
-    junto quando todos os áudios da pasta de origem saem para o mesmo
-    destino; pasta que acaba vazia é removida (desconhecido/lixo de SO
-    fica e é avisado). Destinos reservados no planejamento: a
-    simulação (diff) prevê as mesmas colisões da execução real. Com
-    ``journal``, grava o diário p/ ``desfazer_organizar`` (undo).
+    Relacionados da faixa (``.lrc``/``.ttml``, qualquer caixa)
+    acompanham; relacionados do álbum vão junto quando todos os
+    áudios da pasta de origem saem para o mesmo destino. Colisão do
+    lote (inclusive só de caixa) nunca sobrescreve; destino
+    pré-existente só sai com ``forcar`` e vai p/ quarentena
+    registrada no diário -- ``--undo`` devolve a faixa e o
+    substituído. O diário é write-ahead: o plano entra antes do
+    primeiro movimento e o fechamento registra o que realmente
+    moveu, então interrupção/exceção não deixa movimento sem undo.
     """
-    movidos: list[tuple[str, str]] = []
     erros: list[str] = []
+    avisos: list[str] = []
     reservados: set[str] = set()
-    arquivos_organizar = _limitar(listar_audio(raiz), limite)
-    # Leitura de tags/COMMENT em paralelo (workers reais); a reserva
-    # de destinos e os movimentos seguem sequenciais, sem colisão.
+    todos = listar_audio(raiz)
+    arquivos_organizar = _limitar(todos, limite)
+    if detalhes is not None:
+        detalhes["total_arquivos"] = len(todos)
+        detalhes["truncado"] = bool(limite is not None and len(todos) > limite)
+        detalhes["limite"] = limite
     from deezer_dl.tags.escrita import ler_comentario as _ler_comentario_cache
 
     _tags_cache = dict(zip(arquivos_organizar, _paralelo(arquivos_organizar, _tags, workers), strict=True))
@@ -361,6 +661,56 @@ def organizar(
             strict=True,
         )
     )
+    planejados: list[tuple[str, str]] = []
+    substituidos_planejados: list[tuple[str, str]] = []  # (quarentena, destino original)
+    carimbo = time.strftime("%Y%m%d-%H%M%S") + f"-{time.time_ns() % 1_000_000:06d}"
+
+    def _quarentena(destino: str) -> str:
+        relativo = os.path.relpath(os.path.abspath(destino), os.path.abspath(raiz))
+        if relativo.startswith(".." + os.sep):
+            relativo = os.path.basename(destino)
+        alvo = os.path.join(raiz, "_organize-substituidos", carimbo, relativo)
+        base, ext = os.path.splitext(alvo)
+        contador = 1
+        while os.path.exists(alvo) or _chave_caminho(alvo) in reservados:
+            contador += 1
+            alvo = f"{base} ({contador}){ext}"
+        reservados.add(_chave_caminho(alvo))
+        return alvo
+
+    def _planejar(pares: list[tuple[str, str]], rotulo: str) -> bool:
+        """Valida colisões do lote/disco e reserva; False = erro nomeado."""
+        colisao_lote = next((d for _o, d in pares if _chave_caminho(d) in reservados), "")
+        if colisao_lote:
+            erros.append(f"{rotulo}: destino já usado no lote: {colisao_lote}")
+            return False
+        substituidos: list[tuple[str, str]] = []
+        for origem, destino in pares:
+            pai = os.path.dirname(os.path.abspath(destino))
+            if os.path.exists(pai) and not os.path.isdir(pai):
+                erros.append(f"{rotulo}: destino bloqueado por arquivo: {pai}")
+                return False
+            if os.path.isdir(destino) and not os.path.islink(destino):
+                erros.append(f"{rotulo}: destino é uma pasta: {destino}")
+                return False
+            if os.path.lexists(destino):
+                mesmo = False
+                try:
+                    mesmo = os.path.samefile(origem, destino)
+                except OSError:
+                    mesmo = False
+                if mesmo and _chave_caminho(origem) == _chave_caminho(destino):
+                    continue  # rename só de caixa / mesmo arquivo
+                if not forcar:
+                    erros.append(f"{rotulo}: destino já existe: {destino}")
+                    return False
+                substituidos.append((_quarentena(destino), os.path.abspath(destino)))
+        for origem, destino in pares:
+            reservados.add(_chave_caminho(destino))
+            planejados.append((os.path.abspath(origem), os.path.abspath(destino)))
+        substituidos_planejados.extend(substituidos)
+        return True
+
     for caminho in arquivos_organizar:
         tags = _tags_cache.get(caminho, {})
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
@@ -372,11 +722,6 @@ def organizar(
         numero = _primeira(tags, "tracknumber").split("/")[0].strip()
         numero_fmt = f"{int(numero):02d}" if numero.isdigit() else numero
         ano = _primeira(tags, "date", "year")[:4]
-        # Mesma etiqueta do download (downloader.planejar_album):
-        # prévia ganha [MP3 prévia] e Hi-Res provado no COMMENT
-        # ganha a etiqueta real ([FLAC 24/192]); resto completo
-        # fica sem etiqueta e o [] do formato sai (review devin).
-        # COMMENT vem do cache lido em paralelo (fatia 2).
         from deezer_dl.downloads.qualidade import etiqueta_pasta_de_rotulo, posto_qualidade
         from deezer_dl.tags.escrita import qualidade_do_comentario
 
@@ -411,15 +756,8 @@ def organizar(
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue
-        # Igual a downloader.pasta_album: marcador vazio não fica
-        # (``({year})`` sem ano virava ``Álbum ()`` na pasta).
         pasta_rel = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", pasta_rel).split()).strip(" -")
         nome = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", nome).split()).strip(" -")
-        # Limpa cada parte e descarta as que esvaziam (".", "..", "..."):
-        # nenhuma parte vazia pode virar barra inicial que escape da raiz
-        # no os.path.join. Raiz da biblioteca só quando o formato pede
-        # explicitamente ("." ou "./"); formato que esvazia por falta de
-        # metadado (ex.: "{year}" sem ano) agrupa pelo artista.
         partes = [
             limpa for parte in pasta_rel.replace("\\", "/").split("/") if (limpa := _nome_seguro(parte))
         ]
@@ -434,81 +772,164 @@ def organizar(
         if os.path.abspath(destino) == os.path.abspath(caminho):
             continue
         pares = [(caminho, destino)]
-        for extensao_rel in RELACIONADOS_FAIXA:
-            rel_origem = os.path.splitext(caminho)[0] + extensao_rel
-            if os.path.isfile(rel_origem):
-                pares.append((rel_origem, os.path.splitext(destino)[0] + extensao_rel))
-        # Destino reservado por outra faixa do MESMO lote nunca é
-        # sobrescrito, nem com --force (apagaria a faixa recém-movida).
-        colisao_lote = next((d for _o, d in pares if os.path.abspath(d) in reservados), "")
-        if colisao_lote:
-            erros.append(f"{caminho}: destino já usado no lote: {colisao_lote}")
-            continue
-        colisao = next((d for _o, d in pares if os.path.exists(d)), "")
-        if colisao and not forcar:
-            erros.append(f"{caminho}: destino já existe: {colisao}")
-            continue
-        if colisao and forcar and not dry_run:
-            # --force sobrescreve o destino pré-existente (pedido explícito).
-            for _origem_par, destino_par in pares:
-                if os.path.isfile(destino_par):
-                    os.remove(destino_par)
-        for origem, alvo in pares:
-            reservados.add(os.path.abspath(alvo))
-            movidos.append((origem, alvo))
-            if not dry_run:
-                _mover(origem, alvo)
-    # Relacionados do álbum: só quando nenhum áudio fica na pasta de
-    # origem e todos foram para a mesma pasta de destino.
-    audios_movidos = [(o, d) for o, d in movidos if o.lower().endswith(EXTENSOES)]
+        for rel_origem in _relacionados_faixa(caminho):
+            ext_rel = os.path.splitext(rel_origem)[1]
+            pares.append((rel_origem, os.path.splitext(destino)[0] + ext_rel))
+        _planejar(pares, caminho)
+
+    # Relacionados do álbum: só quando nenhum áudio fica na origem e
+    # todos foram para a mesma pasta de destino.
+    audios_planejados = [(o, d) for o, d in planejados if o.lower().endswith(EXTENSOES)]
     origens: dict[str, set[str]] = defaultdict(set)
-    for origem, destino in audios_movidos:
+    for origem, destino in audios_planejados:
         origens[os.path.dirname(origem)].add(os.path.dirname(destino))
     for pasta_origem, destinos in sorted(origens.items()):
-        if len(destinos) != 1:
-            continue
-        pasta_destino = next(iter(destinos))
-        if os.path.abspath(pasta_origem) == os.path.abspath(pasta_destino):
-            continue
-        movidas = {os.path.abspath(o) for o, _d in audios_movidos} if dry_run else set()
-        restantes = [c for c in listar_audio(pasta_origem) if os.path.abspath(c) not in movidas]
-        if restantes:
-            continue
         try:
             nomes = sorted(os.listdir(pasta_origem))
         except OSError:
             nomes = []
-        for nome in nomes:
+        relacionados = [n for n in nomes if _eh_relacionado_album(n)]
+        if not relacionados:
+            continue
+        movidas = {os.path.abspath(o) for o, _d in audios_planejados}
+        restantes = [c for c in listar_audio(pasta_origem) if os.path.abspath(c) not in movidas]
+        if len(destinos) != 1:
+            for nome in relacionados:
+                erros.append(
+                    f"{os.path.join(pasta_origem, nome)}: relacionado preso "
+                    "(álbum dividido em mais de um destino)"
+                )
+            continue
+        pasta_destino = next(iter(destinos))
+        if os.path.abspath(pasta_origem) == os.path.abspath(pasta_destino):
+            continue
+        if restantes:
+            for nome in relacionados:
+                avisos.append(
+                    f"{os.path.join(pasta_origem, nome)}: relacionado fica "
+                    f"({len(restantes)} áudio(s) ainda na pasta de origem)"
+                )
+            continue
+        for nome in relacionados:
+            origem_rel = os.path.join(pasta_origem, nome)
+            destino_rel = os.path.join(pasta_destino, nome)
+            if os.path.isfile(origem_rel):
+                _planejar([(origem_rel, destino_rel)], origem_rel)
+
+    # Ocupante que ele mesmo sai no lote não é substituído: a
+    # execução ordena quem libera o destino primeiro (sem
+    # quarentena nem erro falso).
+    origens_planejadas = {_chave_caminho(o) for o, _d in planejados}
+    substituidos_planejados = [
+        (q, d) for q, d in substituidos_planejados if _chave_caminho(d) not in origens_planejadas
+    ]
+    if detalhes is not None:
+        detalhes["substituidos"] = list(substituidos_planejados)
+        detalhes["avisos"] = avisos
+    if dry_run:
+        return planejados, erros
+
+    lote_id = f"{time.time_ns()}-{os.getpid()}"
+    if journal and (planejados or substituidos_planejados):
+        try:
+            anexar_journal(
+                journal,
+                {
+                    "tipo": "organize",
+                    "id": lote_id,
+                    "quando": time.time(),
+                    "raiz": os.path.abspath(raiz),
+                    "movidos": planejados,
+                    "substituidos": substituidos_planejados,
+                    "estado": "pendente",
+                },
+            )
+        except OSError as exc:
+            return [], [*erros, f"diário do organize não gravável ({journal}): {exc} (nada movido)"]
+
+    movidos: list[tuple[str, str]] = []
+    substituidos: list[tuple[str, str]] = []
+    for quarentena, destino_original in substituidos_planejados:
+        try:
+            _mover(destino_original, quarentena)
+            substituidos.append((quarentena, destino_original))
+        except OSError as exc:
+            erros.append(f"{destino_original}: não deu para guardar o substituído: {exc}")
+    destinos_bloqueados = {
+        _chave_caminho(destino)
+        for quarentena, destino in substituidos_planejados
+        if (quarentena, destino) not in substituidos
+    }
+    pendentes = list(planejados)
+    while pendentes:
+        progresso = False
+        adiados: list[tuple[str, str]] = []
+        origens_pendentes = {_chave_caminho(o) for o, _d in pendentes}
+        for origem, destino in pendentes:
+            if _chave_caminho(destino) in destinos_bloqueados and os.path.lexists(destino):
+                erros.append(f"{origem}: destino continua ocupado: {destino}")
+                progresso = True
+                continue
             if (
-                nome in RELACIONADOS_ALBUM
-                or nome.endswith((" - Tracklist.txt", ".report.json"))
-                or nome == "report.html"
+                os.path.lexists(destino)
+                and _chave_caminho(destino) in origens_pendentes
+                and _chave_caminho(origem) != _chave_caminho(destino)
             ):
-                origem_rel = os.path.join(pasta_origem, nome)
-                destino_rel = os.path.join(pasta_destino, nome)
-                if os.path.isfile(origem_rel) and not os.path.exists(destino_rel):
-                    if os.path.abspath(destino_rel) in reservados:
-                        continue
-                    reservados.add(os.path.abspath(destino_rel))
-                    movidos.append((origem_rel, destino_rel))
-                    if not dry_run:
-                        _mover(origem_rel, destino_rel)
-    # M3U acompanha o mapa de movimentos: entrada que apontava p/
-    # faixa movida é reescrita em relação à pasta final do M3U
-    # (movido junto ou deixado na origem quando os álbuns se
-    # dividem), senão a playlist quebra (review devin). O conteúdo
-    # original vai ao diário p/ o undo restaurar os caminhos.
+                adiados.append((origem, destino))  # ocupante sai primeiro
+                continue
+            try:
+                if _chave_caminho(origem) == _chave_caminho(destino) and os.path.abspath(origem) != (
+                    os.path.abspath(destino)
+                ):
+                    temporario = destino + ".dzdl-renomeando"
+                    contador = 1
+                    while os.path.lexists(temporario):
+                        contador += 1
+                        temporario = f"{destino}.dzdl-renomeando{contador}"
+                    _mover(origem, temporario)
+                    _mover(temporario, destino)
+                else:
+                    _mover(origem, destino)
+                movidos.append((origem, destino))
+                progresso = True
+            except OSError as exc:
+                erros.append(f"{origem}: não deu para mover: {exc}")
+                progresso = True
+        pendentes = adiados
+        if pendentes and not progresso:
+            # Ciclo (A->B, B->A): um ocupante vai p/ temporário e o
+            # plano dele é atualizado p/ sair de lá.
+            origem_ciclo, destino_ciclo = pendentes[0]
+            temporario_ciclo = destino_ciclo + ".dzdl-ciclo"
+            contador = 1
+            while os.path.lexists(temporario_ciclo):
+                contador += 1
+                temporario_ciclo = f"{destino_ciclo}.dzdl-ciclo{contador}"
+            try:
+                _mover(destino_ciclo, temporario_ciclo)
+            except OSError as exc:
+                for origem_r, _destino_r in pendentes:
+                    erros.append(f"{origem_r}: não deu para mover (ciclo): {exc}")
+                break
+            pendentes = [
+                (temporario_ciclo if _chave_caminho(o) == _chave_caminho(destino_ciclo) else o, d)
+                for o, d in pendentes
+            ]
+
+    # M3U/M3U8 acompanha o mapa de movimentos (entradas Windows
+    # inclusas); conteúdo original vai ao diário p/ o undo.
     m3u_original: dict[str, dict[str, str]] = {}
-    if not dry_run and audios_movidos:
+    audios_movidos = [(o, d) for o, d in movidos if o.lower().endswith(EXTENSOES)]
+    if audios_movidos:
         mapa = {os.path.abspath(o): d for o, d in audios_movidos}
-        candidatos_m3u: dict[str, str] = {}  # caminho final -> pasta original
+        candidatos_m3u: dict[str, str] = {}
         for origem_m3u, destino_m3u in movidos:
-            if origem_m3u.lower().endswith(".m3u"):
+            if origem_m3u.lower().endswith((".m3u", ".m3u8")):
                 candidatos_m3u[destino_m3u] = os.path.dirname(origem_m3u)
         for pasta_origem in origens:
             try:
                 for nome in sorted(os.listdir(pasta_origem)):
-                    if nome.lower().endswith(".m3u"):
+                    if nome.lower().endswith((".m3u", ".m3u8")):
                         candidatos_m3u.setdefault(os.path.join(pasta_origem, nome), pasta_origem)
             except OSError:
                 continue
@@ -520,8 +941,6 @@ def organizar(
                     bytes_original = fh.read()
             except OSError:
                 continue
-            # Codificação legada (Windows-1252) sem perdas: lê e
-            # regrava na mesma; bytes originais vão ao diário.
             try:
                 conteudo = bytes_original.decode("utf-8")
                 codificacao = "utf-8"
@@ -533,11 +952,14 @@ def organizar(
             for linha in conteudo.splitlines():
                 entrada = linha.strip()
                 if entrada and not entrada.startswith("#"):
-                    alvo = entrada if os.path.isabs(entrada) else os.path.join(pasta_original, entrada)
+                    entrada_posix = entrada.replace("\\", "/")
+                    alvo = (
+                        entrada_posix
+                        if os.path.isabs(entrada_posix)
+                        else os.path.join(pasta_original, entrada_posix)
+                    )
                     destino_audio = mapa.get(os.path.abspath(alvo))
                     if destino_audio:
-                        # Barra normal sempre: M3U portável entre
-                        # sistemas (Windows aceita, Linux/iOS também).
                         nova = os.path.relpath(destino_audio, os.path.dirname(caminho_m3u)).replace(
                             os.sep, "/"
                         )
@@ -553,108 +975,259 @@ def organizar(
                     "sha256_gravado": hashlib.sha256(novo_conteudo).hexdigest(),
                 }
                 try:
-                    with open(caminho_m3u, "wb") as fh:
-                        fh.write(novo_conteudo)
+                    with open(caminho_m3u, "wb") as fh_escrita:
+                        fh_escrita.write(novo_conteudo)
                 except OSError as exc:
                     erros.append(f"{caminho_m3u}: não deu para atualizar o M3U: {exc}")
-    if not dry_run:
-        # Pasta que acabou vazia sai; com desconhecido/lixo de SO fica
-        # e avisa (nunca apagar o que não conhecemos).
-        for pasta_origem in sorted(origens, key=len, reverse=True):
-            atual = pasta_origem
-            while os.path.abspath(atual) != os.path.abspath(raiz) and os.path.isdir(atual):
-                try:
-                    sobras = [
-                        n for n in os.listdir(atual) if n not in (".DS_Store", "Thumbs.db", "desktop.ini")
-                    ]
-                    if sobras:
-                        erros.append(f"{atual}: pasta não removida (restou: {', '.join(sorted(sobras)[:5])})")
-                        break
-                    for lixo in os.listdir(atual):
-                        os.remove(os.path.join(atual, lixo))
-                    os.rmdir(atual)
-                except OSError:
-                    break
-                atual = os.path.dirname(atual)
-        if journal and movidos:
-            os.makedirs(os.path.dirname(os.path.abspath(journal)), exist_ok=True)
-            registro: dict[str, object] = {"raiz": os.path.abspath(raiz), "movidos": movidos}
-            if m3u_original:
-                registro["m3u_original"] = m3u_original
-            with open(journal, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+
+    # Pasta que acabou vazia sai; lixo de SO vai p/ quarentena (não
+    # some), desconhecido fica e avisa.
+    for pasta_origem in sorted(origens, key=len, reverse=True):
+        atual = pasta_origem
+        while os.path.abspath(atual) != os.path.abspath(raiz) and os.path.isdir(atual):
+            try:
+                nomes_atuais = os.listdir(atual)
+            except OSError:
+                break
+            sobras = [n for n in nomes_atuais if n not in (".DS_Store", "Thumbs.db", "desktop.ini")]
+            destinos_aqui = {
+                os.path.basename(d)
+                for _o, d in movidos
+                if os.path.dirname(os.path.abspath(d)) == os.path.abspath(atual)
+            }
+            if sobras and set(sobras) <= destinos_aqui:
+                break  # pasta reaproveitada por destino do próprio lote
+            if sobras:
+                erros.append(f"{atual}: pasta não removida (restou: {', '.join(sorted(sobras)[:5])})")
+                break
+            try:
+                for lixo in nomes_atuais:
+                    origem_lixo = os.path.join(atual, lixo)
+                    quarentena = _quarentena(origem_lixo)
+                    _mover(origem_lixo, quarentena)
+                    substituidos.append((quarentena, os.path.abspath(origem_lixo)))
+                os.rmdir(atual)
+            except OSError as exc:
+                erros.append(f"{atual}: pasta vazia não removida: {exc}")
+                break
+            atual = os.path.dirname(atual)
+
+    if detalhes is not None:
+        detalhes["substituidos"] = list(substituidos)
+        detalhes["avisos"] = avisos
+    if journal and (planejados or substituidos_planejados):
+        try:
+            anexar_journal(
+                journal,
+                {
+                    "tipo": "organize_fim",
+                    "id": lote_id,
+                    "raiz": os.path.abspath(raiz),
+                    "movidos": movidos,
+                    "substituidos": substituidos,
+                    "m3u_original": m3u_original,
+                },
+            )
+        except OSError as exc:
+            erros.append(f"diário do organize não fechado ({journal}): {exc} (plano já registrado)")
     return movidos, erros
 
 
 def desfazer_organizar(
-    journal: str, *, dry_run: bool = False, raiz: str = ""
+    journal: str,
+    *,
+    dry_run: bool = False,
+    raiz: str = "",
+    limite: int | None = None,
+    detalhes: dict[str, object] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Undo do organize pelo diário: devolve cada arquivo, sem sobrescrever."""
+    """Undo do organize: só o último lote da raiz, sem sobrescrever.
+
+    O que já voltou sai do diário; pendente (origem ocupada, destino
+    sumido, fora do ``limite``) fica registrado p/ retry só tentar o
+    resto. Substituído do ``--force`` volta da quarentena depois que
+    a faixa organizada sai do destino.
+    """
     movidos: list[tuple[str, str]] = []
     erros: list[str] = []
     if not os.path.isfile(journal):
         return movidos, [f"diário não encontrado: {journal}"]
-    lotes: list[tuple[list[tuple[str, str]], dict[str, object]]] = []
-    with open(journal, encoding="utf-8") as fh:
-        for linha in fh:
-            try:
-                dados = json.loads(linha)
-            except ValueError:
+    registros = ler_journal(journal)
+    raiz_chave = _chave_caminho(raiz) if raiz else ""
+    indice_alvo = -1
+    alvo: dict[str, object] | None = None
+    for indice, registro in enumerate(registros):
+        if registro.get("tipo") not in (None, "organize"):
+            continue
+        raiz_lote = str(registro.get("raiz") or "")
+        if raiz_chave:
+            if raiz_lote and _chave_caminho(raiz_lote) != raiz_chave:
                 continue
-            if raiz and dados.get("raiz") and os.path.abspath(str(dados["raiz"])) != os.path.abspath(raiz):
-                continue  # lote de outra biblioteca: undo não mexe
-            m3u = dados.get("m3u_original") or {}
-            lotes.append(
-                (
-                    [(str(o), str(d)) for o, d in dados.get("movidos", [])],
-                    {str(k): v for k, v in m3u.items()} if isinstance(m3u, dict) else {},
+            if not raiz_lote:
+                # Diário antigo sem raiz: só vale se os movimentos
+                # moram sob a raiz pedida.
+                pares_legado: list[Any] = (
+                    cast(list[Any], registro.get("movidos"))
+                    if isinstance(registro.get("movidos"), list)
+                    else []
                 )
-            )
-    for lote, m3u_original in reversed(lotes):
-        devolvidos: set[str] = set()
-        for origem, destino in reversed(lote):
-            if not os.path.isfile(destino):
-                erros.append(f"{destino}: não está mais lá (undo pulado)")
-                continue
-            if os.path.exists(origem):
+                dentro = any(
+                    isinstance(par, (list, tuple))
+                    and len(par) == 2
+                    and _chave_caminho(str(par[0])).startswith(raiz_chave + os.sep)
+                    for par in pares_legado
+                )
+                if not dentro:
+                    continue
+        indice_alvo, alvo = indice, registro
+    if alvo is None:
+        return movidos, []  # sem lote desta raiz: nada a desfazer, sem falso erro
+    lote_id = str(alvo.get("id") or "")
+    fim = next(
+        (
+            r
+            for r in reversed(registros)
+            if r.get("tipo") == "organize_fim" and lote_id and str(r.get("id") or "") == lote_id
+        ),
+        None,
+    )
+    fonte = fim or alvo
+
+    def _pares(chave: str) -> list[tuple[str, str]]:
+        bruto = fonte.get(chave) or []
+        saida: list[tuple[str, str]] = []
+        if isinstance(bruto, list):
+            for par in bruto:
+                if isinstance(par, (list, tuple)) and len(par) == 2:
+                    saida.append((os.path.abspath(str(par[0])), os.path.abspath(str(par[1]))))
+        return saida
+
+    pares = _pares("movidos")
+    substituidos = _pares("substituidos")
+    m3u_bruto = fonte.get("m3u_original") or {}
+    m3u_original: dict[str, object] = (
+        {str(k): v for k, v in m3u_bruto.items()} if isinstance(m3u_bruto, dict) else {}
+    )
+    # Plano interrompido: par que nunca moveu (origem presente,
+    # destino ausente) não é pendência nem erro.
+    candidatos: list[tuple[str, str]] = []
+    pendentes: list[tuple[str, str]] = []
+    for origem, destino in reversed(pares):
+        if not os.path.lexists(destino) and os.path.lexists(origem):
+            continue
+        candidatos.append((origem, destino))
+    escolhidos = candidatos[: max(0, limite)] if limite is not None else candidatos
+    pendentes.extend(candidatos[len(escolhidos) :])
+    devolvidos: set[str] = set()
+    for origem, destino in escolhidos:
+        if not os.path.lexists(destino):
+            erros.append(f"{destino}: não está mais lá (undo pulado)")
+            pendentes.append((origem, destino))
+            continue
+        if os.path.lexists(origem):
+            mesmo = False
+            try:
+                mesmo = os.path.samefile(origem, destino)
+            except OSError:
+                mesmo = False
+            if not (mesmo and _chave_caminho(origem) == _chave_caminho(destino)):
                 erros.append(f"{origem}: já existe algo no destino do undo (nada sobrescrito)")
+                pendentes.append((origem, destino))
                 continue
-            movidos.append((destino, origem))
-            devolvidos.add(os.path.abspath(origem))
-            if not dry_run:
+        movidos.append((destino, origem))
+        devolvidos.add(os.path.abspath(origem))
+        if dry_run:
+            continue
+        try:
+            if _chave_caminho(origem) == _chave_caminho(destino) and os.path.abspath(origem) != (
+                os.path.abspath(destino)
+            ):
+                temporario = origem + ".dzdl-renomeando"
+                contador = 1
+                while os.path.lexists(temporario):
+                    contador += 1
+                    temporario = f"{origem}.dzdl-renomeando{contador}"
+                _mover(destino, temporario)
+                _mover(temporario, origem)
+            else:
                 _mover(destino, origem)
-        # Conteúdo original do M3U volta junto, mas nunca por cima
-        # de edição posterior nem de arquivo que o undo não devolveu
-        # (review devin): hash do gravado confere a identidade.
-        if not dry_run:
-            movidos_lote = {os.path.abspath(o) for o, _d in lote}
-            for caminho_m3u, registro in m3u_original.items():
-                if os.path.abspath(caminho_m3u) in movidos_lote and (
-                    os.path.abspath(caminho_m3u) not in devolvidos
-                ):
-                    erros.append(f"{caminho_m3u}: M3U não devolvido, conteúdo preservado")
-                    continue
-                if not os.path.isfile(caminho_m3u):
-                    continue
-                if isinstance(registro, dict):
-                    try:
-                        bytes_original = base64.b64decode(str(registro.get("conteudo_b64") or ""))
-                    except ValueError:
-                        continue
-                    esperado = str(registro.get("sha256_gravado") or "")
-                else:  # diário antigo: texto puro, sem hash
-                    bytes_original = str(registro).encode("utf-8")
-                    esperado = ""
+        except OSError as exc:
+            movidos.pop()
+            devolvidos.discard(os.path.abspath(origem))
+            erros.append(f"{destino}: não deu para devolver: {exc}")
+            pendentes.append((origem, destino))
+
+    substituidos_pendentes: list[tuple[str, str]] = []
+    if not dry_run:
+        movidos_lote = {os.path.abspath(o) for o, _d in pares}
+        for caminho_m3u, registro_m3u_bruto in list(m3u_original.items()):
+            registro_m3u: Any = registro_m3u_bruto
+            if os.path.abspath(caminho_m3u) in movidos_lote and (
+                os.path.abspath(caminho_m3u) not in devolvidos
+            ):
+                erros.append(f"{caminho_m3u}: M3U não devolvido, conteúdo preservado")
+                continue
+            if not os.path.isfile(caminho_m3u):
+                continue
+            if isinstance(registro_m3u, dict):
                 try:
-                    with open(caminho_m3u, "rb") as fh:
-                        atual = fh.read()
-                    if esperado and hashlib.sha256(atual).hexdigest() != esperado:
-                        erros.append(f"{caminho_m3u}: M3U editado depois do organize, conteúdo preservado")
-                        continue
-                    with open(caminho_m3u, "wb") as fh:
-                        fh.write(bytes_original)
-                except OSError as exc:
-                    erros.append(f"{caminho_m3u}: não deu para restaurar o M3U: {exc}")
+                    bytes_original = base64.b64decode(str(registro_m3u.get("conteudo_b64") or ""))
+                except ValueError:
+                    continue
+                esperado = str(registro_m3u.get("sha256_gravado") or "")
+            else:
+                bytes_original = str(registro_m3u).encode("utf-8")
+                esperado = ""
+            try:
+                with open(caminho_m3u, "rb") as fh:
+                    atual = fh.read()
+                if esperado and hashlib.sha256(atual).hexdigest() != esperado:
+                    erros.append(f"{caminho_m3u}: M3U editado depois do organize, conteúdo preservado")
+                    continue
+                with open(caminho_m3u, "wb") as fh_escrita:
+                    fh_escrita.write(bytes_original)
+                del m3u_original[caminho_m3u]
+            except OSError as exc:
+                erros.append(f"{caminho_m3u}: não deu para restaurar o M3U: {exc}")
+        for quarentena, destino_original in substituidos:
+            if not os.path.lexists(quarentena):
+                continue
+            if os.path.lexists(destino_original):
+                erros.append(f"{destino_original}: substituído continua na quarentena (destino ocupado)")
+                substituidos_pendentes.append((quarentena, destino_original))
+                continue
+            try:
+                _mover(quarentena, destino_original)
+            except OSError as exc:
+                erros.append(f"{quarentena}: não deu para devolver o substituído: {exc}")
+                substituidos_pendentes.append((quarentena, destino_original))
+        # Diário: lote desfeito sai; pendência fica como lote novo.
+        restantes = [
+            r
+            for i, r in enumerate(registros)
+            if i != indice_alvo
+            and not (r.get("tipo") == "organize_fim" and lote_id and str(r.get("id") or "") == lote_id)
+        ]
+        if pendentes or substituidos_pendentes or m3u_original:
+            restantes.append(
+                {
+                    "tipo": "organize",
+                    "id": lote_id or f"{time.time_ns()}-{os.getpid()}",
+                    "quando": alvo.get("quando") or time.time(),
+                    "raiz": alvo.get("raiz") or (os.path.abspath(raiz) if raiz else ""),
+                    "movidos": list(reversed(pendentes)),
+                    "substituidos": substituidos_pendentes,
+                    "m3u_original": m3u_original,
+                    "estado": "pendente",
+                }
+            )
+        try:
+            reescrever_journal(journal, restantes)
+        except OSError as exc:
+            erros.append(f"diário do organize não atualizado ({journal}): {exc}")
+    if detalhes is not None:
+        detalhes["pendentes"] = len(pendentes) + len(substituidos_pendentes)
+        detalhes["substituidos_pendentes"] = substituidos_pendentes
     return movidos, erros
 
 
@@ -867,40 +1440,17 @@ def _normalizar_arquivo(
     return False
 
 
-def normalizar_tags(
-    raiz: str,
-    *,
-    dry_run: bool = False,
-    multi: bool = False,
-    limite: int | None = None,
-    workers: int = 1,
-) -> tuple[int, list[str]]:
-    """Retag local (FLAC/MP3/M4A/Opus/Ogg): multi-tags e vazios fora.
-
-    Nunca apaga valor existente com vazio: só remove chave cujo valor já
-    está vazio e só divide campo quando multi-tags está ligado.
-    """
-    candidatos = _limitar(listar_audio(raiz), limite)
-
-    def um(caminho: str) -> tuple[bool, str]:
-        try:
-            return _normalizar_arquivo(caminho, dry_run=dry_run, multi=multi), ""
-        except Exception as exc:  # arquivo ilegível não derruba o lote
-            return False, f"{caminho}: {exc}"
-
-    resultados = _paralelo(candidatos, um, workers)
-    return sum(1 for mudou, _e in resultados if mudou), [e for _m, e in resultados if e]
-
-
 def indice_local(raiz: str, *, workers: int = 1, limite: int | None = None) -> list[dict[str, object]]:
     """Índice da biblioteca para o sync-db (caminho, tamanho e tags)."""
     arquivos = _limitar(listar_audio(raiz), limite)
 
-    def entrada(caminho: str) -> dict[str, object]:
+    def entrada(caminho: str) -> dict[str, object] | None:
+        if not os.path.isfile(caminho):
+            return None  # sumiu durante a varredura: não indexa fantasma
         tags = _tags(caminho)
         return {
-            "caminho": caminho,
-            "bytes": os.path.getsize(caminho),
+            "caminho": os.path.abspath(caminho),
+            "bytes": _tamanho_seguro(caminho),
             "artista": _primeira(tags, "albumartist", "artist"),
             "titulo": _primeira(tags, "title"),
             "album": _primeira(tags, "album"),
@@ -908,32 +1458,67 @@ def indice_local(raiz: str, *, workers: int = 1, limite: int | None = None) -> l
             "id": _primeira(tags, "deezer_id"),
         }
 
-    return _paralelo(arquivos, entrada, workers)
+    return [e for e in _paralelo(arquivos, entrada, workers) if e is not None]
+
+
+def entradas_catalogo_validas(bruto: object) -> tuple[list[dict[str, object]], int]:
+    """``(entradas dict com caminho, inválidas)`` de um catálogo lido."""
+    if not isinstance(bruto, list):
+        return [], 1
+    validas: list[dict[str, object]] = []
+    invalidas = 0
+    for item in bruto:
+        if isinstance(item, dict) and isinstance(item.get("caminho"), str) and item["caminho"]:
+            validas.append(item)
+        else:
+            invalidas += 1
+    return validas, invalidas
+
+
+def mesclar_catalogo(
+    existente: list[dict[str, object]],
+    novas: list[dict[str, object]],
+    raiz: str,
+    *,
+    completo: bool,
+) -> list[dict[str, object]]:
+    """Mescla o recorte examinado no catálogo global sem truncar.
+
+    Entrada fora da raiz examinada fica; dentro da raiz, só some se a
+    varredura foi completa (sem ``--limit``) e o arquivo não está
+    mais no disco. Recorte parcial atualiza quem examinou e preserva
+    o resto -- ``sync-db --limit 1`` nunca apaga o índice inteiro.
+    """
+    raiz_chave = _chave_caminho(raiz if os.path.isdir(raiz) else os.path.dirname(raiz) or ".")
+    novas_por_chave = {_chave_caminho(str(e["caminho"])): e for e in novas}
+    saida: dict[str, dict[str, object]] = {}
+    for entrada in existente:
+        caminho = str(entrada.get("caminho") or "")
+        if not caminho:
+            continue
+        chave = _chave_caminho(os.path.expanduser(caminho))
+        dentro = chave == raiz_chave or chave.startswith(raiz_chave + os.sep)
+        if dentro and completo and chave not in novas_por_chave:
+            continue  # sumiu do disco numa varredura completa da raiz
+        saida[chave] = entrada
+    saida.update(novas_por_chave)
+    return [saida[chave] for chave in sorted(saida)]
 
 
 def pendencias_retry(raiz: str) -> list[str]:
     """Linhas dos ``.missing.txt`` sob a pasta (incompletos conhecidos)."""
     pendencias: list[str] = []
-    for pasta, _sub, arquivos in os.walk(raiz):
+    for pasta, subpastas, arquivos in os.walk(raiz, onerror=lambda _e: None):
+        subpastas[:] = sorted(s for s in subpastas if s.casefold() not in _PASTAS_ARQUIVADAS)
         for nome in sorted(arquivos):
-            if nome.endswith(".missing.txt"):
+            if nome.casefold().endswith(".missing.txt"):
                 caminho = os.path.join(pasta, nome)
-                with open(caminho, encoding="utf-8", errors="replace") as fh:
-                    pendencias.extend(linha.strip() for linha in fh if linha.strip())
+                try:
+                    with open(caminho, encoding="utf-8", errors="replace") as fh:
+                        pendencias.extend(linha.strip() for linha in fh if linha.strip())
+                except OSError:
+                    continue
     return pendencias
-
-
-def gravar_lrc_embutido(caminho: str) -> bool:
-    """Grava ``.lrc`` ao lado a partir da letra embutida, se houver."""
-    letra = letra_embutida(caminho)
-    if not letra:
-        return False
-    destino = os.path.splitext(caminho)[0] + ".lrc"
-    if os.path.isfile(destino):
-        return False
-    with open(destino, "w", encoding="utf-8") as fh:
-        fh.write(letra + "\n")
-    return True
 
 
 _PASTA_DISCO = re.compile(r"^(?:cd|disc|disco|disk|vol(?:ume)?)\s*[-_. ]?\d+$", re.IGNORECASE)
@@ -1306,12 +1891,14 @@ def comparar_catalogo(
     com ``limite`` ou varrendo subpasta, arquivo presente fora do
     recorte não é acusado (review devin PR #7).
     """
+    todos, erros_varredura = listar_audio_com_erros(raiz)
     entradas = indice_local(raiz, workers=workers, limite=limite)
     caminhos_disco = {str(e["caminho"]) for e in entradas}
-    caminhos_catalogo = {str(e.get("caminho") or "") for e in catalogo or [] if e.get("caminho")}
+    validas, invalidas = entradas_catalogo_validas(catalogo) if catalogo is not None else ([], 0)
+    caminhos_catalogo = {str(e["caminho"]) for e in validas}
 
     def _normal(caminho: str) -> str:
-        return os.path.normcase(os.path.realpath(os.path.expanduser(caminho)))
+        return _chave_caminho(os.path.realpath(os.path.expanduser(caminho)))
 
     catalogo_normal = {_normal(c) for c in caminhos_catalogo}
     novos = sorted(c for c in caminhos_disco if _normal(c) not in catalogo_normal)
@@ -1326,9 +1913,14 @@ def comparar_catalogo(
     return {
         "pasta": raiz,
         "arquivos": len(entradas),
+        "total_arquivos": len(todos),
+        "truncado": bool(limite is not None and len(todos) > limite),
+        "limite": limite,
         "bytes": sum(int(str(e["bytes"])) for e in entradas),
         "formatos": dict(sorted(formatos.items())),
         "catalogo": len(caminhos_catalogo),
+        "catalogo_invalidas": invalidas,
+        "erros_varredura": erros_varredura,
         "novos_no_disco": novos if catalogo is not None else [],
         "sumidos_do_disco": sumidos if catalogo is not None else [],
         "sem_id": sorted(str(e["caminho"]) for e in entradas if not e["id"]),
@@ -1344,13 +1936,14 @@ def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None)
     artistas): sem-letra/sem-tags/sem-capa/sem-id/sem-isrc são
     listas de caminhos p/ as ações da library e p/ o JSON.
     """
-    arquivos = _limitar(listar_audio(raiz), limite)
+    todos, erros_varredura = listar_audio_com_erros(raiz)
+    arquivos = _limitar(todos, limite)
     tags_lidas = _paralelo(arquivos, _tags, workers)
-    albuns: Counter[str] = Counter()
-    contagem_artistas: Counter[str] = Counter()
+    nomes_albuns: list[str] = []
+    nomes_artistas: list[str] = []
+    nomes_generos: list[str] = []
     formatos: Counter[str] = Counter()
     anos: Counter[str] = Counter()
-    generos: Counter[str] = Counter()
     sem_tags: list[str] = []
     sem_id: list[str] = []
     sem_isrc: list[str] = []
@@ -1359,7 +1952,7 @@ def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None)
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
         titulo = _primeira(tags, "title")
-        contagem_artistas[artista or "(sem artista)"] += 1
+        nomes_artistas.append(artista or "(sem artista)")
         formatos[os.path.splitext(caminho)[1].upper().lstrip(".") or "?"] += 1
         ano = _primeira(tags, "date", "year")[:4]
         if ano.isdigit():
@@ -1367,39 +1960,49 @@ def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None)
         for genero in tags.get("genre", []):
             for parte in str(genero).split(";"):
                 if parte.strip():
-                    generos[parte.strip()] += 1
+                    nomes_generos.append(parte.strip())
         if _primeira(tags, "explicit").lower() in ("1", "true", "yes", "sim"):
             explicitas += 1
         if artista and album:
-            albuns[f"{artista} — {album}"] += 1
+            nomes_albuns.append(f"{artista} — {album}")
         if not (artista and album and titulo):
             sem_tags.append(caminho)
         if not _primeira(tags, "deezer_id"):
             sem_id.append(caminho)
         if not _primeira(tags, "isrc"):
             sem_isrc.append(caminho)
+    tags_por_caminho = dict(zip(arquivos, tags_lidas, strict=True))
     sem_letra = [
         caminho
-        for caminho in arquivos
-        if not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc") and not letra_embutida(caminho)
+        for caminho in _paralelo(
+            arquivos,
+            lambda c: c if not tem_letra(c, tags_por_caminho.get(c)) else "",
+            workers,
+        )
+        if caminho
     ]
-    sem_capa = [caminho for caminho in arquivos if not tem_capa(caminho)]
-    ordenado = lambda contador: sorted(contador.items(), key=lambda item: (-item[1], item[0].lower()))  # noqa: E731
+    sem_capa = [
+        caminho for caminho in _paralelo(arquivos, lambda c: c if not tem_capa(c) else "", workers) if caminho
+    ]
     return {
         "pasta": raiz,
         "arquivos": len(arquivos),
-        "bytes": sum(os.path.getsize(c) for c in arquivos),
-        "albuns": ordenado(albuns),
-        "artistas": ordenado(contagem_artistas),
+        "total_arquivos": len(todos),
+        "truncado": bool(limite is not None and len(todos) > limite),
+        "limite": limite,
+        "bytes": sum(_tamanho_seguro(c) for c in arquivos),
+        "albuns": _contador_casefold(nomes_albuns),
+        "artistas": _contador_casefold(nomes_artistas),
         "formatos": dict(sorted(formatos.items())),
         "anos": sorted(anos.items()),
-        "generos": ordenado(generos),
+        "generos": _contador_casefold(nomes_generos),
         "explicitas": explicitas,
         "sem_letra": sem_letra,
         "sem_tags": sem_tags,
         "sem_capa": sem_capa,
         "sem_id": sem_id,
         "sem_isrc": sem_isrc,
+        "erros_varredura": erros_varredura,
     }
 
 
@@ -1425,93 +2028,17 @@ def auditar_arquivo(caminho: str, dados: dict[str, object] | None = None) -> lis
             problemas.append(rotulo)
     if not dados.get("tem_capa"):
         problemas.append("sem capa embutida")
-    if not dados.get("tem_letra") and not os.path.isfile(os.path.splitext(caminho)[0] + ".lrc"):
+    if not dados.get("tem_letra") and not tem_letra(caminho, tags):
         problemas.append("sem letra")
     return problemas
 
 
 def espectro_arquivo(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
-    """Espectro resumido via FFmpeg (bandas), degradando com motivo.
+    """Espectro/autenticidade detalhado (fachada; ver inspect_detalhe).
 
-    Decodifica até 30s mono e mede energia em bandas com FFT pura
-    (sem numpy: a-Shell). Sem FFmpeg/erro de decode devolve
-    ``disponivel=False`` + motivo curto -- nunca "corrompido".
+    Taxa nativa, corte/Nyquist/banda/veredito + bandas/pico p/
+    compatibilidade. Sem FFmpeg degrada com motivo, nunca corrompido.
     """
-    import math
-    import struct
-    import subprocess
+    from deezer_dl.biblioteca.inspect_detalhe import espectro_detalhado
 
-    try:
-        from ultra_core.ffmpeg import descobrir_ffmpeg
-
-        descoberta = descobrir_ffmpeg(ffmpeg_location or None)
-        ffmpeg = descoberta.ffmpeg
-    except Exception:
-        ffmpeg = ""
-    if not ffmpeg:
-        return {"disponivel": False, "motivo": "FFmpeg não encontrado (espectro opcional)"}
-    try:
-        processo = subprocess.run(
-            [
-                ffmpeg,
-                "-v",
-                "error",
-                "-t",
-                "30",
-                "-i",
-                caminho,
-                "-ac",
-                "1",
-                "-ar",
-                "44100",
-                "-f",
-                "s16le",
-                "-",
-            ],
-            capture_output=True,
-            timeout=60,
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"disponivel": False, "motivo": f"FFmpeg não decodificou: {exc}"}
-    bruto = processo.stdout or b""
-    if processo.returncode != 0 or len(bruto) < 8192:
-        detalhe = (processo.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        return {"disponivel": False, "motivo": (detalhe[-1][:120] if detalhe else "áudio curto demais")}
-    amostras = struct.unpack(f"<{len(bruto) // 2}h", bruto[: len(bruto) // 2 * 2])
-    tamanho = 4096
-    bandas = {"graves": 0.0, "medios": 0.0, "agudos": 0.0, "brilho": 0.0}
-    janelas = 0
-    pico_hz = 0.0
-    pico_energia = -1.0
-    for inicio in range(0, min(len(amostras) - tamanho, tamanho * 8), tamanho):
-        trecho = amostras[inicio : inicio + tamanho]
-        # DFT por banda (Goertzel em frequências representativas):
-        # barato, sem numpy, suficiente p/ resumo honesto.
-        for nome, frequencias in (
-            ("graves", (60, 120, 250)),
-            ("medios", (500, 1000, 2000)),
-            ("agudos", (4000, 8000)),
-            ("brilho", (12000, 16000)),
-        ):
-            for freq in frequencias:
-                omega = 2 * math.pi * freq / 44100
-                coeficiente = 2 * math.cos(omega)
-                s1 = s2 = 0.0
-                for amostra in trecho:
-                    s0 = amostra + coeficiente * s1 - s2
-                    s2, s1 = s1, s0
-                energia = s1 * s1 + s2 * s2 - coeficiente * s1 * s2
-                bandas[nome] += energia
-                if energia > pico_energia:
-                    pico_energia, pico_hz = energia, float(freq)
-        janelas += 1
-    total = sum(bandas.values()) or 1.0
-    return {
-        "disponivel": True,
-        "bandas_pct": {nome: round(100 * valor / total, 1) for nome, valor in bandas.items()},
-        "pico_hz": int(pico_hz),
-        "janelas": janelas,
-        "segundos": round(len(amostras) / 44100, 1),
-    }
+    return espectro_detalhado(caminho, ffmpeg_location=ffmpeg_location)

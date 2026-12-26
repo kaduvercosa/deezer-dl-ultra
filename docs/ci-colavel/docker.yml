@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -15,7 +16,7 @@ permissions:
 # branch padrão, tag, schedule e workflow_dispatch nunca cancelam
 # (grupo único por run). Mesmo desenho do tests-crossplatform.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: docker-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -29,7 +30,7 @@ jobs:
 
       # Sem cache de layers de propósito: este build fresco é o que
       # valida hoje a imagem base (python:3.13-slim) e o
-      # pip install . do Dockerfile. Cache de layers baixaria quase
+      # pip install ".[crypto]" do Dockerfile. Cache de layers baixaria quase
       # os mesmos bytes do cache do GitHub, mascararia quebra de
       # PyPI e consumiria a quota de cache expulsando os caches pip.
       # E sem filtro `paths:`: o check
@@ -38,3 +39,16 @@ jobs:
       # por paths não posta check e o PR fica Pending.
       - name: Build image without publishing
         run: docker build --tag deezer-dl-ultra:ci .
+
+      # Smoke: a imagem abre, diz a versão e não roda como root.
+      - name: Smoke run image
+        run: |
+          docker run --rm deezer-dl-ultra:ci --version
+          test "$(docker run --rm --entrypoint id deezer-dl-ultra:ci -u)" != "0"
+          # Volume nomeado novo na config: usuário deezer precisa
+          # gravar a sessão nele (bind mount exige UID compatível).
+          docker volume create deezer-config-ci >/dev/null
+          docker run --rm -v deezer-config-ci:/home/deezer/.config/deezer-dl-ultra \
+            --entrypoint sh deezer-dl-ultra:ci \
+            -c 'touch /home/deezer/.config/deezer-dl-ultra/.escrita-ok'
+          docker volume rm deezer-config-ci >/dev/null

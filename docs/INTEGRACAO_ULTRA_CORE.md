@@ -1,26 +1,37 @@
 # Integração com Ultra-Core 0.10.6
 
+Estado: deezer-dl-ultra 0.1.0 **não publicado no PyPI**;
+ultra-core 0.10.6 publicado no PyPI; a integração do Deezer no
+roteador/fila do `udl` está só na master do núcleo, depois da
+0.10.6. Nada aqui anuncia lançamento de nenhum dos dois.
+
 ## Integrado nesta etapa
 
-- Dependência alinhada em `ultra-core>=0.10.6,<0.11`.
+- Dependência alinhada em `ultra-core>=0.10.6,<0.11` (piso = versão
+  publicada; teto antes do próximo minor, que pode mudar a API
+  interna 0.x).
 - Pool de downloads concorrentes permanece em `ultra_core.pool.run_pool`.
 - Tags e demais recursos compartilhados permanecem delegados ao núcleo.
 - Downloads de binários públicos usam `ultra_core.http_cliente.make_sync_client`.
 - Leitura de binários em blocos de 64 KiB, com limite defensivo de 25 MiB.
-- O orquestrador `udl` reconhece links e prefixos `deezer:` e delega ao
-  executável `dzdl`/`deezer-dl` ou ao módulo `deezer_dl`.
+- Na master do núcleo (ainda não no 0.10.6 do PyPI), o
+  orquestrador `udl` reconhece links do Deezer e delega ao
+  executável `dzdl`/`deezer-dl` ou ao módulo `deezer_dl`; com o
+  núcleo publicado, quem delega é o deezer (fila baixar/retry
+  consumindo a ordem global e chamando qobuz/tidal donos).
 
 ## Ainda pendente
 
-- Reconhecimento do deezer no roteador do `udl` do ultra-core
-  publicado (0.10.6 ainda sem deezer): até lá o deezer grava/lê os
-  itens dele no mesmo diretório/formato da fila única, com nome
-  `Artista — Título`, flags guardadas, Atalho de 32 caracteres
-  ordenado por item (1 tela/s) e resumo total em texto puro.
-  `fila baixar`/`retry` do deezer já consomem a ordem global
-  delegando qobuz/tidal ao programa dono (sessão/posição/anel no
-  ambiente, JSON interno agregado); o reconhecimento no `udl`
-  publicado fecha o caminho inverso.
+- Publicar a integração do deezer no roteador do `udl` (hoje só
+  na master do núcleo; o 0.10.6 do PyPI ainda não reconhece
+  Deezer): até lá o deezer grava/lê os itens dele no mesmo
+  diretório/formato da fila única, com nome `Artista — Título`,
+  flags guardadas, Atalho de 32 caracteres ordenado por item
+  (1 tela/s) e resumo total em texto puro. `fila baixar`/`retry`
+  do deezer já consomem a ordem global delegando qobuz/tidal ao
+  programa dono (sessão/posição/anel no ambiente, JSON interno
+  agregado); o reconhecimento no `udl` publicado fecha o caminho
+  inverso e só então o pin pode subir.
 - Validar na conta real e no iPhone/a-Shell (ver
   `docs/maintenance/todo.md`).
 
@@ -39,7 +50,10 @@ O núcleo também oferece `ultra_core.criptografia` para criptografar e
 recuperar bytes/arquivos que pertençam ao usuário. A implementação usa
 AES-256-GCM, nonce e salt aleatórios, derivação de chave scrypt e autenticação
 integrada; senha incorreta e conteúdo adulterado falham sem distinguir as
-causas. O recurso é opcional e requer `pip install "ultra-core[security]"`.
+causas. O recurso é opcional e requer o extra `security` do núcleo
+instalado (`pip install "ultra-core[security]"` onde o núcleo já
+está publicado; no clone do deezer, `pip install -e ".[crypto]"`
+traz o `cryptography` do backend do programa).
 
 Exemplo para dados locais autorizados:
 

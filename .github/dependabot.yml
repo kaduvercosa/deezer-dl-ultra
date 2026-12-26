@@ -12,6 +12,11 @@ updates:
         patterns: ["*"]
     commit-message:
       prefix: "ci"
+    open-pull-requests-limit: 10
+  # Dependências Python do pyproject.toml (fonte de verdade) e do
+  # requirements.txt (espelho de runtime): tetos no pyproject
+  # seguram major novo até ser provado; minor/patch só mergeiam
+  # pelo dependabot-auto-merge depois de todos os portões.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -21,3 +26,15 @@ updates:
       timezone: "America/Recife"
     commit-message:
       prefix: "deps"
+    open-pull-requests-limit: 10
+  # Imagem base do Dockerfile (python:3.13-slim).
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/Recife"
+    commit-message:
+      prefix: "docker"
+    open-pull-requests-limit: 5

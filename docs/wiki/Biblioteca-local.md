@@ -19,10 +19,22 @@ download:
   `cleanup` — limpeza (simula; `--apagar` remove).
 - `library` (listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/sem-id/formatos/generos/anos),
   `stats`, `scan` (disco x catálogo)/`sync-db` — catálogo/índice local.
-- `inspect <arquivo|pasta> [outro]` — qualidade real sondada;
-  `--auditar` aponta faltas, `--comparar` difere do outro lado,
-  `--espectro/--sem-espectro` e `--abrir` (fora do iOS).
-- `artists` — artistas da biblioteca.
+- `inspect [arquivo|pasta] [outro]` — igual qobuz: sem caminho ou
+  com pasta abre navegador `prompt_toolkit`; arquivo detalhado por
+  padrão (técnico, tags agrupadas/outras, COMMENT, links, capas,
+  letras, diagnóstico) com espectro/autenticidade sem numpy
+  (corte/Nyquist/veredito + gráfico HTML; `--sem-espectro` pula);
+  `--completo` decode + volume/pico, `--auditar` faltas +
+  qualidade da pasta/COMMENT contra o real, `--comparar` por
+  caminho relativo ou simulação do catálogo, `--abrir
+  deezer|album|artista|apple|apple-album`.
+- `artists` — artistas da biblioteca/conta agrupados por caixa,
+  com vista parcial (`--limit`/`--minimo`) avisada.
+- `--force` sozinho nunca apaga/move/grava: `cleanup` pede
+  `--apagar`, `duplicates` pede `--mover`, `scan` pede `--gravar`;
+  catálogo local mescla sem truncar em `--limit`/subpasta e
+  corrompido só recria com `--force` + backup. Undo de
+  tags/lyrics/organize/duplicates é parcial e retentável.
 - `doctor` — diagnóstico: login, config, ultra-core, FFmpeg
   (`ffmpeg_location`), pasta e API.
 

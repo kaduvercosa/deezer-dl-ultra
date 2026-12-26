@@ -2,6 +2,74 @@
 
 ## Em desenvolvimento
 
+- Retroativos/biblioteca + inspect igual qobuz (sem publicar):
+  `--force` sozinho nunca apaga/move/grava (só `--apagar`/`--mover`/
+  `--gravar`); catálogo local mescla sem truncar em `--limit`/
+  subpasta, grava atômico e corrompido só recria com `--force` +
+  backup; cleanup `--limit` é orçamento único; letra TTML/`.LRC`
+  maiúsculo conta e vazia não; artistas/álbuns/gêneros agrupam por
+  caixa; symlink de pasta é seguido e arquivadas
+  (`_duplicatas`/`_removidas`) fora da biblioteca viva; duplicatas
+  mantêm a cópia de maior qualidade, relacionados acompanham e
+  undo bloqueado sai 1; organize `--force` manda destino ocupado
+  p/ quarentena restaurável (ocupante que sai no lote libera sem
+  quarentena), diário write-ahead e undo só do último lote/parcial;
+  undo de tags/lyrics é bruto/fiel (nota do usuário, USLT, UFID,
+  freeform binário, sidecar cp1252/CRLF), parcial retenta só o
+  resto e queda dura recupera o pendente; tags erro de catálogo
+  entra em JSON/exit, `--limit` mostra tocados/fora do lote,
+  MusicBrainz é etapa com checkpoint próprio (offline/covers-only
+  explícitos viram erro de uso), `embed_art=false` respeitado e
+  COMMENT nasce no retag; lyrics `--limit` avança depois de
+  resume/incremental, sem-letra não bloqueia, `--refazer-pausas`
+  só mantém mudança de pausa, flags liga/desliga de
+  only-synced/tradução e provedor inválido é erro de uso; watch
+  retenta com backoff, isola exceção, `--json`/`--limit`/`--undo`
+  reais e índice geral. Inspect no nível do qobuz: sem caminho ou
+  com pasta abre navegador `prompt_toolkit` (pasta inicial por
+  dispositivo, symlink/extensões), arquivo detalhado por padrão
+  (técnico, tags agrupadas/outras, COMMENT, links inteiros, capas
+  com tipo/dimensões, letras com sincronia/prévia, diagnóstico com
+  dicas), espectro/autenticidade na taxa nativa sem numpy
+  (corte/Nyquist/banda/veredito + gráfico HTML ao lado),
+  `--completo` decode inteiro + volume/pico, `--auditar` faltas +
+  qualidade da pasta/COMMENT contra o áudio real, `--comparar`
+  por caminho relativo ou simulação do catálogo sem segundo lado,
+  `--abrir deezer|album|artista|apple|apple-album` (JSON puro).
+
+- Auditoria total, fatias download/comandos/docs (sem publicar):
+  barra sequencial dona exclusiva do stderr com `sem dados há Xs`
+  ao vivo, restart do zero sem congelar, quiet/pipe/JSON sem barra
+  nem linhas humanas no JSONL, tick de demora até o fim do estágio
+  de letra, capa abandonada sem segurar a saída, existente manual
+  preservado sem loop de fila/retry, letra gravada não vira
+  "Sem letra" se as tags falharem, delay sem rajada e linha
+  agregada sem flicker. Comandos: `adicionar --dry-run` não grava,
+  sync sem terminal exige confirmação, doctor dry-run não baixa,
+  códigos de saída sem máscara, busca enfileira com flags, perfil
+  novo limpo, login explícito sem prompt, `--quiet` de verdade,
+  padrões sem/com arquivo iguais (tradução ligada), ajuda com
+  globais, conflitos nomeados, `salvar()` preservando comentários/
+  chaves/segredos manuais, fila sem segredo guardado, update de
+  clone/editável, completion dos 4 shells. Docs/CI/pacote: README
+  sem badge de PyPI inexistente, instalação a-Shell sem
+  `--no-deps`, `config.example.ini` completo, extras compilados
+  fora do iOS, cobertura só na perna 3.12, smoke de pacote/Docker
+  e Dependabot esperando Codecov/review.
+
+- Sequencial com barra e paralelo sem silêncio na letra (sem
+  publicar): download sequencial (1 worker) ganha a barra tqdm do
+  qobuz (`⬇️`, percentual, bytes, tempo decorrido/restante, postfix
+  de stall/retry e `sem dados há Xs`, fechando sem deixar linha),
+  em vez da linha agregada do paralelo. No paralelo, quem espera o
+  fio da letra ticka o vigia de demora em fatias e o laço do plano
+  ticka durante download/capa: a linha viva aparece aos 5s,
+  atualiza e some no fim -- terminal nunca fica mudo após
+  "Buscando letra" até o teto de 45s. O fim da busca de cada faixa
+  (`Letra: título · provedor · sincronizada` ou `Sem letra
+  sincronizada: título`) sai na hora, sem esperar o estágio inteiro
+  para a árvore.
+
 - Progresso do download em uma linha transitória única (sem
   publicar): álbum paralelo não despeja mais "Aguardando" repetido
   a cada atualização -- bytes/percentual/velocidade/ETA agregados

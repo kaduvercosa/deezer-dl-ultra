@@ -477,6 +477,7 @@ def _registrar_item(
         "baixada": "baixadas",
         "existente": "existentes",
         "existente completado": "existentes",
+        "existente preservado": "existentes",
         "existente incompleto": "incompletos",
         "existente corrompido": "incompletos",
         "falha": "falhas",
@@ -507,6 +508,7 @@ def registrar(resultados: list) -> None:
             estado = "falha"
         elif estado_existente in (
             "existente completado",
+            "existente preservado",
             "existente incompleto",
             "existente corrompido",
         ):
@@ -519,6 +521,7 @@ def registrar(resultados: list) -> None:
             "baixada",
             "existente",
             "existente completado",
+            "existente preservado",
             "existente incompleto",
             "existente corrompido",
             "falha",
@@ -578,6 +581,8 @@ def registrar_externo(programa: str, itens: list[dict[str, str]]) -> None:
         "já existia": "existente",
         "existente completado": "existente completado",
         "completado": "existente completado",
+        "existente preservado": "existente preservado",
+        "preservado": "existente preservado",
         "existente incompleto": "existente incompleto",
         "incompleto": "existente incompleto",
         "existente corrompido": "existente corrompido",
@@ -627,6 +632,7 @@ def resumo_texto() -> str:
     linhas = [linha]
     rotulos = {
         "existente completado": "Completado",
+        "existente preservado": "Preservado",
         "existente incompleto": "Incompleto",
         "existente corrompido": "Corrompido",
     }

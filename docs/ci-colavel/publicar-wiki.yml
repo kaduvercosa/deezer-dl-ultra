@@ -1,22 +1,55 @@
 name: Publicar wiki
-on: workflow_dispatch
+
+# Manual, e só depois de uma versão lançada: a wiki não anuncia
+# como atual o que ainda não saiu. O disparo exige a tag da
+# release já publicada e confere que ela é a versão do código
+# (__version__) e que a release existe e não é rascunho; sem
+# isso, nada é publicado. Páginas-fonte em docs/wiki/ com nome
+# acentuado (Configuração, Instalação, Fila-única...); link de
+# âncora dentro da wiki vai como rótulo com URL completa
+# (/wiki/Página#âncora), nunca [[Página#âncora]] (link quebrado).
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release já publicada (ex.: v0.1.0)"
+        required: true
+        type: string
+
 permissions:
   contents: write
+
 # Duas publicações nunca juntas; a segunda espera, nunca cancela.
 concurrency:
   group: publicar-wiki
   cancel-in-progress: false
+
 jobs:
   publicar:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Só a pasta das páginas: o resto da branch temporária não é
-      # usado por este workflow. O clone da wiki abaixo continua
-      # completo de propósito (o push precisa do histórico dela).
+      # Só as páginas e o __init__ (versão): o resto não é usado
+      # aqui. O clone da wiki abaixo continua completo de
+      # propósito (o push precisa do histórico dela).
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: docs/wiki
+          # Páginas da tag da release, nunca da branch selecionada:
+          # mudança posterior com a mesma versão não entra na wiki.
+          ref: refs/tags/${{ inputs.tag }}
+          sparse-checkout: |
+            docs/wiki
+            deezer_dl/__init__.py
+      - name: Conferir release publicada x versão do código
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          versao=$(python3 -c "import re,pathlib; print(re.search(r'^__version__ = \"([^\"]+)\"', pathlib.Path('deezer_dl/__init__.py').read_text(encoding='utf-8'), re.M).group(1))")
+          test "${TAG#v}" = "$versao" || { echo "tag $TAG != __version__ $versao; wiki não publicada" >&2; exit 1; }
+          rascunho=$(gh release view "$TAG" --json isDraft --jq .isDraft)
+          test "$rascunho" = "false" || { echo "release $TAG é rascunho; wiki não publicada" >&2; exit 1; }
       - name: Publicar páginas na wiki
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -41,6 +74,9 @@ jobs:
           git add -A
           git diff --cached --quiet || git commit -m "docs: wiki completa e atualizada"
           git push
+      # Só depois de publicar com sucesso (step anterior verde):
+      # se a publicação falhar, a branch temporária fica para
+      # diagnóstico, como combinado.
       - name: Apagar branch temporária
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

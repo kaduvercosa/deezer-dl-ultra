@@ -8,8 +8,9 @@ Sem comando, abre a home; `dzdl <comando> --help` detalha cada um.
 
 - Catálogo: com ARL, gateway primeiro e API pública como fallback
   (`catalog_provider`); sem login, API pública.
-- Conta com login ARL (`dzdl login --browser`, `--from-browser`,
-  `--web` na porta 11113 ou `--arl` oculto no terminal) ou OAuth
+- Conta com login ARL (`dzdl login` com colagem oculta no
+  terminal -- caminho do a-Shell --, `--web` na porta 11113, ou
+  no desktop `--browser`/`--from-browser`) ou OAuth
   oficial de desenvolvedor (`--oauth`, aplicativo próprio, só
   leitura): favoritos e playlists privadas. Ver [[Login]].
 - Com ARL, download completo conforme o plano da conta
@@ -38,5 +39,6 @@ Sem comando, abre a home; `dzdl <comando> --help` detalha cada um.
 - [[Cross-platform]] — Windows, macOS, Linux, Termux e a-Shell.
 - [[Solução-de-problemas]] — diagnóstico e erros comuns.
 
-Ainda não publicado no PyPI: instalação é pelo clone do repositório
-(ver [[Instalação]]); publicar é decisão do dono do projeto.
+Ainda não publicado no PyPI (0.1.0): instalação é pelo clone do
+repositório (ver [[Instalação]]); publicar é decisão do dono do
+projeto, e esta wiki só é publicada depois de uma versão lançada.

@@ -58,6 +58,17 @@ instalado conhece.
 - **Capa Apple padrão**: `cover_priority` padrão `apple,deezer`, capa do
   Deezer só como última opção, com motivo conciso quando a Apple recusa e
   prova pelo total real do álbum. Painel mostra a fonte real da capa.
+- **Letras**: só sincronizada por padrão (`only_synced_lyrics=true`;
+  `false` explícito aceita sem sincronia) e tradução automática
+  **ligada por padrão neste programa**
+  (`lyrics_auto_translation=true`: sem tradução humana, linhas
+  enviadas ao Google Tradutor web; desligável no config) -- não
+  documentar como opt-in/desligada.
+- **Instalação**: sem PyPI ainda, é pelo clone; desktop
+  `pip install -e ".[crypto]"`, a-Shell via Working Copy +
+  `python3 -m pip install -e .` (nunca `--no-deps`, que deixa o
+  programa sem dependências). Extras compilados têm marker iOS e
+  instalam vazios no aparelho, com alternativa sem extra.
 - **Login**: ARL é credencial de sessão sensível, nunca com eco, em chat,
   log ou argumento; OAuth oficial de desenvolvedor é só leitura e o secret
   nunca é gravado. Caminhos de config/credenciais seguem a matriz dos
@@ -79,9 +90,14 @@ mypy deezer_dl
 vulture
 ```
 
-CI igual aos irmãos: Ubuntu Python 3.10-3.15 (cobertura só na perna 3.12),
-Windows em push/PR, macOS só semanal/manual, Ruff unificado, mypy/Vulture,
-build e canário diário da API pública sem conta. Cobertura com piso no
+CI igual aos irmãos: Ubuntu Python 3.10-3.15 (cobertura/Codecov só na
+perna 3.12; as outras sem `--cov`), Windows em push/PR, macOS só
+semanal/manual, Ruff unificado com pin `ruff==0.17.8` (= pre-commit),
+mypy/Vulture nas faixas do `dev-full`, build/Docker com smoke de
+instalação e canário diário da API pública sem conta. PyPI só em
+release publicada depois dos mesmos portões do PR; wiki só depois
+de versão lançada; auto-merge do Dependabot espera Codecov e não
+mergeia com review/thread aberta. Cobertura com piso no
 `pyproject.toml` (`fail_under = 70` na última sincronização) e meta no
 `codecov.yml`: melhorar com teste de verdade, nunca baixar. Modelos em
 `docs/ci-colavel/` byte a byte com `.github/workflows/` têm teste próprio.

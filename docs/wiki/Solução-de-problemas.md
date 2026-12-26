@@ -32,3 +32,19 @@ segredo).
   Destino externo (iCloud/Arquivos) indisponível é preservado.
 - **ARL exposto**: encerre as sessões da conta no Deezer e faça
   novo login; nunca cole o ARL em chat/log/argumento.
+
+- **"nenhum backend Blowfish instalado"**: falta o backend de
+  descriptografia do download completo. Desktop:
+  `pip install -e ".[crypto]"` no clone. a-Shell: o
+  `cryptography` embutido costuma bastar; se faltar,
+  `python3 -m pip install blowfish` (puro Python). Sem backend,
+  `--preview` continua funcionando.
+- **Instalação no a-Shell quebrou / `dzdl` não abre**: não use
+  `--no-deps` (deixa o programa sem dependências) nem extras
+  compilados no aparelho; atualize pelo Working Copy e rode
+  `python3 -m pip install -e .` na pasta do projeto, depois
+  `python3 -m deezer_dl doctor` (ver [[Instalação]]).
+- **Letra traduzida sem pedir**: a tradução automática vem ligada
+  por padrão neste programa; desligue com
+  `lyrics_auto_translation = false` no `config.ini` (ver
+  [[Letras]]).

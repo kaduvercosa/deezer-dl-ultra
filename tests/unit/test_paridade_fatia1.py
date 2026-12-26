@@ -442,10 +442,11 @@ def test_tags_resume_e_replaygain_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["tags", str(raiz), "--incremental", "--json"]) == 0
     dados = json.loads(capsys.readouterr().out)
     assert dados["pulados_resume"] == 2
-    # Dry-run com resume não grava progresso nem arquivo.
+    # Resume só pula depois de interrupção (igual qobuz); execução
+    # anterior completa não pula. Dry-run não grava nada.
     assert cli.main(["tags", str(raiz), "--resume", "--dry-run", "--json"]) == 0
     dados = json.loads(capsys.readouterr().out)
-    assert dados["dry_run"] is True and dados["pulados_resume"] == 2
+    assert dados["dry_run"] is True and dados["pulados_resume"] == 0
 
 
 def test_tags_calcular_replaygain_cli_sem_ffmpeg(tmp_path, monkeypatch, capsys):

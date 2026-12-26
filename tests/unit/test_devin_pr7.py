@@ -81,10 +81,10 @@ def _cenario_sync(tmp_path, monkeypatch, *, favoritos: bool):
 
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteFake())
     if favoritos:
-        codigo = cli.main(["sync-favorites", "--preview", "--download-new"])
+        codigo = cli.main(["sync-favorites", "--preview", "--download-new", "-y"])
     else:
         codigo = cli.main(
-            ["sync-playlist", "https://www.deezer.com/playlist/99", "--preview", "--download-new"]
+            ["sync-playlist", "https://www.deezer.com/playlist/99", "--preview", "--download-new", "-y"]
         )
     assert codigo == 0
     m3u = (pasta / "playlist.m3u").read_text(encoding="utf-8").splitlines()

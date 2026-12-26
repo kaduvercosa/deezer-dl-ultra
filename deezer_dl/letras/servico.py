@@ -4,7 +4,8 @@ A API pública do Deezer não entrega letras: quem busca é a cascata
 de provedores substituíveis do núcleo (LRCLIB, Musixmatch, BiniLyrics
 etc.), com ISRC/UPC/duração da faixa Deezer como identidade. Formato
 (lrc/ttml/ambos), local (embutida/arquivo/ambos), word-sync e
-tradução automática opt-in são as chaves comuns do núcleo; o
+tradução automática (ligada por padrão no deezer) são as chaves
+comuns do núcleo; o
 resultado informa provedor/sincronização p/ COMMENT e Atalho.
 Falha de letra nunca derruba o download.
 """
@@ -20,7 +21,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
 from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
 
@@ -36,6 +37,27 @@ from deezer_dl.configuracao.settings import Settings
 # ignorado sem gravar nada.
 TEMPO_MAXIMO_LETRA_S = 45.0
 RESERVA_NATIVA_S = 10.0
+
+
+def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
+    """Espera o fio em fatias, tickando o vigia de demora.
+
+    A busca roda em thread e quem espera é outra thread (worker do
+    paralelo): sem tick, o registro do ``vigiar`` nunca redesenha e
+    o terminal fica mudo após "Buscando letra" até o teto de 45s
+    (foto 2026-12-26, paralelo). Em fatias de 0,5s a linha viva
+    aparece aos 5s, atualiza 1x/s e some no fim, igual aos irmãos.
+    """
+    prazo = time.monotonic() + max(0.0, segundos)
+    while fio.is_alive():
+        restante = prazo - time.monotonic()
+        if restante <= 0:
+            return
+        fio.join(min(0.5, restante))
+        try:
+            vigia_padrao().tick()
+        except Exception:
+            pass  # aviso de demora nunca derruba a letra
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
@@ -181,7 +203,7 @@ def _buscar_e_gravar_uma_vez(
             item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
         ):
             fio.start()
-            fio.join(teto)
+            _aguardar_fio(fio, teto)
         if fio.is_alive():
             # Cancela o que está em voo; o fio daemon só escreve na
             # cópia temporária, nunca no caminho real nem no fallback.
@@ -1018,6 +1040,15 @@ def completar_letra(
             "synchronized": all(s["sincronizada"] for s in saidas_antes),
         }
     total_saidas = len(saidas_antes)
+
+    # Etapa final uma vez só: matriz parcial (várias saídas alvo)
+    # emitia "Letra: provedor" por saída gravada -- linha repetida
+    # no terminal e tela repetida no Atalho. As chamadas internas
+    # registram; quem emite é o fim, com o provedor do resultado.
+    def _etapa_unica(texto: str) -> None:
+        if not texto.startswith("letra:") and etapa is not None:
+            etapa(texto)
+
     # Teto total da faixa vale somando cascata + nativa e as saídas
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
@@ -1036,7 +1067,7 @@ def completar_letra(
             settings,
             faixa,
             caminho,
-            etapa=etapa,
+            etapa=_etapa_unica,
             tempo_maximo=max(0.0, prazo_cascata - time.monotonic()),
             exigir_sincronizada=exigir_uniforme.pop(),
         )
@@ -1053,7 +1084,7 @@ def completar_letra(
                 parcial,
                 faixa,
                 caminho,
-                etapa=etapa,
+                etapa=_etapa_unica,
                 tempo_maximo=restante,
                 exigir_sincronizada=exigir,
             )
@@ -1094,7 +1125,7 @@ def completar_letra(
                 motivo="fallback nativo após os provedores",
             ):
                 fio_nativo.start()
-                fio_nativo.join(restante_nativa)
+                _aguardar_fio(fio_nativo, restante_nativa)
             if fio_nativo.is_alive():
                 if not resultado.get("success"):
                     resultado = {
@@ -1122,9 +1153,8 @@ def completar_letra(
                 elif parcial_nativo.get("descartada_duracao_divergente") and not nativo.get("success"):
                     nativo = parcial_nativo
             if nativo.get("success"):
-                if etapa is not None:
-                    sincronia = "sincronizada" if sincronizada else "sem-sync"
-                    etapa(f"letra: Deezer|{sincronia}")
+                sincronia = "sincronizada" if sincronizada else "sem-sync"
+                _etapa_unica(f"letra: Deezer|{sincronia}")
                 resultado = nativo
             elif nativo.get("descartada_duracao_divergente") and not resultado.get("success"):
                 resultado = {**resultado, **nativo}
@@ -1158,4 +1188,10 @@ def completar_letra(
         # Slot único com origem por local: parte de outro local
         # (manual ou provedor sem sincronia) é preservada.
         resultado["origem_mesclada"] = mesclar_origem_letra(origem_registrada, origem_letra(resultado))
+    if etapa is not None and resultado.get("success"):
+        # Uma etapa final só, do provedor/sincronia do resultado.
+        fonte = resultado.get("source") or "provedor"
+        sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
+        traducao = "|traducao" if resultado.get("bilingual") else ""
+        etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado

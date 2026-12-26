@@ -103,7 +103,8 @@ def _eventos_validos(texto: str, padrao: tuple[str, ...], quem: str, avisos: lis
             f"{quem}: evento desconhecido '{desconhecido}' ignorado "
             f"(valores: {', '.join(EVENTOS_CONHECIDOS)})."
         )
-    return validos or padrao
+    # Só desconhecidos = nenhum evento (não reativa o padrão em silêncio).
+    return validos
 
 
 def carregar(
@@ -475,6 +476,7 @@ class Sessao:
     _inicio: float = field(default_factory=time.monotonic)
     _clientes: dict[float, Any] = field(default_factory=dict)
     _finalizada: bool = False
+    _cfgs: list[ConfigHooks] = field(default_factory=list)
 
     def _http(self, timeout: float | None = None) -> Any:
         """Cliente HTTP com o prazo do lançamento (perfil do item)."""
@@ -502,6 +504,8 @@ class Sessao:
         """
         ev = ev or {}
         cfg = cfg or self.cfg
+        if cfg not in self._cfgs:
+            self._cfgs.append(cfg)
         self.lancamentos += 1
         resumo = ev.get("resumo") or {}
         self.faixas_novas += int(ev.get("faixas_novas") or 0)
@@ -541,22 +545,80 @@ class Sessao:
                 "faixas_falhas": self.faixas_falhas,
                 "duracao_s": round(time.monotonic() - self._inicio, 3),
             }
-            if self.cfg.rescan and self.faixas_novas > 0:
-                for nome, (deu, detalhe) in reescanear(self._http(), self.cfg).items():
+            # Config de cada lançamento (item da fila/perfil) vale no
+            # fechamento: on_finish/webhook/ntfy/rescan distintos
+            # rodam uma vez cada, não só os do primeiro item.
+            cfgs = self._cfgs or [self.cfg]
+            if self.faixas_novas > 0:
+                # Dedupe pelo destino efetivo, não só pelo tipo: dois
+                # perfis podem apontar p/ bibliotecas/seções distintas
+                # do mesmo servidor e ambas precisam do rescan.
+                destinos: list[tuple[str, ConfigHooks]] = []
+                vistos: set[tuple[str, ...]] = set()
+                for cfg in cfgs:
+                    for nome in cfg.rescan:
+                        if nome == "plex":
+                            chave_destino: tuple[str, ...] = (
+                                nome,
+                                cfg.plex_url,
+                                cfg.plex_section,
+                                cfg.plex_token,
+                            )
+                        elif nome == "jellyfin":
+                            chave_destino = (nome, cfg.jellyfin_url, cfg.jellyfin_api_key)
+                        else:
+                            chave_destino = (
+                                nome,
+                                cfg.subsonic_url,
+                                cfg.subsonic_user,
+                                cfg.subsonic_password,
+                            )
+                        if chave_destino not in vistos:
+                            vistos.add(chave_destino)
+                            destinos.append((nome, cfg))
+                for nome, cfg_rescan in destinos:
+                    deu, detalhe = reescanear(
+                        self._http(cfg_rescan.timeout_http),
+                        ConfigHooks(
+                            rescan=(nome,),
+                            subsonic_url=cfg_rescan.subsonic_url,
+                            subsonic_user=cfg_rescan.subsonic_user,
+                            subsonic_password=cfg_rescan.subsonic_password,
+                            plex_url=cfg_rescan.plex_url,
+                            plex_token=cfg_rescan.plex_token,
+                            plex_section=cfg_rescan.plex_section,
+                            jellyfin_url=cfg_rescan.jellyfin_url,
+                            jellyfin_api_key=cfg_rescan.jellyfin_api_key,
+                        ),
+                    )[nome]
                     rotulo = _NOMES_AMIGAVEIS.get(nome, nome)
                     if self.avisar is not None:
                         if deu:
                             self.avisar(f"{rotulo}: {detalhe}", info=True)
                         else:
                             self.avisar(f"{rotulo}: reescaneamento falhou ({detalhe})")
-            if self.cfg.on_finish:
-                executar_comando(self.cfg.on_finish, ev, timeout=self.cfg.timeout_comando, avisar=self.avisar)
-            if self.cfg.webhook_url and "sessao_concluida" in self.cfg.webhook_eventos:
-                enviar_webhook(
-                    self._http(), self.cfg.webhook_url, ev, self.cfg.webhook_segredo, avisar=self.avisar
-                )
-            if self.cfg.ntfy and "sessao_concluida" in self.cfg.ntfy_eventos:
-                enviar_ntfy(self._http(), self.cfg.ntfy, ev, self.cfg.ntfy_token, avisar=self.avisar)
+            comandos_finish: list[tuple[str, float]] = []
+            for cfg in cfgs:
+                if cfg.on_finish and (cfg.on_finish, cfg.timeout_comando) not in comandos_finish:
+                    comandos_finish.append((cfg.on_finish, cfg.timeout_comando))
+            for comando, prazo in comandos_finish:
+                executar_comando(comando, ev, timeout=prazo, avisar=self.avisar)
+            webhooks: list[tuple[str, str, float]] = []
+            for cfg in cfgs:
+                if cfg.webhook_url and "sessao_concluida" in cfg.webhook_eventos:
+                    chave = (cfg.webhook_url, cfg.webhook_segredo, cfg.timeout_http)
+                    if chave not in webhooks:
+                        webhooks.append(chave)
+            for url, segredo, prazo in webhooks:
+                enviar_webhook(self._http(prazo), url, ev, segredo, avisar=self.avisar)
+            ntfys: list[tuple[str, str, float]] = []
+            for cfg in cfgs:
+                if cfg.ntfy and "sessao_concluida" in cfg.ntfy_eventos:
+                    chave_ntfy = (cfg.ntfy, cfg.ntfy_token, cfg.timeout_http)
+                    if chave_ntfy not in ntfys:
+                        ntfys.append(chave_ntfy)
+            for destino, token, prazo in ntfys:
+                enviar_ntfy(self._http(prazo), destino, ev, token, avisar=self.avisar)
             return ev
         except Exception as exc:
             logger.warning("Falha ao encerrar os hooks: %s", exc, exc_info=True)

@@ -19,6 +19,8 @@ from deezer_dl.biblioteca.local import EXTENSOES
 from deezer_dl.ui.apresentacao import comando as _comando_texto
 from deezer_dl.ui.apresentacao import linha as _linha_pasta
 
+EXTENSOES_NAVEGADOR = EXTENSOES + (".alac", ".wav", ".aiff", ".aif", ".ape", ".wv")
+
 
 def caminho_curto(caminho: str, *, largura: int = 48) -> str:
     """Caminho legível e curto p/ cabeçalho/lista, sem absoluto gigante.
@@ -63,16 +65,16 @@ def listar_entradas(diretorio: str) -> list[Entrada]:
     except OSError:
         return []
     pastas = sorted(
-        (e for e in brutos if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")),
+        (e for e in brutos if e.is_dir(follow_symlinks=True) and not e.name.startswith(".")),
         key=lambda e: e.name.lower(),
     )
     arquivos = sorted(
         (
             e
             for e in brutos
-            if e.is_file(follow_symlinks=False)
+            if e.is_file(follow_symlinks=True)
             and not e.name.startswith(".")
-            and e.name.lower().endswith(EXTENSOES)
+            and e.name.lower().endswith(EXTENSOES_NAVEGADOR)
         ),
         key=lambda e: e.name.lower(),
     )
@@ -267,3 +269,35 @@ def navegar(diretorio_inicial: str, *, accent: str = "") -> str | None:
     )
     aplicacao.run()
     return resultado["caminho"]
+
+
+def pasta_inicial_inspect(configurada: str = "") -> str:
+    """Pasta inicial do navegador, por dispositivo (igual qobuz).
+
+    Configurada existente vence; iOS/a-Shell abre em Documents,
+    Termux na Music compartilhada, desktop em ~/Music ou ~/Música;
+    fallback cwd/home. Nunca devolve pasta inexistente se houver
+    alternativa.
+    """
+    from deezer_dl.configuracao import paths as paths_mod
+
+    candidatas: list[str] = []
+    if configurada:
+        candidatas.append(os.path.expanduser(configurada))
+    casa = os.path.expanduser("~")
+    if paths_mod.eh_ios():
+        candidatas.extend([os.path.join(casa, "Documents"), casa])
+    candidatas.extend(
+        [
+            os.path.join(casa, "storage", "music"),
+            "/sdcard/Music",
+            os.path.join(casa, "Music"),
+            os.path.join(casa, "Música"),
+            os.getcwd(),
+            casa,
+        ]
+    )
+    for candidata in candidatas:
+        if candidata and os.path.isdir(candidata):
+            return candidata
+    return casa

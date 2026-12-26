@@ -269,6 +269,7 @@ def montar_tags(
     omitir: Collection[str] = (),
     replaygain: tuple[float, float] | None = None,
     musicbrainz_ids: dict[str, Any] | None = None,
+    criar_comentario: bool = False,
 ) -> dict[str, list[str]]:
     tags: dict[str, list[str]] = {}
 
@@ -327,7 +328,9 @@ def montar_tags(
     )
     if comentario_atual:
         comentario = mesclar_comentario(comentario_atual, slots, servico="Deezer")
-    elif qualidade_real or capa_origem or letra_origem:
+    elif qualidade_real or capa_origem or letra_origem or (criar_comentario and slots):
+        # Retag de catálogo: COMMENT nasce com fonte/links mesmo sem
+        # comentário prévio (não depende de capa/letra já existirem).
         comentario = montar_comentario(slots, servico="Deezer")
     else:
         comentario = ""
@@ -387,6 +390,7 @@ def gravar(
     replaygain: tuple[float, float] | None = None,
     musicbrainz_ids: dict[str, Any] | None = None,
     comentario_anterior: str = "",
+    criar_comentario: bool = False,
 ) -> list[str]:
     """Grava só o que mudou; devolve os campos alterados (diff real).
 
@@ -419,6 +423,7 @@ def gravar(
         omitir=omitir,
         replaygain=replaygain,
         musicbrainz_ids=musicbrainz_ids,
+        criar_comentario=criar_comentario,
     )
     if sem_comentario and comentario_anterior and not tags.get("COMMENT"):
         # Mescla igual ao anterior ainda precisa gravar no arquivo

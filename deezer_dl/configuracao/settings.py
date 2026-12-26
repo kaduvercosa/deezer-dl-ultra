@@ -87,6 +87,28 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
         "true",
         descricao="só letra sincronizada (padrão; false aceita sem sincronia)",
     ),
+    # Decisão do Eduardo p/ o deezer: tradução automática ligada por
+    # padrão (diverge do opt-in dos irmãos). Extra com padrão
+    # diferente substitui a comum na tabela: sem arquivo, com
+    # arquivo vazio, completar e reset dizem o mesmo ``true``.
+    ChaveConfig(
+        "lyrics_auto_translation",
+        "bool",
+        "true",
+        descricao="tradução automática ligada por padrão no deezer (linhas enviadas ao Google sem tradução humana)",
+    ),
+    # Formato de vários discos do deezer (config.example.ini): sem
+    # este extra, arquivo vazio/completar caíam no formato do núcleo
+    # e divergiam do padrão sem arquivo.
+    ChaveConfig(
+        "multiple_disc_track_format",
+        "texto",
+        "{disc_number}.{track_number} - {track_title_base}",
+        descricao="formato da faixa em vários discos",
+    ),
+    # Legada morta: credencial mora em credentials.json (0600), sem
+    # keyring. Fora do completar e recusada no set (ver definir).
+    ChaveConfig("disable_keyring", "bool", "false", completavel=False),
     ChaveConfig("albums_only", "bool", "false", descricao="só álbuns completos"),
     ChaveConfig("no_m3u", "bool", "false", descricao="não gerar .m3u de playlist"),
     ChaveConfig("playlist_as_albums", "bool", "false", descricao="playlist como álbuns"),
@@ -192,6 +214,8 @@ def _sem_duplicar_chave_comum(extras: tuple[ChaveConfig, ...]) -> tuple[ChaveCon
             chave.nome in comuns
             and comuns[chave.nome].tipo == chave.tipo
             and comuns[chave.nome].padrao == chave.padrao
+            and comuns[chave.nome].completavel == chave.completavel
+            and comuns[chave.nome].opcoes == chave.opcoes
         )
     )
 
@@ -307,12 +331,32 @@ def default_download_folder() -> str:
     return paths.default_download_folder()
 
 
+def validar_data_lancamento(valor: str, campo: str = "data") -> str:
+    """``YYYY`` ou ``YYYY-MM-DD`` de verdade (2026-99-99 não passa)."""
+    import datetime
+
+    texto = (valor or "").strip()
+    if re.fullmatch(r"\d{4}", texto):
+        if int(texto) < 1:
+            raise ConfigError(f"{campo} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
+        return texto
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", texto):
+        raise ConfigError(f"{campo} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
+    try:
+        datetime.date.fromisoformat(texto)
+    except ValueError:
+        raise ConfigError(f"{campo} inválida: {valor!r} (data inexistente no calendário)") from None
+    return texto
+
+
 @dataclass
 class Settings:
     directory: str = field(default_factory=default_download_folder)
     quality: int = DEFAULT_QUALITY
     allow_quality_fallback: bool = True
-    accent_color: str = ""
+    # Mesmo padrão da tabela do núcleo/config.example.ini: sem
+    # arquivo e com arquivo vazio a cor é a mesma.
+    accent_color: str = "95;168;211"
     folder_format: str = DEFAULT_FOLDER_FORMAT
     track_format: str = DEFAULT_TRACK_FORMAT
     playlist_folder: str = DEFAULT_PLAYLIST_FOLDER_FORMAT
@@ -353,7 +397,6 @@ class Settings:
     musicbrainz: bool = False
     no_database: bool = False
     write_sentinel: bool = True
-    disable_keyring: bool = False
     preview: bool = False
     app_id: str = ""
     albums_only: bool = False
@@ -433,7 +476,7 @@ class Settings:
     def validate(self) -> None:
         # accent_color nunca é erro: nome válido vira o RGB da cor e
         # inválido vira a cor padrão com aviso (configuracao/accent.py).
-        self.accent_color = resolver_accent(self.accent_color)
+        self.accent_color = resolver_accent(self.accent_color) or "95;168;211"
         self.directory = normalizar_pasta_download(self.directory, "directory")
         if self.quality not in QUALITY_MAP:
             raise ConfigError(f"quality inválida: {self.quality} (use 0, 1, 2 ou 3)")
@@ -460,17 +503,43 @@ class Settings:
             setattr(self, campo, valor)
         for campo in ("since_date", "before_date"):
             valor = str(getattr(self, campo) or "").strip()
-            if valor and not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", valor):
-                raise ConfigError(f"{campo} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
+            if valor:
+                validar_data_lancamento(valor, campo)
             setattr(self, campo, valor)
-        if self.since_date and self.before_date and self.since_date > self.before_date:
-            raise ConfigError(
-                f"since_date ({self.since_date}) depois de before_date ({self.before_date}): intervalo vazio"
-            )
+        if self.since_date and self.before_date:
+            desde = self.since_date if len(self.since_date) > 4 else f"{self.since_date}-01-01"
+            ate = self.before_date if len(self.before_date) > 4 else f"{self.before_date}-12-31"
+            if desde > ate:
+                raise ConfigError(
+                    f"since_date ({self.since_date}) depois de before_date ({self.before_date}): "
+                    "intervalo vazio"
+                )
         if self.lyrics_location not in ("embutida", "arquivo", "ambos"):
             raise ConfigError(
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
             )
+        # Coerência interna: local manda no save_lrc (padrão
+        # embutida não grava .lrc solto) e only_synced implica
+        # synced. Sem isto, sem/com arquivo divergiam no efeito.
+        self.save_lrc = self.lyrics_location in ("arquivo", "ambos")
+        if self.only_synced_lyrics:
+            self.synced_lyrics = True
+        # Mínimos/máximos da tabela valem também p/ Settings montado
+        # à mão (importar/assistente/flags), não só na leitura do INI.
+        for campo, minimo, maximo in (
+            ("default_limit", 1, None),
+            ("retries", 1, 10),
+            ("requests_per_minute", 1, None),
+            ("hook_timeout", 1, None),
+            ("hook_http_timeout", 1, None),
+            ("assistente_incompleto", 0, 6),
+        ):
+            valor_num = getattr(self, campo)
+            if not isinstance(valor_num, int) or isinstance(valor_num, bool):
+                raise ConfigError(f"{campo} inválido: {valor_num!r} (use número inteiro)")
+            if valor_num < minimo or (maximo is not None and valor_num > maximo):
+                faixa = f"{minimo}-{maximo}" if maximo is not None else f">= {minimo}"
+                raise ConfigError(f"{campo} inválido: {valor_num} (use {faixa})")
 
 
 _CAMPOS = {f.name for f in Settings.__dataclass_fields__.values()}
@@ -676,93 +745,196 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
     return settings
 
 
-def salvar(settings: Settings, pasta: str | None = None) -> str:
+def _texto_valor(valor: object) -> str:
+    return str(valor).lower() if isinstance(valor, bool) else str(valor)
+
+
+def salvar(settings: Settings, pasta: str | None = None, *, limpar: bool = False) -> str:
+    """Grava as chaves conhecidas preservando o resto do arquivo.
+
+    Comentários, ordem, chaves desconhecidas e segredos escritos à
+    mão (webhook_url/ntfy/...) sobrevivem: só as chaves da tabela
+    são atualizadas/criadas na seção. ``limpar=True`` é o reset/
+    perfil recriado: arquivo novo só com o padrão (quem chama faz
+    backup antes). Arquivo ausente nasce completo.
+    """
     settings.validate()
     destino_pasta = pasta or pasta_config_padrao()
     os.makedirs(destino_pasta, exist_ok=True)
     caminho = caminho_config(destino_pasta)
     tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
-    linhas = [f"[{SECAO}]"]
     # ui_density é só flag da execução (--ui), não mora no config.ini.
-    for nome in sorted(_CAMPOS - {"ui_density"}):
-        valor = getattr(settings, nome)
-        texto = str(valor).lower() if isinstance(valor, bool) else str(valor)
-        descricao = tabela[nome].descricao if nome in tabela else ""
-        if descricao:
-            linhas.append(f"# {descricao}")
-        linhas.append(f"{nome} = {texto}")
-    cfg_core.gravar_texto(caminho, "\n".join(linhas) + "\n")
+    nomes = sorted(_CAMPOS - {"ui_density"})
+    if limpar or not os.path.isfile(caminho):
+        linhas = [f"[{SECAO}]"]
+        for nome in nomes:
+            descricao = tabela[nome].descricao if nome in tabela else ""
+            if descricao:
+                linhas.append(f"# {descricao}")
+            linhas.append(f"{nome} = {_texto_valor(getattr(settings, nome))}")
+        cfg_core.gravar_texto(caminho, "\n".join(linhas) + "\n")
+        return caminho
+    with open(caminho, encoding="utf-8") as fh:
+        texto = fh.read()
+    try:
+        cfg = cfg_core.ler_config(caminho)
+    except cfg_core.ErroConfig as exc:
+        raise ConfigError(str(exc)) from exc
+    secao = cfg_core.secao_padrao(cfg, SECAO)
+    if secao == "DEFAULT" and not cfg.has_section(SECAO):
+        # Formato antigo só com [DEFAULT]: cria a seção do programa
+        # ao fim sem apagar a herança nem o resto.
+        texto = texto.rstrip("\n") + f"\n\n[{SECAO}]\n"
+        secao = SECAO
+    for nome in nomes:
+        texto, _antigo = cfg_core.definir_no_texto(
+            texto, secao, nome, _texto_valor(getattr(settings, nome)), criar=True
+        )
+    cfg_core.gravar_texto(caminho, texto)
     return caminho
 
 
-def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
+def validar_definicao(
+    chave: str, valor: str, pasta: str | None = None, *, nova: bool = False
+) -> tuple[str, str]:
+    """Valida ``config set`` sem gravar; devolve (chave, valor normalizado).
+
+    É a mesma validação do ``set`` real (o ``--dry-run`` não valida
+    só cover_priority): tipo/mínimo/escolha da tabela, domínio do
+    deezer e intervalo de datas. Valor vazio limpa chave de texto
+    (proxy/app_id/events_file/...); bool/número vazio é erro.
+    """
     chave = (chave or "").strip().lower()
-    if chave in cfg_core.CHAVES_SENSIVEIS:
+    valor = "" if valor is None else str(valor)
+    if chave == "disable_keyring":
+        raise ConfigError(
+            "'disable_keyring' é legado sem efeito: a credencial mora em credentials.json (0600), sem keyring"
+        )
+    if chave in cfg_core.CHAVES_SENSIVEIS and chave != "app_id":
         raise ConfigError(
             f"'{chave}' é credencial e não é editável por aqui "
             "(use variável de ambiente DEEZER_DL_* ou edite o config.ini à mão)"
         )
     if chave == "ui_density":
         raise ConfigError("'ui_density' não mora no config.ini: use a flag --ui na execução")
-    if chave not in _CAMPOS and chave not in cfg_core.tabela_completa(CHAVES_EXTRAS):
-        raise ConfigError(f"chave desconhecida: {chave} (veja `dzdl config show`)")
-    # Valida o domínio ANTES de gravar: valor inválido nunca
-    # entra no arquivo para bloquear a CLI depois.
+    tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
+    if chave not in _CAMPOS and chave not in tabela:
+        if not nova:
+            raise ConfigError(f"chave desconhecida: {chave} (veja `dzdl config show`; --nova cria)")
+        if not re.fullmatch(r"[a-z][a-z0-9_.-]*", chave):
+            raise ConfigError(f"nome de chave inválido: {chave!r}")
+        return chave, valor
+    if nova and chave in tabela:
+        raise ConfigError(f"'{chave}' já é chave conhecida: --nova é só p/ chave fora da tabela")
     if chave == "quality" and valor.strip() not in ("0", "1", "2", "3"):
         raise ConfigError(f"quality inválida: {valor!r} (use 0, 1, 2 ou 3)")
     if chave == "directory":
         normalizar_pasta_download(valor, "directory")
     if chave in ("since_date", "before_date"):
-        # Valida formato e intervalo ANTES de gravar (review devin
-        # PR #10): data inválida no arquivo bloqueava todo download.
         valor_limpo = valor.strip()
-        if valor_limpo and not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", valor_limpo):
-            raise ConfigError(f"{chave} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
-        # Lê a outra data crua, sem validar o arquivo: data antiga
-        # inválida não pode impedir a própria correção (devin).
+        if valor_limpo:
+            validar_data_lancamento(valor_limpo, chave)
         outra = ""
         caminho = caminho_config(pasta)
         if os.path.isfile(caminho):
             try:
                 cfg_cru = cfg_core.ler_config(caminho)
             except cfg_core.ErroConfig as exc:
-                # INI ilegível vira diagnóstico da CLI, sem traceback
-                # e sem gravar (devin PR #10).
                 raise ConfigError(str(exc)) from exc
             secao_crua = cfg_core.secao_padrao(cfg_cru, SECAO)
             outra_chave = "before_date" if chave == "since_date" else "since_date"
             if cfg_cru.has_option(secao_crua, outra_chave):
                 outra = cfg_cru.get(secao_crua, outra_chave).strip()
-                if not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", outra):
+                try:
+                    validar_data_lancamento(outra, outra_chave)
+                except ConfigError:
                     outra = ""  # inválida antiga não trava a correção
         desde = valor_limpo if chave == "since_date" else outra
         ate = valor_limpo if chave == "before_date" else outra
-        if desde and ate and desde > ate:
-            raise ConfigError(f"since_date ({desde}) depois de before_date ({ate}): intervalo vazio")
+        if desde and ate:
+            desde_norm = desde if len(desde) > 4 else f"{desde}-01-01"
+            ate_norm = ate if len(ate) > 4 else f"{ate}-12-31"
+            if desde_norm > ate_norm:
+                raise ConfigError(f"since_date ({desde}) depois de before_date ({ate}): intervalo vazio")
         valor = valor_limpo
     if chave == "catalog_provider":
         valor = normalizar_catalog_provider(valor)
     if chave == "cover_priority":
-        # Normalizado (espaços/caixa) é o que grava; inválido é erro
-        # sem gravar nada (review devin PR #8).
         valor = normalizar_cover_priority(valor)
     if chave == "accent_color":
-        # Nome de cor básico vale: grava o R;G;B canônico (o núcleo só
-        # valida/grava esse formato). Inválido aqui é erro claro sem
-        # gravar -- diferente do valor já no config.ini, que nunca
-        # bloqueia comando nenhum.
         aplicado, aviso = normalizar_accent(valor)
         if aviso:
             raise ConfigError(aviso)
-        valor = aplicado
+        valor = aplicado or "95;168;211"
+    if chave == "limit_rate":
+        limite_taxa_bytes(valor)
+    if chave in ("embedded_art_size", "saved_art_size"):
+        if valor.strip().lower() not in ("50", "100", "150", "300", "600", "max", "org"):
+            raise ConfigError(f"{chave} inválido: {valor!r} (use 50, 100, 150, 300, 600, max ou org)")
+        valor = valor.strip().lower()
+    # Tipo/mínimo/máximo/escolha da tabela (bool inválido não vira
+    # false, número abaixo do mínimo não entra).
+    definicao = tabela.get(chave)
+    if definicao is not None:
+        try:
+            tipado = cfg_core.validar_valor(definicao, valor)
+        except cfg_core.ErroConfig as exc:
+            raise ConfigError(str(exc)) from exc
+        valor = _texto_valor(tipado)
+    return chave, valor
+
+
+def definir(chave: str, valor: str, pasta: str | None = None, *, nova: bool = False) -> Settings:
+    chave, valor = validar_definicao(chave, valor, pasta, nova=nova)
     caminho = caminho_config(pasta)
     if not os.path.isfile(caminho):
         salvar(Settings(), pasta)
     try:
-        cfg_core.definir(caminho, SECAO, chave, valor, extras=CHAVES_EXTRAS)
+        cfg_core.definir(
+            caminho,
+            SECAO,
+            chave,
+            valor,
+            criar=nova,
+            extras=CHAVES_EXTRAS,
+            # app_id mora no config (login grava); set/clear dele é
+            # legítimo, exibição continua redigida.
+            sensiveis=cfg_core.CHAVES_SENSIVEIS - {"app_id"},
+        )
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
     return carregar(pasta)
+
+
+def valor_cru_config(pasta: str | None, chave: str) -> str | None:
+    """Valor cru de chave presente no arquivo (desconhecida inclusa)."""
+    caminho = caminho_config(pasta)
+    if not os.path.isfile(caminho):
+        return None
+    try:
+        cfg = cfg_core.ler_config(caminho)
+    except cfg_core.ErroConfig as exc:
+        raise ConfigError(str(exc)) from exc
+    secao = cfg_core.secao_padrao(cfg, SECAO)
+    nome = (chave or "").strip().lower()
+    return cfg.get(secao, nome) if cfg.has_option(secao, nome) else None
+
+
+def chaves_desconhecidas(pasta: str | None = None) -> list[str]:
+    """Chaves no arquivo fora da tabela/legadas/segredos manuais."""
+    caminho = caminho_config(pasta)
+    if not os.path.isfile(caminho):
+        return []
+    try:
+        cfg = cfg_core.ler_config(caminho)
+    except cfg_core.ErroConfig as exc:
+        raise ConfigError(str(exc)) from exc
+    secao = cfg_core.secao_padrao(cfg, SECAO)
+    tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
+    conhecidas = set(tabela) | set(CHAVES_SEGREDO_AUTOMACAO) | {"video_directory"}
+    for definicao in tabela.values():
+        conhecidas.update(antiga for antiga, _inv in definicao.antigas)
+    return sorted(nome for nome in cfg.options(secao) if nome.lower() not in conhecidas)
 
 
 # Segredos de automação que podem morar no config.ini escrito à mão
@@ -823,41 +995,60 @@ def aviso_accent(pasta: str | None = None) -> str | None:
 
 
 def chaves_faltantes(pasta: str | None = None) -> list[str]:
-    """Chaves completáveis ausentes no config.ini (só leitura).
+    """Chaves que o ``completar`` acrescentaria (só leitura).
 
-    É a prévia do ``config completar --dry-run``/``--json``: lista o
-    que seria acrescentado sem gravar nada. Config ausente = todas.
+    Mesma regra do núcleo (``faltando``): chave sem padrão da tabela
+    (directory/quality) e legada não completável não entram, e
+    chave antiga presente conta como presente. A prévia é exatamente
+    o que a gravação faz -- nada a mais, nada a menos.
     """
     caminho = caminho_config(pasta)
     tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
-    completaveis = [nome for nome, chave in tabela.items() if getattr(chave, "completavel", True)]
     if not os.path.isfile(caminho):
-        return sorted(completaveis)
+        return sorted(nome for nome, chave in tabela.items() if chave.entra_no_completar)
     try:
         cfg = cfg_core.ler_config(caminho)
         secao = cfg_core.secao_padrao(cfg, SECAO)
+        return sorted(
+            nome
+            for nome in cfg_core.faltando(cfg, secao, extras=CHAVES_EXTRAS)
+            if tabela.get(nome) is None or tabela[nome].entra_no_completar
+        )
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
-    return sorted(nome for nome in completaveis if not cfg.has_option(secao, nome))
 
 
 def completar(pasta: str | None = None, *, dry_run: bool = False) -> list[str]:
     """Acrescenta chaves faltantes; idempotente (2ª vez: nada).
 
     ``dry_run`` só lista as faltantes, sem criar nem tocar o arquivo.
+    Sem arquivo, cria o padrão completo e reporta o que entrou.
     """
+    faltantes = chaves_faltantes(pasta)
     if dry_run:
-        return chaves_faltantes(pasta)
+        return faltantes
     caminho = caminho_config(pasta)
     if not os.path.isfile(caminho):
-        salvar(carregar(pasta), pasta)
-        return chaves_faltantes(pasta)
+        salvar(Settings(), pasta)
+        return faltantes
     try:
         cfg = cfg_core.ler_config(caminho)
         _autocorrigir_container_antigo(cfg, cfg_core.secao_padrao(cfg, SECAO), caminho)
         return cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
+
+
+def redigir_url(valor: str) -> str:
+    """URL sem userinfo/query/fragment p/ exibição/exportação."""
+    bruto = str(valor or "")
+    if not bruto or ("@" not in bruto and "?" not in bruto and "#" not in bruto):
+        return bruto
+    from urllib.parse import urlsplit, urlunsplit
+
+    partes = urlsplit(bruto if "://" in bruto else f"//{bruto}")
+    host = partes.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
 
 
 def exportar_config(pasta: str | None = None) -> dict[str, object]:
@@ -871,13 +1062,17 @@ def exportar_config(pasta: str | None = None) -> dict[str, object]:
         nome: getattr(settings, nome) for nome in sorted(_CAMPOS - {"ui_density", "app_id"})
     }
     dados["app_id"] = "<redacted>" if settings.app_id else ""
-    proxy = str(dados.get("proxy") or "")
-    if "@" in proxy:  # credencial de proxy nunca sai na exportação
-        from urllib.parse import urlsplit, urlunsplit
+    for campo_url in ("proxy", "subsonic_url", "plex_url", "jellyfin_url"):
+        bruto_url = str(dados.get(campo_url) or "")
+        if bruto_url and ("@" in bruto_url or "?" in bruto_url or "#" in bruto_url):
+            # Credencial/token em userinfo/query nunca sai na exportação.
+            from urllib.parse import urlsplit, urlunsplit
 
-        partes = urlsplit(proxy if "://" in proxy else f"//{proxy}")
-        host = partes.netloc.rsplit("@", 1)[-1]  # mantém colchetes IPv6
-        dados["proxy"] = urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
+            partes = urlsplit(bruto_url if "://" in bruto_url else f"//{bruto_url}")
+            host = partes.netloc.rsplit("@", 1)[-1]  # mantém colchetes IPv6
+            dados[campo_url] = (
+                urlunsplit((partes.scheme, host, partes.path, "", "")) if partes.scheme else host
+            )
     return {"programa": "deezer-dl-ultra", "secao": SECAO, "config": dados}
 
 
@@ -956,23 +1151,43 @@ def importar_config(origem: str, pasta: str | None = None, *, dry_run: bool = Fa
             valores = {nome: cfg.get(secao, nome) for nome in cfg.options(secao)}
         except cfg_core.ErroConfig as exc:
             raise ConfigError(str(exc)) from exc
+    # Legada morta em backup antigo/exemplo: ignora na importação
+    # (config set continua recusando, pois não tem efeito).
+    valores.pop("disable_keyring", None)
     # Redigido/segredo nunca importa: exportar não carrega segredo.
     valores = {
         k: v for k, v in valores.items() if v != "<redacted>" and not (k == "app_id" and not v.strip())
     }
     desconhecidas = sorted(
-        k for k in valores if k not in _CAMPOS or k in cfg_core.CHAVES_SENSIVEIS or k == "ui_density"
+        k
+        for k in valores
+        if k not in _CAMPOS or (k in cfg_core.CHAVES_SENSIVEIS and k != "app_id") or k == "ui_density"
     )
     if desconhecidas:
         raise ConfigError(f"chave(s) não importável(is): {', '.join(desconhecidas)} (nada foi gravado)")
-    if dry_run:
-        return sorted(valores)
-    # Valida tudo num Settings candidato antes de tocar o arquivo.
-    candidato = carregar(pasta)
+    # Valida tudo num Settings candidato antes de tocar o arquivo --
+    # inclusive no dry-run: prévia que aceita lixo é falso sucesso.
+    candidato = carregar(pasta, persistir=False)
+    booleanos = {
+        "true": True,
+        "1": True,
+        "yes": True,
+        "on": True,
+        "sim": True,
+        "false": False,
+        "0": False,
+        "no": False,
+        "off": False,
+        "nao": False,
+        "não": False,
+    }
     for chave, valor in valores.items():
         atual = getattr(candidato, chave)
         if isinstance(atual, bool):
-            setattr(candidato, chave, valor.strip().lower() in ("1", "true", "sim", "yes", "on"))
+            convertido = booleanos.get(valor.strip().lower())
+            if convertido is None:
+                raise ConfigError(f"{chave} inválido na importação: {valor!r} (use true ou false)")
+            setattr(candidato, chave, convertido)
         elif isinstance(atual, int):
             try:
                 setattr(candidato, chave, int(valor))
@@ -985,6 +1200,12 @@ def importar_config(origem: str, pasta: str | None = None, *, dry_run: bool = Fa
                 raise ConfigError(f"{chave} inválido na importação: {valor!r}") from exc
         else:
             setattr(candidato, chave, valor)
+    # Domínio de cada chave (cover/catalog/data/limite...) também.
+    for chave, valor in valores.items():
+        if chave not in ("since_date", "before_date"):  # intervalo é do candidato
+            validar_definicao(chave, valor, pasta)
     candidato.validate()
+    if dry_run:
+        return sorted(valores)
     salvar(candidato, pasta)
     return sorted(valores)

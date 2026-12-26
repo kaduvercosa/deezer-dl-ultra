@@ -13,14 +13,16 @@ navegador além da colagem oculta no terminal.
 
 ## Opções de login ARL
 
-1. **Navegador controlado (Playwright)** — captura automática:
-   `pip install "deezer-dl-ultra[browser]"`,
-   `playwright install chromium`, `dzdl login --browser`. Abre
+1. **Navegador controlado (Playwright, desktop)** — captura
+   automática, a partir do clone (sem PyPI ainda):
+   `pip install -e ".[browser]"`,
+   `playwright install chromium`, `dzdl login --browser`.
+   Não existe no iPhone/a-Shell. Abre
    `deezer.com/login` (ou `--browser firefox`/`webkit`); quando o
    cookie `arl` válido aparece, captura, valida e salva em
    `credentials.json` (permissão POSIX `0600`).
-2. **Cookie de navegador já logado** —
-   `pip install "deezer-dl-ultra[cookies]"` e
+2. **Cookie de navegador já logado (desktop)** —
+   `pip install -e ".[cookies]"` (do clone) e
    `dzdl login --from-browser` (detecta, ou `firefox`, `chrome`,
    `edge`, `brave`, `opera`, `vivaldi`, `safari`).
 3. **Página local guiada** — `dzdl login --web` sobe

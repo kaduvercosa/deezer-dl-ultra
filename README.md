@@ -1,6 +1,6 @@
 # DEEZER-DL-ULTRA
 
-[![Versão PyPI](https://img.shields.io/pypi/v/deezer-dl-ultra.svg)](https://pypi.org/project/deezer-dl-ultra/) [![Downloads PyPI](https://static.pepy.tech/personalized-badge/deezer-dl-ultra?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/deezer-dl-ultra)  [![codecov](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra/branch/main/graph/badge.svg)](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra)
+[![codecov](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra/branch/main/graph/badge.svg)](https://codecov.io/gh/kaduvercosa/deezer-dl-ultra)
 
 
 
@@ -11,6 +11,14 @@ mesmos modos, mesmo visual (painéis e caixas com `accent_color`),
 mesma config, pool de downloads paralelos com backpressure, cliente
 HTTP compartilhado, tags/letras/biblioteca e assistente de primeira
 configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
+
+> **Ainda não publicado no PyPI** (versão do código: 0.1.0):
+> instalação é pelo clone do repositório (ver Instalação abaixo);
+> publicar é decisão do dono. O `ultra-core` 0.10.6 já está no
+> PyPI e o pip instala ele junto; a integração do Deezer no
+> roteador/fila do `udl` está só na master do núcleo, depois da
+> 0.10.6 -- com o núcleo publicado, o deezer grava/lê a fila única
+> no mesmo diretório/formato e delega qobuz/tidal ao dono.
 
 ## O que funciona
 
@@ -46,7 +54,12 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (`only_synced_lyrics = true`; sem sincronia é descartada, mesmo em
   saída ausente — `false` explícito no config aceita sem sincronia)
   dos provedores do
-  núcleo (LRC/TTML, formato e local independentes, word-sync) e
+  núcleo (LRC/TTML, formato e local independentes, word-sync;
+  tradução automática **ligada por padrão** neste programa --
+  `lyrics_auto_translation = true`: sem tradução humana, as linhas
+  da letra são enviadas ao Google Tradutor web não oficial, com
+  original e tradução no mesmo timestamp; desligue no config se
+  não quiser esse envio) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.
 - **Paridade com os irmãos**: ReplayGain calculado
@@ -70,7 +83,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
   nominal e órfãs p/ `_removidas/`
   (`-y/--force/--download-new/--download-missing/--every`), `watch`
-  de letras na pasta, `inspect` (qualidade sondada), `artists`,
+  de letras na pasta (retry com backoff, `--json`/`--limit`/`--undo`),
+  `inspect` igual qobuz (navegador `prompt_toolkit`, relatório
+  detalhado, espectro/autenticidade sem numpy, auditoria
+  pasta/COMMENT x áudio real), `artists`,
   `fila` única udl/Qobuz/Tidal/Deezer, `adicionar`,
   `import-playlist` (matching ISRC/fuzzy 75/60 p/ pasta local),
   `export-playlist` Ultra Playlist v1 (`--force/--dry-run/--json`),
@@ -93,27 +109,62 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   autocorrigida na leitura: regravada uma vez como
   `~/Documents/...` no config e o aviso some. Destino externo
   (iCloud/Arquivos) indisponível é preservado, sem regravar.
-- Extras que compilam (`speed`: rapidfuzz/brotli) têm marker
-  `sys_platform != 'ios'`: no iOS/a-Shell a instalação não tenta
-  compilar nada e o fuzzy cai no `difflib` da biblioteca padrão.
+- Extras com binário/compilação (`crypto`, `browser`, `cookies`,
+  `speed`, `analyze`, `duplicates`) têm marker
+  `sys_platform != 'ios'`: no iOS/a-Shell eles instalam vazios, sem
+  tentar compilar nada, e vale a alternativa sem extra --
+  `cryptography` já embutido no a-Shell ou `blowfish` puro Python,
+  login `--web`/`--arl`, fuzzy com `difflib` da biblioteca padrão,
+  `inspect` sem numpy e `duplicates` por conteúdo/ISRC.
 
 ## Instalação
+
+Ainda sem PyPI: é pelo clone. Requer Python 3.10–3.15; o pip
+instala `ultra-core>=0.10.6,<0.11` e as demais dependências puras
+junto (nada de `--no-deps`: sem elas o programa nem abre).
+
+Desktop (Windows/macOS/Linux):
 
 ```sh
 git clone https://github.com/kaduvercosa/deezer-dl-ultra
 cd deezer-dl-ultra
-pip install -e ".[crypto,browser,cookies]"   # desktop completo
-# ou no iPhone/a-Shell (Python puro):
-pip install -e . --no-deps
-pip install blowfish                         # opcional para descriptografia pura Python
+pip install -e ".[crypto]"
+dzdl doctor
 ```
 
-O pip instala `ultra-core>=0.10.6,<0.11` junto (Python 3.10–3.15).
+O extra `crypto` é o backend de descriptografia do download
+completo (alternativas: `pycryptodome` ou `blowfish` puro Python
+instalados à parte). Login pelo navegador é opcional e separado:
+`pip install -e ".[browser]"` + `playwright install chromium`
+para `dzdl login --browser`, ou `pip install -e ".[cookies]"`
+para `dzdl login --from-browser`; sem nenhum dos dois, `dzdl
+login` (colagem oculta) e `dzdl login --web` funcionam. Extras
+`speed`/`analyze`/`duplicates`/`keyring`/`all` estão no
+`pyproject.toml`; nenhum é exigido pelo uso normal.
+
+iPhone/iPad (a-Shell, Python 3.13): o a-Shell não tem `git` --
+clone/atualize pelo Working Copy, abra a pasta do projeto no
+a-Shell e instale editável, uma linha de cada vez:
+
+```sh
+cd ~/Documents/deezer-dl-ultra
+python3 -m pip install -e .
+python3 -m deezer_dl doctor
+```
+
+As dependências são Python puro e instalam sem compilar; os
+extras compilados têm marker iOS e entram vazios (ver acima). O
+backend de descriptografia usa o `cryptography` já embutido no
+a-Shell; se o `doctor` disser que falta backend, `python3 -m pip
+install blowfish` (puro Python) resolve. `python3 -m deezer_dl`
+vale sempre, mesmo se o comando `dzdl` não estiver no PATH do
+a-Shell. Atualizar: pull no Working Copy (o código editável já
+reflete; só reinstale se o `pyproject.toml` mudar).
 
 ## Uso rápido
 
 ```sh
-dzdl login --browser
+dzdl login          # cola o ARL oculto (a-Shell idem); desktop: --browser/--web
 dzdl auth
 dzdl search "daft punk"
 dzdl dl https://www.deezer.com/br/album/302127
@@ -150,12 +201,17 @@ pre-commit install             # hooks do Ruff (.pre-commit-config.yaml)
 
 Para acelerar atualizações, as skills do projeto ficam em [`skills/`](skills/README.md): o específico deste programa aqui e as regras compartilhadas dos programas ultra no ultra-core.
 
-CI igual aos irmãos: testes Ubuntu Python 3.10–3.15 (cobertura só na
-perna 3.12), Windows 3.10/3.13 em push/PR e macOS só no semanal/manual,
-Ruff unificado (lint + formato; correção só no disparo manual),
-mypy/Vulture, build do pacote e da imagem Docker, canário diário da
-API pública, Python novo (3.15t/3.16-dev) e arm64 semanais/manuais e
-merge automático só de minor/patch do Dependabot após todos os
-portões verdes. Modelos coláveis de todos os workflows em
+CI igual aos irmãos: testes Ubuntu Python 3.10–3.15 (cobertura e
+Codecov só na perna 3.12; as outras rodam sem `--cov`), Windows
+3.10/3.13 em push/PR e macOS só no semanal/manual, Ruff unificado
+(pin `ruff==0.17.8`, lint + formato; correção só no disparo
+manual), mypy/Vulture, build do pacote com smoke de instalação
+(wheel instalado + `dzdl --version`) e da imagem Docker, canário
+diário da API pública, Python novo (3.15t/3.16-dev) e arm64
+semanais/manuais e merge automático só de minor/patch do
+Dependabot após todos os portões verdes, Codecov incluído e sem
+review pedindo mudança/thread aberta. Publicação no PyPI só em
+release publicada, depois dos mesmos portões do PR; wiki só
+depois de uma versão lançada. Modelos coláveis de todos os workflows em
 `docs/ci-colavel/` (byte a byte com `.github/workflows/`); páginas da
 wiki-fonte em `docs/wiki/`.

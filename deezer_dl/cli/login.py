@@ -366,12 +366,20 @@ def _resumo_plano(sessao: auth.Sessao) -> str:
     return auth.rotulo_plano(sessao.can_stream_hq, sessao.can_stream_lossless, sessao.can_stream_hires)
 
 
+def _terminal_interativo() -> bool:
+    try:
+        return bool(sys.stdin.isatty() and sys.stdout.isatty())
+    except (AttributeError, ValueError):
+        return False
+
+
 def executar_login(
     pasta: str | None = None,
     *,
     accent: str = "",
     app_id_atual: str = "",
     permitir_pular: bool = False,
+    confirmar_troca: bool = True,
     metodo: str = "arl",
     navegador: str = "auto",
     porta: int = 11113,
@@ -380,10 +388,15 @@ def executar_login(
     oculto: Oculto | None = None,
 ) -> tuple[bool, str]:
     """Fluxo guiado; devolve (guardou, app_id usado)."""
+    perguntar_padrao = perguntar is None
     perguntar = perguntar or (lambda prompt: input(prompt))
     oculto = oculto or oculto_padrao
     ap = apresentacao(accent)
-    if auth.tem_login(pasta):
+    if auth.tem_login(pasta) and confirmar_troca:
+        # Método explícito (--browser/--web/--arl/...) é a intenção de
+        # trocar: quem chama passa confirmar_troca=False e não há
+        # pergunta antes. Sem terminal também não pergunta (script
+        # não trava nem cancela por EOF): mantém e avisa.
         estado = auth.estado_login(pasta)
         origem = str(estado.get("origem") or estado.get("metodo") or "sessão")
         print(
@@ -398,11 +411,18 @@ def executar_login(
                 )
             )
         )
+        if perguntar_padrao and not _terminal_interativo():
+            emitir_linha(
+                "Login: sessão atual mantida (sem terminal p/ confirmar troca; "
+                "use um método explícito, ex.: dzdl login --web).",
+                accent,
+            )
+            return False, auth.ler_sessao(pasta).app_id or app_id_atual
         resposta = (
             perguntar(prompt("Manter login atual? [Enter/trocar]", accent_color=accent)).strip().lower()
         )
         if resposta not in ("trocar", "t", "sim", "s"):
-            return False, str(estado.get("app_id") or app_id_atual)
+            return False, auth.ler_sessao(pasta).app_id or app_id_atual
     titulos = {
         "arl": "Login Deezer (ARL, sem app_id)",
         "browser": "Login Deezer (navegador via Playwright)",
@@ -462,7 +482,7 @@ def executar_login(
             porta=porta,
             abrir_navegador=abrir_navegador,
             validador=ClienteDeezer().validar_arl_completo,
-            on_status=lambda texto: emitir_linha(texto, accent),
+            on_status=lambda texto: emitir_linha(texto, accent, funcional=not abrir_navegador),
         )
         sessao = _salvar_sessao_arl(arl_valor, usuario, pasta, metodo="arl-web")
         emitir_linha(

@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_call:
   workflow_dispatch:
     inputs:
       corrigir:
@@ -21,7 +22,7 @@ permissions:
 # branch padrão, tag, schedule e workflow_dispatch nunca cancelam
 # (grupo único por run). Mesmo desenho do tests-crossplatform.yml.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ruff-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -43,10 +44,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install Ruff
-        # Sem atualizar o pip: o do setup-python basta para o ruff.
-        run: python -m pip install ruff
+        # Pin exato = rev do .pre-commit-config.yaml (v0.17.8) e piso
+        # do extra dev-full: CI, hook local e dev rodam o mesmo Ruff;
+        # subir os três juntos. Sem atualizar o pip.
+        run: python -m pip install "ruff==0.17.8"
 
       - name: Compile all Python modules
         run: python -m compileall -q deezer_dl tests
@@ -87,9 +91,10 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install Ruff
-        run: python -m pip install ruff
+        run: python -m pip install "ruff==0.17.8"
 
       # Imports primeiro (pedido do Eduardo), depois o autofix geral
       # da política inteira e por fim a formatação.

@@ -29,7 +29,7 @@ import asyncio
 import inspect
 import re
 import threading
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import time
 from typing import Any
 
 from ultra_core.biblioteca.nomes import classify_release_type
@@ -37,6 +37,7 @@ from ultra_core.demora import vigiar, vigiar_async
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
 
 
 def ordem_fontes(settings: Settings) -> tuple[str, ...]:
@@ -335,6 +336,8 @@ def capas_do_plano(
     trabalhadores: int = 4,
     salvas: dict[str, bytes] | None = None,
     cancelar: threading.Event | None = None,
+    prazo_s: float = PRAZO_ESPERA_CAPA_S,
+    avisos: list[str] | None = None,
 ) -> dict[str, tuple[bytes, str]]:
     """Uma capa por álbum presente no lote (playlist agrupada).
 
@@ -343,6 +346,14 @@ def capas_do_plano(
     dict segue a primeira aparição de cada álbum no lote. Quem chama
     pode rodar isto em thread/tarefa sobreposta ao download: a capa só
     é necessária na hora de gravar as tags.
+
+    Prazo total ``prazo_s`` (o mesmo teto de espera do lote): vencido
+    ou cancelado, devolve o que já chegou e abandona o resto em fios
+    daemon -- capa pendurada nunca segura o lote nem a saída do
+    processo (executor comum tem fios não-daemon e o ``atexit`` do
+    ``concurrent.futures`` os espera no fim, mesmo com
+    ``shutdown(wait=False)``). O abandono avisa em ``avisos``, uma
+    vez, conciso; silêncio não é opção.
     """
     por_album: dict[str, list[Faixa]] = {}
     for faixa in faixas:
@@ -352,33 +363,52 @@ def capas_do_plano(
     if cancelar is not None and cancelar.is_set():
         return {}
     limite = max(1, min(4, int(trabalhadores or 1), len(por_album)))
-    if limite == 1:
-        resultados = {
-            aid: _buscar_capas_album(settings, cliente, grupo, cancelar) for aid, grupo in por_album.items()
-        }
-    else:
-        resultados = {}
-        pool = ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-capa")
-        futuros = {
-            pool.submit(_buscar_capas_album, settings, cliente, grupo, cancelar): aid
-            for aid, grupo in por_album.items()
-        }
-        pendentes = set(futuros)
-        cancelado = False
-        while pendentes:
+    prazo = time.monotonic() + max(0.0, float(prazo_s))
+    resultados: dict[str, tuple[bytes | None, bytes | None, str]] = {}
+    trava = threading.Lock()
+    restantes = list(por_album.items())
+
+    def _trabalhar() -> None:
+        while True:
+            with trava:
+                if not restantes:
+                    return
+                aid, grupo = restantes.pop(0)
             if cancelar is not None and cancelar.is_set():
-                # Ctrl+C: não inicia álbum pendente nem espera os em
-                # andamento além do cancelamento cooperativo da
-                # transferência de cada capa. Sem o ``with`` do
-                # executor: o exit dele esperaria todos os workers.
-                cancelado = True
-                break
-            concluidos, pendentes = wait(pendentes, timeout=0.5, return_when=FIRST_COMPLETED)
-            for futuro in concluidos:
-                resultados[futuros[futuro]] = futuro.result()
-        pool.shutdown(wait=not cancelado, cancel_futures=cancelado)
-        # Ordem de primeira aparição, como antes.
-        resultados = {aid: resultados[aid] for aid in por_album if aid in resultados}
+                return  # Ctrl+C: álbum pendente nem inicia
+            if time.monotonic() >= prazo:
+                return  # prazo vencido: não inicia busca nova
+            try:
+                achada = _buscar_capas_album(settings, cliente, grupo, cancelar)
+            except Exception:
+                achada = (None, None, "")  # capa é extra
+            with trava:
+                resultados[aid] = achada
+
+    fios = [threading.Thread(target=_trabalhar, name=f"dzdl-capa-{i}", daemon=True) for i in range(limite)]
+    for fio in fios:
+        fio.start()
+    abandonou = False
+    while any(fio.is_alive() for fio in fios):
+        if cancelar is not None and cancelar.is_set():
+            abandonou = True
+            break
+        restante = prazo - time.monotonic()
+        if restante <= 0:
+            abandonou = True
+            break
+        for fio in fios:
+            fio.join(timeout=min(0.5, restante))
+    if abandonou and avisos is not None and len(resultados) < len(por_album):
+        avisos.append(
+            "capa: busca abandonada "
+            + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
+            + "; seguindo com as capas já encontradas"
+        )
+    # Ordem de primeira aparição, como antes. Cópia sob trava: fio
+    # abandonado pode gravar resultado tardio sem disputar a leitura.
+    with trava:
+        ordenados = {aid: resultados[aid] for aid in por_album if aid in resultados}
     if salvas is not None:
-        salvas.update({aid: salva for aid, (_c, salva, _o) in resultados.items() if salva})
-    return {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in resultados.items() if conteudo}
+        salvas.update({aid: salva for aid, (_c, salva, _o) in ordenados.items() if salva})
+    return {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in ordenados.items() if conteudo}

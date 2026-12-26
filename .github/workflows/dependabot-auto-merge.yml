@@ -1,8 +1,12 @@
 # Merge automático de PRs do Dependabot (minor/patch) SOMENTE depois
 # dos mesmos portões de um PR comum: todos os checks do PR verdes
-# (Tests nos 6 Pythons com cobertura, Windows 3.10/3.13 do
-# cross-platform, Ruff, Qualidade/mypy+Vulture,
-# Build e Docker). Antes este workflow só ligava o auto-merge do
+# (Tests nos 6 Pythons, cobertura/Codecov da perna 3.12, Windows
+# 3.10/3.13 do cross-platform, Ruff, Qualidade/mypy+Vulture,
+# Build e Docker) e sem review pedindo mudança nem thread de
+# review aberta (devin incluso). Codecov entra na lista de
+# esperados: sem isso o merge podia sair antes de o Codecov
+# postar, porque "nenhum pendente" também vale para check que
+# ainda nem apareceu. Antes este workflow só ligava o auto-merge do
 # GitHub, que sem branch protection exigindo os checks mergeava sem
 # esperar CI nenhum. Agora ele espera os checks aqui dentro e só
 # então mergeia; check vermelho, cancelado ou que não conclui em
@@ -49,11 +53,13 @@ jobs:
           steps.metadata.outputs.update-type == 'version-update:semver-patch'
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMERO: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           # Portões que precisam existir e passar (nomes dos jobs).
-          ESPERADOS='["Python 3.10","Python 3.11","Python 3.12","Python 3.13","Python 3.14","Python 3.15","windows-latest Python 3.10","windows-latest Python 3.13","macos-15 Python 3.10","macos-latest Python 3.13","Static checks","mypy + código sem uso (vulture)","Build wheel and source distribution","Validate Docker image"]'
+          ESPERADOS='["Python 3.10","Python 3.11","Python 3.12","Python 3.13","Python 3.14","Python 3.15","windows-latest Python 3.10","windows-latest Python 3.13","macos-15 Python 3.10","macos-latest Python 3.13","Static checks","mypy + código sem uso (vulture)","Build wheel and source distribution","Validate Docker image","codecov/project","codecov/patch"]'
           for tentativa in $(seq 1 120); do
             CHECKS="$(gh pr checks "$PR_URL" --json name,bucket 2>/dev/null || echo '[]')"
             # Este job não espera a si mesmo.
@@ -67,6 +73,19 @@ jobs:
               '($esperados - [.[] | select(.bucket == "pass" or .bucket == "skipping") | .name]) | join(", ")')"
             PENDENTES="$(printf '%s' "$OUTROS" | jq '[.[] | select(.bucket == "pending")] | length')"
             if [ -z "$FALTAM" ] && [ "$PENDENTES" -eq 0 ]; then
+              # Review: mudança pedida, revisor ainda pendente ou
+              # thread aberta (devin/humano) = sem merge automático.
+              DECISAO="$(gh pr view "$PR_URL" --json reviewDecision --jq '.reviewDecision // ""')"
+              if [ "$DECISAO" = "CHANGES_REQUESTED" ] || [ "$DECISAO" = "REVIEW_REQUIRED" ]; then
+                echo "Review pendente/pedindo mudança ($DECISAO); sem merge automático." >&2
+                exit 1
+              fi
+              DONO="${REPO%%/*}"; NOME="${REPO##*/}"
+              ABERTAS="$(gh api graphql -f query='query($dono:String!,$nome:String!,$n:Int!){repository(owner:$dono,name:$nome){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved}}}}}' -f dono="$DONO" -f nome="$NOME" -F n="$PR_NUMERO" --jq '[.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved == false)] | length')"
+              if [ "$ABERTAS" != "0" ]; then
+                echo "$ABERTAS thread(s) de review aberta(s); sem merge automático." >&2
+                exit 1
+              fi
               echo "Todos os portões verdes; mergeando."
               gh pr merge --squash "$PR_URL"
               exit 0

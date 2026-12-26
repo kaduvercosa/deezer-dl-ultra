@@ -19,20 +19,30 @@ antes de confiar; comandos detalhados em
 
 ## Comandos
 
+33 comandos de topo no parser (+ 8 subcomandos de `fila`);
+aliases e flags por comando em
+[docs/COMANDOS.md](../../../docs/COMANDOS.md) (fonte conferida no
+parser: `--json`/`--dry-run`/`--force`/`--quiet`, códigos de
+saída 0/1/2/10/130).
+
 ```text
 dzdl                   # home (logo, versão, sessão, painéis)
-dzdl login             # ARL (--browser/--from-browser/--web/--arl) ou --oauth/--token
-dzdl search [termo]    # busca interativa (gateway com ARL, pública fallback)
+dzdl login             # ARL oculto (a-Shell); desktop --browser/--from-browser/--web; --oauth/--token
+dzdl auth|logout       # estado do login (--json) / apagar sessão
+dzdl search [termo]    # i/interactive/fun; gateway com ARL, pública fallback
 dzdl dl <url|id>       # faixa, álbum, playlist ou artista; --preview sem login
-dzdl lucky <termo>     # primeiro resultado
+dzdl lucky <termo>     # N primeiros resultados (-n, teto 100)
+dzdl sync-playlist <url> / sync-favorites / watch [pasta]
+dzdl import-playlist / export-playlist   # ip; Ultra Playlist v1
 dzdl tags [pasta]      # retag agrupado por álbum, --offline, ReplayGain
-dzdl lyrics [pasta]    # letras retroativas (formato x local; só sincronizada por padrão)
+dzdl lyrics [pasta]    # formato x local; só sincronizada e tradução ligada por padrão
 dzdl inspect <alvo>    # navegador prompt_toolkit sem caminho, igual ao qobuz
-dzdl organize / library / scan / stats / duplicates / cleanup
-dzdl sync-playlist <url> / sync-favorites / import-playlist / export-playlist
-dzdl fila / adicionar <url> / retry   # fila única entre portas
-dzdl doctor            # login, stream, ultra-core, pasta, fonte do catálogo
-dzdl config / perfil / auth / logout / watch / update / completion / hooks
+dzdl organize|library|scan|stats|duplicates|cleanup|artists|sync-db
+dzdl fila [adicionar|listar|nome|repetir|retry|remover|limpar|baixar]
+dzdl adicionar <url> / retry [pasta]     # add; fila única entre portas
+dzdl doctor            # check; login, stream/backend, ultra-core, pasta, catálogo
+dzdl config|perfil|perfis                # cfg/profiles; --json/--dry-run/--force
+dzdl completion|update|hooks|atalho      # upgrade; update --check sai 10
 dzdl dl --atalho <url> # Atalho do iOS: telas de 32 ordenadas, resumo em texto puro
 ```
 
@@ -53,6 +63,9 @@ no `config`, no doctor e na documentação na mesma fatia.
   gateway não traz, sem apagar valor existente; ano vazio não vira `()`.
 - `multi_tags` desligado junta todos os valores por vírgula numa tag só,
   nunca só o artista principal; pasta usa só o artista principal.
-- Extra que compila (`speed`: rapidfuzz/brotli) com marker
-  `sys_platform != 'ios'` igual aos irmãos; subir piso exige provar
-  instalação no a-Shell.
+- Extra com binário/compilação (`crypto`, `browser`, `cookies`,
+  `speed`, `analyze`, `duplicates`) com marker
+  `sys_platform != 'ios'`: no iOS instala vazio e vale a
+  alternativa sem extra; subir piso/teto de dependência exige
+  provar instalação no a-Shell (Python 3.13, Working Copy, sem
+  `--no-deps`).
