@@ -2,6 +2,41 @@
 
 ## Em desenvolvimento
 
+- Retroativos/biblioteca + inspect igual qobuz (sem publicar):
+  `--force` sozinho nunca apaga/move/grava (só `--apagar`/`--mover`/
+  `--gravar`); catálogo local mescla sem truncar em `--limit`/
+  subpasta, grava atômico e corrompido só recria com `--force` +
+  backup; cleanup `--limit` é orçamento único; letra TTML/`.LRC`
+  maiúsculo conta e vazia não; artistas/álbuns/gêneros agrupam por
+  caixa; symlink de pasta é seguido e arquivadas
+  (`_duplicatas`/`_removidas`) fora da biblioteca viva; duplicatas
+  mantêm a cópia de maior qualidade, relacionados acompanham e
+  undo bloqueado sai 1; organize `--force` manda destino ocupado
+  p/ quarentena restaurável (ocupante que sai no lote libera sem
+  quarentena), diário write-ahead e undo só do último lote/parcial;
+  undo de tags/lyrics é bruto/fiel (nota do usuário, USLT, UFID,
+  freeform binário, sidecar cp1252/CRLF), parcial retenta só o
+  resto e queda dura recupera o pendente; tags erro de catálogo
+  entra em JSON/exit, `--limit` mostra tocados/fora do lote,
+  MusicBrainz é etapa com checkpoint próprio (offline/covers-only
+  explícitos viram erro de uso), `embed_art=false` respeitado e
+  COMMENT nasce no retag; lyrics `--limit` avança depois de
+  resume/incremental, sem-letra não bloqueia, `--refazer-pausas`
+  só mantém mudança de pausa, flags liga/desliga de
+  only-synced/tradução e provedor inválido é erro de uso; watch
+  retenta com backoff, isola exceção, `--json`/`--limit`/`--undo`
+  reais e índice geral. Inspect no nível do qobuz: sem caminho ou
+  com pasta abre navegador `prompt_toolkit` (pasta inicial por
+  dispositivo, symlink/extensões), arquivo detalhado por padrão
+  (técnico, tags agrupadas/outras, COMMENT, links inteiros, capas
+  com tipo/dimensões, letras com sincronia/prévia, diagnóstico com
+  dicas), espectro/autenticidade na taxa nativa sem numpy
+  (corte/Nyquist/banda/veredito + gráfico HTML ao lado),
+  `--completo` decode inteiro + volume/pico, `--auditar` faltas +
+  qualidade da pasta/COMMENT contra o áudio real, `--comparar`
+  por caminho relativo ou simulação do catálogo sem segundo lado,
+  `--abrir deezer|album|artista|apple|apple-album` (JSON puro).
+
 - Auditoria total, fatias download/comandos/docs (sem publicar):
   barra sequencial dona exclusiva do stderr com `sem dados há Xs`
   ao vivo, restart do zero sem congelar, quiet/pipe/JSON sem barra

@@ -22,7 +22,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from deezer_dl import __version__
 from deezer_dl import automacao as automacao_mod
@@ -32,19 +32,26 @@ from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa, ResultadoBusca
 from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia
 from deezer_dl.biblioteca.local import (
+    anexar_journal,
     artistas,
     biblioteca_resumo,
     comparar_catalogo,
     desfazer_organizar,
     duplicatas,
     embutir_capa,
+    entradas_catalogo_validas,
+    gravar_json_atomico,
     indice_local,
     inspecionar,
+    ler_journal,
     limpeza,
     listar_audio,
+    listar_audio_com_erros,
+    mesclar_catalogo,
     nomes_sugeridos,
     organizar,
     pendencias_retry,
+    reescrever_journal,
     retag_agrupado,
     stats,
     tem_capa,
@@ -607,10 +614,17 @@ class _BarraSequencial:
 class _Parser(argparse.ArgumentParser):
     """Erro de uso no desenho único, igual qobuz/tidal, saída 2.
 
+    Sem abreviação de flag: ``watch --limit`` não pode virar
+    ``--limit-rate`` em silêncio.
+
     Uso curto com rótulo em accent, conclusão com símbolo, lista de
     comandos quebrada na largura estreita (não uma linha de centenas
     de colunas em inglês) e comando sugerido em accent.
     """
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> None:  # type: ignore[override]
         import textwrap
@@ -849,6 +863,11 @@ def _flags_download(p: argparse.ArgumentParser, *, ajuda_force: str = "") -> Non
     p.add_argument("--lyrics-location", choices=["embutida", "arquivo", "ambos"], default="")
     p.add_argument("--lyrics-word-sync", action="store_true")
     p.add_argument("--lyrics-auto-translation", action="store_true")
+    p.add_argument(
+        "--no-lyrics-auto-translation",
+        action="store_true",
+        help="desliga a tradução automática só nesta rodada",
+    )
     p.add_argument("--lyrics-provider", action="append", default=[])
     p.add_argument("--og-cover", action="store_true", default=None)
     p.add_argument("--no-og-cover", action="store_true")
@@ -923,6 +942,11 @@ def _flags_download(p: argparse.ArgumentParser, *, ajuda_force: str = "") -> Non
         "--only-synced-lyrics",
         action="store_true",
         help="só letra sincronizada (já é o padrão; only_synced_lyrics = true no config.ini)",
+    )
+    p.add_argument(
+        "--no-only-synced-lyrics",
+        action="store_true",
+        help="aceita letra sem sincronia só nesta rodada",
     )
     p.add_argument(
         "--no-embed-lyrics",
@@ -1120,6 +1144,12 @@ def _parser() -> argparse.ArgumentParser:
                 help="intervalo da varredura (padrão 5s; --every é o mesmo em minutos)",
             )
             sp.add_argument("--uma-vez", action="store_true", help="uma varredura e sai")
+            sp.add_argument("--json", action="store_true", help="JSON puro no stdout (uma varredura)")
+            sp.add_argument(
+                "--limit", type=_inteiro_positivo, default=None, help="no máximo N arquivos por varredura"
+            )
+            sp.add_argument("--undo", action="store_true", help="desfaz o último lote de letras do watch")
+            sp.add_argument("--journal", default="", help="arquivo diário do undo")
             # --force vem de _flags_download: no watch, refaz a letra;
         # no sync, executa o diff sem prompt (órfãs p/ _removidas/).
         _flags_download(
@@ -1220,7 +1250,7 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument(
                 "argumentos",
                 nargs="*",
-                help="[listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]",
+                help="[listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]",
             )
         else:
             sp.add_argument("pasta", nargs="?", default="")
@@ -1232,7 +1262,9 @@ def _parser() -> argparse.ArgumentParser:
             "--force",
             action="store_true",
             help="força refazer/completar com a config atual, sem prompt e vencendo "
-            "--resume/--incremental (idempotente; --dry-run continua prévia)",
+            "--resume/--incremental (idempotente; --dry-run continua prévia; "
+            "não substitui --apagar/--mover/--gravar; no organize, destino "
+            "ocupado vai p/ quarentena e o undo devolve)",
         )
         if nome == "tags":
             sp.add_argument("--multi-tags", action="store_true")
@@ -1270,12 +1302,26 @@ def _parser() -> argparse.ArgumentParser:
             for _toggle, _ajuda in _AJUDA_NO_TAG:
                 sp.add_argument("--" + _toggle.replace("_", "-"), action="store_true", help=_ajuda)
         if nome == "lyrics":
+            sp.add_argument("--no-lyrics", action="store_true", help="desliga letras nesta rodada")
             sp.add_argument("--provedor", "--lyrics-provider", action="append", default=[])
             sp.add_argument("--refazer-pausas", action="store_true")
             sp.add_argument("--formato", choices=["lrc", "ttml", "ambos"], default="")
             sp.add_argument("--local", choices=["embutida", "arquivo", "ambos"], default="")
             sp.add_argument("--word-sync", action="store_true")
             sp.add_argument("--traducao-automatica", action="store_true")
+            sp.add_argument(
+                "--sem-traducao-automatica",
+                "--no-lyrics-auto-translation",
+                dest="sem_traducao_automatica",
+                action="store_true",
+                help="desliga a tradução automática só nesta rodada",
+            )
+            sp.add_argument("--only-synced-lyrics", action="store_true", help="só letra sincronizada")
+            sp.add_argument(
+                "--no-only-synced-lyrics",
+                action="store_true",
+                help="aceita letra sem sincronia só nesta rodada",
+            )
         if nome in ("tags", "lyrics"):
             sp.add_argument("--undo", action="store_true", help="desfaz o último lote gravado (diário)")
             sp.add_argument("--journal", default="", help="arquivo diário do undo")
@@ -1304,11 +1350,30 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument("comparar_com", nargs="?", default="", help="segundo arquivo/pasta p/ --comparar")
             sp.add_argument("--resumo", action="store_true")
             sp.add_argument("--completo", action="store_true")
-            sp.add_argument("--auditar", action="store_true", help="aponta faltas (tags/capa/letra/ID/ISRC)")
-            sp.add_argument("--comparar", action="store_true", help="compara com o segundo arquivo/pasta")
-            sp.add_argument("--abrir", action="store_true", help="abre a pasta no sistema (não no iOS)")
+            sp.add_argument(
+                "--auditar",
+                action="store_true",
+                help="auditoria: faltas + qualidade da pasta/COMMENT contra o áudio real",
+            )
+            sp.add_argument(
+                "--comparar",
+                action="store_true",
+                help="compara com o segundo arquivo/pasta; sem segundo, simula o retag do catálogo",
+            )
+            sp.add_argument(
+                "--abrir",
+                nargs="?",
+                const="pasta",
+                default="",
+                choices=["pasta", "deezer", "album", "artista", "apple", "apple-album"],
+                help="abre a pasta (padrão) ou o link gravado: deezer/album/artista/apple/apple-album",
+            )
             grupo_espectro = sp.add_mutually_exclusive_group()
-            grupo_espectro.add_argument("--espectro", action="store_true", help="espectro resumido (FFmpeg)")
+            grupo_espectro.add_argument(
+                "--espectro",
+                action="store_true",
+                help="autenticidade espectral detalhada (padrão no arquivo; na pasta, pede explícito)",
+            )
             grupo_espectro.add_argument("--sem-espectro", action="store_true", help="sem análise espectral")
         if nome == "stats":
             sp.add_argument("--artistas", action="store_true")
@@ -1343,6 +1408,14 @@ def _parser() -> argparse.ArgumentParser:
             )
             sp.add_argument("--gravar", action="store_true", help="grava o catálogo após varrer")
             sp.add_argument("--sem-id", action="store_true", help="lista os sem DEEZER_ID")
+        if nome == "sync-db":
+            sp.add_argument(
+                "--catalogo",
+                "--catalog",
+                dest="catalogo",
+                default="",
+                help="catalogo-local.json (padrão: o do perfil)",
+            )
         if nome == "retry":
             sp.add_argument("--preview", action="store_true", help="baixar a prévia oficial de 30s")
             sp.add_argument("--atalho", action="store_true")
@@ -1701,6 +1774,8 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics_word_sync = True
     if getattr(args, "lyrics_auto_translation", False):
         settings.lyrics_auto_translation = True
+    if getattr(args, "no_lyrics_auto_translation", False):
+        settings.lyrics_auto_translation = False
     if getattr(args, "lyrics_provider", None):
         settings.lyrics_providers = ",".join(args.lyrics_provider)
     if getattr(args, "cover_priority", ""):
@@ -1752,6 +1827,8 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.multiple_disc_track_format = args.multiple_disc_track_format
     if getattr(args, "only_synced_lyrics", False):
         settings.only_synced_lyrics = True
+    if getattr(args, "no_only_synced_lyrics", False):
+        settings.only_synced_lyrics = False
         settings.synced_lyrics = True
     if getattr(args, "no_embed_lyrics", False):
         settings.lyrics_location = "arquivo"
@@ -6911,21 +6988,29 @@ def _cmd_sync_playlist(args: argparse.Namespace) -> int:
 def _cmd_watch(args: argparse.Namespace) -> int:
     """Observa a pasta e completa letras de áudios novos/alterados.
 
-    Não é alias de favoritos: varre a pasta (``alvo`` ou a de
-    download), processa quem está sem letra e, sem ``--uma-vez``,
-    continua observando mudanças (mtime/tamanho) a cada
-    ``--intervalo`` segundos ou ``--every`` minutos. Ctrl+C sai 130.
+    Varre a pasta (``alvo`` ou a de download), processa quem está
+    sem letra e, sem ``--uma-vez``, continua observando mudanças
+    (mtime/tamanho) a cada ``--intervalo`` segundos ou ``--every``
+    minutos. Falha volta em varredura seguinte com backoff (teto),
+    exceção de um arquivo não derruba a observação, cada rodada
+    grava lote de undo e ``--undo`` desfaz o último. Ctrl+C 130.
     """
     settings = _settings(args)
     _aplicar_flags(args, settings)
-    pasta = os.path.expanduser(getattr(args, "alvo", "") or settings.directory)
+    pasta = os.path.abspath(os.path.expanduser(getattr(args, "alvo", "") or settings.directory))
     if not os.path.isdir(pasta):
         raise DeezerUltraError(f"watch: pasta não encontrada: {pasta}")
+    if getattr(args, "undo", False):
+        return _desfazer_retroativo(args, pasta, "lyrics", settings)
+    _validar_provedores_letra(settings)
     intervalo = float(getattr(args, "intervalo", 5.0) or 5.0)
     if getattr(args, "every", None):
         intervalo = max(1, int(args.every)) * 60.0
     trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
-    continuo = not getattr(args, "uma_vez", False) and not getattr(args, "dry_run", False)
+    dry_watch = bool(getattr(args, "dry_run", False))
+    quer_json_watch = bool(getattr(args, "json", False))
+    limite_watch = getattr(args, "limit", None)
+    continuo = not getattr(args, "uma_vez", False) and not dry_watch
     if continuo and not (getattr(args, "yes", False) or getattr(args, "force", False)):
         if not _terminal_interativo():
             _aviso(
@@ -6945,22 +7030,49 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         if resposta not in ("s", "sim", "y", "yes"):
             _linha("Watch: cancelado; nada gravado")
             return 0
+    if settings.lyrics_auto_translation and not dry_watch and not quer_json_watch:
+        _aviso(
+            "Letras: tradução automática ligada; linhas da letra podem ser enviadas "
+            "ao Google Tradutor (desligue com --no-lyrics-auto-translation)."
+        )
     vistos: dict[str, tuple[float, int]] = {}
+    tentativas: dict[str, int] = {}
+    proxima_tentativa: dict[str, float] = {}
     codigo_watch = 0
     primeira = True
     while True:
+        todos_watch, erros_varredura_watch = listar_audio_com_erros(pasta)
         atuais: dict[str, tuple[float, int]] = {}
-        for caminho in listar_audio(pasta):
+        for caminho in todos_watch:
             try:
                 info = os.stat(caminho)
             except OSError:
                 continue
             atuais[caminho] = (info.st_mtime, info.st_size)
-        alvos = [
-            caminho for caminho, assinatura in atuais.items() if primeira or vistos.get(caminho) != assinatura
+        agora = time.monotonic()
+        candidatos = [
+            caminho
+            for caminho, assinatura in atuais.items()
+            if primeira
+            or vistos.get(caminho) != assinatura
+            or (tentativas.get(caminho, 0) > 0 and proxima_tentativa.get(caminho, 0.0) <= agora)
         ]
-        vistos = atuais
+        # Não marca visto antes de processar: falha transitória
+        # volta (backoff), sucesso/existente marca.
+        alvos = candidatos[:limite_watch] if limite_watch is not None else candidatos
+        pendentes_watch = len(candidatos) - len(alvos)
+        resultados: list[tuple[str, str, str]] = []
+        undo_watch = 0
         if alvos:
+            snapshot_watch = {}
+            fechar_watch = None
+            if not dry_watch:
+                from deezer_dl.biblioteca import desfazer as _desfazer_watch
+
+                snapshot_watch = _desfazer_watch.snapshot_arquivos(alvos)
+                fechar_watch = _desfazer_watch.registrar_fechamento(
+                    _diario_undo(args, "lyrics"), pasta, snapshot_watch
+                )
             resultados = _paralelo_limite(
                 alvos,
                 lambda caminho: (
@@ -6970,26 +7082,90 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                         settings,
                         caminho,
                         force=bool(getattr(args, "force", False)),
-                        dry_run=bool(getattr(args, "dry_run", False)),
+                        dry_run=dry_watch,
                     ),
                 ),
                 trabalhadores,
             )
+            if fechar_watch is not None:
+                undo_watch = fechar_watch(apenas={c for c, estado, _f in resultados if estado == "gravada"})
+            posicoes_watch = {c: i + 1 for i, c in enumerate(todos_watch)}
+            largura_watch = max(2, len(str(len(todos_watch) or 1)))
             for caminho, estado, fonte in resultados:
-                if estado == "gravada":
-                    _linha(f"Watch: letra gravada ({fonte}): {destino_curto(caminho)}")
-                elif estado == "sem-letra":
-                    _linha(f"Watch: sem letra nos provedores: {destino_curto(caminho)}")
+                if estado in ("gravada", "existente", "dry-run"):
+                    vistos[caminho] = atuais[caminho]
+                    tentativas.pop(caminho, None)
+                    proxima_tentativa.pop(caminho, None)
+                else:
+                    # Backoff com teto: 1, 2, 4... varreduras, máx. 16.
+                    tentativas[caminho] = tentativas.get(caminho, 0) + 1
+                    espera = intervalo * min(16, 2 ** (tentativas[caminho] - 1))
+                    proxima_tentativa[caminho] = time.monotonic() + espera
+                    vistos[caminho] = atuais[caminho]
+                if not quer_json_watch:
+                    _linha(
+                        f"[{posicoes_watch.get(caminho, 1):0{largura_watch}d}/"
+                        f"{len(todos_watch):0{largura_watch}d}] "
+                        f"{_nome_musica_artista(caminho)} — {estado}"
+                        + (f" ({fonte})" if fonte and estado != "gravada" else f" ({fonte})" if fonte else "")
+                    )
             if any(estado not in ("gravada", "existente", "dry-run") for _c, estado, _f in resultados):
                 codigo_watch = 1
             gravadas = sum(1 for _c, estado, _f in resultados if estado == "gravada")
-            _linha(
-                f"Watch: {len(alvos)} arquivo(s) conferido(s), {gravadas} letra(s) gravada(s) em {destino_curto(pasta)}"
+            if quer_json_watch:
+                print(
+                    json.dumps(
+                        {
+                            "arquivos": [{"caminho": c, "estado": e, "fonte": f} for c, e, f in resultados],
+                            "gravadas": gravadas,
+                            "total_arquivos": len(todos_watch),
+                            "examinados": len(alvos),
+                            "pendentes": pendentes_watch,
+                            "limite": limite_watch,
+                            "truncado": bool(pendentes_watch),
+                            "erros_varredura": erros_varredura_watch,
+                            "dry_run": dry_watch,
+                            "undo_arquivos": undo_watch,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
+            else:
+                _linha(
+                    f"Watch: {len(alvos)} arquivo(s) conferido(s) de {len(todos_watch)}, "
+                    f"{gravadas} letra(s) gravada(s)"
+                    + (f", {pendentes_watch} pendente(s) p/ próxima varredura" if pendentes_watch else "")
+                    + f" em {destino_curto(pasta)}"
+                )
+                if undo_watch:
+                    _linha(f"Para desfazer: {_comando_undo(args, pasta, 'lyrics')}")
+        elif quer_json_watch:
+            print(
+                json.dumps(
+                    {
+                        "arquivos": [],
+                        "gravadas": 0,
+                        "total_arquivos": len(todos_watch),
+                        "examinados": 0,
+                        "pendentes": 0,
+                        "limite": limite_watch,
+                        "truncado": False,
+                        "erros_varredura": erros_varredura_watch,
+                        "dry_run": dry_watch,
+                        "undo_arquivos": 0,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
             )
+        if erros_varredura_watch:
+            codigo_watch = 1
+            if not quer_json_watch:
+                for erro_varredura in erros_varredura_watch:
+                    _aviso(f"Watch: {erro_varredura}", erro=True)
         primeira = False
-        if getattr(args, "uma_vez", False) or getattr(args, "dry_run", False):
-            # Uma varredura (prévia idem): sem letra/falha sai 1,
-            # não sucesso silencioso.
+        if getattr(args, "uma_vez", False) or dry_watch:
             return codigo_watch
         _linha(f"Watch: observando {destino_curto(pasta)} a cada {intervalo:g}s (Ctrl+C para parar)")
         time.sleep(max(0.1, intervalo))
@@ -7605,7 +7781,9 @@ def _pasta_local(args: argparse.Namespace, settings: settings_mod.Settings) -> s
             raise DeezerUltraError("library aceita uma pasta só (argumentos extras não são ignorados)")
         args.pasta = argumentos[0] if argumentos else ""
     pasta = getattr(args, "pasta", "") or settings.directory
-    pasta = os.path.expanduser(pasta)
+    # Absoluta desde já: diário/checkpoint gravados com caminho
+    # relativo quebravam o undo de outro cwd.
+    pasta = os.path.abspath(os.path.expanduser(pasta))
     if args.comando == "inspect":
         if not os.path.exists(pasta):
             raise DeezerUltraError(f"Inspect: arquivo ou pasta não encontrado: {destino_curto(pasta)}")
@@ -7625,16 +7803,16 @@ def _saidas_letra_faltantes(settings, caminho: str, tags_arquivo: dict) -> list[
     Embutida reconhece o quadro nativo (USLT no MP3, ©lyr no M4A)
     via ``letra_embutida``, não só a tag simplificada.
     """
-    from deezer_dl.biblioteca.local import _primeira, letra_embutida
+    from deezer_dl.biblioteca.local import _primeira, letra_embutida, sidecars_letra
 
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
-    base = os.path.splitext(caminho)[0]
+    extensoes_presentes = {os.path.splitext(c)[1].casefold() for c in sidecars_letra(caminho)}
     faltantes: list[tuple[str, str]] = []
     for local in locais:
         for formato in formatos:
             if local == "arquivo":
-                existe = os.path.isfile(base + "." + formato)
+                existe = ("." + formato) in extensoes_presentes
             elif formato == "ttml":
                 existe = bool(_primeira(tags_arquivo, "lyrics_ttml"))
             else:
@@ -7729,6 +7907,23 @@ def _atualizar_origem_letra(caminho: str, origem: str) -> None:
     _atualizar_slot_comentario(caminho, "letra", origem)
 
 
+def _texto_letra_atual(caminho: str) -> str:
+    """Letra LRC atual (embutida ou sidecar) p/ --refazer-pausas."""
+    from deezer_dl.biblioteca.local import letra_embutida, sidecars_letra
+
+    embutida = letra_embutida(caminho)
+    if embutida:
+        return embutida
+    for sidecar in sidecars_letra(caminho):
+        if sidecar.lower().endswith(".lrc"):
+            try:
+                with open(sidecar, encoding="utf-8", errors="replace") as fh:
+                    return fh.read()
+            except OSError:
+                return ""
+    return ""
+
+
 def _processar_letra_arquivo(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
@@ -7736,82 +7931,146 @@ def _processar_letra_arquivo(
     *,
     force: bool = False,
     dry_run: bool = False,
+    refazer_pausas: bool = False,
 ) -> tuple[str, str]:
     """Letra retroativa de um arquivo: (estado, fonte/motivo).
 
     Estado: ``gravada``/``existente``/``sem-letra``/``sem-sincronia``/
-    ``sem-tags``/``dry-run``. Mesma matriz formato x local e mesmas
-    regras do download: faltante completa, provedor sem sincronia
-    sobe p/ sincronizada, sincronizada nunca regride, letra sem
-    origem registrada (manual) só troca com ``force`` -- que rebusca
-    tudo pela config atual, sem prompt. Motivo conciso quando não dá.
+    ``sem-tags``/``dry-run``/``desligada``/``parcial``/``erro``.
+    Mesma matriz formato x local e mesmas regras do download:
+    faltante completa, provedor sem sincronia sobe p/ sincronizada,
+    sincronizada nunca regride, letra sem origem registrada (manual)
+    só troca com ``force``. Dry-run classifica sem rede (existente x
+    faltante x sem sincronia). ``refazer_pausas`` só toca em letra
+    que já tem ``♪ ♪ ♪`` e só mantém a gravação se apenas os tempos
+    das pausas mudarem -- letra diferente além das pausas volta ao
+    snapshot. Exceção de um arquivo vira estado ``erro``, nunca
+    derruba o lote/watch inteiro.
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
     from deezer_dl.downloads.existente import auditar_letra
     from deezer_dl.letras.servico import completar_letra, origem_letra
 
-    tags_arquivo = _tags(caminho)
-    faixa_local = Faixa(
-        id=_primeira(tags_arquivo, "deezer_id"),
-        titulo=_primeira(tags_arquivo, "title"),
-        artista=_primeira(tags_arquivo, "artist", "albumartist"),
-        album=_primeira(tags_arquivo, "album"),
-        isrc=_primeira(tags_arquivo, "isrc"),
-        upc=_primeira(tags_arquivo, "upc"),
-    )
-    if not faixa_local.titulo or not faixa_local.artista:
-        return "sem-tags", "sem título/artista nas tags p/ buscar"
-    if dry_run:
-        return "dry-run", ""
-    cliente = None
-    if faixa_local.id:
-        try:
-            cliente = _cliente(args, settings)
-        except Exception:
-            cliente = None
-    resultado_letra = completar_letra(settings, faixa_local, caminho, cliente=cliente, force=force)
-    if resultado_letra.get("alterada"):
-        origem = resultado_letra.get("origem_mesclada") or origem_letra(resultado_letra)
-        if origem:
+    try:
+        tags_arquivo = _tags(caminho)
+        faixa_local = Faixa(
+            id=_primeira(tags_arquivo, "deezer_id"),
+            titulo=_primeira(tags_arquivo, "title"),
+            artista=_primeira(tags_arquivo, "artist", "albumartist"),
+            album=_primeira(tags_arquivo, "album"),
+            isrc=_primeira(tags_arquivo, "isrc"),
+            upc=_primeira(tags_arquivo, "upc"),
+        )
+        if not faixa_local.titulo or not faixa_local.artista:
+            return "sem-tags", "sem título/artista nas tags p/ buscar"
+        if not settings.lyrics:
+            return "desligada", "letras desligadas na configuração (lyrics=false/--no-lyrics)"
+        if refazer_pausas and "♪ ♪ ♪" not in _texto_letra_atual(caminho):
+            return "existente", "sem pausa ♪ ♪ ♪ gravada (fora do --refazer-pausas)"
+        if dry_run:
+            auditoria = auditar_letra(settings, caminho)
+            faltantes = _saidas_letra_faltantes(settings, caminho, tags_arquivo)
+            if refazer_pausas:
+                return "dry-run", "pausas seriam refeitas pela regra atual"
+            if not faltantes and auditoria.estado == "sincronizada":
+                return "existente", auditoria.origem or "já sincronizada"
+            if not faltantes and auditoria.estado == "sem_sincronia":
+                if settings.only_synced_lyrics or settings.synced_lyrics:
+                    return "dry-run", "letra sem sincronia seria buscada sincronizada"
+                return "existente", auditoria.origem or "sem sincronização (config atual aceita)"
+            if faltantes:
+                rotulos = ", ".join(f"{local}/{formato}" for local, formato in faltantes)
+                return "dry-run", f"faltam saídas: {rotulos}"
+            return "dry-run", "seria processada"
+        cliente = None
+        if faixa_local.id:
             try:
-                _atualizar_origem_letra(caminho, origem)
+                cliente = _cliente(args, settings)
             except Exception:
-                pass
-        return "gravada", str(resultado_letra.get("source") or "provedor")
-    auditoria = auditar_letra(settings, caminho)
-    estado_letra = auditoria.estado
-    origem_registrada = auditoria.origem
-    provedor_sem_sync = auditoria.provedor_sem_sync
-    if estado_letra == "sincronizada":
-        return "existente", origem_registrada or "já sincronizada"
-    if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
-        return "existente", origem_registrada or "já completa"
-    if (
-        estado_letra == "sem_sincronia"
-        and not force
-        and not (settings.only_synced_lyrics or settings.synced_lyrics)
-    ):
-        # Sem preferência por sincronia, letra sem sincronia é
-        # completa p/ a config atual: não é falha.
-        return "existente", origem_registrada or "sem sincronização (config atual aceita)"
-    if estado_letra == "sem_sincronia" and not provedor_sem_sync and not force:
-        return (
-            "existente",
-            "letra sem sincronia sem origem registrada mantida; ação: lyrics --force",
+                cliente = None
+        snapshot_pausas = None
+        texto_antes = ""
+        if refazer_pausas:
+            from deezer_dl.biblioteca import desfazer as _desfazer_pausas
+
+            texto_antes = _texto_letra_atual(caminho)
+            snapshot_pausas = _desfazer_pausas.snapshot_arquivos([caminho])
+        resultado_letra = completar_letra(
+            settings,
+            faixa_local,
+            caminho,
+            cliente=cliente,
+            force=force or refazer_pausas,
         )
-    if estado_letra == "sem_sincronia":
-        return (
-            "sem-sincronia",
-            "nenhum provedor sincronizado; letra sem sincronia mantida",
-        )
-    if resultado_letra.get("descartada_sem_sincronia"):
-        # Só havia sem sincronia e o padrão descartou: não é
-        # "nenhum provedor entregou" nem sucesso.
-        return (
-            "sem-sincronia",
-            "só havia letra sem sincronia; descartada (only_synced_lyrics)",
-        )
-    return "sem-letra", "nenhum provedor entregou letra (pode ser instrumental)"
+        if resultado_letra.get("alterada"):
+            if refazer_pausas and snapshot_pausas is not None:
+                from ultra_core.letras.engine import pause_marks
+
+                texto_depois = _texto_letra_atual(caminho)
+
+                def _sem_pausas(texto: str) -> list[str]:
+                    return [
+                        linha.strip()
+                        for linha in texto.splitlines()
+                        if linha.strip() and "♪ ♪ ♪" not in linha
+                    ]
+
+                if _sem_pausas(texto_antes) != _sem_pausas(texto_depois) or pause_marks(
+                    texto_antes
+                ) == pause_marks(texto_depois):
+                    # Só pausas podem mudar: qualquer outra diferença
+                    # (ou pausa igual) volta ao estado anterior.
+                    from deezer_dl.biblioteca import desfazer as _desfazer_pausas
+
+                    estado = next(iter(snapshot_pausas.values()))
+                    if estado.get("bruto"):
+                        _desfazer_pausas._restaurar_bruto(caminho, estado["bruto"])
+                    return "existente", "pausas já corretas ou letra nova difere além das pausas"
+            origem = resultado_letra.get("origem_mesclada") or origem_letra(resultado_letra)
+            if origem:
+                try:
+                    _atualizar_origem_letra(caminho, origem)
+                except Exception:
+                    pass
+            return "gravada", str(resultado_letra.get("source") or "provedor")
+        auditoria = auditar_letra(settings, caminho)
+        estado_letra = auditoria.estado
+        origem_registrada = auditoria.origem
+        provedor_sem_sync = auditoria.provedor_sem_sync
+        faltantes = _saidas_letra_faltantes(settings, caminho, _tags(caminho))
+        if faltantes and estado_letra in ("sincronizada", "sem_sincronia"):
+            rotulos = ", ".join(f"{local}/{formato}" for local, formato in faltantes)
+            return "parcial", f"letra presente, mas faltam saídas: {rotulos}"
+        if estado_letra == "sincronizada":
+            return "existente", origem_registrada or "já sincronizada"
+        if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
+            return "existente", origem_registrada or "já completa"
+        if (
+            estado_letra == "sem_sincronia"
+            and not force
+            and not (settings.only_synced_lyrics or settings.synced_lyrics)
+        ):
+            return "existente", origem_registrada or "sem sincronização (config atual aceita)"
+        if estado_letra == "sem_sincronia" and not provedor_sem_sync and not force:
+            return (
+                "existente",
+                "letra sem sincronia sem origem registrada mantida; ação: lyrics --force",
+            )
+        if estado_letra == "sem_sincronia":
+            return (
+                "sem-sincronia",
+                "nenhum provedor sincronizado; letra sem sincronia mantida",
+            )
+        if resultado_letra.get("descartada_sem_sincronia"):
+            return (
+                "sem-sincronia",
+                "só havia letra sem sincronia; descartada (only_synced_lyrics)",
+            )
+        if str(resultado_letra.get("error") or "") == "letras desligadas":
+            return "desligada", "letras desligadas na configuração (lyrics=false/--no-lyrics)"
+        return "sem-letra", "nenhum provedor entregou letra (pode ser instrumental)"
+    except Exception as exc:  # um arquivo ruim não derruba o lote
+        return "erro", f"falha ao processar a letra: {exc}"
 
 
 def _capas_retroativas(
@@ -7825,6 +8084,7 @@ def _capas_retroativas(
     dry_run: bool,
     ao_processar=None,
     arquivos: list[str] | None = None,
+    permitir_sem_embed: bool = False,
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
@@ -7834,6 +8094,8 @@ def _capas_retroativas(
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
 
+    if not settings.embed_art and not permitir_sem_embed:
+        return 0, ["capa não embutida: embed_art=false na configuração (use --force-covers p/ forçar)"]
     if arquivos is None:
         arquivos = listar_audio(pasta)
         if limite is not None:
@@ -8100,6 +8362,7 @@ def _tags_catalogo_retroativas(
     alterados = 0
     erros: list[str] = []
     falhas_catalogo: list[str] = []
+    incompletos_catalogo: list[str] = []
     por_grupo: dict[str, int] = {}
     for caminho, faixa, grupo, erro, incompleto in _paralelo_limite(candidatos, buscar, trabalhadores):
         if erro or faixa is None:
@@ -8110,7 +8373,7 @@ def _tags_catalogo_retroativas(
         if incompleto:
             # Grava o que veio, mas sem checkpoint: a retomada
             # tenta completar pelo álbum.
-            falhas_catalogo.append(incompleto)
+            incompletos_catalogo.append(incompleto)
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
         antes = _tags(caminho)
@@ -8157,6 +8420,7 @@ def _tags_catalogo_retroativas(
                 forcar_ordem_comentario=True,
                 dry_run=dry_run,
                 omitir=omitir,
+                criar_comentario=True,
             )
         except Exception as exc:
             erros.append(f"{caminho}: {exc}")
@@ -8189,6 +8453,14 @@ def _tags_catalogo_retroativas(
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
         if ao_processar is not None and not dry_run and not incompleto:
             ao_processar(caminho)  # type: ignore[operator]
+    if incompletos_catalogo:
+        # Álbum não enriqueceu, mas a faixa gravou: pendência
+        # visível p/ retomada, sem falso erro do lote inteiro.
+        primeiro_inc = incompletos_catalogo[0].split(": catálogo (álbum): ", 1)[-1]
+        erros.append(
+            f"aviso: catálogo: {len(incompletos_catalogo)} arquivo(s) sem "
+            f"enriquecimento do álbum, retag incompleto (retomada tenta de novo); primeiro: {primeiro_inc}"
+        )
     if falhas_catalogo:
         primeiro = falhas_catalogo[0]
         for marcador in (": catálogo (álbum): ", ": catálogo: "):
@@ -8207,97 +8479,179 @@ def _progresso_retroativo(
 ):
     """Abre o progresso do retroativo e filtra resume/incremental.
 
-    Devolve ``(progresso, a_processar, pulados)``. Dry-run lê o
-    estado (para mostrar o que pularia) mas nunca grava progresso.
-    Sem --resume/--incremental, a execução completa zera a lista ao
-    começar e marca cada arquivo: é a base do próximo resume.
-    ``forcar`` (--force) ignora os checkpoints na seleção -- eles
-    chegavam tarde demais, o filtro já tinha pulado o arquivo --
-    mas preserva os feitos ao começar (review devin PR #8).
+    ``--incremental`` pula o já feito com a mesma assinatura;
+    ``--resume`` só pula se a execução anterior ficou interrompida
+    (depois de execução completa, resume processa tudo de novo --
+    são contratos diferentes). ``forcar`` ignora o pulo na seleção
+    mas preserva os feitos; falha posterior invalida a marca via
+    ``marcar_tentado``. Dry-run lê o estado e não grava nada.
     """
     from deezer_dl.biblioteca.progresso import Progresso
 
     base = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
     progresso = Progresso.abrir(base, pasta, modo)
-    retomar = bool(getattr(args, "resume", False) or getattr(args, "incremental", False)) and not forcar
-    if retomar:
+    incremental = bool(getattr(args, "incremental", False)) and not forcar
+    retomar = bool(getattr(args, "resume", False)) and not forcar and progresso.interrompido
+    if incremental or retomar:
         progresso.ligar_pulo()
     a_processar, pulados = progresso.filtrar(arquivos)
     if not dry:
-        progresso.comecar(manter_feitos=retomar or forcar)
+        progresso.comecar(manter_feitos=incremental or retomar or forcar)
     return progresso, a_processar, pulados
 
 
-def _mover_duplicatas(pasta: str, dups: dict[str, list[str]], diario: str, *, dry_run: bool) -> int:
-    """Move as sobras (todas menos a 1ª de cada grupo) p/ ``_duplicatas``.
+def _pontuacao_mantido(caminho: str) -> tuple:
+    """Qualidade p/ escolher a cópia que fica nas duplicatas.
 
-    Nunca apaga e nunca sobrescreve: destino ocupado ganha sufixo.
-    O diário JSONL guarda origem->destino p/ ``--desfazer``.
+    Formato lossless primeiro, depois bit depth/taxa/bitrate,
+    duração, capa/letra/ID e caminho mais curto -- prévia MP3 nunca
+    vence FLAC completo só por ordem alfabética.
+    """
+    from deezer_dl.biblioteca.local import _primeira, _tags, tem_letra
+
+    ext = os.path.splitext(caminho)[1].lower()
+    posto_formato = {".flac": 5, ".m4a": 4, ".opus": 3, ".ogg": 2, ".mp3": 1}.get(ext, 0)
+    bit_depth = sample_rate = bitrate = duracao = 0.0
+    try:
+        dados = inspecionar(caminho)
+        bit_depth = float(cast(Any, dados.get("bit_depth")) or 0)
+        sample_rate = float(cast(Any, dados.get("sample_rate")) or 0)
+        bitrate = float(cast(Any, dados.get("bitrate")) or 0)
+        duracao = float(cast(Any, dados.get("duracao")) or 0)
+    except Exception:
+        pass
+    tags = _tags(caminho)
+    return (
+        posto_formato,
+        bit_depth,
+        sample_rate,
+        bitrate,
+        duracao,
+        1 if tem_capa(caminho) else 0,
+        1 if tem_letra(caminho, tags) else 0,
+        1 if _primeira(tags, "deezer_id") else 0,
+        os.path.getsize(caminho) if os.path.isfile(caminho) else 0,
+        -len(caminho),
+    )
+
+
+def _mover_duplicatas(
+    pasta: str,
+    dups: dict[str, list[str]],
+    diario: str,
+    *,
+    dry_run: bool,
+    detalhes: dict[str, object] | None = None,
+) -> int:
+    """Move as sobras p/ ``_duplicatas`` com diário write-ahead.
+
+    A cópia que fica é a de maior qualidade (não a primeira
+    alfabética); relacionados ``.lrc``/``.ttml`` acompanham a sobra
+    e voltam no undo. Nunca apaga nem sobrescreve: destino ocupado
+    ganha sufixo. Erro por arquivo não derruba o lote.
     """
     import shutil
 
+    from deezer_dl.biblioteca.local import _relacionados_faixa
+
     destino_base = os.path.join(pasta, "_duplicatas")
     movidos = 0
+    erros: list[str] = []
     for caminhos in dups.values():
-        # Cópia já em _duplicatas não conta como a que fica: repetir
-        # --mover movia a última cópia da biblioteca (devin PR #10).
         fora = [
             c
-            for c in sorted(caminhos)
+            for c in caminhos
             if os.path.commonpath([os.path.abspath(c), os.path.abspath(destino_base)])
             != os.path.abspath(destino_base)
         ]
-        for origem in fora[1:]:
-            relativo = os.path.relpath(origem, pasta)
-            destino = os.path.join(destino_base, relativo)
-            if os.path.abspath(destino) == os.path.abspath(origem):
-                continue
-            base, ext = os.path.splitext(destino)
-            contador = 1
-            while os.path.exists(destino):
-                contador += 1
-                destino = f"{base} ({contador}){ext}"
-            movidos += 1
-            if dry_run:
-                continue
-            os.makedirs(os.path.dirname(destino), exist_ok=True)
-            shutil.move(origem, destino)
-            with open(diario, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"origem": origem, "destino": destino}, ensure_ascii=False) + "\n")
+        if len(fora) < 2:
+            continue
+        mantido = max(fora, key=_pontuacao_mantido)
+        for origem in sorted(c for c in fora if c != mantido):
+            pares = [(origem, os.path.join(destino_base, os.path.relpath(origem, pasta)))]
+            for rel in _relacionados_faixa(origem):
+                pares.append((rel, os.path.join(destino_base, os.path.relpath(rel, pasta))))
+            for origem_par, destino in pares:
+                if os.path.abspath(destino) == os.path.abspath(origem_par):
+                    continue
+                base, ext = os.path.splitext(destino)
+                contador = 1
+                while os.path.lexists(destino):
+                    contador += 1
+                    destino = f"{base} ({contador}){ext}"
+                if dry_run:
+                    if origem_par == origem:
+                        movidos += 1
+                    continue
+                try:
+                    # Write-ahead: registro antes de mover; queda no
+                    # meio não deixa sobra sem caminho de volta.
+                    anexar_journal(
+                        diario,
+                        {
+                            "origem": os.path.abspath(origem_par),
+                            "destino": os.path.abspath(destino),
+                            "relacionado": origem_par != origem,
+                        },
+                    )
+                    os.makedirs(os.path.dirname(destino), exist_ok=True)
+                    shutil.move(origem_par, destino)
+                    if origem_par == origem:
+                        movidos += 1
+                except OSError as exc:
+                    erros.append(f"{origem_par}: não deu para mover a duplicata: {exc}")
+    if detalhes is not None:
+        detalhes["erros"] = erros
     return movidos
 
 
-def _desfazer_duplicatas(diario: str, *, dry_run: bool) -> int:
-    """Devolve o que ``--mover`` moveu, pelo diário; sem sobrescrever."""
+def _desfazer_duplicatas(diario: str, *, dry_run: bool, limite: int | None = None) -> tuple[int, list[str]]:
+    """Devolve o que ``--mover`` moveu; bloqueado vira erro nomeado."""
     import shutil
 
     if not os.path.isfile(diario):
-        return 0
-    entradas = []
-    with open(diario, encoding="utf-8") as fh:
-        for linha in fh:
-            try:
-                entradas.append(json.loads(linha))
-            except ValueError:
-                continue
+        return 0, []
+    entradas = [
+        e
+        for e in ler_journal(diario)
+        if isinstance(e.get("origem"), str) and isinstance(e.get("destino"), str)
+    ]
     devolvidos = 0
-    restantes = []
-    for entrada in reversed(entradas):
-        origem, destino = str(entrada.get("origem", "")), str(entrada.get("destino", ""))
-        if not destino or not os.path.isfile(destino) or os.path.exists(origem):
+    erros: list[str] = []
+    restantes: list[dict[str, object]] = []
+    escolhidas = list(reversed(entradas))
+    if limite is not None:
+        restantes.extend(reversed(escolhidas[max(0, limite) :]))
+        escolhidas = escolhidas[: max(0, limite)]
+    for entrada in escolhidas:
+        origem, destino = str(entrada["origem"]), str(entrada["destino"])
+        if not os.path.lexists(destino) and os.path.lexists(origem):
+            continue  # nunca moveu (write-ahead) ou já devolvido
+        if not os.path.lexists(destino):
+            erros.append(f"{destino}: duplicata não está mais lá (undo pulado)")
             restantes.append(entrada)
             continue
-        devolvidos += 1
+        if os.path.lexists(origem):
+            erros.append(f"{origem}: já existe algo no destino do undo (nada sobrescrito)")
+            restantes.append(entrada)
+            continue
         if dry_run:
+            devolvidos += 1
             restantes.append(entrada)
             continue
-        os.makedirs(os.path.dirname(origem) or ".", exist_ok=True)
-        shutil.move(destino, origem)
+        try:
+            os.makedirs(os.path.dirname(origem) or ".", exist_ok=True)
+            shutil.move(destino, origem)
+            devolvidos += 1
+        except OSError as exc:
+            erros.append(f"{destino}: não deu para devolver a duplicata: {exc}")
+            restantes.append(entrada)
     if not dry_run:
-        with open(diario, "w", encoding="utf-8") as fh:
-            for entrada in reversed(restantes):
-                fh.write(json.dumps(entrada, ensure_ascii=False) + "\n")
-    return devolvidos
+        try:
+            reescrever_journal(diario, list(reversed(restantes)))
+        except OSError as exc:
+            erros.append(f"diário de duplicatas não atualizado ({diario}): {exc}")
+    return devolvidos, erros
 
 
 def _diario_undo(args: argparse.Namespace, modo: str) -> str:
@@ -8317,6 +8671,7 @@ def _desfazer_retroativo(args: argparse.Namespace, pasta: str, modo: str, settin
         pasta,
         dry_run=bool(getattr(args, "dry_run", False)),
         forcar=bool(getattr(args, "force", False)),
+        limite=getattr(args, "limit", None),
     )
     if getattr(args, "json", False):
         print(
@@ -8366,6 +8721,88 @@ def _desfazer_retroativo(args: argparse.Namespace, pasta: str, modo: str, settin
     return 1 if erros else 0
 
 
+def _comando_undo(args: argparse.Namespace, pasta: str, modo: str) -> str:
+    """Comando de undo completo: perfil, pasta e diário usados."""
+    import shlex
+
+    partes = ["dzdl"]
+    if getattr(args, "perfil", ""):
+        partes.extend(["--perfil", shlex.quote(str(args.perfil))])
+    partes.extend([modo, shlex.quote(pasta), "--undo"])
+    if getattr(args, "journal", ""):
+        partes.extend(["--journal", shlex.quote(str(args.journal))])
+    return " ".join(partes)
+
+
+def _validar_provedores_letra(settings: settings_mod.Settings) -> tuple[str, ...]:
+    """Normaliza provedores antes do lote; inválido é erro de uso."""
+    from ultra_core.letras.provedores import normalizar_provedores_de_letra
+
+    try:
+        provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+    except ValueError as exc:
+        raise _ErroUso(f"uso: {exc}") from exc
+    settings.lyrics_providers = ",".join(provedores)
+    return provedores
+
+
+def _ler_catalogo_local(caminho: str) -> tuple[list[dict[str, object]] | None, str]:
+    """``(entradas|None, erro_malformado)`` sem esconder corrupção."""
+    if not os.path.isfile(caminho):
+        return None, ""
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            bruto = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return None, f"catálogo local malformado em {caminho}: {exc}"
+    validas, invalidas = entradas_catalogo_validas(bruto)
+    if invalidas:
+        return validas, (f"catálogo local malformado em {caminho}: {invalidas} entrada(s) inválida(s)")
+    return validas, ""
+
+
+def _gravar_catalogo_local(
+    pasta: str,
+    caminho: str,
+    entradas: list[dict[str, object]],
+    *,
+    limite: int | None,
+    erros_varredura: list[str] | None = None,
+    existente: list[dict[str, object]] | None = None,
+    malformado: str = "",
+    forcar: bool = False,
+) -> tuple[list[dict[str, object]], str]:
+    """Mescla e grava atomicamente; corrompido só com force+backup."""
+    backup = ""
+    if malformado:
+        if not forcar:
+            raise DeezerUltraError(
+                malformado + "; nada gravado (confira o arquivo ou repita com --force e a flag de gravar "
+                "p/ preservar backup e recriar)"
+            )
+        if os.path.isfile(caminho):
+            backup = caminho + ".malformado.bak"
+            contador = 1
+            while os.path.exists(backup):
+                contador += 1
+                backup = f"{caminho}.malformado-{contador}.bak"
+            os.replace(caminho, backup)
+    mesclado = mesclar_catalogo(
+        existente or [],
+        entradas,
+        pasta,
+        completo=limite is None and not erros_varredura,
+    )
+    gravar_json_atomico(caminho, mesclado)
+    return mesclado, backup
+
+
+def _rotulo_truncado(total: int, examinados: int, limite: int | None) -> str:
+    if limite is not None and total > examinados:
+        return f"{examinados} de {total} (--limit {limite}; vista parcial)"
+    return f"{examinados} de {total}"
+
+
 def _cmd_local(args: argparse.Namespace) -> int:
     if args.comando == "tags" and (getattr(args, "suggest_names", False) or getattr(args, "report", "")):
         # Só leitura desde o início: nem config/checkpoint grava.
@@ -8374,24 +8811,24 @@ def _cmd_local(args: argparse.Namespace) -> int:
     _resolver_ui_layout(args, settings)
     if (
         args.comando == "inspect"
-        and not getattr(args, "pasta", "")
         and not getattr(args, "json", False)
         and not getattr(args, "resumo", False)
-        and not getattr(args, "completo", False)
         and not getattr(args, "auditar", False)
         and not getattr(args, "comparar", False)
-        and not getattr(args, "espectro", False)
+        and not getattr(args, "abrir", "")
+        and not getattr(args, "comparar_com", "")
     ):
         from deezer_dl.cli.busca import eh_interativo
 
-        if eh_interativo():
-            # Igual qobuz: navegador prompt_toolkit antes de validar
-            # a pasta padrão (que pode nem existir ainda).
-            from deezer_dl.cli.navegador import navegar
+        alvo_inspect = os.path.expanduser(getattr(args, "pasta", "") or "")
+        if eh_interativo() and (not alvo_inspect or os.path.isdir(alvo_inspect)):
+            # Igual qobuz: sem caminho ou com pasta abre o navegador
+            # prompt_toolkit p/ escolher a faixa (arquivo inspeciona
+            # direto; --resumo/--json/--auditar resumem a pasta).
+            # --completo/--espectro valem p/ o arquivo escolhido.
+            from deezer_dl.cli.navegador import navegar, pasta_inicial_inspect
 
-            inicial = settings.directory
-            if not os.path.isdir(os.path.expanduser(inicial)):
-                inicial = os.getcwd() if os.path.isdir(os.getcwd()) else os.path.expanduser("~")
+            inicial = alvo_inspect or pasta_inicial_inspect(settings.directory)
             escolhido = navegar(inicial, accent=settings.accent_color)
             if not escolhido:
                 _linha("Inspect: cancelado")
@@ -8417,7 +8854,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     default=str,
                 )
             )
-            return 0
+            return 1 if resumo_bib.get("erros_varredura") else 0
         if acao in ("formatos", "generos", "anos"):
             fonte_dim = {
                 "formatos": sorted(resumo_bib["formatos"].items()),
@@ -8426,7 +8863,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
             }[acao]
             titulo_dim = {"formatos": "FORMATOS", "generos": "GÊNEROS", "anos": "ANOS"}[acao]
             _retro.emitir(
-                ap.painel(titulo_dim, pares=[("Pasta", _curto(pasta)), ("Total", len(fonte_dim))]),
+                ap.painel(
+                    titulo_dim,
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Total", len(fonte_dim)),
+                        (
+                            "Arquivos",
+                            _rotulo_truncado(
+                                int(resumo_bib["total_arquivos"]), int(resumo_bib["arquivos"]), limite_local
+                            ),
+                        ),
+                    ],
+                ),
                 ap.legenda_cores(),
                 *_retro.blocos_itens_simples(
                     ap,
@@ -8442,7 +8891,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     status_conclusao="alterado",
                 ),
             )
-            return 0
+            return 1 if resumo_bib.get("erros_varredura") else 0
         if acao == "listar":
             itens_bib = []
             for entrada in indice_local(pasta, workers=trabalhadores, limite=limite_local):
@@ -8455,9 +8904,20 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 )
             _retro.emitir(
-                ap.painel("BIBLIOTECA", pares=[("Pasta", _curto(pasta)), ("Arquivos", len(itens_bib))]),
+                ap.painel(
+                    "BIBLIOTECA",
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        (
+                            "Arquivos",
+                            _rotulo_truncado(int(resumo_bib["total_arquivos"]), len(itens_bib), limite_local),
+                        ),
+                    ],
+                ),
                 ap.legenda_cores(),
-                *_retro.blocos_itens_simples(ap, itens_bib, total_verificados=len(listar_audio(pasta))),
+                *_retro.blocos_itens_simples(
+                    ap, itens_bib, total_verificados=int(resumo_bib["total_arquivos"]) or len(itens_bib)
+                ),
                 ap.resumo(
                     "Resumo",
                     [("Arquivos", len(itens_bib), "faixa(s) na biblioteca")],
@@ -8465,12 +8925,24 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     status_conclusao="alterado",
                 ),
             )
-            return 0
+            return 1 if resumo_bib.get("erros_varredura") else 0
         if acao in ("artistas", "albuns"):
             fonte = resumo_bib["artistas"] if acao == "artistas" else resumo_bib["albuns"]
             titulo_bib = "ARTISTAS" if acao == "artistas" else "ÁLBUNS"
             _retro.emitir(
-                ap.painel(titulo_bib, pares=[("Pasta", _curto(pasta)), ("Total", len(fonte))]),
+                ap.painel(
+                    titulo_bib,
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Total", len(fonte)),
+                        (
+                            "Arquivos",
+                            _rotulo_truncado(
+                                int(resumo_bib["total_arquivos"]), int(resumo_bib["arquivos"]), limite_local
+                            ),
+                        ),
+                    ],
+                ),
                 ap.legenda_cores(),
                 *_retro.blocos_itens_simples(
                     ap,
@@ -8483,7 +8955,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     status_conclusao="alterado",
                 ),
             )
-            return 0
+            return 1 if resumo_bib.get("erros_varredura") else 0
         if acao in ("sem-letra", "sem-tags", "sem-capa", "sem-id", "sem-isrc"):
             chave_sem = {
                 "sem-letra": "sem_letra",
@@ -8502,7 +8974,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
             }[acao]
             posicoes_sem = {c: i + 1 for i, c in enumerate(listar_audio(pasta))}
             _retro.emitir(
-                ap.painel(titulo_sem, pares=[("Pasta", _curto(pasta)), ("Arquivos", len(lista_sem))]),
+                ap.painel(
+                    titulo_sem,
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Arquivos", len(lista_sem)),
+                        (
+                            "Examinados",
+                            _rotulo_truncado(
+                                int(resumo_bib["total_arquivos"]), int(resumo_bib["arquivos"]), limite_local
+                            ),
+                        ),
+                    ],
+                ),
                 ap.legenda_cores(),
                 *_retro.blocos_itens_simples(
                     ap,
@@ -8510,8 +8994,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         (_nome_musica_artista(caminho), "atencao", [("Resultado", titulo_sem.lower())])
                         for caminho in lista_sem
                     ],
-                    total_verificados=len(posicoes_sem),
-                    indices=[posicoes_sem.get(c, 0) for c in lista_sem],
+                    total_verificados=int(resumo_bib["total_arquivos"]) or len(lista_sem),
+                    indices=[posicoes_sem.get(c, i + 1) for i, c in enumerate(lista_sem)],
                 ),
                 ap.resumo(
                     "Resumo",
@@ -8532,14 +9016,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     rotulo_comando="Para corrigir",
                 ),
             )
-            return 0
-        dados = stats(pasta, limite=limite_local)
+            return 1 if resumo_bib.get("erros_varredura") else 0
+        dados = resumo_bib
         _retro.emitir(
             ap.painel(
                 "BIBLIOTECA",
                 pares=[
                     ("Pasta", _curto(pasta)),
-                    ("Arquivos", str(dados["arquivos"])),
+                    (
+                        "Arquivos",
+                        _rotulo_truncado(
+                            int(cast(Any, dados["total_arquivos"])),
+                            int(cast(Any, dados["arquivos"])),
+                            limite_local,
+                        ),
+                    ),
                     ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
                     ("Álbuns", str(len(resumo_bib["albuns"]))),
                     ("Artistas", str(len(resumo_bib["artistas"]))),
@@ -8557,7 +9048,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 ],
                 conclusao=f"Biblioteca: {dados['arquivos']} arquivo(s)",
                 status_conclusao="alterado",
-                comando="dzdl library [listar|artistas|albuns|sem-letra|sem-capa|formatos]",
+                comando=(
+                    "dzdl library [listar|artistas|albuns|sem-letra|sem-tags|sem-capa|"
+                    "sem-id|sem-isrc|formatos|generos|anos]"
+                ),
                 rotulo_comando="Ações",
             ),
         )
@@ -8568,20 +9062,28 @@ def _cmd_local(args: argparse.Namespace) -> int:
         formatos_stats: dict[str, int] = dados["formatos"]  # type: ignore[assignment]
         if quer_json:
             print(json.dumps(dados, ensure_ascii=False, indent=2))
+            return 1 if dados.get("erros_varredura") else 0
         else:
             blocos_stats: list = [
                 ap.painel(
                     "ESTATÍSTICAS",
                     pares=[
                         ("Pasta", _curto(str(dados["pasta"]))),
-                        ("Arquivos", str(dados["arquivos"])),
+                        (
+                            "Arquivos",
+                            _rotulo_truncado(
+                                int(cast(Any, dados["total_arquivos"])),
+                                int(cast(Any, dados["arquivos"])),
+                                limite_local,
+                            ),
+                        ),
                         ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
                         ("Formatos", ", ".join(f"{k} ×{v}" for k, v in formatos_stats.items()) or "-"),
                     ],
                 )
             ]
             fontes_stats: list[tuple[str, Any]] = [
-                ("artistas", artistas(pasta, workers=trabalhadores, limite=limite_local)),
+                ("artistas", dados["artistas_lista"]),
                 ("generos", dados["generos"]),
                 ("anos", dados["anos"]),
             ]
@@ -8589,14 +9091,22 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 if not getattr(args, flag_stats, False):
                     continue
                 blocos_stats.append(ap.legenda_cores())
+                itens_stats = [
+                    (str(nome), "inalterado", [("Faixas", f"{total} faixa(s)")])
+                    for nome, total in fonte_stats[:20]
+                ]
+                if len(fonte_stats) > 20:
+                    itens_stats.append(
+                        (f"e mais {len(fonte_stats) - 20}", "info", [("Resultado", "lista cortada em 20")])
+                    )
                 blocos_stats.extend(
                     _retro.blocos_itens_simples(
                         ap,
-                        [
-                            (str(nome), "inalterado", [("Faixas", f"{total} faixa(s)")])
-                            for nome, total in fonte_stats[:20]
-                        ],
+                        itens_stats,
                         total_verificados=len(fonte_stats),
+                        indices=[*range(1, min(20, len(fonte_stats)) + 1), len(fonte_stats)]
+                        if len(fonte_stats) > 20
+                        else None,
                     )
                 )
             blocos_stats.append(
@@ -8614,29 +9124,38 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             )
             _retro.emitir(*blocos_stats)
+            return 1 if dados.get("erros_varredura") else 0
     elif args.comando == "scan":
         from deezer_dl.ui import retroativos as _retro
 
         catalogo_caminho = os.path.expanduser(getattr(args, "catalogo", "") or "") or os.path.join(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "catalogo-local.json"
         )
-        catalogo = None
-        if os.path.isfile(catalogo_caminho):
-            try:
-                with open(catalogo_caminho, encoding="utf-8") as fh:
-                    bruto = json.load(fh)
-                catalogo = bruto if isinstance(bruto, list) else None
-            except (OSError, ValueError):
-                catalogo = None
+        catalogo, catalogo_malformado = _ler_catalogo_local(catalogo_caminho)
+        gravar_scan = bool(getattr(args, "gravar", False))
+        if catalogo_malformado and not (gravar_scan and getattr(args, "force", False) and not dry):
+            raise DeezerUltraError(
+                catalogo_malformado
+                + "; nada gravado (confira o arquivo ou use scan --gravar --force p/ backup e recriar)"
+            )
         comparacao: dict[str, Any] = comparar_catalogo(
             pasta, catalogo, workers=trabalhadores, limite=limite_local
         )
-        gravar_scan = bool(getattr(args, "gravar", False) or getattr(args, "force", False))
         gravado_scan = False
+        backup_scan = ""
+        total_catalogo_scan = len(catalogo or [])
         if gravar_scan and not dry:
-            os.makedirs(os.path.dirname(os.path.abspath(catalogo_caminho)), exist_ok=True)
-            with open(catalogo_caminho, "w", encoding="utf-8") as fh:
-                json.dump(comparacao["entradas"], fh, ensure_ascii=False, indent=2)
+            mesclado_scan, backup_scan = _gravar_catalogo_local(
+                pasta,
+                catalogo_caminho,
+                comparacao["entradas"],
+                limite=limite_local,
+                erros_varredura=comparacao.get("erros_varredura"),
+                existente=catalogo,
+                malformado=catalogo_malformado,
+                forcar=bool(getattr(args, "force", False)),
+            )
+            total_catalogo_scan = len(mesclado_scan)
             gravado_scan = True
         if quer_json:
             saida_scan = {k: v for k, v in comparacao.items() if k != "entradas"}
@@ -8644,37 +9163,51 @@ def _cmd_local(args: argparse.Namespace) -> int:
             saida_scan["catalogo_caminho"] = catalogo_caminho
             saida_scan["gravado"] = gravado_scan
             saida_scan["dry_run"] = dry
+            saida_scan["catalogo_total"] = total_catalogo_scan
+            saida_scan["catalogo_malformado"] = catalogo_malformado or None
+            saida_scan["catalogo_backup"] = backup_scan or None
             print(json.dumps(saida_scan, ensure_ascii=False, indent=2))
+            return 1 if comparacao.get("erros_varredura") else 0
         else:
             blocos_scan: list = [
                 ap.painel(
                     "SCAN DISCO X CATÁLOGO",
                     pares=[
                         ("Pasta", _curto(pasta)),
-                        ("Áudios", str(comparacao["arquivos"])),
+                        (
+                            "Áudios",
+                            _rotulo_truncado(
+                                int(comparacao["total_arquivos"]),
+                                int(comparacao["arquivos"]),
+                                limite_local,
+                            ),
+                        ),
                         (
                             "Formatos",
                             ", ".join(f"{k} ×{v}" for k, v in comparacao["formatos"].items()) or "-",
                         ),
-                        ("Catálogo", f"{comparacao['catalogo']} entrada(s) em {_curto(catalogo_caminho)}"),
+                        (
+                            "Catálogo",
+                            f"{total_catalogo_scan} entrada(s) em {_curto(catalogo_caminho)}",
+                        ),
                     ],
                 ),
                 ap.legenda_cores(),
             ]
-            if catalogo is None:
-                if getattr(args, "sem_id", False) and comparacao["sem_id"]:
-                    pos_sem = {c: i + 1 for i, c in enumerate(listar_audio(pasta))}
-                    blocos_scan.extend(
-                        _retro.blocos_itens_simples(
-                            ap,
-                            [
-                                (_nome_musica_artista(str(c)), "atencao", [("Resultado", "sem DEEZER_ID")])
-                                for c in comparacao["sem_id"]
-                            ],
-                            total_verificados=len(pos_sem),
-                            indices=[pos_sem.get(str(c), 0) for c in comparacao["sem_id"]],
-                        )
+            if getattr(args, "sem_id", False) and comparacao["sem_id"]:
+                pos_sem = {c: i + 1 for i, c in enumerate(listar_audio(pasta))}
+                blocos_scan.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [
+                            (_nome_musica_artista(str(c)), "atencao", [("Resultado", "sem DEEZER_ID")])
+                            for c in comparacao["sem_id"]
+                        ],
+                        total_verificados=int(comparacao["total_arquivos"]) or len(comparacao["sem_id"]),
+                        indices=[pos_sem.get(str(c), i + 1) for i, c in enumerate(comparacao["sem_id"])],
                     )
+                )
+            if catalogo is None:
                 blocos_scan.append(
                     ap.resumo(
                         "Resumo",
@@ -8684,7 +9217,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ],
                         conclusao="Scan: sem catálogo local p/ comparar",
                         status_conclusao="atencao",
-                        comando="dzdl scan --gravar" if not gravado_scan else "",
+                        comando=(
+                            f"dzdl scan {__import__('shlex').quote(pasta)} --gravar"
+                            if not gravado_scan
+                            else ""
+                        ),
                         rotulo_comando="Para criar",
                     )
                 )
@@ -8725,8 +9262,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
                             _retro.blocos_itens_simples(
                                 ap,
                                 itens_scan,
-                                total_verificados=len(posicoes_scan),
-                                indices=[posicoes_scan.get(str(c), 0) for c in caminhos_scan],
+                                total_verificados=(
+                                    len(caminhos_scan)
+                                    if chave_scan == "sumidos_do_disco"
+                                    else int(comparacao["total_arquivos"]) or len(caminhos_scan)
+                                ),
+                                indices=(
+                                    list(range(1, len(caminhos_scan) + 1))
+                                    if chave_scan == "sumidos_do_disco"
+                                    else [
+                                        posicoes_scan.get(str(c), i + 1) for i, c in enumerate(caminhos_scan)
+                                    ]
+                                ),
                             )
                         )
                 blocos_scan.append(
@@ -8745,37 +9292,83 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 )
             _retro.emitir(*blocos_scan)
+            return 1 if comparacao.get("erros_varredura") else 0
     elif args.comando == "duplicates":
         por_isrc = bool(getattr(args, "por_isrc", False))
         diario_dup = os.path.join(pasta, "_duplicatas", ".diario.jsonl")
         from deezer_dl.ui import retroativos as _retro
 
         if getattr(args, "desfazer", False) or getattr(args, "undo", False):
-            devolvidos_dup = _desfazer_duplicatas(diario_dup, dry_run=dry)
+            devolvidos_dup, erros_dup = _desfazer_duplicatas(diario_dup, dry_run=dry, limite=limite_local)
             if quer_json:
-                print(json.dumps({"devolvidos": devolvidos_dup, "dry_run": dry}, ensure_ascii=False))
-                return 0
-            _retro.emitir(
+                print(
+                    json.dumps(
+                        {
+                            "devolvidos": devolvidos_dup,
+                            "erros": erros_dup,
+                            "limite": limite_local,
+                            "dry_run": dry,
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 1 if erros_dup else 0
+            blocos_undo_dup: list = []
+            if erros_dup:
+                blocos_undo_dup.append(ap.legenda_cores())
+                blocos_undo_dup.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [("Erro", "erro", [erro]) for erro in erros_dup],
+                        total_verificados=len(erros_dup),
+                    )
+                )
+            blocos_undo_dup.append(
                 ap.resumo(
                     "Resumo",
-                    [("Devolvidos", devolvidos_dup, "arquivo(s)")],
+                    [("Devolvidos", devolvidos_dup, "arquivo(s)"), ("Erros", len(erros_dup), "arquivo(s)")],
                     conclusao=f"Duplicatas: {devolvidos_dup} arquivo(s) {'seriam devolvidos' if dry else 'devolvido(s)'}",
+                    status_conclusao="atencao" if erros_dup else "alterado",
                 )
             )
-            return 0
+            _retro.emitir(*blocos_undo_dup)
+            return 1 if erros_dup else 0
+        todos_dup, erros_varredura_dup = listar_audio_com_erros(pasta)
         dups = duplicatas(pasta, por_isrc=por_isrc, workers=trabalhadores, limite=limite_local)
         movidos_dup = 0
-        if getattr(args, "mover", False) or getattr(args, "force", False):
-            # --force = mover sobras sem prompt (dry-run continua prévia).
-            movidos_dup = _mover_duplicatas(pasta, dups, diario_dup, dry_run=dry)
+        detalhes_dup: dict[str, object] = {}
+        if getattr(args, "mover", False):
+            # Só --mover move; --force sozinho é leitura sem prompt.
+            movidos_dup = _mover_duplicatas(pasta, dups, diario_dup, dry_run=dry, detalhes=detalhes_dup)
+        erros_dup = [str(e) for e in cast(Any, detalhes_dup.get("erros", []))]
+        mantidos_dup = {
+            chave: max(caminhos, key=_pontuacao_mantido) if caminhos else ""
+            for chave, caminhos in dups.items()
+        }
         if quer_json:
             print(
                 json.dumps(
-                    {"grupos": dups, "movidas": movidos_dup, "dry_run": dry, "por_isrc": por_isrc},
+                    {
+                        "grupos": dups,
+                        "total_grupos": len(dups),
+                        "mantidos": mantidos_dup,
+                        "movidas": movidos_dup,
+                        "erros": erros_dup,
+                        "erros_varredura": erros_varredura_dup,
+                        "examinados": min(len(todos_dup), limite_local)
+                        if limite_local is not None
+                        else len(todos_dup),
+                        "total_arquivos": len(todos_dup),
+                        "truncado": bool(limite_local is not None and len(todos_dup) > limite_local),
+                        "limite": limite_local,
+                        "dry_run": dry,
+                        "por_isrc": por_isrc,
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
             )
+            return 1 if erros_dup or erros_varredura_dup else 0
         else:
             blocos_dup: list = [
                 ap.painel(
@@ -8784,6 +9377,16 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Pasta", _curto(pasta)),
                         ("Critério", "ISRC" if por_isrc else "conteúdo"),
                         ("Grupos", f"{len(dups)} grupo(s)"),
+                        (
+                            "Arquivos",
+                            _rotulo_truncado(
+                                len(todos_dup),
+                                min(len(todos_dup), limite_local)
+                                if limite_local is not None
+                                else len(todos_dup),
+                                limite_local,
+                            ),
+                        ),
                         ("Modo", "simulação (nada movido)" if dry else "conferência"),
                     ],
                 ),
@@ -8792,10 +9395,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             posicoes_dup = {c: i + 1 for i, c in enumerate(listar_audio(pasta))}
             for chave, caminhos in sorted(dups.items()):
                 blocos_dup.append(ap.painel("GRUPO", pares=[("Chave", chave), ("Arquivos", len(caminhos))]))
-                mantido = next(
-                    (c for c in caminhos if "_duplicatas" not in c.split(os.sep)),
-                    caminhos[0] if caminhos else "",
-                )
+                mantido = mantidos_dup.get(chave, "")
                 itens_dup = []
                 for caminho in caminhos:
                     if "_duplicatas" in caminho.split(os.sep):
@@ -8835,8 +9435,16 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     _retro.blocos_itens_simples(
                         ap,
                         itens_dup,
-                        total_verificados=len(posicoes_dup),
-                        indices=[posicoes_dup.get(c, 0) for c in caminhos],
+                        total_verificados=len(todos_dup) or len(caminhos),
+                        indices=[posicoes_dup.get(c, i + 1) for i, c in enumerate(caminhos)],
+                    )
+                )
+            if erros_dup:
+                blocos_dup.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [("Erro", "erro", [erro]) for erro in erros_dup],
+                        total_verificados=len(erros_dup),
                     )
                 )
             blocos_dup.append(
@@ -8852,25 +9460,45 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Movidas", movidos_dup, "sobra(s) p/ _duplicatas"),
                     ],
                     conclusao=f"Duplicatas: {len(dups)} grupo(s) encontrado(s)",
-                    comando="dzdl duplicates --desfazer" if movidos_dup and not dry else "",
+                    comando=(
+                        "dzdl "
+                        + (
+                            f"--perfil {__import__('shlex').quote(args.perfil)} "
+                            if getattr(args, "perfil", "")
+                            else ""
+                        )
+                        + f"duplicates {__import__('shlex').quote(pasta)} --desfazer"
+                    )
+                    if movidos_dup and not dry
+                    else "",
                     rotulo_comando="Para desfazer",
                 )
             )
             _retro.emitir(*blocos_dup)
+            return 1 if erros_dup or erros_varredura_dup else 0
     elif args.comando == "artists":
         from deezer_dl.ui import retroativos as _retro
 
+        todos_artistas, erros_varredura_art = listar_audio_com_erros(pasta)
         lista = artistas(pasta, workers=trabalhadores, limite=limite_local)
         minimo_art = int(getattr(args, "minimo", 1) or 1)
+        lista_sem_minimo = lista
         lista = [(nome, total) for nome, total in lista if total >= minimo_art]
+        examinados_art = (
+            min(len(todos_artistas), limite_local) if limite_local is not None else len(todos_artistas)
+        )
+        truncado_art = limite_local is not None and len(todos_artistas) > limite_local
         if getattr(args, "ordenar", "faixas") == "nome":
             lista = sorted(lista, key=lambda item: item[0].lower())
         conta: list[str] = []
         aviso_conta = ""
-        # --force relê os favoritos da conta mesmo com --sem-sincronizar
-        # (conflito explícito vira erro, não silêncio).
-        if getattr(args, "force", False) and getattr(args, "sem_sincronizar", False):
-            raise DeezerUltraError("artists: --force (relê a conta) com --sem-sincronizar não combinam")
+        # Leitura: --force é no-op documentado e nunca vence
+        # --sem-sincronizar (force não substitui flag explícita).
+        if truncado_art:
+            aviso_conta = (
+                f"vista parcial (--limit {limite_local} de {len(todos_artistas)} arquivo(s)); "
+                "--minimo pode esconder artista fora do recorte"
+            )
         if not getattr(args, "sem_sincronizar", False) and auth.tem_login(_pasta_perfil(args)):
             try:
                 conta = [a.titulo for a in _cliente(args, settings).favoritos_artistas() if a.titulo]
@@ -8879,14 +9507,35 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 aviso_conta = f"favoritos da conta indisponíveis: {exc}"
             if not conta and not aviso_conta:
                 aviso_conta = "favoritos da conta indisponíveis nesta sessão; só biblioteca local"
+        # Conta sem duplicar caixa: "ARTISTA" favorito = "Artista" local.
+        _vistos_conta: set[str] = set()
+        conta_unica: list[str] = []
+        for nome_conta in conta:
+            chave_conta = nome_conta.casefold()
+            if chave_conta not in _vistos_conta:
+                _vistos_conta.add(chave_conta)
+                conta_unica.append(nome_conta)
+        conta = conta_unica
         if getattr(args, "modo", "alfabetica") == "sorteio":
             import random
 
-            nomes = sorted({nome for nome, _t in lista} | set(conta), key=str.lower)
+            _por_chave = {nome.casefold(): nome for nome, _t in lista}
+            for nome_conta in conta:
+                _por_chave.setdefault(nome_conta.casefold(), nome_conta)
+            nomes = sorted(_por_chave.values(), key=str.lower)
             if quer_json:
                 print(
                     json.dumps(
-                        {"sorteado": random.choice(nomes) if nomes else None, "aviso": aviso_conta or None},
+                        {
+                            "sorteado": random.choice(nomes) if nomes else None,
+                            "aviso": aviso_conta or None,
+                            "total_arquivos": len(todos_artistas),
+                            "examinados": examinados_art,
+                            "truncado": truncado_art,
+                            "limite": limite_local,
+                            "minimo": minimo_art,
+                            "erros_varredura": erros_varredura_art,
+                        },
                         ensure_ascii=False,
                     )
                 )
@@ -8910,25 +9559,46 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         status_conclusao="atencao",
                     )
                 )
-            return 0
+            return 1 if erros_varredura_art else 0
         if quer_json:
             print(
                 json.dumps(
-                    {"biblioteca": lista, "conta": conta, "aviso": aviso_conta or None},
+                    {
+                        "biblioteca": lista,
+                        "conta": conta,
+                        "aviso": aviso_conta or None,
+                        "total_arquivos": len(todos_artistas),
+                        "examinados": examinados_art,
+                        "truncado": truncado_art,
+                        "limite": limite_local,
+                        "minimo": minimo_art,
+                        "artistas_antes_minimo": len(lista_sem_minimo),
+                        "erros_varredura": erros_varredura_art,
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
             )
+            return 1 if erros_varredura_art else 0
         else:
+            _locais_chave = {nome.casefold() for nome, _t in lista}
             itens_artistas = [
                 (nome, "inalterado", [("Faixas", f"{total} faixa(s)")]) for nome, total in lista
             ] + [
-                (nome, "info", [("Origem", "favorito da conta")]) for nome in conta if nome not in dict(lista)
+                (nome, "info", [("Origem", "favorito da conta")])
+                for nome in conta
+                if nome.casefold() not in _locais_chave
             ]
             blocos_artistas: list = [
                 ap.painel(
                     "ARTISTAS",
-                    pares=[("Pasta", _curto(pasta)), ("Biblioteca", len(lista)), ("Conta", len(conta))],
+                    pares=[
+                        ("Pasta", _curto(pasta)),
+                        ("Arquivos", _rotulo_truncado(len(todos_artistas), examinados_art, limite_local)),
+                        ("Biblioteca", len(lista)),
+                        ("Conta", len(conta)),
+                        ("Mínimo", minimo_art),
+                    ],
                 ),
                 ap.legenda_cores(),
                 *_retro.blocos_itens_simples(ap, itens_artistas),
@@ -8952,18 +9622,104 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             )
             _retro.emitir(*blocos_artistas)
+            return 1 if erros_varredura_art else 0
     elif args.comando == "inspect":
-        from deezer_dl.biblioteca.local import auditar_arquivo, espectro_arquivo
+        from deezer_dl.biblioteca.inspect_detalhe import (
+            detalhe_arquivo,
+            espectro_detalhado,
+            grafico_espectro_html,
+            integridade_volume,
+            link_destino,
+            qualidade_real,
+        )
+        from deezer_dl.biblioteca.local import _primeira, _tags, auditar_arquivo
         from deezer_dl.cli.navegador import caminho_curto
         from deezer_dl.ui import retroativos as _retro
 
-        total_inspect = len(listar_audio(pasta)) or 1
-        alvos = listar_audio(pasta)
-        if limite_local is not None:
-            alvos = alvos[:limite_local]
-        if not alvos and os.path.isdir(pasta):
+        # --abrir: pasta (legado) ou link gravado; JSON continua puro
+        # (resultado vai em campo, aviso humano no stderr).
+        abrir_destino = str(getattr(args, "abrir", "") or "")
+        resultado_abrir: dict[str, object] | None = None
+        erro_abrir = ""
+        if abrir_destino:
+            alvo_abrir = ""
+            if abrir_destino == "pasta":
+                alvo_abrir = pasta if os.path.isdir(pasta) else os.path.dirname(os.path.abspath(pasta))
+            elif os.path.isfile(pasta):
+                alvo_abrir = link_destino(pasta, abrir_destino)
+                if not alvo_abrir:
+                    erro_abrir = (
+                        f"este arquivo não tem o link '{abrir_destino}'; "
+                        "rode dzdl tags nele p/ gravar os links"
+                    )
+            else:
+                erro_abrir = f"--abrir {abrir_destino} precisa de um arquivo, não de uma pasta"
+            if alvo_abrir and not dry:
+                try:
+                    import shutil
+                    import subprocess
+
+                    if paths_mod.eh_ios() and abrir_destino == "pasta":
+                        resultado_abrir = {
+                            "destino": abrir_destino,
+                            "alvo": alvo_abrir,
+                            "aberto": False,
+                            "motivo": "iOS/a-Shell: a pasta já está no aparelho",
+                        }
+                    elif os.name == "nt":
+                        os.startfile(alvo_abrir)  # type: ignore[attr-defined]
+                        resultado_abrir = {"destino": abrir_destino, "alvo": alvo_abrir, "aberto": True}
+                    else:
+                        abridor = (
+                            "open"
+                            if sys.platform == "darwin" or paths_mod.eh_ios()
+                            else "termux-open"
+                            if shutil.which("termux-open")
+                            else "xdg-open"
+                        )
+                        subprocess.Popen([abridor, alvo_abrir])
+                        resultado_abrir = {"destino": abrir_destino, "alvo": alvo_abrir, "aberto": True}
+                except OSError as exc:
+                    erro_abrir = f"não consegui abrir {alvo_abrir}: {exc}"
+            elif alvo_abrir:
+                resultado_abrir = {
+                    "destino": abrir_destino,
+                    "alvo": alvo_abrir,
+                    "aberto": False,
+                    "motivo": "dry-run: nada aberto",
+                }
+            if erro_abrir and not quer_json:
+                _aviso(f"Inspect: {erro_abrir}", erro=True)
+            elif resultado_abrir and resultado_abrir.get("aberto") and not quer_json:
+                _linha(f"Inspect: aberto: {resultado_abrir['alvo']}")
+
+        unico = os.path.isfile(pasta)
+        todos_inspect, erros_varredura_inspect = listar_audio_com_erros(pasta)
+        if unico and not todos_inspect:
+            todos_inspect = [pasta]
+        total_inspect = len(todos_inspect)
+        alvos = todos_inspect[:limite_local] if limite_local is not None else todos_inspect
+        truncado_inspect = limite_local is not None and total_inspect > limite_local
+        if not alvos:
             if quer_json:
-                print(json.dumps({"arquivos": [], "erros": []}, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {
+                            "arquivos": [],
+                            "erros": [],
+                            "comparacao": [],
+                            "total_arquivos": 0,
+                            "examinados": 0,
+                            "truncado": False,
+                            "limite": limite_local,
+                            "erros_varredura": erros_varredura_inspect,
+                            "abrir": resultado_abrir,
+                            "erro_abrir": erro_abrir or None,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             else:
                 _retro.emitir(
                     ap.resumo(
@@ -8973,16 +9729,20 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         status_conclusao="atencao",
                     )
                 )
-            return 0
-        alvos = alvos or [pasta]
-        quer_espectro = bool(getattr(args, "espectro", False)) and not getattr(args, "sem_espectro", False)
+            return 1 if erro_abrir or erros_varredura_inspect else 0
         quer_auditar = bool(getattr(args, "auditar", False) or getattr(args, "force", False))
+        quer_completo = bool(getattr(args, "completo", False))
+        # Igual qobuz: arquivo (ou escolhido no navegador) detalhado
+        # por padrão, espectro incluído; pasta resume/audita e só
+        # faz espectro de todos com --espectro explícito (custo).
+        detalhado = unico or quer_completo
+        quer_espectro = not getattr(args, "sem_espectro", False) and (
+            unico or bool(getattr(args, "espectro", False))
+        )
 
         def _inspecionar_um(caminho: str) -> tuple[str, dict[str, object] | None, str]:
             try:
                 dados_um = inspecionar(caminho)
-                from deezer_dl.biblioteca.local import _primeira, _tags
-
                 tags_um = _tags(caminho)
                 dados_um["explicita"] = _primeira(tags_um, "explicit").lower() in (
                     "1",
@@ -8992,258 +9752,575 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
                 dados_um["deezer_id"] = _primeira(tags_um, "deezer_id")
                 dados_um["isrc"] = _primeira(tags_um, "isrc")
-                if quer_auditar:
-                    dados_um["problemas"] = auditar_arquivo(caminho, dados_um)
+                dados_um["problemas"] = auditar_arquivo(caminho, dados_um)
+                if detalhado or quer_auditar:
+                    detalhe = detalhe_arquivo(caminho, dados_um)
+                    if detalhado:
+                        dados_um["detalhe"] = detalhe
+                    dados_um["auditoria_qualidade"] = detalhe["auditoria_qualidade"]
+                if quer_completo:
+                    dados_um["integridade"] = integridade_volume(
+                        caminho, ffmpeg_location=settings.ffmpeg_location
+                    )
                 if quer_espectro:
-                    dados_um["espectro"] = espectro_arquivo(caminho, ffmpeg_location=settings.ffmpeg_location)
+                    dados_um["espectro"] = espectro_detalhado(
+                        caminho, dados_um, ffmpeg_location=settings.ffmpeg_location
+                    )
                 return caminho, dados_um, ""
-            except ValueError as exc:
+            except Exception as exc:  # um arquivo ruim não derruba o resumo
                 return caminho, None, str(exc)
 
         inspecionados = _paralelo_limite(alvos, _inspecionar_um, trabalhadores)
         erros_inspect: list[tuple[str, str]] = []
         resultados: list[dict[str, object]] = []
-        # Comparação: segundo arquivo/pasta, campo a campo (só diff).
+        for caminho, dados, erro in inspecionados:
+            if dados is None:
+                exibido_erro = (
+                    os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
+                )
+                erros_inspect.append((exibido_erro, erro))
+            else:
+                resultados.append(dados)
+
+        # Comparação: segundo arquivo/pasta por caminho relativo
+        # (basename repetido em subpastas não colide); sem segundo,
+        # simula o retag do catálogo igual ao qobuz (só leitura).
         comparacao_inspect: list[dict[str, object]] = []
+        erros_comparacao: list[str] = []
         if getattr(args, "comparar", False):
             outro = os.path.expanduser(getattr(args, "comparar_com", "") or "")
-            if not outro or not os.path.exists(outro):
-                raise DeezerUltraError("inspect --comparar precisa do segundo arquivo/pasta existente")
-            alvos_outro = listar_audio(outro) or [outro]
-            dados_outro = {}
-            for caminho_outro in alvos_outro:
-                try:
-                    dados_outro[os.path.basename(caminho_outro)] = inspecionar(caminho_outro)
-                except ValueError:
-                    continue
-            for caminho, dados, _erro in inspecionados:
-                if dados is None:
-                    continue
-                par = dados_outro.get(os.path.basename(caminho))
-                if par is None and len(alvos_outro) == 1:
-                    par = next(iter(dados_outro.values()), None)
-                if par is None:
-                    comparacao_inspect.append({"arquivo": caminho, "diff": ["sem par no outro lado"]})
-                    continue
-                diffs = [
-                    f"{campo}: {dados.get(campo)!r} != {par.get(campo)!r}"
-                    for campo in (
-                        "formato",
-                        "artista",
-                        "titulo",
-                        "album",
-                        "sample_rate",
-                        "bit_depth",
-                        "bitrate",
-                        "canais",
-                        "tem_capa",
-                        "tem_letra",
+            if outro:
+                if not os.path.exists(outro):
+                    raise DeezerUltraError("inspect --comparar: segundo arquivo/pasta não encontrado")
+                outro_abs = os.path.abspath(outro)
+                alvos_outro, erros_outro = listar_audio_com_erros(outro_abs)
+                if os.path.isfile(outro_abs) and not alvos_outro:
+                    alvos_outro = [outro_abs]
+                erros_comparacao.extend(erros_outro)
+                raiz_outro = outro_abs if os.path.isdir(outro_abs) else os.path.dirname(outro_abs)
+                raiz_local = pasta if os.path.isdir(pasta) else os.path.dirname(pasta)
+
+                def _chave_rel(caminho: str, raiz: str) -> str:
+                    import unicodedata
+
+                    return unicodedata.normalize("NFC", os.path.relpath(caminho, raiz)).casefold()
+
+                dados_outro: dict[str, dict[str, object]] = {}
+                for caminho_outro in alvos_outro:
+                    try:
+                        dados_par = inspecionar(caminho_outro)
+                        tags_par = _tags(caminho_outro)
+                        dados_par["deezer_id"] = _primeira(tags_par, "deezer_id")
+                        dados_par["isrc"] = _primeira(tags_par, "isrc")
+                        dados_outro[_chave_rel(caminho_outro, raiz_outro)] = dados_par
+                    except Exception as exc:
+                        erros_comparacao.append(f"{caminho_outro}: {exc}")
+                for caminho, dados, _erro in inspecionados:
+                    if dados is None:
+                        continue
+                    par = dados_outro.get(_chave_rel(caminho, raiz_local))
+                    if par is None and len(alvos) == 1 and len(alvos_outro) == 1:
+                        par = next(iter(dados_outro.values()), None)
+                    if par is None:
+                        comparacao_inspect.append({"arquivo": caminho, "diff": ["sem par no outro lado"]})
+                        continue
+                    diffs = [
+                        f"{campo}: {dados.get(campo)!r} != {par.get(campo)!r}"
+                        for campo in (
+                            "formato",
+                            "artista",
+                            "titulo",
+                            "album",
+                            "sample_rate",
+                            "bit_depth",
+                            "bitrate",
+                            "canais",
+                            "tem_capa",
+                            "tem_letra",
+                            "deezer_id",
+                            "isrc",
+                        )
+                        if dados.get(campo) != par.get(campo)
+                    ]
+                    comparacao_inspect.append({"arquivo": caminho, "diff": diffs})
+            else:
+                detalhes_sim: dict[str, list[tuple[str, list[str]]]] = {}
+                com_id = [c for c in alvos if _primeira(_tags(c), "deezer_id")]
+                sem_id = [c for c in alvos if c not in set(com_id)]
+                for caminho_sem in sem_id:
+                    comparacao_inspect.append(
+                        {
+                            "arquivo": caminho_sem,
+                            "diff": ["sem DEEZER_ID: catálogo não casa este arquivo"],
+                        }
                     )
-                    if dados.get(campo) != par.get(campo)
-                ]
-                comparacao_inspect.append({"arquivo": caminho, "diff": diffs})
+                if com_id:
+                    _alt, erros_sim, _grupos = _tags_catalogo_retroativas(
+                        args,
+                        settings,
+                        pasta if os.path.isdir(pasta) else os.path.dirname(pasta),
+                        com_id,
+                        multi=settings.multi_value_tags,
+                        dry_run=True,
+                        omitir=(),
+                        trabalhadores=trabalhadores,
+                        detalhes=detalhes_sim,
+                    )
+                    erros_comparacao.extend(erros_sim)
+                    diffs_por_rel = {rel: diffs for itens in detalhes_sim.values() for rel, diffs in itens}
+                    for caminho_id in com_id:
+                        rel = (
+                            _curto(caminho_id, pasta)
+                            if os.path.isdir(pasta)
+                            else os.path.basename(caminho_id)
+                        )
+                        comparacao_inspect.append({"arquivo": caminho_id, "diff": diffs_por_rel.get(rel, [])})
         elif getattr(args, "comparar_com", ""):
             raise DeezerUltraError("inspect: segundo caminho só com --comparar (nada foi ignorado)")
-        if getattr(args, "abrir", False) and not dry:
-            import subprocess
 
-            alvo_abrir = pasta if os.path.isdir(pasta) else os.path.dirname(os.path.abspath(pasta))
-            if paths_mod.eh_ios():
-                _linha("Inspect: --abrir no iOS/a-Shell nada abre (pasta já está no aparelho)")
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", alvo_abrir])
-            elif os.name == "nt":
-                os.startfile(alvo_abrir)  # type: ignore[attr-defined]
-            else:
-                subprocess.Popen(["xdg-open", alvo_abrir])
-        blocos_inspect: list = [
-            ap.painel(
-                "INSPECT",
-                pares=[
-                    ("Pasta", _curto(pasta)),
-                    ("Arquivos", f"{len(alvos)} examinado(s) de {total_inspect}"),
-                    ("Modo", "completo" if getattr(args, "completo", False) else "resumo por arquivo"),
-                    ("Auditoria", "sim" if quer_auditar else "não (--auditar)"),
-                    ("Espectro", "sim" if quer_espectro else "não (--espectro)"),
-                ],
-            ),
-            ap.legenda_cores(),
-        ]
-        itens_inspect = []
-        indices_inspect: list[int] = []
-        for posicao, (caminho, dados, erro) in enumerate(inspecionados, 1):
-            exibido = os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
-            if exibido.startswith(".." + os.sep):
-                exibido = caminho_curto(caminho)
-            if dados is None:
-                erros_inspect.append((exibido, erro))
-                if not quer_json and not getattr(args, "resumo", False):
-                    itens_inspect.append((_nome_musica_artista(caminho), "erro", [erro]))
-                    indices_inspect.append(posicao)
-                continue
-            resultados.append(dados)
-            if quer_json or getattr(args, "resumo", False):
-                continue
-            qualidade = str(dados["formato"]).upper()
-            if dados["bit_depth"] and dados["sample_rate"]:
-                qualidade += f" {dados['bit_depth']}bit/{int(str(dados['sample_rate'])) / 1000:g}kHz".replace(
-                    ".", ","
-                )
-            try:
-                from ultra_core.qualidade import sondar_qualidade
+        # Gráfico do espectro: só arquivo único no terminal (não em
+        # JSON/dry-run), ao lado do áudio, caminho no relatório.
+        grafico = ""
+        if unico and quer_espectro and not quer_json and not dry and resultados:
+            espectro_um = resultados[0].get("espectro")
+            if isinstance(espectro_um, dict) and espectro_um.get("disponivel"):
+                try:
+                    grafico = grafico_espectro_html(pasta, espectro_um)
+                except OSError as exc:
+                    erros_inspect.append((os.path.basename(pasta), f"gráfico não gravado: {exc}"))
 
-                sonda = sondar_qualidade(caminho)
-                if sonda is not None and sonda.bitrate_kbps:
-                    qualidade += f" {sonda.bitrate_kbps}kbps"
-            except Exception:
-                pass
-            nome = " - ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
-            if dados.get("explicita"):
-                nome += " [E]"
-            detalhes_inspect: list = [
-                ("Faixa", nome or "-"),
-                ("Álbum", str(dados["album"]) or "-"),
-                ("Qualidade", qualidade),
-                ("Capa", "embutida" if dados.get("tem_capa") else "ausente"),
-                ("Letra", "embutida" if dados["tem_letra"] else "ausente"),
-                ("Tags", f"{dados.get('total_tags', 0)} campo(s)"),
-            ]
-            problemas = [str(x) for x in dados.get("problemas") or []]
-            if problemas:
-                detalhes_inspect.append(("Problemas", "; ".join(problemas)))
-            espectro = dados.get("espectro")
-            if isinstance(espectro, dict):
-                if espectro.get("disponivel"):
-                    bandas = espectro.get("bandas_pct") or {}
-                    detalhes_inspect.append(
-                        (
-                            "Espectro",
-                            " ".join(f"{k} {v}%" for k, v in dict(bandas).items())
-                            + f" · pico {espectro.get('pico_hz')}Hz",
-                        )
+        formatos_inspect: dict[str, int] = {}
+        for dados in resultados:
+            formatos_inspect[str(dados["formato"])] = formatos_inspect.get(str(dados["formato"]), 0) + 1
+        com_letra = sum(1 for dados in resultados if dados["tem_letra"])
+        com_capa = sum(1 for dados in resultados if dados.get("tem_capa"))
+        com_problemas = sum(1 for dados in resultados if dados.get("problemas"))
+        duracao_total = sum(float(str(d.get("duracao") or 0)) for d in resultados)
+        tamanho_total = sum(int(str(d.get("tamanho_bytes") or 0)) for d in resultados)
+        auditoria_resumo = None
+        if quer_auditar:
+            pastas_erradas = []
+            comentarios_errados = []
+            for dados in resultados:
+                aud = dados.get("auditoria_qualidade")
+                if not isinstance(aud, dict):
+                    continue
+                if aud.get("pasta_ok") is False:
+                    pastas_erradas.append(
+                        {
+                            "arquivo": dados["caminho"],
+                            "pasta": aud.get("pasta"),
+                            "pasta_diz": aud.get("pasta_diz"),
+                            "real": aud.get("real"),
+                        }
                     )
-                else:
-                    detalhes_inspect.append(("Espectro", f"indisponível: {espectro.get('motivo')}"))
-            itens_inspect.append(
-                (
-                    nome or exibido,
-                    "atencao"
-                    if problemas or not dados.get("tem_capa") or not dados["tem_letra"]
-                    else "inalterado",
-                    detalhes_inspect,
-                )
-            )
-            indices_inspect.append(posicao)
-            if getattr(args, "completo", False):
-                from deezer_dl.biblioteca.local import _tags
+                if aud.get("comentario_ok") is False:
+                    comentarios_errados.append(
+                        {
+                            "arquivo": dados["caminho"],
+                            "comentario": aud.get("comentario_diz"),
+                            "real": aud.get("real"),
+                        }
+                    )
+            auditoria_resumo = {
+                "conferidas": len(resultados),
+                "pastas_erradas": pastas_erradas,
+                "comentarios_errados": comentarios_errados,
+            }
+        corrompidos = sum(
+            1
+            for dados in resultados
+            if isinstance(dados.get("integridade"), dict)
+            and cast(dict[str, Any], dados["integridade"]).get("ok") is False
+        )
 
-                tags_arquivo = _tags(caminho)
-                duracao = dados.get("duracao")
-                blocos_inspect.append(
-                    ap.painel(
-                        "TÉCNICO",
-                        pares=[
-                            ("Arquivo", exibido),
-                            ("Formato", qualidade),
-                            ("Codec", str(dados.get("codec") or "-")),
-                            ("Canais", str(dados.get("canais") or "-")),
-                            ("Duração", f"{float(str(duracao)):.1f}s".replace(".", ",") if duracao else "-"),
-                            (
-                                "Tamanho",
-                                f"{int(str(dados.get('tamanho_bytes') or 0)) / 1e6:.2f} MB".replace(".", ","),
-                            ),
-                        ],
-                    )
-                )
-                blocos_inspect.append(
-                    ap.painel(
-                        f"TAGS ({len(tags_arquivo)} campos)",
-                        pares=[
-                            (chave.upper(), valor if valor.strip() else "")
-                            for chave, valores in sorted(tags_arquivo.items())
-                            if chave != "comment"
-                            for valor in ["; ".join(valores)]
-                        ],
-                    )
-                )
-                comentarios = tags_arquivo.get("comment", [])
-                if comentarios:
-                    blocos_inspect.append(
-                        ap.painel("COMMENT", linhas=ap.linhas_comentario(comentarios, servico="Deezer"))
-                    )
-                links = [
-                    (chave.replace("_", " ").upper(), valores[0])
-                    for chave, valores in sorted(tags_arquivo.items())
-                    if chave.endswith("_url") and valores
-                ]
-                if links:
-                    blocos_inspect.append(ap.painel_links(links, titulo="LINKS"))
-                blocos_inspect.append(
-                    ap.painel(
-                        "CAPAS E LETRAS",
-                        pares=[
-                            ("Capa embutida", "sim" if dados.get("tem_capa") else "não"),
-                            ("Letra embutida", "sim" if dados["tem_letra"] else "não"),
-                        ],
-                    )
-                )
         if quer_json:
+            arquivos_json = []
+            for dados in resultados:
+                copia = dict(dados)
+                espectro_json = copia.get("espectro")
+                if isinstance(espectro_json, dict):
+                    # JSON sem arrays brutos da curva (igual qobuz).
+                    copia["espectro"] = {k: v for k, v in espectro_json.items() if k != "curva"}
+                arquivos_json.append(copia)
             print(
                 json.dumps(
                     {
-                        "arquivos": resultados,
+                        "arquivos": arquivos_json,
                         "erros": [{"arquivo": nome, "erro": erro} for nome, erro in erros_inspect],
                         "comparacao": comparacao_inspect,
+                        "erros_comparacao": erros_comparacao,
+                        "total_arquivos": total_inspect,
+                        "examinados": len(alvos),
+                        "truncado": truncado_inspect,
+                        "limite": limite_local,
+                        "erros_varredura": erros_varredura_inspect,
+                        "totais": {
+                            "duracao_s": round(duracao_total),
+                            "tamanho_bytes": tamanho_total,
+                            "formatos": formatos_inspect,
+                            "com_capa": com_capa,
+                            "com_letra": com_letra,
+                            "com_problemas": com_problemas,
+                            "corrompidos": corrompidos,
+                        },
+                        "auditoria": auditoria_resumo,
+                        "abrir": resultado_abrir,
+                        "erro_abrir": erro_abrir or None,
                     },
                     ensure_ascii=False,
                     indent=2,
                     default=str,
                 )
             )
-        else:
-            formatos: dict[str, int] = {}
-            for dados in resultados:
-                formatos[str(dados["formato"])] = formatos.get(str(dados["formato"]), 0) + 1
-            com_letra = sum(1 for dados in resultados if dados["tem_letra"])
-            com_capa = sum(1 for dados in resultados if dados.get("tem_capa"))
-            com_problemas = sum(1 for dados in resultados if dados.get("problemas"))
-            if itens_inspect:
+            return (
+                1
+                if erros_inspect or erros_varredura_inspect or erros_comparacao or erro_abrir or corrompidos
+                else 0
+            )
+
+        blocos_inspect: list = [
+            ap.painel(
+                "INSPECT",
+                pares=[
+                    ("Pasta" if os.path.isdir(pasta) else "Arquivo", _curto(pasta)),
+                    (
+                        "Arquivos",
+                        _rotulo_truncado(total_inspect, len(alvos), limite_local),
+                    ),
+                    (
+                        "Modo",
+                        "detalhado + completo"
+                        if detalhado and quer_completo
+                        else "detalhado"
+                        if detalhado
+                        else "resumo por arquivo",
+                    ),
+                    ("Auditoria", "sim" if quer_auditar else "não (--auditar)"),
+                    (
+                        "Espectro",
+                        "sim (autenticidade)"
+                        if quer_espectro
+                        else "não (--sem-espectro)"
+                        if getattr(args, "sem_espectro", False)
+                        else "não na pasta (--espectro p/ todos)",
+                    ),
+                ],
+            ),
+            ap.legenda_cores(),
+        ]
+        for posicao, (caminho, dados, erro) in enumerate(inspecionados, 1):
+            exibido = os.path.relpath(caminho, pasta) if os.path.isdir(pasta) else os.path.basename(caminho)
+            if exibido.startswith(".." + os.sep):
+                exibido = caminho_curto(caminho)
+            if dados is None:
                 blocos_inspect.extend(
                     _retro.blocos_itens_simples(
                         ap,
-                        itens_inspect,
-                        total_verificados=total_inspect,
-                        indices=indices_inspect,
+                        [(_nome_musica_artista(caminho), "erro", [erro])],
+                        total_verificados=total_inspect or len(alvos),
+                        indices=[posicao],
                     )
                 )
-            if comparacao_inspect:
+                continue
+            nome = " - ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
+            if dados.get("explicita"):
+                nome += " [E]"
+            detalhe = dados.get("detalhe") if isinstance(dados.get("detalhe"), dict) else {}
+            letras_det = detalhe.get("letras") if isinstance(detalhe, dict) else None
+            onde_letra = (
+                str(letras_det.get("onde"))
+                if isinstance(letras_det, dict)
+                else "embutida"
+                if dados.get("letra_embutida")
+                else "arquivo"
+                if dados.get("letra_externa")
+                else "ausente"
+            )
+            detalhes_item: list = [
+                ("Faixa", nome or "-"),
+                ("Álbum", str(dados["album"]) or "-"),
+                ("Qualidade", qualidade_real(dados)),
+                ("Capa", "embutida" if dados.get("tem_capa") else "ausente"),
+                ("Letra", onde_letra),
+                ("Tags", f"{dados.get('total_tags', 0)} campo(s)"),
+            ]
+            problemas = [str(x) for x in cast(Any, dados.get("problemas") or [])]
+            if problemas:
+                detalhes_item.append(("Problemas", "; ".join(problemas)))
+            espectro = dados.get("espectro")
+            if isinstance(espectro, dict):
+                if espectro.get("disponivel"):
+                    detalhes_item.append(
+                        (
+                            "Espectro",
+                            f"{espectro.get('veredito')} · corte {espectro.get('corte_hz')}Hz "
+                            f"de {espectro.get('nyquist_hz')}Hz "
+                            f"({espectro.get('banda_utilizada_pct')}%)",
+                        )
+                    )
+                else:
+                    detalhes_item.append(("Espectro", f"indisponível: {espectro.get('motivo')}"))
+            blocos_inspect.extend(
+                _retro.blocos_itens_simples(
+                    ap,
+                    [
+                        (
+                            nome or exibido,
+                            "atencao"
+                            if problemas or not dados.get("tem_capa") or not dados["tem_letra"]
+                            else "inalterado",
+                            detalhes_item,
+                        )
+                    ],
+                    total_verificados=total_inspect or len(alvos),
+                    indices=[posicao],
+                )
+            )
+            if not detalhado or not isinstance(detalhe, dict) or not detalhe:
+                continue
+            blocos_inspect.append(
+                ap.painel(
+                    "TÉCNICO",
+                    pares=[(str(k), str(v)) for k, v in cast(Any, detalhe.get("tecnico", []))],
+                )
+            )
+            grupos_tags = detalhe.get("grupos_tags") or {}
+            total_campos = sum(len(v) for v in cast(Any, grupos_tags).values()) + len(
+                cast(Any, detalhe.get("outras_tags") or [])
+            )
+            for nome_grupo, pares_grupo in cast(Any, grupos_tags).items():
                 blocos_inspect.append(
                     ap.painel(
-                        "COMPARAÇÃO",
+                        f"TAGS — {str(nome_grupo).upper()}",
+                        pares=[(str(k), str(v)) for k, v in pares_grupo],
+                    )
+                )
+            if detalhe.get("outras_tags"):
+                blocos_inspect.append(
+                    ap.painel(
+                        f"OUTRAS TAGS ({total_campos} campos no total)",
+                        pares=[(str(k), str(v)) for k, v in cast(Any, detalhe["outras_tags"])],
+                    )
+                )
+            comentarios = detalhe.get("comment") or []
+            if comentarios:
+                blocos_inspect.append(
+                    ap.painel("COMMENT", linhas=ap.linhas_comentario(comentarios, servico="Deezer"))
+                )
+            links = detalhe.get("links") or []
+            if links:
+                blocos_inspect.append(ap.painel("LINKS", pares=[("Links", str(len(links)))]))
+                blocos_inspect.append(ap.painel_links([(str(k), str(v)) for k, v in links], titulo="LINKS"))
+            capas_det = detalhe.get("capas") or []
+            pares_capas: list[tuple[str, str]] = []
+            for indice_capa, capa in enumerate(cast(Any, capas_det), 1):
+                dimensoes = (
+                    f"{capa.get('largura')}×{capa.get('altura')}"
+                    if capa.get("largura") and capa.get("altura")
+                    else "dimensões ?"
+                )
+                avisos_capa = ", ".join(capa.get("avisos") or [])
+                pares_capas.append(
+                    (
+                        f"Capa {indice_capa}",
+                        f"{capa.get('tipo')} · {capa.get('mime')} · {dimensoes} · "
+                        f"{round(int(str(capa.get('bytes') or 0)) / 1000)} KB"
+                        + (f" · ⚠ {avisos_capa}" if avisos_capa else ""),
+                    )
+                )
+            if not pares_capas:
+                pares_capas = [("Capa embutida", "não")]
+            blocos_inspect.append(ap.painel("CAPAS", pares=pares_capas))
+            pares_letras: list[tuple[str, str]] = [("Onde", onde_letra)]
+            if isinstance(letras_det, dict):
+                for rotulo_letra, chave_letra in (
+                    ("Embutida", "embutida"),
+                    ("Embutida TTML", "embutida_ttml"),
+                ):
+                    resumo_letra = letras_det.get(chave_letra)
+                    if isinstance(resumo_letra, dict):
+                        pares_letras.append(
+                            (
+                                rotulo_letra,
+                                f"{resumo_letra.get('formato')} · "
+                                f"{'sincronizada' if resumo_letra.get('sincronizada') else 'sem sincronia'} · "
+                                f"{resumo_letra.get('linhas')} linha(s)",
+                            )
+                        )
+                        for linha_previa in resumo_letra.get("previa") or []:
+                            pares_letras.append(("Prévia", str(linha_previa)))
+                for externa in letras_det.get("externas") or []:
+                    if isinstance(externa, dict):
+                        pares_letras.append(
+                            (
+                                str(externa.get("arquivo")),
+                                f"{externa.get('formato')} · "
+                                f"{'sincronizada' if externa.get('sincronizada') else 'sem sincronia'} · "
+                                f"{externa.get('linhas')} linha(s)",
+                            )
+                        )
+            blocos_inspect.append(ap.painel("LETRAS", pares=pares_letras))
+            diagnostico = detalhe.get("diagnostico") or []
+            if diagnostico:
+                blocos_inspect.append(
+                    ap.painel(
+                        "DIAGNÓSTICO",
                         linhas=[
-                            f"{_nome_musica_artista(str(item['arquivo']))}: "
-                            + ("; ".join(str(d) for d in item["diff"]) if item["diff"] else "igual")  # type: ignore[attr-defined]
-                            for item in comparacao_inspect
+                            f"{item.get('problema')}" + (f" — {item.get('dica')}" if item.get("dica") else "")
+                            for item in cast(Any, diagnostico)
+                            if isinstance(item, dict)
                         ],
                     )
                 )
+            aud_qual = detalhe.get("auditoria_qualidade") or {}
+            if isinstance(aud_qual, dict):
+                blocos_inspect.append(
+                    ap.painel(
+                        "AUDITORIA DE QUALIDADE",
+                        pares=[
+                            ("Áudio real", str(aud_qual.get("real") or "-")),
+                            (
+                                "Pasta diz",
+                                f"{aud_qual.get('pasta_diz') or 'nada'}"
+                                + (
+                                    ""
+                                    if aud_qual.get("pasta_ok") is None
+                                    else " ✓"
+                                    if aud_qual.get("pasta_ok")
+                                    else " ✗ diferente do áudio"
+                                ),
+                            ),
+                            (
+                                "COMMENT diz",
+                                f"{aud_qual.get('comentario_diz') or 'nada'}"
+                                + (
+                                    ""
+                                    if aud_qual.get("comentario_ok") is None
+                                    else " ✓"
+                                    if aud_qual.get("comentario_ok")
+                                    else " ✗ diferente do áudio"
+                                ),
+                            ),
+                        ],
+                    )
+                )
+            integridade = dados.get("integridade")
+            if isinstance(integridade, dict):
+                if integridade.get("disponivel") and integridade.get("ok"):
+                    pares_int = [
+                        ("Decode inteiro", "sem erro"),
+                        (
+                            "Volume integrado",
+                            f"{integridade.get('lufs_integrado')} LUFS"
+                            if integridade.get("lufs_integrado") is not None
+                            else "-",
+                        ),
+                        (
+                            "True peak",
+                            f"{integridade.get('true_peak_dbfs')} dBFS"
+                            if integridade.get("true_peak_dbfs") is not None
+                            else "-",
+                        ),
+                    ]
+                    if integridade.get("clipping"):
+                        pares_int.append(("Aviso", "pico perto de 0 dBFS (risco de clipping)"))
+                else:
+                    pares_int = [("Integridade", str(integridade.get("motivo") or "indisponível"))]
+                blocos_inspect.append(ap.painel("INTEGRIDADE E VOLUME", pares=pares_int))
+            if isinstance(espectro, dict):
+                if espectro.get("disponivel"):
+                    bandas = espectro.get("bandas_pct") or {}
+                    pares_esp = [
+                        ("Veredito", str(espectro.get("veredito"))),
+                        ("Corte detectado", f"{espectro.get('corte_hz')} Hz"),
+                        ("Nyquist esperado", f"{espectro.get('nyquist_hz')} Hz"),
+                        ("Banda utilizada", f"{espectro.get('banda_utilizada_pct')}%"),
+                        (
+                            "Bandas",
+                            " ".join(f"{k} {v}%" for k, v in dict(bandas).items()),
+                        ),
+                        ("Mensagem", str(espectro.get("mensagem") or "")),
+                    ]
+                    if grafico and unico:
+                        pares_esp.append(("Gráfico", caminho_curto(grafico)))
+                    blocos_inspect.append(ap.painel("ESPECTRO / AUTENTICIDADE", pares=pares_esp))
+                else:
+                    blocos_inspect.append(
+                        ap.painel(
+                            "ESPECTRO / AUTENTICIDADE",
+                            pares=[("Indisponível", str(espectro.get("motivo") or ""))],
+                        )
+                    )
+        if comparacao_inspect or erros_comparacao:
+            linhas_comp = [
+                f"{_nome_musica_artista(str(item['arquivo']))}: "
+                + ("; ".join(str(d) for d in item["diff"]) if item["diff"] else "igual")  # type: ignore[attr-defined]
+                for item in comparacao_inspect
+            ] + [f"erro: {erro}" for erro in erros_comparacao]
+            blocos_inspect.append(ap.painel("COMPARAÇÃO", linhas=linhas_comp))
+        if auditoria_resumo is not None and not unico:
             blocos_inspect.append(
-                ap.resumo(
-                    "Resumo",
-                    [
-                        ("Arquivos", len(resultados), "inspecionado(s)"),
-                        ("Formatos", ", ".join(f"{k} ×{v}" for k, v in sorted(formatos.items())) or "-", ""),
-                        ("Com capa", com_capa, "arquivo(s)"),
-                        ("Com letra", com_letra, "arquivo(s)"),
-                        ("Com problemas", com_problemas, "arquivo(s)"),
-                        ("Erros", len(erros_inspect), "arquivo(s) ilegível(is)"),
+                ap.painel(
+                    "AUDITORIA DE QUALIDADE",
+                    pares=[
+                        ("Faixas conferidas", str(auditoria_resumo["conferidas"])),
+                        (
+                            "Pasta com qualidade errada",
+                            str(len(auditoria_resumo["pastas_erradas"])),  # type: ignore[arg-type]
+                        ),
+                        (
+                            "COMMENT diferente do áudio",
+                            str(len(auditoria_resumo["comentarios_errados"])),  # type: ignore[arg-type]
+                        ),
                     ],
-                    conclusao=f"Inspect: {len(resultados)} arquivo(s), {len(erros_inspect)} erro(s)",
-                    status_conclusao="atencao" if erros_inspect or com_problemas else "inalterado",
+                    linhas=[
+                        f"pasta diz {item['pasta_diz']} · real {item['real']} ({_nome_musica_artista(str(item['arquivo']))})"
+                        for item in cast(Any, auditoria_resumo["pastas_erradas"])
+                    ]
+                    + [
+                        f"COMMENT diz {item['comentario']} · real {item['real']} ({_nome_musica_artista(str(item['arquivo']))})"
+                        for item in cast(Any, auditoria_resumo["comentarios_errados"])
+                    ],
                 )
             )
-            _retro.emitir(*blocos_inspect)
-        return 1 if erros_inspect else 0
+        blocos_inspect.append(
+            ap.painel(
+                "TOTAIS",
+                pares=[
+                    ("Faixas lidas", f"{len(resultados)} de {total_inspect}"),
+                    ("Duração total", f"{int(duracao_total // 60)}:{int(duracao_total % 60):02d}"),
+                    ("Tamanho total", f"{tamanho_total / 1e6:.2f} MB".replace(".", ",")),
+                    (
+                        "Formatos",
+                        ", ".join(f"{k.upper()} ×{v}" for k, v in sorted(formatos_inspect.items())) or "-",
+                    ),
+                ],
+            )
+        )
+        blocos_inspect.append(
+            ap.resumo(
+                "Resumo",
+                [
+                    ("Arquivos", len(resultados), "inspecionado(s)"),
+                    ("Com capa", com_capa, "arquivo(s)"),
+                    ("Com letra", com_letra, "arquivo(s)"),
+                    ("Com problemas", com_problemas, "arquivo(s)"),
+                    ("Corrompidos", corrompidos, "arquivo(s)"),
+                    ("Erros", len(erros_inspect) + len(erros_varredura_inspect), "arquivo(s) ilegível(is)"),
+                ],
+                conclusao=f"Inspect: {len(resultados)} arquivo(s), {len(erros_inspect)} erro(s)",
+                status_conclusao="atencao"
+                if erros_inspect or com_problemas or corrompidos or erro_abrir
+                else "inalterado",
+            )
+        )
+        _retro.emitir(*blocos_inspect)
+        return (
+            1
+            if erros_inspect or erros_varredura_inspect or erros_comparacao or erro_abrir or corrompidos
+            else 0
+        )
     elif args.comando == "tags":
         if getattr(args, "undo", False):
             return _desfazer_retroativo(args, pasta, "tags", settings)
@@ -9313,7 +10390,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # ReplayGain pendente (sem FFmpeg) ou com erro nunca vira
         # "feito" só porque o retag deu certo. --covers-only
         # sozinho não zera estado nenhum.
-        catalogo_tags = listar_audio(pasta)
+        catalogo_tags, erros_varredura_tags = listar_audio_com_erros(pasta)
         quer_retag = not getattr(args, "covers_only", False)
         preservar_numeracao = bool(getattr(args, "preserve_track_numbers", False))
         # Preservação explícita vence a preferência persistida de
@@ -9336,6 +10413,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 "multi" if multi else "single",
                 "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
+                "capa:" + str(settings.cover_priority),
+                "embed" if settings.embed_art else "sem-embed",
+                "mb" if settings.musicbrainz else "sem-mb",
             ]
         )
         progresso_tags = None
@@ -9346,6 +10426,12 @@ def _cmd_local(args: argparse.Namespace) -> int:
         arquivos_catalogo: list[str] = []
         progresso_capas = None
         capas_concluidas: set[str] = set()
+        progresso_mb = None
+        arquivos_mb: list[str] = []
+        quer_mb = bool(settings.musicbrainz and quer_retag and not getattr(args, "covers_only", False))
+        if quer_mb and getattr(args, "offline", False) and not getattr(args, "musicbrainz", False):
+            _aviso("MusicBrainz: ligado na config, mas --offline pula a consulta nesta rodada.")
+            quer_mb = False
         quer_catalogo = quer_retag and not getattr(args, "offline", False)
         if quer_retag:
             progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
@@ -9369,6 +10455,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
             progresso_rg, arquivos_rg, _pulados_rg = _progresso_retroativo(
                 args, pasta, "replaygain", catalogo_tags, dry=dry, forcar=forcar_tags
             )
+        if quer_mb:
+            progresso_mb, arquivos_mb, _pulados_mb = _progresso_retroativo(
+                args, pasta, modo_tags + ":musicbrainz", catalogo_tags, dry=dry, forcar=forcar_tags
+            )
+            from deezer_dl.biblioteca.local import _primeira as _primeira_mb
+            from deezer_dl.biblioteca.local import _tags as _tags_mb_filtro
+
+            arquivos_mb = [c for c in arquivos_mb if _primeira_mb(_tags_mb_filtro(c), "isrc")]
         # Pulado = nenhuma etapa pedida precisa dele. --limit corta
         # os arquivos tocados pelo comando (união das etapas, na
         # ordem do catálogo); o cálculo do retag continua no
@@ -9400,23 +10494,21 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     args, pasta, modo_tags + ":capas-forcadas", arquivos_capas, dry=dry, forcar=forcar_tags
                 )
                 capas_concluidas = _antes_capas - set(arquivos_capas)
-        candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo) | set(arquivos_capas)
-        candidatos_retag = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
+        candidatos = (
+            set(arquivos_tags)
+            | set(arquivos_rg)
+            | set(arquivos_catalogo)
+            | set(arquivos_capas)
+            | set(arquivos_mb)
+        )
+        candidatos_retag = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo) | set(arquivos_mb)
         pulados = len(catalogo_tags) - len(candidatos_retag) if (quer_retag or calcular_rg) else 0
         # Quem o filtro pulou já tinha o retag feito: etapa posterior
         # que regrava o arquivo (capa/ReplayGain) renova a assinatura
         # do checkpoint dele sem refazer o retag. Candidato que
         # falhou ou ficou fora do --limit nunca entra aqui (fora do
         # limite continua candidato, só não é tocado agora).
-        # Snapshot p/ --undo antes de gravar (lote só guarda quem mudar).
         snapshot_tags = {}
-        if not dry and candidatos:
-            from deezer_dl.biblioteca import desfazer as _desfazer_mod
-
-            snapshot_tags = _desfazer_mod.snapshot_arquivos(sorted(candidatos))
-            _fechar_undo_tags = _desfazer_mod.registrar_fechamento(
-                _diario_undo(args, "tags"), pasta, snapshot_tags
-            )
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
         catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
@@ -9432,7 +10524,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             )
             progressos = [
                 p
-                for p in (progresso_tags, progresso_catalogo, progresso_rg, progresso_capas)
+                for p in (progresso_tags, progresso_catalogo, progresso_rg, progresso_capas, progresso_mb)
                 if p is not None
             ]
 
@@ -9447,6 +10539,24 @@ def _cmd_local(args: argparse.Namespace) -> int:
             arquivos_rg = [c for c in arquivos_rg if c in tocados]
             arquivos_catalogo = [c for c in arquivos_catalogo if c in tocados]
             arquivos_capas = [c for c in arquivos_capas if c in tocados]
+            arquivos_mb = [c for c in arquivos_mb if c in tocados]
+        tocados_tags = (
+            set(arquivos_tags)
+            | set(arquivos_rg)
+            | set(arquivos_catalogo)
+            | set(arquivos_capas)
+            | set(arquivos_mb)
+        )
+        fora_do_lote_tags = len(candidatos - tocados_tags)
+        # Snapshot só dos tocados depois do --limit (não de todos os
+        # candidatos); lote só guarda quem mudar.
+        if not dry and tocados_tags:
+            from deezer_dl.biblioteca import desfazer as _desfazer_mod
+
+            snapshot_tags = _desfazer_mod.snapshot_arquivos(sorted(tocados_tags))
+            _fechar_undo_tags = _desfazer_mod.registrar_fechamento(
+                _diario_undo(args, "tags"), pasta, snapshot_tags
+            )
         import threading
 
         trava_prontos = threading.Lock()
@@ -9515,6 +10625,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
 
         alterados = 0
         erros_tags: list[str] = []
+        avisos_tags: list[str] = []
         por_grupo: dict[str, int] = {}
         detalhes_tags: dict[str, list[tuple[str, list[str]]]] = {}
         if quer_retag:
@@ -9556,10 +10667,12 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 # total de arquivos; grupos somam as etapas.
                 ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
                 alterados = len(ja_contados) if detalhes_tags else alterados + alterados_cat
-                # Catálogo indisponível não derruba o retag local:
-                # aviso conciso, resultado local continua válido.
-                for aviso_cat in erros_cat:
-                    _aviso(aviso_cat)
+                # Erro de catálogo é erro (JSON/exit), não só aviso:
+                # retag local continua válido, mas não é sucesso falso.
+                # "aviso:" = álbum não enriqueceu e a faixa gravou:
+                # pendência visível, sem derrubar o lote.
+                erros_tags.extend(e for e in erros_cat if not e.startswith("aviso:"))
+                avisos_tags.extend(e.removeprefix("aviso: ") for e in erros_cat if e.startswith("aviso:"))
                 for grupo_cat, total_cat in grupos_cat.items():
                     por_grupo[grupo_cat] = max(por_grupo.get(grupo_cat, 0), total_cat)
                 if falhos_catalogo and not dry:
@@ -9579,11 +10692,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                     ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
                     alterados = len(ja_contados) if detalhes_tags else alterados + _alt_voto
-        if settings.musicbrainz and quer_retag and not dry:
+        if quer_mb:
             from deezer_dl.biblioteca.local import _tags as _tags_mb
             from deezer_dl.downloads.downloader import ids_musicbrainz
 
-            for caminho in arquivos_tags:
+            for caminho in arquivos_mb:
                 tags_mb = _tags_mb(caminho)
                 faixa_mb = Faixa(
                     id="",
@@ -9593,17 +10706,54 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     isrc=(tags_mb.get("isrc") or [""])[0],
                     upc=(tags_mb.get("upc") or tags_mb.get("barcode") or [""])[0],
                 )
-                ids = ids_musicbrainz(settings, faixa_mb)
-                if ids:
-                    valores_mb: dict[str, list[str]] = {}
-                    if ids.get("track"):
-                        valores_mb["MUSICBRAINZ_TRACKID"] = [str(ids["track"])]
-                    if ids.get("album"):
-                        valores_mb["MUSICBRAINZ_ALBUMID"] = [str(ids["album"])]
-                    if ids.get("artists"):
-                        valores_mb["MUSICBRAINZ_ARTISTID"] = [str(a) for a in ids["artists"]]
-                    if valores_mb:
-                        _tags_escrita.gravar_valores(caminho, valores_mb)
+                try:
+                    ids = ids_musicbrainz(settings, faixa_mb)
+                except Exception as exc:
+                    erros_tags.append(f"{caminho}: MusicBrainz falhou: {exc}")
+                    if not dry and progresso_mb is not None:
+                        progresso_mb.marcar_tentado(caminho)
+                    continue
+                if not ids:
+                    if not dry and progresso_mb is not None:
+                        progresso_mb.marcar_tentado(caminho)
+                    continue
+                valores_mb: dict[str, list[str]] = {}
+                if ids.get("track"):
+                    valores_mb["MUSICBRAINZ_TRACKID"] = [str(ids["track"])]
+                if ids.get("album"):
+                    valores_mb["MUSICBRAINZ_ALBUMID"] = [str(ids["album"])]
+                if ids.get("artists"):
+                    artistas_mb = [str(a) for a in ids["artists"]]
+                    valores_mb["MUSICBRAINZ_ARTISTID"] = artistas_mb if multi else [", ".join(artistas_mb)]
+                # Só grava/detalha se diff real (nunca vazio apaga).
+                diffs_mb = [
+                    f"{chave}: {', '.join(tags_mb.get(chave.lower(), [])) or '-'} -> {', '.join(valores)}"
+                    for chave, valores in valores_mb.items()
+                    if [v.strip() for v in tags_mb.get(chave.lower(), [])] != valores
+                ]
+                if diffs_mb:
+                    rel_mb = _curto(caminho, pasta)
+                    grupo_mb = " — ".join(x for x in (faixa_mb.artista, faixa_mb.album) if x) or "MusicBrainz"
+                    itens_mb = detalhes_tags.setdefault(grupo_mb, [])
+                    existente_mb = next((d for r, d in itens_mb if r == rel_mb), None)
+                    if existente_mb is None:
+                        itens_mb.append((rel_mb, list(diffs_mb)))
+                    else:
+                        existente_mb.extend(d for d in diffs_mb if d not in existente_mb)
+                    if not dry:
+                        try:
+                            _tags_escrita.gravar_valores(caminho, valores_mb)
+                        except Exception as exc:
+                            erros_tags.append(f"{caminho}: MusicBrainz não gravou: {exc}")
+                            if progresso_mb is not None:
+                                progresso_mb.marcar_tentado(caminho)
+                            continue
+                if not dry and progresso_mb is not None:
+                    progresso_mb.marcar(caminho)
+                    _renovar_tags(caminho)
+            ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
+            if ja_contados:
+                alterados = len(ja_contados)
         capas_gravadas = sum(
             1
             for itens in detalhes_tags.values()
@@ -9622,6 +10772,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 dry_run=dry,
                 ao_processar=_ao_gravar_capa,
                 arquivos=arquivos_capas,
+                permitir_sem_embed=bool(getattr(args, "force_covers", False) or forcar_tags),
             )
             capas_gravadas += _capas_retro
             erros_tags.extend(erros_capas)
@@ -9664,29 +10815,42 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 progresso_catalogo.terminar()
             if progresso_rg is not None:
                 progresso_rg.terminar()
+            if progresso_capas is not None:
+                progresso_capas.terminar()
+            if progresso_mb is not None:
+                progresso_mb.terminar()
         undo_gravados = 0
         if not dry and snapshot_tags:
             from deezer_dl.biblioteca import desfazer as _desfazer_mod
 
-            undo_gravados = _fechar_undo_tags()
+            undo_gravados = _fechar_undo_tags(apenas=tocados_tags)
+        tocados_retag = set(arquivos_tags) | set(arquivos_catalogo) | set(arquivos_mb)
         relatorio = {
             "pasta": pasta,
             "undo_arquivos": undo_gravados,
-            "examinados": len(catalogo_tags),
+            "total_arquivos": len(catalogo_tags),
+            "examinados": len(tocados_tags),
+            "tocados": len(tocados_tags),
+            "fora_do_lote": fora_do_lote_tags,
+            "limite": limite_local,
+            "truncado": bool(limite_local is not None and fora_do_lote_tags),
             "alterados": alterados,
-            "sem_alteracao": max(0, len(arquivos_tags) - alterados) if quer_retag else 0,
+            "sem_alteracao": max(0, len(tocados_retag) - alterados) if quer_retag else 0,
             "detalhes": {
                 grupo: [{"arquivo": rel, "diff": diffs} for rel, diffs in itens]
                 for grupo, itens in sorted(detalhes_tags.items())
             },
             "capas": capas_gravadas,
             "erros": erros_tags,
+            "avisos": avisos_tags,
             "dry_run": dry,
             "multi_tags": multi,
             "offline": bool(getattr(args, "offline", False)),
             "grupos": por_grupo,
             "sugestoes": [{"caminho": c, "sugerido": n} for c, n in sugestoes],
             "pulados_resume": pulados,
+            "pulados_capas": len(capas_concluidas),
+            "erros_varredura": erros_varredura_tags,
             "replaygain_alterados": alterados_rg,
             "replaygain_detalhes": detalhes_rg,
         }
@@ -9708,7 +10872,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "TAGS RETROATIVAS",
                     pares=[
                         ("Pasta", _curto(pasta)),
-                        ("Examinados", f"{len(catalogo_tags)} arquivo(s)"),
+                        (
+                            "Examinados",
+                            _rotulo_truncado(len(catalogo_tags), len(tocados_tags), limite_local),
+                        ),
                         ("Multi-tags", "sim" if multi else "não"),
                         (
                             "Fonte",
@@ -9726,6 +10893,17 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         _curto(caminho, pasta): _nome_musica_artista(caminho) for caminho in catalogo_tags
                     },
                     verificados=[_curto(caminho, pasta) for caminho in catalogo_tags],
+                    indices=list(range(1, len(catalogo_tags) + 1)),
+                    resultados_sem_diff={
+                        _curto(caminho, pasta): (
+                            "sem alteração"
+                            if caminho in tocados_tags
+                            else "fora do lote (--limit)"
+                            if caminho in candidatos
+                            else "pulado (resume/incremental)"
+                        )
+                        for caminho in catalogo_tags
+                    },
                 ),
             ]
             if sugestoes:
@@ -9747,16 +10925,20 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 ("Alterados", alterados, "arquivo(s) " + ("seriam alterados" if dry else "alterados")),
                 (
                     "Sem alteração",
-                    max(0, len(arquivos_tags) - alterados) if quer_retag else 0,
-                    "arquivo(s) já corretos",
+                    max(0, len(tocados_retag) - alterados) if quer_retag else 0,
+                    "arquivo(s) tocados já corretos",
                 ),
                 ("Capas", capas_gravadas, "capa(s) " + ("seriam embutidas" if dry else "embutidas")),
             ]
             if pulados:
                 linhas_resumo.append(("Pulados", pulados, "já feitos (--resume/--incremental)"))
+            if fora_do_lote_tags:
+                linhas_resumo.append(("Fora do lote", fora_do_lote_tags, "aguardando próximo --limit"))
             if campos:
                 top = ", ".join(f"{c} ({n})" for c, n in sorted(campos.items(), key=lambda kv: -kv[1])[:10])
                 linhas_resumo.append(("Campos", top, "mais alterados"))
+            if avisos_tags:
+                linhas_resumo.append(("Avisos", "; ".join(avisos_tags), "pendência p/ retomada"))
             if erros_tags:
                 linhas_resumo.append(("Erros", len(erros_tags), "acima; retomada tenta de novo"))
                 # Erros antes do resumo: resumo é sempre o fim.
@@ -9784,9 +10966,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             comando_tags = _comando_sem_dry_run() if dry and alterados else ""
             rotulo_tags = "Para aplicar"
             if not comando_tags and undo_gravados and not dry:
-                import shlex
-
-                comando_tags = f"dzdl tags {shlex.quote(pasta)} --undo"
+                comando_tags = _comando_undo(args, pasta, "tags")
                 rotulo_tags = "Para desfazer"
             blocos_tags.append(
                 ap.resumo(
@@ -9801,56 +10981,100 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             )
             _retro.emitir(*blocos_tags)
-        return 1 if erros_tags else 0
+        return 1 if erros_tags or erros_varredura_tags else 0
     elif args.comando == "cleanup":
-        apagar = bool(getattr(args, "apagar", False) or getattr(args, "force", False)) and not dry
+        # --force sozinho nunca apaga: só --apagar remove.
+        apagar = bool(getattr(args, "apagar", False)) and not dry
         resultado = limpeza(
             pasta, apagar=apagar, idade_horas=getattr(args, "idade", None), limite=limite_local
         )
-        total = len(resultado["temporarios"]) + len(resultado["pastas_vazias"])
+        temporarios_limpeza = [str(c) for c in cast(Any, resultado.get("temporarios", []))]
+        pastas_limpeza = [str(c) for c in cast(Any, resultado.get("pastas_vazias", []))]
+        erros_limpeza = [str(e) for e in cast(Any, resultado.get("erros", []))]
+        total = len(temporarios_limpeza) + len(pastas_limpeza)
         if quer_json:
-            print(json.dumps({**resultado, "apagado": apagar, "dry_run": dry}, ensure_ascii=False, indent=2))
+            print(
+                json.dumps(
+                    {**resultado, "apagado": apagar, "dry_run": dry, "total": total},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return 1 if erros_limpeza else 0
         else:
             from deezer_dl.ui import retroativos as _retro
 
             itens_limpeza = [
                 (_curto(c, pasta), "alterado" if apagar else "atencao", [("Tipo", "temporário")])
-                for c in resultado["temporarios"]
+                for c in temporarios_limpeza
             ] + [
                 (_curto(c, pasta), "alterado" if apagar else "atencao", [("Tipo", "pasta vazia")])
-                for c in resultado["pastas_vazias"]
+                for c in pastas_limpeza
             ]
-            _retro.emitir(
+            blocos_limpeza: list = [
                 ap.painel(
                     "CLEANUP",
                     pares=[
                         ("Pasta", _curto(pasta)),
-                        ("Modo", "apagando" if apagar else "simulação (nada apagado)"),
+                        ("Modo", "apagando" if apagar else "simulação (nada apagado; --apagar remove)"),
+                        (
+                            "Candidatos",
+                            _rotulo_truncado(
+                                int(str(resultado.get("total_candidatos") or total)), total, limite_local
+                            ),
+                        ),
                     ],
                 ),
                 ap.legenda_cores(),
                 *_retro.blocos_itens_simples(ap, itens_limpeza),
+            ]
+            if erros_limpeza:
+                blocos_limpeza.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [("Erro", "erro", [erro]) for erro in erros_limpeza],
+                        total_verificados=total + len(erros_limpeza),
+                        indices=[total + i + 1 for i in range(len(erros_limpeza))],
+                    )
+                )
+            comando_limpeza = ""
+            if not apagar and total:
+                import shlex
+
+                comando_limpeza = "dzdl "
+                if getattr(args, "perfil", ""):
+                    comando_limpeza += f"--perfil {shlex.quote(args.perfil)} "
+                comando_limpeza += f"cleanup {shlex.quote(pasta)} --apagar"
+                if limite_local is not None:
+                    comando_limpeza += f" --limit {limite_local}"
+                if getattr(args, "idade", None) is not None:
+                    comando_limpeza += f" --idade {args.idade:g}"
+            blocos_limpeza.append(
                 ap.resumo(
                     "Resumo",
                     [
-                        ("Temporários", len(resultado["temporarios"]), "arquivo(s)"),
-                        ("Pastas vazias", len(resultado["pastas_vazias"]), "pasta(s)"),
+                        ("Temporários", len(temporarios_limpeza), "arquivo(s)"),
+                        ("Pastas vazias", len(pastas_limpeza), "pasta(s)"),
+                        ("Erros", len(erros_limpeza), "item(ns)"),
                     ],
                     conclusao=f"Cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}",
-                    comando=(
-                        ""
-                        if apagar or not total
-                        else (_comando_sem_dry_run() + " --apagar" if _comando_sem_dry_run() else "")
-                    ),
+                    status_conclusao="atencao" if erros_limpeza else "alterado",
+                    comando=comando_limpeza,
                     rotulo_comando="Para apagar",
-                ),
+                )
             )
+            _retro.emitir(*blocos_limpeza)
+            return 1 if erros_limpeza else 0
     elif args.comando == "organize":
         journal = getattr(args, "journal", "") or os.path.join(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "organize-journal.jsonl"
         )
+        detalhes_org: dict[str, object] = {}
+        todos_antes_org, erros_varredura_org = listar_audio_com_erros(pasta)
         if getattr(args, "undo", False) or getattr(args, "desfazer", False):
-            movidos, erros_organize = desfazer_organizar(journal, dry_run=dry, raiz=pasta)
+            movidos, erros_organize = desfazer_organizar(
+                journal, dry_run=dry, raiz=pasta, limite=limite_local, detalhes=detalhes_org
+            )
             verbo = "seriam devolvidos" if dry else "devolvido(s)"
         else:
             movidos, erros_organize = organizar(
@@ -9862,20 +11086,27 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 workers=trabalhadores,
                 limite=limite_local,
                 forcar=bool(getattr(args, "force", False)),
+                detalhes=detalhes_org,
             )
             verbo = "seriam movidos" if dry else "movido(s)"
+        erros_organize = [*erros_varredura_org, *erros_organize]
         if quer_json:
             saida_org: dict[str, object] = {
                 "movidos": movidos,
                 "erros": erros_organize,
                 "dry_run": dry,
                 "undo": bool(getattr(args, "undo", False) or getattr(args, "desfazer", False)),
+                "total_arquivos": detalhes_org.get("total_arquivos", len(todos_antes_org)),
+                "examinados": detalhes_org.get("examinados", len(todos_antes_org)),
+                "truncado": detalhes_org.get("truncado", False),
+                "limite": limite_local,
+                "substituidos": detalhes_org.get("substituidos", []),
+                "avisos": detalhes_org.get("avisos", []),
+                "pendentes": detalhes_org.get("pendentes", 0),
             }
             if getattr(args, "show_files", False):
                 origens_org = {origem for origem, _d in movidos}
-                saida_org["arquivos"] = [
-                    {"caminho": c, "move": c in origens_org} for c in listar_audio(pasta)
-                ]
+                saida_org["arquivos"] = [{"caminho": c, "move": c in origens_org} for c in todos_antes_org]
             print(json.dumps(saida_org, ensure_ascii=False, indent=2))
         else:
             from deezer_dl.ui import retroativos as _retro
@@ -9895,12 +11126,22 @@ def _cmd_local(args: argparse.Namespace) -> int:
                             else ("desfazer" if getattr(args, "undo", False) else "organizando"),
                         ),
                         ("Arquivos", f"{len(movidos)} {verbo}"),
+                        (
+                            "Biblioteca",
+                            _rotulo_truncado(
+                                int(str(detalhes_org.get("total_arquivos") or len(todos_antes_org))),
+                                int(str(detalhes_org.get("examinados") or len(todos_antes_org))),
+                                limite_local,
+                            ),
+                        ),
                     ],
                 ),
                 ap.legenda_cores(),
             ]
-            todos_org = listar_audio(pasta)
+            todos_org = todos_antes_org
             posicoes_org = {c: i + 1 for i, c in enumerate(todos_org)}
+            for destino_movido in (d for _o, d in movidos):
+                posicoes_org.setdefault(destino_movido, len(posicoes_org) + 1)
             for destino_pasta in sorted(por_destino):
                 blocos_org.append(
                     ap.painel(
@@ -9938,9 +11179,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
                                 "atencao" if caminho in movidos_origem else "inalterado",
                                 [("Resultado", "move" if caminho in movidos_origem else "fica")],
                             )
-                            for caminho in listar_audio(pasta)
+                            for caminho in todos_antes_org
                         ],
-                        total_verificados=len(listar_audio(pasta)),
+                        total_verificados=len(todos_antes_org),
                     )
                 )
             if erros_organize:
@@ -9964,17 +11205,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ],
                     )
                 )
+            avisos_org = [str(a) for a in cast(Any, detalhes_org.get("avisos", []))]
+            if avisos_org:
+                blocos_org.extend(
+                    _retro.blocos_itens_simples(
+                        ap,
+                        [("Aviso", "atencao", [aviso]) for aviso in avisos_org],
+                        total_verificados=len(todos_org) or len(avisos_org),
+                        indices=[len(todos_org) or 1] * len(avisos_org),
+                    )
+                )
             comando_undo = ""
             if not dry and movidos and not getattr(args, "undo", False):
-                import shlex
-
-                comando_undo = f"dzdl organize {shlex.quote(pasta)} --undo"
-                if getattr(args, "perfil", ""):
-                    comando_undo = (
-                        f"dzdl --perfil {shlex.quote(args.perfil)} organize {shlex.quote(pasta)} --undo"
-                    )
-                if getattr(args, "journal", ""):
-                    comando_undo += f" --journal {shlex.quote(journal)}"
+                comando_undo = _comando_undo(args, pasta, "organize")
             blocos_org.append(
                 ap.resumo(
                     "Resumo",
@@ -9982,6 +11225,12 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Movidos", len(movidos), f"arquivo(s) {verbo}"),
                         ("Destinos", len(por_destino), "pasta(s) de destino"),
                         ("Erros", len(erros_organize), "arquivo(s) com falha"),
+                        (
+                            "Substituídos",
+                            len(detalhes_org.get("substituidos", [])),  # type: ignore[arg-type]
+                            "p/ quarentena (undo devolve)",
+                        ),
+                        ("Pendentes", int(str(detalhes_org.get("pendentes") or 0)), "no diário"),
                     ],
                     conclusao=f"Organize: {len(movidos)} arquivo(s) {verbo}",
                     status_conclusao="atencao" if erros_organize else "alterado",
@@ -10009,10 +11258,24 @@ def _cmd_local(args: argparse.Namespace) -> int:
             settings.lyrics_word_sync = True
         if getattr(args, "traducao_automatica", False):
             settings.lyrics_auto_translation = True
+        if getattr(args, "sem_traducao_automatica", False):
+            settings.lyrics_auto_translation = False
+        if getattr(args, "only_synced_lyrics", False):
+            settings.only_synced_lyrics = True
+        if getattr(args, "no_only_synced_lyrics", False):
+            settings.only_synced_lyrics = False
+        if getattr(args, "no_lyrics", False):
+            settings.lyrics = False
         if getattr(args, "provedor", None):
             settings.lyrics_providers = ",".join(args.provedor)
-        todos_letra = listar_audio(pasta)
-        arquivos = todos_letra[:limite_local] if limite_local is not None else todos_letra
+        provedores_letra = _validar_provedores_letra(settings)
+        if settings.lyrics_auto_translation and not dry and not quer_json:
+            _aviso(
+                "Letras: tradução automática ligada; linhas da letra podem ser enviadas "
+                "ao Google Tradutor (desligue com --sem-traducao-automatica)."
+            )
+        todos_letra, erros_varredura_letra = listar_audio_com_erros(pasta)
+        arquivos = todos_letra
         posicoes_letra = {c: i + 1 for i, c in enumerate(todos_letra)}
         # Progresso amarrado aos requisitos de saída (review devin
         # PR #8): formato/local (e sincronia/tradução/provedores)
@@ -10030,10 +11293,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 "sync" if settings.synced_lyrics else "livre",
                 "so-sync" if settings.only_synced_lyrics else "qualquer",
                 "ttml-legado" if settings.lyrics_ttml else "sem-ttml-legado",
-                settings.lyrics_providers or "padrao",
+                ",".join(provedores_letra) or "padrao",
             ]
         )
         forcar_letra = bool(getattr(args, "force", False))
+        refazer_pausas = bool(getattr(args, "refazer_pausas", False))
         progresso_letra, a_processar_letra, pulados_letra = _progresso_retroativo(
             args, pasta, modo_letra, arquivos, dry=dry, forcar=forcar_letra
         )
@@ -10051,6 +11315,29 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     na_fila.add(caminho)
             a_processar_letra = [c for c in arquivos if c in na_fila]
             pulados_letra = len(arquivos) - len(a_processar_letra)
+        if refazer_pausas:
+            # Só candidatos com pausa gravada ocupam o lote/rede.
+            a_processar_letra = [c for c in a_processar_letra if "♪ ♪ ♪" in _texto_letra_atual(c)]
+            pulados_letra = len(arquivos) - len(a_processar_letra)
+        # --limit depois de resume/incremental/refazer, tentados p/
+        # o fim: sem-letra não bloqueia a fila p/ sempre.
+        usa_tentados_letra = bool(
+            (getattr(args, "resume", False) or getattr(args, "incremental", False)) and not forcar_letra
+        )
+        ordenados_letra = sorted(
+            a_processar_letra,
+            key=lambda c: (
+                1 if usa_tentados_letra and progresso_letra.ja_tentado(c) else 0,
+                posicoes_letra.get(c, 0),
+            ),
+        )
+        fora_do_lote_letra = 0
+        if limite_local is not None:
+            fora_do_lote_letra = max(0, len(ordenados_letra) - limite_local)
+            a_processar_letra = ordenados_letra[:limite_local]
+        else:
+            a_processar_letra = ordenados_letra
+        arquivos = a_processar_letra
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
         snapshot_letra = {}
         if not dry and a_processar_letra:
@@ -10076,18 +11363,34 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
             except (BrokenPipeError, OSError, UnicodeEncodeError):
                 pass  # progresso nunca derruba a gravação
-            # Marca já, por arquivo concluído (review devin PR #8):
-            # gravada e já completa viram progresso; sem-letra/
-            # sem-tags continua pendente p/ próxima execução.
             caminho, estado, _fonte = resultado
-            if not dry and estado in ("gravada", "existente"):
-                progresso_letra.marcar(caminho)
+            if not dry:
+                if estado in ("gravada", "existente"):
+                    progresso_letra.marcar(caminho)
+                elif estado in (
+                    "sem-letra",
+                    "sem-tags",
+                    "sem-sincronia",
+                    "parcial",
+                    "erro",
+                    "desligada",
+                ):
+                    # Tentado invalida feito antigo e vai p/ o fim
+                    # da fila no próximo lote com --limit.
+                    progresso_letra.marcar_tentado(caminho)
 
         resultados_letra = _paralelo_limite(
             a_processar_letra,
             lambda caminho: (
                 caminho,
-                *_processar_letra_arquivo(args, settings, caminho, force=forcar_letra, dry_run=dry),
+                *_processar_letra_arquivo(
+                    args,
+                    settings,
+                    caminho,
+                    force=forcar_letra,
+                    dry_run=dry,
+                    **({"refazer_pausas": True} if refazer_pausas else {}),
+                ),
             ),
             trabalhadores,
             ao_concluir=_checkpoint_letra,
@@ -10096,7 +11399,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         sem_letra = [
             caminho
             for caminho, estado, _f in resultados_letra
-            if estado in ("sem-letra", "sem-tags", "sem-sincronia")
+            if estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada")
         ]
         provedores_usados: dict[str, int] = {}
         for _c, estado, fonte in resultados_letra:
@@ -10108,7 +11411,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if not dry and snapshot_letra:
             from deezer_dl.biblioteca import desfazer as _desfazer_letra
 
-            undo_letra = _fechar_undo_letra()
+            undo_letra = _fechar_undo_letra(
+                apenas={c for c, estado, _f in resultados_letra if estado == "gravada"}
+            )
         if quer_json:
             print(
                 json.dumps(
@@ -10117,6 +11422,12 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         "gravadas": gravados,
                         "sem_letra": sem_letra,
                         "pulados": pulados_letra,
+                        "total_arquivos": len(todos_letra),
+                        "examinados": len(a_processar_letra),
+                        "fora_do_lote": fora_do_lote_letra,
+                        "limite": limite_local,
+                        "truncado": bool(fora_do_lote_letra),
+                        "erros_varredura": erros_varredura_letra,
                         "provedores": provedores_usados,
                         "dry_run": dry,
                         "undo_arquivos": undo_letra,
@@ -10125,7 +11436,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     indent=2,
                 )
             )
-            return 1 if sem_letra and not dry else 0
+            return 1 if (sem_letra and not dry) or erros_varredura_letra else 0
         from deezer_dl.ui import retroativos as _retro
 
         itens_letra = []
@@ -10141,7 +11452,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         [("Resultado", "letra gravada"), ("Fonte", fonte or "-")],
                     )
                 )
-            elif estado in ("sem-letra", "sem-tags", "sem-sincronia"):
+            elif estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada"):
                 itens_letra.append(
                     (
                         _nome_musica_artista(caminho),
@@ -10159,7 +11470,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             elif estado == "dry-run":
                 itens_letra.append(
-                    (_nome_musica_artista(caminho), "atencao", [("Resultado", "seria processada")])
+                    (
+                        _nome_musica_artista(caminho),
+                        "atencao",
+                        [("Resultado", fonte or "seria processada")],
+                    )
                 )
             else:
                 itens_letra.append(
@@ -10171,7 +11486,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 "LETRAS RETROATIVAS",
                 pares=[
                     ("Pasta", _curto(pasta)),
-                    ("Arquivos", f"{len(arquivos)} examinado(s)"),
+                    (
+                        "Arquivos",
+                        _rotulo_truncado(len(todos_letra), len(a_processar_letra), limite_local),
+                    ),
                     ("Formato/local", f"{settings.lyrics_format}/{settings.lyrics_location}"),
                     ("Modo", "simulação (nada gravado)" if dry else "gravação"),
                 ],
@@ -10186,6 +11504,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ("Gravadas", gravados, "letra(s)"),
                     ("Sem letra", len(sem_letra), "faixa(s) sem letra nos provedores"),
                     ("Pulados", pulados_letra, "já feitos (--resume/--incremental)"),
+                    ("Fora do lote", fora_do_lote_letra, "aguardando próximo --limit"),
                     *[
                         (fonte, total, "letra(s) deste provedor")
                         for fonte, total in sorted(provedores_usados.items())
@@ -10196,16 +11515,26 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "sem letra/sincronia (motivo por item acima)"
                 ),
                 status_conclusao="atencao" if sem_letra else "alterado",
+                comando=_comando_undo(args, pasta, "lyrics") if undo_letra and not dry else "",
+                rotulo_comando="Para desfazer",
             ),
         )
         # Sem erro depois do resumo: código 1, resumo já diz o motivo.
-        return 1 if sem_letra and not dry else 0
+        return 1 if (sem_letra and not dry) or erros_varredura_letra else 0
     elif args.comando == "sync-db":
         from deezer_dl.ui import retroativos as _retro
 
+        destino = os.path.expanduser(getattr(args, "catalogo", "") or "") or os.path.join(
+            _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "catalogo-local.json"
+        )
         if settings.no_database and not dry and not getattr(args, "force", False):
             if quer_json:
-                print(json.dumps({"gravado": False, "motivo": "no_database"}, ensure_ascii=False))
+                print(
+                    json.dumps(
+                        {"gravado": False, "motivo": "no_database", "destino": destino},
+                        ensure_ascii=False,
+                    )
+                )
             else:
                 _retro.emitir(
                     ap.resumo(
@@ -10216,41 +11545,85 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 )
             return 0
+        todos_sync, erros_varredura_sync = listar_audio_com_erros(pasta)
         entradas = indice_local(pasta, workers=trabalhadores, limite=limite_local)
-        destino = os.path.join(
-            _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "catalogo-local.json"
-        )
+        existente_sync, malformado_sync = _ler_catalogo_local(destino)
+        gravado_sync = False
+        catalogo_total_sync = len(existente_sync or [])
+        backup_sync = ""
+        if not dry:
+            mesclado_sync, backup_sync = _gravar_catalogo_local(
+                pasta,
+                destino,
+                entradas,
+                limite=limite_local,
+                erros_varredura=erros_varredura_sync,
+                existente=existente_sync,
+                malformado=malformado_sync,
+                forcar=bool(getattr(args, "force", False)),
+            )
+            catalogo_total_sync = len(mesclado_sync)
+            gravado_sync = True
+        elif malformado_sync:
+            # Prévia avisa o corrompido sem tocar nele.
+            erros_varredura_sync = [*erros_varredura_sync, malformado_sync]
+        truncado_sync = limite_local is not None and len(todos_sync) > limite_local
         if quer_json:
-            if not dry:
-                os.makedirs(os.path.dirname(destino), exist_ok=True)
-                with open(destino, "w", encoding="utf-8") as fh:
-                    json.dump(entradas, fh, ensure_ascii=False, indent=2)
             print(
                 json.dumps(
-                    {"indexadas": len(entradas), "destino": destino, "dry_run": dry}, ensure_ascii=False
+                    {
+                        "indexadas": len(entradas),
+                        "examinadas": len(entradas),
+                        "total_arquivos": len(todos_sync),
+                        "catalogo_total": catalogo_total_sync,
+                        "truncado": truncado_sync,
+                        "limite": limite_local,
+                        "destino": destino,
+                        "dry_run": dry,
+                        "gravado": gravado_sync,
+                        "catalogo_malformado": malformado_sync or None,
+                        "catalogo_backup": backup_sync or None,
+                        "erros_varredura": erros_varredura_sync,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
                 )
             )
-            return 0
-        if not dry:
-            os.makedirs(os.path.dirname(destino), exist_ok=True)
-            with open(destino, "w", encoding="utf-8") as fh:
-                json.dump(entradas, fh, ensure_ascii=False, indent=2)
-        _retro.emitir(
+            return 1 if erros_varredura_sync else 0
+        blocos_sync: list = [
             ap.painel(
                 "SYNC-DB",
                 pares=[
                     ("Pasta", _curto(pasta)),
-                    ("Faixas", len(entradas)),
-                    ("Modo", "simulação" if dry else "gravação"),
+                    ("Faixas", _rotulo_truncado(len(todos_sync), len(entradas), limite_local)),
+                    ("Catálogo", f"{catalogo_total_sync} entrada(s) no total"),
+                    ("Modo", "simulação" if dry else "gravação (mescla, sem truncar)"),
                     ("Destino", _curto(destino)),
                 ],
-            ),
+            )
+        ]
+        if erros_varredura_sync:
+            blocos_sync.extend(
+                _retro.blocos_itens_simples(
+                    ap,
+                    [("Erro", "erro", [erro]) for erro in erros_varredura_sync],
+                    total_verificados=len(todos_sync) or len(erros_varredura_sync),
+                    indices=[len(todos_sync) or 1] * len(erros_varredura_sync),
+                )
+            )
+        blocos_sync.append(
             ap.resumo(
                 "Resumo",
-                [("Indexadas", len(entradas), "faixa(s)")],
-                conclusao=f"Sync-db: {len(entradas)} faixa(s) {'seriam indexadas' if dry else 'indexadas'}",
-            ),
+                [
+                    ("Indexadas", len(entradas), "faixa(s) examinada(s)"),
+                    ("Catálogo", catalogo_total_sync, "entrada(s) após mescla"),
+                ],
+                conclusao=(f"Sync-db: {len(entradas)} faixa(s) {'seriam indexadas' if dry else 'indexadas'}"),
+                status_conclusao="atencao" if erros_varredura_sync else "alterado",
+            )
         )
+        _retro.emitir(*blocos_sync)
+        return 1 if erros_varredura_sync else 0
     elif args.comando == "retry":
         from deezer_dl.ui import retroativos as _retro
 
@@ -10668,6 +12041,19 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
         ("embed_art", "no_embed_art", "--embed-art/-e", "--no-embed-art"),
         ("no_credits", "with_credits", "--no-credits", "--with-credits"),
         ("verbose", "quiet", "--verbose/-v", "--quiet"),
+        (
+            "lyrics_auto_translation",
+            "no_lyrics_auto_translation",
+            "--lyrics-auto-translation",
+            "--no-lyrics-auto-translation",
+        ),
+        ("only_synced_lyrics", "no_only_synced_lyrics", "--only-synced-lyrics", "--no-only-synced-lyrics"),
+        (
+            "traducao_automatica",
+            "sem_traducao_automatica",
+            "--traducao-automatica",
+            "--sem-traducao-automatica",
+        ),
     ]
     for dest_a, dest_b, nome_a, nome_b in pares:
         if getattr(args, dest_a, False) and getattr(args, dest_b, False):
@@ -10722,6 +12108,41 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
             _erro("uso: login --no-browser só vale com --web")
     if comando == "watch" and getattr(args, "every", None) and getattr(args, "intervalo", None):
         _erro("uso: watch --every e --intervalo são o mesmo ajuste; escolha um")
+    if (
+        comando == "watch"
+        and getattr(args, "json", False)
+        and not (
+            getattr(args, "uma_vez", False) or getattr(args, "dry_run", False) or getattr(args, "undo", False)
+        )
+    ):
+        _erro("uso: watch --json pede --uma-vez/--dry-run/--undo (observação contínua é texto)")
+    if comando in ("tags", "lyrics", "organize", "duplicates") and (
+        getattr(args, "undo", False) or getattr(args, "desfazer", False)
+    ):
+        if getattr(args, "resume", False) or getattr(args, "incremental", False):
+            _erro(f"uso: {comando} --undo não combina com --resume/--incremental")
+    if (
+        comando == "lyrics"
+        and getattr(args, "refazer_pausas", False)
+        and (getattr(args, "resume", False) or getattr(args, "incremental", False))
+    ):
+        _erro("uso: lyrics --refazer-pausas não usa --resume/--incremental (filtro local próprio)")
+    if comando == "tags" and getattr(args, "musicbrainz", False) and getattr(args, "offline", False):
+        _erro("uso: tags --musicbrainz consulta a rede e não combina com --offline")
+    if comando == "tags" and getattr(args, "musicbrainz", False) and getattr(args, "covers_only", False):
+        _erro("uso: tags --covers-only não grava tags; --musicbrainz pede retag (--both/--tags-only)")
+    if comando == "duplicates" and getattr(args, "mover", False) and getattr(args, "limit", None) is not None:
+        _erro("uso: duplicates --mover não aceita --limit (a cópia mantida exige a vista completa)")
+    if (
+        comando == "watch"
+        and getattr(args, "undo", False)
+        and (
+            getattr(args, "uma_vez", False)
+            or getattr(args, "every", None)
+            or getattr(args, "intervalo", None)
+        )
+    ):
+        _erro("uso: watch --undo só desfaz o último lote; não combina com observação/intervalo")
     if (
         comando == "update"
         and getattr(args, "check", False)
@@ -10956,6 +12377,9 @@ def _main_interno(argv: list[str] | None = None) -> int:
         return 130
     except EOFError:
         return 130
+    except _ErroUso as exc:
+        _aviso(exc, erro=True)
+        return 2
     except (DeezerUltraError, ValueError, OSError) as exc:
         _aviso(exc, erro=True)
         return 1

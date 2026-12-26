@@ -26,9 +26,9 @@ def test_inspect_completo_paineis_sem_caminho(tmp_path, monkeypatch, capsys):
     assert "[01/01] ⚠ Artista — Faixa" in saida or "[01/01] ⚠ Artista - Faixa" in saida
     assert "[+] [" not in saida
     assert "TÉCNICO" in saida
-    assert "TAGS (" in saida
+    assert "TAGS — IDENTIFICAÇÃO" in saida
     assert "COMMENT" in saida
-    assert "CAPAS E LETRAS" in saida
+    assert "CAPAS" in saida and "LETRAS" in saida and "DIAGNÓSTICO" in saida
     assert str(raiz) not in saida
 
 

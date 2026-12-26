@@ -636,15 +636,16 @@ def test_watch_observa_pasta_para_letras(tmp_path, monkeypatch, capsys):
     escrita.gravar(str(caminho), _Faixa(id="1", titulo="Um", artista="Artista", album="Álbum"))
 
     def letra_fake(settings, faixa, destino, **kwargs):
-        with open(os.path.splitext(destino)[0] + ".lrc", "w", encoding="utf-8") as fh:
-            fh.write("[00:01.00] Um\n")
+        escrita.gravar_valores(destino, {"LYRICS": ["[00:01.00] Um"]})
         return {"success": True, "source": "teste"}
 
     monkeypatch.setattr("deezer_dl.letras.servico.buscar_e_gravar", letra_fake)
     assert cli.main(["watch", str(raiz), "--uma-vez"]) == 0
     saida = capsys.readouterr().out
-    assert "letra gravada" in saida
-    assert (raiz / "01. Um.lrc").is_file()
+    assert "gravada (teste)" in saida and "[01/01]" in saida
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert "Um" in letra_embutida(str(caminho))
     # Watch não é favoritos: sem login não pede conta.
     assert "login" not in saida.lower()
 

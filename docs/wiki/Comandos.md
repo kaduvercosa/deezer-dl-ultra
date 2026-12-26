@@ -77,13 +77,18 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
   `cleanup` (`clean`, simula; `--apagar` remove), `organize`
   (`rename`, relacionados, `--undo`), `library` (`lib`:
   listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/
-  sem-id/formatos/generos/anos), `stats
+  sem-id/sem-isrc/formatos/generos/anos), `stats
   [--artistas|--generos|--anos]`, `scan` (`library-scan`,
-  `--gravar`/`--sem-id`), `inspect [--resumo|--completo|
-  --auditar|--comparar|--abrir|--espectro|--sem-espectro]`;
-  `tags`/`lyrics`/`organize`/`duplicates --undo` desfaz e
-  `--force` refaz com a config atual sem prompt (idempotente;
-  `--dry-run` continua prévia)
+  `--gravar`/`--sem-id`), `inspect [arquivo|pasta] [outro]`
+  (navegador `prompt_toolkit` sem caminho/com pasta; arquivo
+  detalhado + espectro/autenticidade por padrão, `--completo`
+  decode/volume, `--auditar` faltas + qualidade pasta/COMMENT x
+  real, `--comparar`, `--abrir deezer|album|artista|apple|
+  apple-album`, `--sem-espectro`);
+  `tags`/`lyrics`/`organize`/`duplicates --undo` desfaz (parcial
+  retenta só o resto) e `--force` refaz com a config atual sem
+  prompt (idempotente; `--dry-run` continua prévia; `--force`
+  sozinho nunca apaga/move/grava)
 
 ## Automação e seleção (download)
 

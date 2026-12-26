@@ -1,12 +1,15 @@
-"""Undo retroativo de ``tags``/``lyrics`` por snapshot de metadados.
+"""Undo retroativo de ``tags``/``lyrics`` por snapshot bruto.
 
-Antes da gravação, snapshot das tags/capa/letra embutida e dos
-sidecars ``.lrc``/``.ttml`` dos candidatos; no fim, só quem mudou
-entra no diário (JSONL no perfil). ``--undo`` restaura o último
-lote da raiz, sem sobrescrever edição posterior (hash pós-gravação
-confere; ``--force`` sobrescreve mesmo assim). Dry-run nunca grava
-diário nem restaura. Organize já tem undo próprio (diário de
-movimentos); este é o de conteúdo.
+Antes da gravação, snapshot dos quadros/átomos/comentários brutos
+(não da visão "easy": UFID, COMM com nota, USLT com idioma, TXXX com
+caixa original e freeform binário voltam como estavam), das capas e
+dos sidecars ``.lrc``/``.ttml`` em bytes (cp1252/CRLF/BOM intactos).
+O snapshot também vai p/ um arquivo pendente write-ahead: queda dura
+(SIGTERM/app morto no iOS) não perde o undo do que já gravou -- a
+próxima execução recupera o pendente p/ o diário. ``--undo``
+restaura o último lote da raiz sem sobrescrever edição posterior
+(resumo do estado pós-gravação, ignorando playcount POPM); lote
+parcial mantém só os pendentes p/ retry. Dry-run nunca grava.
 """
 
 from __future__ import annotations
@@ -19,9 +22,18 @@ import os
 import time
 from typing import Any
 
-from deezer_dl.biblioteca.local import _tags, letra_embutida
+from deezer_dl.biblioteca.local import (
+    _chave_caminho,
+    _tags,
+    anexar_journal,
+    gravar_json_atomico,
+    ler_journal,
+    letra_embutida,
+    reescrever_journal,
+)
 
 _SIDECARS = (".lrc", ".ttml")
+_MAX_LOTES_POR_RAIZ = 20
 
 
 def _hash_arquivo(caminho: str) -> str:
@@ -36,7 +48,7 @@ def _hash_arquivo(caminho: str) -> str:
 
 
 def _capas(caminho: str) -> list[dict[str, Any]]:
-    """Todas as capas embutidas (não só a primeira), com metadados."""
+    """Todas as capas embutidas, com metadados (legado/compatibilidade)."""
     minusculo = caminho.lower()
     capas: list[dict[str, Any]] = []
     try:
@@ -50,6 +62,10 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
                         "mime": foto.mime or "image/jpeg",
                         "tipo": int(foto.type) if foto.type is not None else 3,
                         "desc": foto.desc or "",
+                        "largura": int(foto.width or 0),
+                        "altura": int(foto.height or 0),
+                        "profundidade": int(foto.depth or 0),
+                        "cores": int(foto.colors or 0),
                     }
                 )
         elif minusculo.endswith(".mp3"):
@@ -71,7 +87,8 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
 
             audio_mp4_capa = MP4(caminho)
             lista = audio_mp4_capa.tags.get("covr") if audio_mp4_capa.tags else None
-            for capa_mp4 in list(lista or []):  # type: ignore[var-annotated]
+            capas_mp4: list[Any] = list(lista or [])
+            for capa_mp4 in capas_mp4:
                 capas.append(
                     {
                         "dados_b64": base64.b64encode(bytes(capa_mp4)).decode("ascii"),
@@ -87,8 +104,8 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
     return capas
 
 
-def _comentarios(caminho: str) -> list[dict[str, str]]:
-    """Quadros COMM do MP3 com descrição/idioma (identidade do quadro)."""
+def _comentarios(caminho: str) -> list[dict[str, Any]]:
+    """Quadros COMM do MP3 com descrição/idioma e todos os textos."""
     if not caminho.lower().endswith(".mp3"):
         return []
     try:
@@ -97,83 +114,371 @@ def _comentarios(caminho: str) -> list[dict[str, str]]:
         audio = MP3(caminho)
         quadros: list[Any] = audio.tags.getall("COMM") if audio.tags else []
         return [
-            {"desc": q.desc or "", "lang": q.lang or "por", "texto": str(q.text[0]) if q.text else ""}
+            {
+                "desc": q.desc or "",
+                "lang": q.lang or "por",
+                "texto": str(q.text[0]) if q.text else "",
+                "textos": [str(v) for v in q.text],
+            }
             for q in quadros
         ]
     except Exception:
         return []
 
 
+# -- snapshot bruto ---------------------------------------------------
+
+
+def _serializar_valor(valor: Any) -> Any:
+    if isinstance(valor, bytes):
+        return {"__bytes_b64": base64.b64encode(valor).decode("ascii")}
+    if isinstance(valor, tuple):
+        return {"__tupla": [_serializar_valor(v) for v in valor]}
+    if isinstance(valor, list):
+        return [_serializar_valor(v) for v in valor]
+    if isinstance(valor, (str, int, float, bool)) or valor is None:
+        return valor
+    # Enum (Encoding/PictureType) e afins viram o valor inteiro.
+    bruto = getattr(valor, "value", None)
+    if isinstance(bruto, int):
+        return bruto
+    return str(valor)
+
+
+def _desserializar_valor(valor: Any) -> Any:
+    if isinstance(valor, dict) and "__bytes_b64" in valor:
+        return base64.b64decode(str(valor["__bytes_b64"]))
+    if isinstance(valor, dict) and "__tupla" in valor:
+        return tuple(_desserializar_valor(v) for v in valor["__tupla"])
+    if isinstance(valor, list):
+        return [_desserializar_valor(v) for v in valor]
+    return valor
+
+
+def _snapshot_bruto(caminho: str) -> dict[str, Any]:
+    """Estado bruto dos metadados, fiel quadro a quadro/átomo a átomo."""
+    minusculo = caminho.lower()
+    try:
+        if minusculo.endswith(".mp3"):
+            from mutagen.mp3 import MP3
+
+            audio = MP3(caminho)
+            quadros: list[dict[str, Any]] = []
+            if audio.tags:
+                for quadro in audio.tags.values():
+                    attrs = {
+                        str(k): _serializar_valor(v)
+                        for k, v in vars(quadro).items()
+                        if not str(k).startswith("_")
+                    }
+                    quadros.append({"id": str(quadro.FrameID), "attrs": attrs})
+            return {"formato": "mp3", "quadros": quadros}
+        if minusculo.endswith((".flac", ".opus", ".ogg")):
+            from deezer_dl.biblioteca.local import _audio_vorbis
+
+            audio_v = _audio_vorbis(caminho)
+            comentarios = {str(k): [str(v) for v in valores] for k, valores in audio_v.items()}
+            bruto: dict[str, Any] = {"formato": "vorbis", "comentarios": comentarios}
+            if minusculo.endswith(".flac"):
+                bruto["capas"] = _capas(caminho)
+            return bruto
+        if minusculo.endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4, MP4Cover
+
+            audio_mp4 = MP4(caminho)
+            atomos: dict[str, Any] = {}
+            if audio_mp4.tags:
+                for chave, valores in audio_mp4.tags.items():
+                    lista = valores if isinstance(valores, list) else [valores]
+                    atomos[str(chave)] = [
+                        {
+                            "__capa_b64": base64.b64encode(bytes(v)).decode("ascii"),
+                            "formato": int(getattr(v, "imageformat", 13)),
+                        }
+                        if isinstance(v, MP4Cover)
+                        else _serializar_valor(v)
+                        for v in lista
+                    ]
+            return {"formato": "mp4", "atomos": atomos}
+    except Exception:
+        return {}
+    return {}
+
+
+def _restaurar_bruto(caminho: str, bruto: dict[str, Any]) -> None:
+    formato = bruto.get("formato")
+    if formato == "mp3":
+        from mutagen.id3 import Frames
+        from mutagen.mp3 import MP3
+
+        audio = MP3(caminho)
+        if audio.tags is None:
+            audio.add_tags()
+        assert audio.tags is not None
+        # Playcount do player (POPM) posterior não é edição do lote:
+        # preserva o atual em vez de voltar ao do snapshot.
+        popm_atual = [q for q in audio.tags.getall("POPM")]
+        for chave in list(audio.tags.keys()):
+            del audio.tags[chave]
+        for item in bruto.get("quadros") or []:
+            classe = Frames.get(str(item.get("id") or ""))
+            if classe is None:
+                continue
+            attrs = {k: _desserializar_valor(v) for k, v in (item.get("attrs") or {}).items()}
+            audio.tags.add(classe(**attrs))
+        if popm_atual:
+            for quadro in list(audio.tags.getall("POPM")):
+                del audio.tags[quadro.HashKey]
+            for quadro in popm_atual:
+                audio.tags.add(quadro)
+        audio.save()
+        return
+    if formato == "vorbis":
+        from deezer_dl.biblioteca.local import _audio_vorbis
+
+        audio_v = _audio_vorbis(caminho)
+        for chave in list(audio_v.keys()):
+            del audio_v[chave]
+        for chave, valores in (bruto.get("comentarios") or {}).items():
+            if valores:
+                audio_v[str(chave)] = [str(v) for v in valores]
+        if caminho.lower().endswith(".flac"):
+            from mutagen.flac import Picture
+
+            audio_v.clear_pictures()
+            for item in bruto.get("capas") or []:
+                foto = Picture()
+                foto.type = int(item["tipo"]) if item.get("tipo") is not None else 3
+                foto.mime = str(item.get("mime") or "image/jpeg")
+                foto.desc = str(item.get("desc") or "")
+                foto.width = int(item.get("largura") or 0)
+                foto.height = int(item.get("altura") or 0)
+                foto.depth = int(item.get("profundidade") or 0)
+                foto.colors = int(item.get("cores") or 0)
+                foto.data = base64.b64decode(str(item["dados_b64"]))
+                audio_v.add_picture(foto)
+        audio_v.save()
+        return
+    if formato == "mp4":
+        from mutagen.mp4 import MP4, MP4Cover
+
+        audio_mp4 = MP4(caminho)
+        if audio_mp4.tags is None:
+            audio_mp4.add_tags()
+        assert audio_mp4.tags is not None
+        # Contagem de reprodução posterior fica (átomo pcst do iTunes).
+        pcst_atual = audio_mp4.tags.get("pcst")
+        for chave in list(audio_mp4.tags.keys()):
+            del audio_mp4.tags[chave]
+        for chave, valores in (bruto.get("atomos") or {}).items():
+            restaurados = []
+            for valor in valores or []:
+                if isinstance(valor, dict) and "__capa_b64" in valor:
+                    restaurados.append(
+                        MP4Cover(
+                            base64.b64decode(str(valor["__capa_b64"])),
+                            imageformat=int(valor.get("formato") or 13),
+                        )
+                    )
+                else:
+                    restaurados.append(_desserializar_valor(valor))
+            if restaurados:
+                audio_mp4.tags[str(chave)] = restaurados
+        if pcst_atual is not None:
+            audio_mp4.tags["pcst"] = pcst_atual
+        audio_mp4.save()
+
+
+def _sidecars_bytes(caminho: str) -> dict[str, list[dict[str, str]]]:
+    """Sidecars existentes (qualquer caixa) em bytes, por extensão."""
+    pasta = os.path.dirname(caminho) or "."
+    base = os.path.splitext(os.path.basename(caminho))[0].casefold()
+    saida: dict[str, list[dict[str, str]]] = {ext: [] for ext in _SIDECARS}
+    try:
+        nomes = sorted(os.listdir(pasta))
+    except OSError:
+        return saida
+    for nome in nomes:
+        tronco, ext = os.path.splitext(nome)
+        if tronco.casefold() == base and ext.casefold() in _SIDECARS:
+            alvo = os.path.join(pasta, nome)
+            try:
+                with open(alvo, "rb") as fh:
+                    dados = fh.read()
+            except OSError:
+                continue
+            saida[ext.casefold()].append({"nome": nome, "b64": base64.b64encode(dados).decode("ascii")})
+    return saida
+
+
 def snapshot_arquivos(arquivos: list[str]) -> dict[str, dict[str, Any]]:
-    """Estado atual (tags/capa/letra/sidecars) de cada candidato."""
+    """Estado atual (bruto/tags/capa/letra/sidecars) de cada candidato."""
     estado: dict[str, dict[str, Any]] = {}
     for caminho in arquivos:
+        absoluto = os.path.abspath(caminho)
         sidecars: dict[str, str | None] = {}
         for ext in _SIDECARS:
-            alvo = os.path.splitext(caminho)[0] + ext
+            alvo = os.path.splitext(absoluto)[0] + ext
             try:
                 with open(alvo, encoding="utf-8", errors="replace") as fh:
                     sidecars[ext] = fh.read()
             except OSError:
                 sidecars[ext] = None
-        capas = _capas(caminho)
-        estado[caminho] = {
-            "caminho": caminho,
-            "tags": _tags(caminho),
-            "letra": letra_embutida(caminho),
+        capas = _capas(absoluto)
+        estado[absoluto] = {
+            "caminho": absoluto,
+            "tags": _tags(absoluto),
+            "letra": letra_embutida(absoluto, incluir_ttml=True),
             "capa_b64": capas[0]["dados_b64"] if capas else "",
             "capas": capas,
-            "comentarios": _comentarios(caminho),
+            "comentarios": _comentarios(absoluto),
             "sidecars": sidecars,
+            "sidecars_bytes": _sidecars_bytes(absoluto),
+            "bruto": _snapshot_bruto(absoluto),
         }
     return estado
 
 
 def _mudou(antes: dict[str, Any], caminho: str) -> bool:
-    agora = snapshot_arquivos([caminho])[caminho]
+    agora = snapshot_arquivos([caminho])[os.path.abspath(caminho)]
+    if antes.get("bruto") or agora.get("bruto"):
+        return antes.get("bruto") != agora.get("bruto") or antes.get("sidecars_bytes") != agora.get(
+            "sidecars_bytes"
+        )
     return any(
         antes.get(chave) != agora.get(chave)
         for chave in ("tags", "letra", "capa_b64", "capas", "comentarios", "sidecars")
     )
 
 
-def gravar_lote(diario: str, raiz: str, antes: dict[str, dict[str, Any]]) -> int:
-    """Fecha o lote: só arquivos que mudaram entram no diário."""
+def _resumo_estado(caminho: str) -> str:
+    """Resumo do estado gerenciado (sem playcount) p/ trava do undo."""
+    bruto = _snapshot_bruto(caminho)
+    if bruto.get("formato") == "mp3":
+        bruto = {
+            **bruto,
+            "quadros": [q for q in bruto.get("quadros") or [] if q.get("id") != "POPM"],
+        }
+    elif bruto.get("formato") == "mp4":
+        atomos = {k: v for k, v in (bruto.get("atomos") or {}).items() if k != "pcst"}
+        bruto = {**bruto, "atomos": atomos}
+    canonico = json.dumps(bruto, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
+
+
+def gravar_lote(
+    diario: str,
+    raiz: str,
+    antes: dict[str, dict[str, Any]],
+    *,
+    apenas: set[str] | None = None,
+) -> int:
+    """Fecha o lote: só arquivos que mudaram (e foram tocados) entram."""
     mudados = []
     for caminho, estado in antes.items():
-        if os.path.isfile(caminho) and _mudou(estado, caminho):
-            sidecars_depois = {
-                ext: (_hash_arquivo(os.path.splitext(caminho)[0] + ext) or None) for ext in _SIDECARS
-            }
+        absoluto = os.path.abspath(caminho)
+        if apenas is not None and absoluto not in {os.path.abspath(c) for c in apenas}:
+            continue
+        if os.path.isfile(absoluto) and _mudou(estado, absoluto):
+            depois_sidecars = _sidecars_bytes(absoluto)
+            tocados = [
+                ext
+                for ext in _SIDECARS
+                if (estado.get("sidecars_bytes") or {}).get(ext) != depois_sidecars.get(ext)
+            ]
             mudados.append(
-                {**estado, "sha256_depois": _hash_arquivo(caminho), "sidecars_depois": sidecars_depois}
+                {
+                    **estado,
+                    "caminho": absoluto,
+                    "sha256_depois": _hash_arquivo(absoluto),
+                    "resumo_depois": _resumo_estado(absoluto),
+                    "sidecars_tocados": tocados,
+                    "sidecars_depois": {
+                        ext: [
+                            hashlib.sha256(base64.b64decode(item["b64"])).hexdigest()
+                            for item in depois_sidecars.get(ext, [])
+                        ]
+                        for ext in _SIDECARS
+                    },
+                }
             )
     if not mudados:
         return 0
-    os.makedirs(os.path.dirname(os.path.abspath(diario)), exist_ok=True)
     registro = {"quando": time.time(), "raiz": os.path.abspath(raiz), "arquivos": mudados}
-    with open(diario, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps(registro, ensure_ascii=False) + "\n")
+    anexar_journal(diario, registro)
+    _podar_diario(diario)
     return len(mudados)
 
 
-def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]]):
-    """Fecha o lote mesmo se interrompido (Ctrl-C) após gravações.
+def _podar_diario(diario: str) -> None:
+    """Teto de lotes por raiz (diário não cresce sem fim)."""
+    lotes = ler_journal(diario)
+    if len(lotes) <= _MAX_LOTES_POR_RAIZ:
+        return
+    por_raiz: dict[str, int] = {}
+    manter: list[dict[str, object]] = []
+    for lote in reversed(lotes):
+        chave = _chave_caminho(str(lote.get("raiz") or ""))
+        por_raiz[chave] = por_raiz.get(chave, 0) + 1
+        if por_raiz[chave] <= _MAX_LOTES_POR_RAIZ:
+            manter.append(lote)
+    try:
+        reescrever_journal(diario, list(reversed(manter)))
+    except OSError:
+        pass  # poda é higiene; diário válido continua
 
-    Devolve ``fechar()`` idempotente; registrado no atexit para o
-    diário não ficar sem o que já foi gravado quando o lote aborta.
+
+def _caminho_pendente(diario: str) -> str:
+    return diario + ".pendente.json"
+
+
+def _recuperar_pendente(diario: str) -> int:
+    """Lote interrompido (queda dura) entra no diário na próxima vez."""
+    pendente = _caminho_pendente(diario)
+    if not os.path.isfile(pendente):
+        return 0
+    try:
+        with open(pendente, encoding="utf-8") as fh:
+            dados = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    gravados = 0
+    if isinstance(dados, dict) and isinstance(dados.get("antes"), dict):
+        gravados = gravar_lote(diario, str(dados.get("raiz") or ""), dados["antes"])
+    try:
+        os.remove(pendente)
+    except OSError:
+        pass
+    return gravados
+
+
+def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]]):
+    """Write-ahead + fechamento idempotente (Ctrl-C e queda dura).
+
+    O snapshot vai p/ ``<diario>.pendente.json`` antes de qualquer
+    gravação; fechar converte o que mudou em lote e apaga o
+    pendente. Se o processo morrer sem fechar, a próxima execução
+    recupera o pendente. Pré-voo: diário gravável antes de tocar na
+    biblioteca, senão o comando falha sem alterar nada.
     """
-    # Pré-voo: diário gravável ANTES de alterar arquivo; se não der,
-    # o comando falha sem tocar na biblioteca (undo garantido).
+    _recuperar_pendente(diario)
     os.makedirs(os.path.dirname(os.path.abspath(diario)), exist_ok=True)
     with open(diario, "a", encoding="utf-8"):
         pass
+    gravar_json_atomico(
+        _caminho_pendente(diario),
+        {"quando": time.time(), "raiz": os.path.abspath(raiz), "antes": antes},
+    )
     estado = {"fechado": False, "gravados": 0}
 
-    def fechar() -> int:
+    def fechar(apenas: set[str] | None = None) -> int:
         if not estado["fechado"]:
             estado["fechado"] = True
-            estado["gravados"] = gravar_lote(diario, raiz, antes)
+            estado["gravados"] = gravar_lote(diario, raiz, antes, apenas=apenas)
+            try:
+                os.remove(_caminho_pendente(diario))
+            except OSError:
+                pass
         return int(estado["gravados"])
 
     def _fechar_no_atexit() -> None:
@@ -188,7 +493,8 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
     return fechar
 
 
-def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
+def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
+    """Restaura lote antigo (snapshot easy, sem bruto)."""
     tags: dict[str, list[str]] = {
         str(k).upper(): [str(v) for v in valores] for k, valores in (estado.get("tags") or {}).items()
     }
@@ -220,6 +526,10 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
                     item.get("mime") or ("image/png" if dados.startswith(b"\x89PNG") else "image/jpeg")
                 )
                 foto.desc = str(item.get("desc") or "")
+                foto.width = int(item.get("largura") or 0)
+                foto.height = int(item.get("altura") or 0)
+                foto.depth = int(item.get("profundidade") or 0)
+                foto.colors = int(item.get("cores") or 0)
                 foto.data = dados
                 audio.add_picture(foto)
         audio.save()
@@ -267,14 +577,18 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
         for chave, classe in simples.items():
             if tags.get(chave):
                 id3.add(classe(encoding=3, text=tags[chave]))
-        numero = (tags.get("TRACKNUMBER") or [""])[0]
-        total = (tags.get("TRACKTOTAL") or [""])[0]
-        if numero or total:
-            id3.add(TRCK(encoding=3, text=f"{numero}/{total}" if total else numero))
-        disco = (tags.get("DISCNUMBER") or [""])[0]
-        total_discos = (tags.get("DISCTOTAL") or [""])[0]
-        if disco or total_discos:
-            id3.add(TPOS(encoding=3, text=f"{disco}/{total_discos}" if total_discos else disco))
+
+        def _par_texto(numero_chave: str, total_chave: str) -> str:
+            numero = (tags.get(numero_chave) or [""])[0]
+            total = (tags.get(total_chave) or [""])[0]
+            if "/" in numero and not total:
+                numero, total = numero.split("/", 1)
+            return f"{numero}/{total}" if total else numero
+
+        if _par_texto("TRACKNUMBER", "TRACKTOTAL"):
+            id3.add(TRCK(encoding=3, text=_par_texto("TRACKNUMBER", "TRACKTOTAL")))
+        if _par_texto("DISCNUMBER", "DISCTOTAL"):
+            id3.add(TPOS(encoding=3, text=_par_texto("DISCNUMBER", "DISCTOTAL")))
         tratadas = set(simples) | {
             "TRACKNUMBER",
             "TRACKTOTAL",
@@ -290,12 +604,13 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
         comentarios = list(estado.get("comentarios") or [])
         if comentarios:
             for item in comentarios:
+                textos = item.get("textos") or [str(item.get("texto") or "")]
                 id3.add(
                     COMM(
                         encoding=3,
                         lang=str(item.get("lang") or "por"),
                         desc=str(item.get("desc") or ""),
-                        text=str(item.get("texto") or ""),
+                        text=[str(v) for v in textos],
                     )
                 )
         else:
@@ -342,9 +657,14 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
                 mp4_tags[f"----:com.apple.iTunes:{chave}"] = [v.encode("utf-8") for v in valores]
 
         def _par(numero_chave: str, total_chave: str) -> list[tuple[int, int]]:
-            numero = (tags.get(numero_chave) or ["0"])[0].split("/")[0]
+            numero = (tags.get(numero_chave) or ["0"])[0]
             total = (tags.get(total_chave) or ["0"])[0]
-            par = (int(numero) if numero.isdigit() else 0, int(total) if total.isdigit() else 0)
+            if "/" in numero and total in ("", "0"):
+                numero, total = numero.split("/", 1)
+            par = (
+                int(numero) if numero.strip().isdigit() else 0,
+                int(total) if total.strip().isdigit() else 0,
+            )
             return [par] if par != (0, 0) else []
 
         if _par("TRACKNUMBER", "TRACKTOTAL"):
@@ -365,79 +685,160 @@ def _restaurar_tags(caminho: str, estado: dict[str, Any]) -> None:
 
 
 def desfazer(
-    diario: str, raiz: str, *, dry_run: bool = False, forcar: bool = False
+    diario: str,
+    raiz: str,
+    *,
+    dry_run: bool = False,
+    forcar: bool = False,
+    limite: int | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Restaura o último lote da raiz; devolve (restaurados, erros)."""
+    """Restaura o último lote da raiz; devolve (restaurados, erros).
+
+    Parcial não trava: quem já restaurou sai do lote e o retry só
+    tenta os pendentes (sem precisar de ``--force`` por cima de
+    edição legítima). ``limite`` restaura no máximo N e mantém o
+    resto no diário.
+    """
+    if not dry_run:
+        _recuperar_pendente(diario)
     if not os.path.isfile(diario):
         return [], [f"diário de undo não encontrado: {diario} (nada para desfazer)"]
-    lotes: list[dict[str, Any]] = []
-    with open(diario, encoding="utf-8") as fh:
-        for linha in fh:
-            try:
-                dados = json.loads(linha)
-            except ValueError:
-                continue
-            if isinstance(dados, dict) and isinstance(dados.get("arquivos"), list):
-                lotes.append(dados)
-    alvo = next(
-        (
-            lote
-            for lote in reversed(lotes)
-            if os.path.abspath(str(lote.get("raiz") or "")) == os.path.abspath(raiz)
-        ),
-        None,
-    )
+    lotes = [lote for lote in ler_journal(diario) if isinstance(lote.get("arquivos"), list)]
+    if dry_run and os.path.isfile(_caminho_pendente(diario)):
+        # Prévia enxerga o lote interrompido sem gravar nada.
+        try:
+            with open(_caminho_pendente(diario), encoding="utf-8") as fh:
+                pendente = json.load(fh)
+            if isinstance(pendente, dict) and isinstance(pendente.get("antes"), dict):
+                mudados = [
+                    estado
+                    for caminho, estado in pendente["antes"].items()
+                    if os.path.isfile(caminho) and _mudou(estado, caminho)
+                ]
+                if mudados:
+                    lotes.append(
+                        {"quando": pendente.get("quando"), "raiz": pendente.get("raiz"), "arquivos": mudados}
+                    )
+        except (OSError, ValueError):
+            pass
+    raiz_chave = _chave_caminho(os.path.realpath(raiz))
+    indice_alvo = -1
+    alvo: dict[str, Any] | None = None
+    for indice, lote in enumerate(lotes):
+        if _chave_caminho(os.path.realpath(str(lote.get("raiz") or ""))) == raiz_chave:
+            indice_alvo, alvo = indice, lote
     if alvo is None:
         return [], ["nenhum lote de undo para esta pasta (nada para desfazer)"]
+    arquivos_lote: list[dict[str, Any]] = [estado for estado in alvo["arquivos"] if isinstance(estado, dict)]
+    escolhidos = arquivos_lote[: max(0, limite)] if limite is not None else arquivos_lote
+    pendentes: list[dict[str, Any]] = list(arquivos_lote[len(escolhidos) :])
     restaurados: list[str] = []
     erros: list[str] = []
-    sidecars_vistos: set[str] = set()  # .lrc compartilhado (mp3+flac): uma vez só
-    for estado in alvo["arquivos"]:
-        caminho = str(estado.get("caminho") or "")
+    sidecars_vistos: set[str] = set()
+    for estado in escolhidos:
+        caminho = os.path.abspath(str(estado.get("caminho") or ""))
         if not caminho or not os.path.isfile(caminho):
             erros.append(f"{caminho}: arquivo não está mais lá (undo pulado)")
+            pendentes.append(estado)
             continue
-        esperado = str(estado.get("sha256_depois") or "")
-        if esperado and not forcar and _hash_arquivo(caminho) != esperado:
-            erros.append(f"{caminho}: editado depois da gravação; undo pulado (use --force p/ sobrescrever)")
-            continue
-        sidecar_editado = ""
         if not forcar:
-            for ext, hash_depois in (estado.get("sidecars_depois") or {}).items():
-                alvo_sc = os.path.splitext(caminho)[0] + str(ext)
-                if alvo_sc in sidecars_vistos:
+            resumo_esperado = str(estado.get("resumo_depois") or "")
+            if resumo_esperado and _resumo_estado(caminho) != resumo_esperado:
+                erros.append(
+                    f"{caminho}: editado depois da gravação; undo pulado (use --force p/ sobrescrever)"
+                )
+                pendentes.append(estado)
+                continue
+            if not resumo_esperado:
+                esperado = str(estado.get("sha256_depois") or "")
+                if esperado and _hash_arquivo(caminho) != esperado:
+                    erros.append(
+                        f"{caminho}: editado depois da gravação; undo pulado (use --force p/ sobrescrever)"
+                    )
+                    pendentes.append(estado)
                     continue
-                atual_sc = _hash_arquivo(alvo_sc) or None
-                if atual_sc != (hash_depois or None):
-                    sidecar_editado = alvo_sc
+            tocados = estado.get("sidecars_tocados")
+            exts_conferir = tocados if isinstance(tocados, list) else list(_SIDECARS)
+            sidecar_editado = ""
+            atuais = _sidecars_bytes(caminho)
+            for ext in exts_conferir:
+                hashes_atuais = sorted(
+                    hashlib.sha256(base64.b64decode(item["b64"])).hexdigest()
+                    for item in atuais.get(str(ext), [])
+                )
+                hashes_depois = sorted(
+                    str(h) for h in (estado.get("sidecars_depois") or {}).get(str(ext), []) if h
+                )
+                # Diário antigo guardava hash único/None por extensão.
+                bruto_depois = (estado.get("sidecars_depois") or {}).get(str(ext))
+                if isinstance(bruto_depois, str):
+                    hashes_depois = [bruto_depois]
+                elif bruto_depois is None and "sidecars_depois" in estado:
+                    hashes_depois = []
+                hashes_antes = sorted(
+                    hashlib.sha256(base64.b64decode(str(item["b64"]))).hexdigest()
+                    for item in (estado.get("sidecars_bytes") or {}).get(str(ext), [])
+                    if isinstance(item, dict) and item.get("b64")
+                )
+                # Sidecar compartilhado já restaurado pelo irmão do
+                # mesmo lote: atual == antes não é edição externa.
+                if hashes_atuais != hashes_depois and hashes_atuais != hashes_antes:
+                    sidecar_editado = os.path.splitext(caminho)[0] + str(ext)
                     break
-        if sidecar_editado:
-            erros.append(
-                f"{sidecar_editado}: letra externa editada depois; undo pulado (use --force p/ sobrescrever)"
-            )
-            continue
+            if sidecar_editado:
+                erros.append(
+                    f"{sidecar_editado}: letra externa editada depois; undo pulado "
+                    "(use --force p/ sobrescrever)"
+                )
+                pendentes.append(estado)
+                continue
         restaurados.append(caminho)
         if dry_run:
             continue
         try:
-            _restaurar_tags(caminho, estado)
-            for ext, texto in (estado.get("sidecars") or {}).items():
-                alvo_sidecar = os.path.splitext(caminho)[0] + str(ext)
-                if alvo_sidecar in sidecars_vistos:
-                    continue
-                sidecars_vistos.add(alvo_sidecar)
-                if texto is None:
-                    if os.path.isfile(alvo_sidecar):
-                        os.remove(alvo_sidecar)
-                else:
-                    with open(alvo_sidecar, "w", encoding="utf-8") as fh:
-                        fh.write(str(texto))
+            if estado.get("bruto"):
+                _restaurar_bruto(caminho, estado["bruto"])
+            else:
+                _restaurar_legado(caminho, estado)
+            if isinstance(estado.get("sidecars_bytes"), dict):
+                atuais = _sidecars_bytes(caminho)
+                pasta = os.path.dirname(caminho) or "."
+                for ext in _SIDECARS:
+                    for item in atuais.get(ext, []):
+                        alvo_sc = os.path.join(pasta, item["nome"])
+                        if _chave_caminho(alvo_sc) in sidecars_vistos:
+                            continue
+                        sidecars_vistos.add(_chave_caminho(alvo_sc))
+                        os.remove(alvo_sc)
+                    for item in estado["sidecars_bytes"].get(ext, []):
+                        alvo_sc = os.path.join(pasta, str(item["nome"]))
+                        if _chave_caminho(alvo_sc) in sidecars_vistos:
+                            continue
+                        sidecars_vistos.add(_chave_caminho(alvo_sc))
+                        with open(alvo_sc, "wb") as fh:
+                            fh.write(base64.b64decode(str(item["b64"])))
+            else:
+                for ext, texto in (estado.get("sidecars") or {}).items():
+                    alvo_sidecar = os.path.splitext(caminho)[0] + str(ext)
+                    if _chave_caminho(alvo_sidecar) in sidecars_vistos:
+                        continue
+                    sidecars_vistos.add(_chave_caminho(alvo_sidecar))
+                    if texto is None:
+                        if os.path.isfile(alvo_sidecar):
+                            os.remove(alvo_sidecar)
+                    else:
+                        with open(alvo_sidecar, "w", encoding="utf-8") as fh:
+                            fh.write(str(texto))
         except Exception as exc:
             restaurados.pop()
             erros.append(f"{caminho}: {exc}")
-    if not dry_run and restaurados and not erros:
-        restantes = [lote for lote in lotes if lote is not alvo]
-        with open(diario, "w", encoding="utf-8") as fh:
-            for lote in restantes:
-                fh.write(json.dumps(lote, ensure_ascii=False) + "\n")
+            pendentes.append(estado)
+    if not dry_run:
+        restantes = [lote for i, lote in enumerate(lotes) if i != indice_alvo]
+        if pendentes:
+            restantes.append({**alvo, "arquivos": pendentes})
+        try:
+            reescrever_journal(diario, restantes)
+        except OSError as exc:
+            erros.append(f"diário de undo não atualizado ({diario}): {exc}")
     return restaurados, erros

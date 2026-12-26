@@ -83,7 +83,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
   nominal e órfãs p/ `_removidas/`
   (`-y/--force/--download-new/--download-missing/--every`), `watch`
-  de letras na pasta, `inspect` (qualidade sondada), `artists`,
+  de letras na pasta (retry com backoff, `--json`/`--limit`/`--undo`),
+  `inspect` igual qobuz (navegador `prompt_toolkit`, relatório
+  detalhado, espectro/autenticidade sem numpy, auditoria
+  pasta/COMMENT x áudio real), `artists`,
   `fila` única udl/Qobuz/Tidal/Deezer, `adicionar`,
   `import-playlist` (matching ISRC/fuzzy 75/60 p/ pasta local),
   `export-playlist` Ultra Playlist v1 (`--force/--dry-run/--json`),

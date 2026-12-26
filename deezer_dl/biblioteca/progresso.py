@@ -62,7 +62,7 @@ class Progresso:
     def __init__(self, caminho_estado: str, raiz: str, modo: str):
         self.caminho_estado = caminho_estado
         self.caminho_diario = caminho_estado[: -len(".json")] + ".jsonl"
-        self.raiz = os.path.abspath(raiz)
+        self.raiz = os.path.realpath(raiz)
         self.modo = modo
         self.arquivos: dict[str, list[int]] = {}
         # Tentados sem concluir (ex.: catálogo falhou): continuam
@@ -80,7 +80,9 @@ class Progresso:
 
     @classmethod
     def abrir(cls, pasta_config: str, raiz: str, modo: str) -> Progresso:
-        digest = hashlib.sha256(f"{os.path.abspath(raiz)}\0{modo}".encode("utf-8")).hexdigest()[:16]
+        # Symlink/caixa da mesma pasta = mesmo estado (APFS/Windows).
+        raiz_real = os.path.normcase(os.path.realpath(raiz)).casefold()
+        digest = hashlib.sha256(f"{raiz_real}\0{modo}".encode("utf-8")).hexdigest()[:16]
         return cls(os.path.join(pasta_config, DIR_NAME, digest + ".json"), raiz, modo)
 
     # -- leitura ------------------------------------------------------
@@ -147,6 +149,10 @@ class Progresso:
             chave = evento.get("key")
             if isinstance(chave, str):
                 self.tentados.add(chave)
+                # Tentativa sem concluir invalida o "feito" antigo:
+                # --force que falhou não pode virar sucesso no
+                # incremental seguinte.
+                self.arquivos.pop(chave, None)
                 self.conhecido = True
         elif op == "finish":
             self.completo = True
@@ -154,9 +160,9 @@ class Progresso:
 
     def _chave(self, caminho: str) -> str:
         try:
-            return os.path.relpath(os.path.abspath(caminho), self.raiz)
+            return os.path.normcase(os.path.relpath(os.path.realpath(caminho), self.raiz)).casefold()
         except ValueError:  # outro drive no Windows
-            return os.path.abspath(caminho)
+            return os.path.normcase(os.path.realpath(caminho)).casefold()
 
     # -- consulta -----------------------------------------------------
     @property
@@ -190,8 +196,19 @@ class Progresso:
         evento = {"seq": self._seq, **evento}
         try:
             os.makedirs(os.path.dirname(self.caminho_diario) or ".", exist_ok=True)
+            prefixo = ""
+            try:
+                if os.path.getsize(self.caminho_diario) > 0:
+                    with open(self.caminho_diario, "rb") as fh:
+                        fh.seek(-1, os.SEEK_END)
+                        if fh.read(1) != b"\n":
+                            prefixo = "\n"
+            except OSError:
+                prefixo = ""
             with open(self.caminho_diario, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(evento, ensure_ascii=False) + "\n")
+                fh.write(prefixo + json.dumps(evento, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
             self._linhas_diario += 1
         except OSError as exc:
             logger.warning("Não foi possível salvar o progresso retroativo: %s", exc)
@@ -222,14 +239,15 @@ class Progresso:
                 self._compactar()
 
     def marcar_tentado(self, caminho: str) -> None:
-        """Registra tentativa sem conclusão (fila anda, retry fica)."""
+        """Tentativa sem conclusão: fila anda, retry fica, feito cai."""
         with self._trava:
             chave = self._chave(caminho)
-            if chave in self.tentados:
-                return
+            ja_tentado = chave in self.tentados
+            tinha_feito = self.arquivos.pop(chave, None) is not None
             self.tentados.add(chave)
             self.conhecido = True
-            self._anexar({"op": "tentar", "key": chave})
+            if not ja_tentado or tinha_feito:
+                self._anexar({"op": "tentar", "key": chave})
 
     def terminar(self) -> None:
         with self._trava:

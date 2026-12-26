@@ -120,14 +120,25 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
   deduplicado pela config atual, sem prompt e ignorando
   resume/incremental (`--offline --force` só local),
-  `--max-workers` reais, `--limit` corta só as gravações, cálculo sobre o álbum
-  inteiro); `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
+  `--max-workers` reais, `--limit` corta os tocados depois de
+  resume/incremental (painel/JSON distinguem tocados/fora do lote/
+  pulados, cálculo sobre o álbum inteiro), erro de catálogo entra
+  em JSON/exit, `--musicbrainz` é etapa com checkpoint próprio
+  (`--offline`/`--covers-only` explícitos com ele = erro de uso),
+  `embed_art=false` respeitado salvo `--force-covers`/`--force`);
+  `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
   R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --traducao-automatica, --provedor, --refazer-pausas,
-  --max-workers, --resume/--incremental); tradução automática já
+  --traducao-automatica/--sem-traducao-automatica,
+  --only-synced-lyrics/--no-only-synced-lyrics, --no-lyrics,
+  --provedor, --refazer-pausas (só mantém mudança de pausa),
+  --max-workers, --resume/--incremental; `--limit` avança depois
+  do filtro e sem-letra não bloqueia a fila; provedor inválido é
+  erro de uso); `watch [pasta]` retenta falha com backoff, isola
+  exceção por arquivo e aceita `--json` (uma varredura), `--limit`
+  por varredura e `--undo` do último lote; tradução automática já
   vem **ligada por padrão** (`lyrics_auto_translation = true`:
   sem tradução humana, linhas enviadas ao Google Tradutor web;
   desligue no config); só sincronizada por
@@ -140,10 +151,33 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   (`[01/01]` em link único), faixa do álbum separada
   (`faixa 08 do álbum`), nunca `[08/01]`; busca de letra tem teto
   total por faixa com etapa visível e aviso de demora transitório
-- `duplicates [--por-isrc] [--mover|--desfazer]` (sobras p/ `_duplicatas`, sem apagar), `cleanup`, `organize` (relacionados, --undo, --show-files),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|formatos|generos|anos] [pasta]`, `stats [--artistas|--generos|--anos]`,
-  `scan` (disco x catálogo do `sync-db`: novos/sumidos/sem ID/sem ISRC),
-  `inspect <arquivo|pasta> [outro]` (`--resumo`/`--completo`/`--auditar`/`--comparar`/`--abrir`/`--espectro`/`--sem-espectro`)
+- `duplicates [--por-isrc] [--mover|--desfazer]` (mantém a cópia de
+  maior qualidade; sobras + relacionados p/ `_duplicatas`, sem
+  apagar; `--mover --limit` é erro de uso), `cleanup` (simula;
+  `--apagar` remove, `--force` sozinho não; `--limit` é orçamento
+  único), `organize` (relacionados em qualquer caixa, diário
+  write-ahead, `--undo` só último lote/parcial, `--show-files`;
+  `--force` manda destino ocupado p/ quarentena restaurável),
+  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`,
+  `stats [--artistas|--generos|--anos]`, `scan`/`sync-db` (disco x
+  catálogo local mesclado/atômico: `--limit`/subpasta nunca truncam;
+  `--gravar` grava, `--force` sozinho não; corrompido só recria com
+  `--force` + backup), `artists` (agrupa por caixa, vista parcial
+  avisada)
+- `inspect [arquivo|pasta] [outro]` igual qobuz: sem caminho ou com
+  pasta abre navegador `prompt_toolkit` p/ escolher a faixa
+  (`--resumo`/`--json`/`--auditar` resumem a pasta); arquivo
+  detalhado por padrão (técnico, tags agrupadas/outras, COMMENT,
+  links inteiros, capas tipo/dimensões, letras sincronia/prévia,
+  diagnóstico com dicas) com espectro/autenticidade na taxa nativa
+  sem numpy (corte/Nyquist/banda/veredito + gráfico HTML ao lado;
+  `--sem-espectro` pula, na pasta `--espectro` pede p/ todos);
+  `--completo` decode inteiro + volume/pico (FFmpeg, degrada com
+  motivo); `--auditar` faltas + qualidade da pasta/COMMENT contra
+  o áudio real; `--comparar` difere do segundo arquivo/pasta por
+  caminho relativo ou, sem segundo, simula o retag do catálogo;
+  `--abrir [pasta|deezer|album|artista|apple|apple-album]` abre
+  pasta/link gravado (JSON continua puro)
 
 ## Automação e seleção (download)
 - `-b/--blacklist <arquivo>` — palavras-chave (uma por linha, `#` comenta) para pular

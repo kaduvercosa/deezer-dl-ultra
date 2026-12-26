@@ -260,8 +260,8 @@ def test_biblioteca_direto(biblioteca, tmp_path):
     assert local.pendencias_retry(raiz) == []
     (pasta / ".missing.txt").write_text("999\n")
     assert local.pendencias_retry(raiz)
-    mudancas = local.normalizar_tags(raiz, dry_run=True)
-    assert isinstance(mudancas, (list, dict, int, tuple))
+    mudancas = local.retag_agrupado(raiz, dry_run=True)
+    assert isinstance(mudancas, tuple) and len(mudancas) == 3
     plano = local.organizar(raiz, dry_run=True)
     assert plano is not None
 
