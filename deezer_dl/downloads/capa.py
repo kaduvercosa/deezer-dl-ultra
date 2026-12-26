@@ -65,6 +65,8 @@ def _release_kind(faixa: Faixa, total_album: int | None, record_type: str = "") 
         kind = classify_release_type(title=faixa.album, track_count=total_album)
     except Exception:
         kind = ""
+    if kind in ("ep", "album", "compilation", "live"):
+        return "full"
     if kind == "single" and (total_album == 1 or "single" in faixa.album.lower()):
         return "single"
     if total_album is not None and total_album >= 4:
@@ -87,7 +89,7 @@ def _enriquecer_album(
     reais); valor existente nunca é apagado nem trocado.
     """
     faixa = faixas_album[0]
-    if upc and total_album and total_album != 2 and total_album != 3:
+    if upc and total_album and total_album >= 4:
         return total_album, upc, ""
     album_id = faixa.album_id
     buscar = getattr(cliente, "album_info", None) or getattr(cliente, "album", None)
@@ -151,37 +153,44 @@ async def _capa_apple(
     """(url, origem, motivo) da capa Apple HQ; motivo explica a perda."""
     if not settings.og_cover:
         return "", "", "Apple desligada (og_cover=false)"
-    grupo_completo = bool(total_album and len(faixas_album) >= total_album)
+    unicas = {f.id for f in faixas_album if f.id}
+    grupo_completo = bool(total_album and len(unicas) >= total_album)
+    # Grupo completo tenta modo álbum (lista confirma) e, se não
+    # confirmar, modo faixa (contagem exata veta) -- igual qobuz.
+    modos = [True, False] if grupo_completo else [False]
+    motivo = ""
     try:
         from ultra_core.apple.capa import get_apple_hq_cover
 
         async with vigiar_async("buscando capa na Apple", servico="Apple Music", item=faixa.album):
-            url, fonte, motivo = await get_apple_hq_cover(
-                upc=upc or None,
-                isrc=faixa.isrc or None,
-                artist=faixa.artista_album or faixa.artista,
-                album=faixa.album,
-                # Grupo completo busca em modo álbum (sem faixa):
-                # verify_mode/deep do núcleo exigem track_title vazio
-                # p/ confirmar pela lista de faixas (devin PR #9).
-                track_title=None if grupo_completo else faixa.titulo,
-                release_kind=_release_kind(faixa, total_album, record_type),
-                deep_album_search=grupo_completo,
-                # Lista só quando é o álbum inteiro; parcial engana a
-                # prova (grupo baixado != álbum).
-                album_tracks=[f.titulo for f in faixas_album] if grupo_completo else None,
-                fallback_countries=True,
-                strict_edition=True,
-                album_track_count=total_album,
-                reference_cover_url=faixa.capa_url or None,
-                duration=None if grupo_completo else faixa.duracao_segundos,
-                track_number=None if grupo_completo else faixa.numero,
-                disc_number=None if grupo_completo else faixa.disco,
-            )
+            for modo_album in modos:
+                url, fonte, motivo = await get_apple_hq_cover(
+                    upc=upc or None,
+                    isrc=faixa.isrc or None,
+                    artist=faixa.artista_album or faixa.artista,
+                    album=faixa.album,
+                    # Modo álbum sem faixa: verify_mode/deep do núcleo
+                    # exigem track_title vazio p/ confirmar pela lista.
+                    track_title=None if modo_album else faixa.titulo,
+                    release_kind=_release_kind(faixa, total_album, record_type),
+                    deep_album_search=modo_album,
+                    # Lista só quando é o álbum inteiro; parcial
+                    # engana a prova (grupo baixado != álbum).
+                    album_tracks=(
+                        list(dict.fromkeys(f.titulo for f in faixas_album)) if modo_album else None
+                    ),
+                    fallback_countries=True,
+                    strict_edition=True,
+                    album_track_count=total_album,
+                    reference_cover_url=faixa.capa_url or None,
+                    duration=None if modo_album else faixa.duracao_segundos,
+                    track_number=None if modo_album else faixa.numero,
+                    disc_number=None if modo_album else faixa.disco,
+                )
+                if url:
+                    return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
     except Exception as exc:
         return "", "", f"erro na busca Apple ({type(exc).__name__})"
-    if url:
-        return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
     return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
 

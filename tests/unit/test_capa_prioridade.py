@@ -274,3 +274,24 @@ def test_enriquecimento_preenche_grupo_inteiro(monkeypatch):
         faixa.numero = numero
     capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), faixas)
     assert all(f.total_faixas == 13 and f.upc == "00602400000000" for f in faixas)
+
+
+def test_playlist_repetida_nao_e_album_completo(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixas = [_faixa(), _faixa()]  # mesma faixa 2x, álbum de 2
+    for faixa in faixas:
+        faixa.total_faixas = 2
+        faixa.upc = "00602400000000"
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
+    assert pedidos[0]["album_tracks"] is None
+    assert pedidos[0]["track_title"] == "Faixa"  # modo faixa
+
+
+def test_ep_de_uma_faixa_nao_e_single(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixa = _faixa()
+    faixa.album = "Meu EP"
+    faixa.total_faixas = 1
+    faixa.upc = "00602400000000"
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
+    assert pedidos[0]["release_kind"] == "full"
