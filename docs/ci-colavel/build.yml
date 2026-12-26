@@ -6,6 +6,7 @@ on:
       - "v*"
   pull_request:
     branches: [main, master]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -33,12 +34,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install build tools
         # Sem `pip install --upgrade pip`: o pip do setup-python basta
         # para instalar o build; atualizar o pip a cada run é download
         # que não muda o gate.
-        run: python -m pip install build
+        run: python -m pip install "build>=1.2,<2"
 
       - name: Build distributions
         run: python -m build
@@ -47,6 +49,23 @@ jobs:
         run: |
           test -s dist/*.whl
           test -s dist/*.tar.gz
+          # sdist leva o exemplo de config e os docs de comando/login
+          # (MANIFEST.in); sem eles o pacote fonte fica incompleto.
+          tar -tzf dist/*.tar.gz | grep -q 'docs/config.example.ini'
+          tar -tzf dist/*.tar.gz | grep -q 'docs/COMANDOS.md'
+
+      # Smoke de instalação: wheel instalado num venv limpo tem de
+      # abrir pelas três portas e dizer a versão do código. Build
+      # que compila mas não instala/roda não é portão.
+      - name: Smoke install wheel and run dzdl --version
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/python -m pip install --no-cache-dir dist/*.whl
+          /tmp/smoke/bin/dzdl --version
+          /tmp/smoke/bin/deezer-dl --version
+          /tmp/smoke/bin/python -m deezer_dl --version
+          versao=$(python -c "import re,pathlib; print(re.search(r'^__version__ = \"([^\"]+)\"', pathlib.Path('deezer_dl/__init__.py').read_text(), re.M).group(1))")
+          /tmp/smoke/bin/dzdl --version | grep -q "$versao"
 
       # Artefato só em tag/manual: em PR o gate é compilar e conferir
       # os arquivos acima, ninguém baixa o dist do PR. Retenção de 14

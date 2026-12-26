@@ -2,6 +2,26 @@
 
 ## Em desenvolvimento
 
+- Auditoria total, fatias download/comandos/docs (sem publicar):
+  barra sequencial dona exclusiva do stderr com `sem dados há Xs`
+  ao vivo, restart do zero sem congelar, quiet/pipe/JSON sem barra
+  nem linhas humanas no JSONL, tick de demora até o fim do estágio
+  de letra, capa abandonada sem segurar a saída, existente manual
+  preservado sem loop de fila/retry, letra gravada não vira
+  "Sem letra" se as tags falharem, delay sem rajada e linha
+  agregada sem flicker. Comandos: `adicionar --dry-run` não grava,
+  sync sem terminal exige confirmação, doctor dry-run não baixa,
+  códigos de saída sem máscara, busca enfileira com flags, perfil
+  novo limpo, login explícito sem prompt, `--quiet` de verdade,
+  padrões sem/com arquivo iguais (tradução ligada), ajuda com
+  globais, conflitos nomeados, `salvar()` preservando comentários/
+  chaves/segredos manuais, fila sem segredo guardado, update de
+  clone/editável, completion dos 4 shells. Docs/CI/pacote: README
+  sem badge de PyPI inexistente, instalação a-Shell sem
+  `--no-deps`, `config.example.ini` completo, extras compilados
+  fora do iOS, cobertura só na perna 3.12, smoke de pacote/Docker
+  e Dependabot esperando Codecov/review.
+
 - Sequencial com barra e paralelo sem silêncio na letra (sem
   publicar): download sequencial (1 worker) ganha a barra tqdm do
   qobuz (`⬇️`, percentual, bytes, tempo decorrido/restante, postfix

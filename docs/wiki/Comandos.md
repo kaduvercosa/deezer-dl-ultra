@@ -1,19 +1,33 @@
 # Comandos
 
-Comandos: `dzdl` e `deezer-dl` (mesmo programa). Sem comando, abre a
-home. `dzdl <comando> --help` detalha cada um; aliases iguais aos
-irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
-`rename`...). Fonte única no repositório: `docs/COMANDOS.md`.
+Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
+`python3 -m deezer_dl`). Sem comando, abre a home.
+`dzdl <comando> --help` detalha cada um. São 33 comandos de topo
+(mais os 8 subcomandos de `fila`); aliases: `search`=`i`/
+`interactive`/`fun`, `sync-playlist`=`sp`, `sync-favorites`=`sf`,
+`import-playlist`=`ip`, `duplicates`=`dups`, `cleanup`=`clean`,
+`organize`=`rename`, `scan`=`library-scan`,
+`artists`=`artist-review`, `library`=`lib`, `doctor`=`check`,
+`auth`=`user`/`account`/`me`/`info`/`profile`,
+`perfis`=`profiles`, `config`=`cfg`, `update`=`upgrade`,
+`adicionar`=`add`. Fonte única detalhada no repositório:
+`docs/COMANDOS.md`.
 
 ## Conta
 
 - `login` — sessão ARL (`--browser`, `--from-browser`, `--web`,
   `--arl`); `--oauth`, `--token`, `--status` (ver [[Login]])
-- `auth` / `user` / `me` — estado do login, sem expor segredo
-- `logout` — apagar a sessão guardada
-- `config` — show/set/reset/path; `config reset` é o assistente
-- `doctor` — diagnóstico (login, stream, ultra-core, pasta, FFmpeg)
-- `perfil` / `perfis` — perfis de configuração
+- `auth` (`user`/`account`/`me`/`info`/`profile`) — estado do
+  login, sem expor segredo; `--json`
+- `logout [-y]` — apagar a sessão guardada
+- `config` (`cfg`) — show/path/get/set/reset/completar/perfis/
+  preferencias/backup/exportar/importar/validar (`--json`,
+  `--dry-run`, `--force` em reset/importar com backup)
+- `doctor` (`check`) — diagnóstico (login, stream/backend,
+  ultra-core, pasta, FFmpeg; `--json` sai 1 com falha,
+  `--fix [--force|--dry-run]`, `--canario-qualidade`)
+- `perfil [nome]` / `perfis` (`profiles`) — perfis de
+  configuração (`--json`; `perfil --force/--dry-run`)
 
 ## Baixar e buscar
 
@@ -40,10 +54,13 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
   fuzzy 75/60 p/ pasta local (`--auto/--force/--dry-run`)
 - `export-playlist <url|pasta>` — Ultra Playlist v1
   (`--force/--dry-run/--json`)
-- `artists`, `fila` (única — ver [[Fila-única]]), `adicionar <url>`,
+- `artists` (`artist-review`), `fila` (única — ver
+  [[Fila-única]]: adicionar/add, listar, nome, repetir, retry,
+  remover, limpar, baixar), `adicionar`/`add <url>`,
   `retry [pasta]`, `atalho`, `sync-db`
-- `--atalho` em dl/search/lucky/sync/import/retry — Atalho do iOS
-  (ver [[Atalho-iOS]])
+- `--atalho` em dl/search/lucky/sync/import/retry/adicionar/
+  config e nos subcomandos de `fila` — Atalho do iOS (ver
+  [[Atalho-iOS]]); `--atalho-json` é interno da fila única
 
 ## Biblioteca local
 
@@ -52,14 +69,21 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
   `--offline`, `--suggest-names`, `--continuous-track-numbers`,
   `--covers-only`/`--both`/`--force-covers`, `--calcular-replaygain`,
   `--resume`/`--incremental`, `--max-workers`, `--limit`)
-- `lyrics [pasta]` — letras retroativas (`--resume`/`--incremental`;
-  ver [[Letras]])
-- `duplicates` (`--por-isrc`), `cleanup`, `organize` (relacionados,
-  `--undo`), `library` (listar/artistas/albuns/sem-letra/sem-tags/sem-capa/formatos),
-  `stats [--generos|--anos]`, `scan [--gravar]`,
-  `inspect [--auditar|--comparar|--espectro]`; `tags`/`lyrics --undo`
-  desfaz o último lote e `--force` refaz com a config atual
-  (`--resumo`/`--completo`)
+- `lyrics [pasta]` — letras retroativas (`--formato`/`--local`/
+  `--word-sync`/`--traducao-automatica`, `--resume`/
+  `--incremental`; tradução automática ligada por padrão, ver
+  [[Letras]])
+- `duplicates` (`dups`, `--por-isrc`, `--mover`/`--desfazer`),
+  `cleanup` (`clean`, simula; `--apagar` remove), `organize`
+  (`rename`, relacionados, `--undo`), `library` (`lib`:
+  listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/
+  sem-id/formatos/generos/anos), `stats
+  [--artistas|--generos|--anos]`, `scan` (`library-scan`,
+  `--gravar`/`--sem-id`), `inspect [--resumo|--completo|
+  --auditar|--comparar|--abrir|--espectro|--sem-espectro]`;
+  `tags`/`lyrics`/`organize`/`duplicates --undo` desfaz e
+  `--force` refaz com a config atual sem prompt (idempotente;
+  `--dry-run` continua prévia)
 
 ## Automação e seleção (download)
 
@@ -74,9 +98,26 @@ irmãos (`i`/`interactive`/`fun`, `sp`, `sf`, `ip`, `dups`, `clean`,
 
 ## Sistema
 
-- `completion`, `update`, `hooks`
+- `completion [bash|zsh|fish|powershell|pwsh]`, `update`
+  (`upgrade`: `--check` sai 10 se houver versão nova -- enquanto
+  não houver publicação no PyPI, responde "ainda não publicado"
+  e sai 0 --, `--json`, `-y`, `--force`, `--dry-run`),
+  `hooks [--exemplos|--json]`, `atalho`
 
-Opções globais: `--version`, `--perfil PERFIL`, `-r/--reset`
-(assistente), `-v`, `--quiet`, `--no-color` (equivale a `NO_COLOR`),
-`--sync-db`, `--find-duplicates`, `--watch`, `-sc/--show-config`,
-`--ui`/`--layout`/`--log-level` (antes ou depois do comando).
+Opções globais (antes ou depois do comando): `-v/--verbose`,
+`--quiet`, `--no-color` (equivale a `NO_COLOR`),
+`--perfil/--profile PERFIL`, `--proxy URL`, `--ui`,
+`--layout/--interactive-layout`, `--log-level`. Só na raiz:
+`--version`, `-r/--reset` (assistente), `--sync-db [PASTA]`,
+`--find-duplicates [PASTA]`, `--watch [PASTA]`,
+`-sc/--show-config`, `-p/--purge`.
+
+`--json` existe em `export-playlist`, `hooks`, modos locais,
+`doctor`, `auth`, `perfis`, `perfil`, `config` e `update` (não em
+`dl`/`search`/`login`/`fila`/`adicionar`). `--dry-run` existe nos
+comandos de download, `export-playlist`, modos locais,
+`doctor --fix`, `perfil`, `config` e `update`.
+
+Códigos de saída: `0` sucesso, `1` falha/parcial (inclui
+`doctor` com falha e `auth` sem login), `2` erro de uso,
+`10` só `update --check` com versão nova, `130` Ctrl+C/EOF.

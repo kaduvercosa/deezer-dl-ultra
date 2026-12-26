@@ -227,7 +227,9 @@ def test_capa_desconhecida_mantida_sem_force_e_trocada_com_force(tmp_path, monke
         capa_origem="Apple HQ 3000×3000",
         destino_reservado=caminho,
     )
-    assert resultado.estado == "existente incompleto"
+    # Manual preservada: fora do loop de retry, com ação no detalhe.
+    assert resultado.estado == "existente preservado"
+    assert "preservado capa sem origem" in resultado.detalhe_estado
     assert capa_embutida_bytes(caminho) == CAPA_CUSTOM
     forcado = baixar_faixa(
         settings,
@@ -306,7 +308,8 @@ def test_letra_manual_mantida_sem_force_e_lyrics_force_troca(tmp_path, monkeypat
         capa_origem="Apple HQ 3000×3000",
         destino_reservado=caminho,
     )
-    assert resultado.estado == "existente incompleto"
+    assert resultado.estado == "existente preservado"
+    assert "preservado letra sem sincronia" in resultado.detalhe_estado
     assert "lyrics --force" in resultado.detalhe_estado
     estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
     assert estado == "gravada" and fonte == "LRCLIB"

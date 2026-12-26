@@ -70,7 +70,7 @@ COMANDOS_HOME: list[tuple[str, str, str, str, str]] = [
         "",
         "entrar com ARL (navegador, cookie local ou colagem) ou OAuth",
         "login [--browser|--web|--arl]",
-        "login --browser",
+        "login",
     ),
     (
         "auth",
@@ -274,8 +274,8 @@ FLAGS_GLOBAIS: list[tuple[str, str]] = [
 ]
 
 INICIO_RAPIDO: list[tuple[str, str, str]] = [
-    ("1", "dzdl login --browser", "entra na conta (ou --from-browser / --web / --arl)"),
-    ("2", "dzdl search <termo>", "busca no catálogo público, sem login"),
+    ("1", "dzdl login", "entra na conta (métodos guiados; desktop: --browser)"),
+    ("2", "dzdl search <termo>", "busca no catálogo (gateway; pública é fallback)"),
     ("3", "dzdl dl <url>", "baixa completo com ARL (ou --preview, prévia de 30s)"),
     ("4", "dzdl doctor", "se algo não funcionar"),
 ]
@@ -332,10 +332,13 @@ def home_texto(
     )
     blocos: list[str] = [texto]
     if nova_versao and nova_versao != __version__:
+        from deezer_dl.configuracao.origem import comando_atualizacao, origem_instalacao
+
         aviso = render_aviso_update(
             __version__,
             nova_versao,
-            comando="pip install -U deezer-dl-ultra",
+            # Clone/editável não se atualiza pelo pip: comando honesto.
+            comando=comando_atualizacao(origem_instalacao()),
             largura=cols,
             terminal=term,
         )
@@ -347,7 +350,7 @@ def home_texto(
     sessao: list[tuple[str, str]] = []
     if logado is not None:
         sessao.append(
-            ("Login", "sessão guardada neste aparelho" if logado else "sem login (catálogo público funciona)")
+            ("Login", "sessão guardada neste aparelho" if logado else "sem login (catálogo pela API pública)")
         )
     if qualidade:
         sessao.append(("Qualidade pedida", qualidade))

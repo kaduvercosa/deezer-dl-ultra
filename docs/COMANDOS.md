@@ -4,19 +4,32 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa). Sem comando, abre a
 home (logo DEEZER-DL/ULTRA, DZDL no estreito, painéis do núcleo,
 aviso de versão nova do PyPI; `DEEZER_DL_NO_UPDATE_CHECK=1` desliga).
 `dzdl <comando> --help` detalha cada um em painéis agrupados.
-Aliases iguais aos irmãos (i/interactive/fun, sp, sf, ip, dups,
-clean, rename, add, artist-review, profile, profiles...).
+São 33 comandos de topo no parser (mais os 8 subcomandos de
+`fila`). Aliases: `search`=`i`/`interactive`/`fun`,
+`sync-playlist`=`sp`, `sync-favorites`=`sf`,
+`import-playlist`=`ip`, `duplicates`=`dups`, `cleanup`=`clean`,
+`organize`=`rename`, `scan`=`library-scan`,
+`artists`=`artist-review`, `library`=`lib`, `doctor`=`check`,
+`auth`=`user`/`account`/`me`/`info`/`profile`,
+`perfis`=`profiles`, `config`=`cfg`, `update`=`upgrade`,
+`adicionar`=`add` (e `fila adicionar`=`fila add`).
 
 ## Conta
 - `login` — sessão ARL (`--browser`, `--from-browser`, `--web`,
   `--arl`); `--oauth`, `--token`, `--status` (ver `docs/LOGIN.md`)
-- `auth` / `user` / `me` / `profile` — estado do login, sem expor segredo
-- `logout` — apagar a sessão guardada
-- `config` — show/get/set/path/completar/backup/exportar/importar/validar/reset
-  (`reset -y` grava padrão com backup; sem terminal nunca trava esperando prompt)
-- `doctor` — diagnóstico (login, stream, ultra-core, origem pip/editável/clone;
-  `--json` sai 1 com falha, `--fix --dry-run` é prévia)
-- `perfil` / `perfis` — perfis de configuração
+- `auth` (`user`/`account`/`me`/`info`/`profile`) — estado do login,
+  sem expor segredo; `--json` JSON puro
+- `logout [-y]` — apagar a sessão guardada
+- `config` (`cfg`) — show/path/get/set/reset/completar/perfis/
+  preferencias/backup/exportar/importar/validar
+  (`reset -y`/`--force` grava padrão com backup; `--dry-run` prévia;
+  `--json` JSON puro; sem terminal nunca trava esperando prompt)
+- `doctor` (`check`) — diagnóstico (login, stream/backend,
+  ultra-core, origem pip/editável/clone, FFmpeg, fonte do catálogo;
+  `--json` sai 1 com falha, `--fix [--force|--dry-run]`,
+  `--canario-qualidade [URL|ID]` veredito Hi-Res na conta)
+- `perfil [nome]` / `perfis` (`profiles`) — perfis de configuração
+  (`--json`; `perfil --force` recria com backup, `--dry-run` prévia)
 
 ## Baixar e buscar
 - `dl <url|id>` — faixa/álbum/playlist/artista (link curto
@@ -113,7 +126,11 @@ clean, rename, add, artist-review, profile, profiles...).
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --max-workers, --resume/--incremental); só sincronizada por
+  --traducao-automatica, --provedor, --refazer-pausas,
+  --max-workers, --resume/--incremental); tradução automática já
+  vem **ligada por padrão** (`lyrics_auto_translation = true`:
+  sem tradução humana, linhas enviadas ao Google Tradutor web;
+  desligue no config); só sincronizada por
   padrão (`only_synced_lyrics = true`; sem sincronia é descartada
   mesmo em saída ausente, `false` explícito aceita); sem `--force`
   completa faltante e sobe provedor sem sincronia p/ sincronizada
@@ -147,24 +164,85 @@ clean, rename, add, artist-review, profile, profiles...).
   `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
 
 ## Sistema
-- `completion` (gerado do parser: comandos/aliases/flags), `update [-y|--force|--dry-run]`,
-  `hooks [--exemplos|--json]`; modos locais aceitam `--force` (config atual, sem
-  prompt, vence resume) e `tags`/`lyrics`/`organize`/`duplicates` têm `--undo`
+- `completion [bash|zsh|fish|powershell|pwsh]` (gerado do parser:
+  comandos/aliases/flags), `update` (`upgrade`)
+  `[--check|--json|-y|--force|--dry-run]` (`--check` sai 10 se
+  houver versão nova; `--force` em clone/editável faz
+  `git pull --ff-only` se limpo -- no a-Shell, atualize pelo
+  Working Copy; enquanto o programa não estiver no PyPI, o
+  `--check` responde "ainda não publicado" e sai 0), `hooks [--exemplos|--json]`, `atalho` (ajuda do
+  Atalho do iOS/a-Shell); modos locais aceitam `--force` (config
+  atual, sem prompt, vence resume) e
+  `tags`/`lyrics`/`organize`/`duplicates` têm `--undo`/`--desfazer`
+
+## Flags que valem em vários comandos (conferido no parser)
+
+- Globais, antes ou depois do comando: `-v/--verbose`, `--quiet`
+  (só avisos/erros), `--no-color`, `--perfil/--profile NOME`,
+  `--proxy URL`, `--ui`, `--layout/--interactive-layout`,
+  `--log-level`. Só na raiz: `--version`, `-r/--reset`
+  (assistente), `--sync-db [PASTA]`, `--find-duplicates [PASTA]`,
+  `--watch [PASTA]`, `-sc/--show-config`, `-p/--purge`.
+- `--json` (JSON puro no stdout) existe em: `export-playlist`,
+  `hooks`, modos locais (`tags`, `lyrics`, `duplicates`,
+  `cleanup`, `organize`, `scan`, `inspect`, `artists`, `retry`,
+  `library`, `stats`, `sync-db`), `doctor`, `auth`, `perfis`,
+  `perfil`, `config` e `update`. Não existe em
+  `dl`/`search`/`lucky`/`login`/`logout`/`fila`/`adicionar`/
+  `completion`/`atalho` -- nesses, `--atalho`/`--progress-json`
+  são as saídas de máquina quando aplicáveis.
+- `--dry-run` (prévia, nada gravado/baixado) existe nos comandos
+  de download (`dl`, `search`, `lucky`, `sync-*`, `watch`,
+  `import-playlist`, `adicionar`, `fila adicionar|retry|baixar`),
+  em `export-playlist`, nos modos locais, em
+  `doctor --fix`, `perfil`, `config` e `update`.
+- `--force` muda de sentido por comando, sempre sem prompt e
+  idempotente ao repetir: download rebaixa/sobrescreve o
+  existente pela config atual; `sync-*` executa o diff (órfãs p/
+  `_removidas/`); `import-playlist` sem menu (dúvida 60-75% só
+  com `--auto`); `export-playlist` sobrescreve o manifesto;
+  modos locais refazem/completam vencendo `--resume`/
+  `--incremental` (mas `--dry-run` continua prévia);
+  `doctor --fix --force` aplica sem prompt; `perfil --force`
+  recria a config com backup; `config reset|importar --force`
+  sobrescreve com backup; `update --force` é o pull do clone.
+- `--atalho` (texto puro, telas de 32, resumo total) existe em
+  `dl`, `search`, `lucky`, `sync-playlist`, `sync-favorites`,
+  `import-playlist`, `retry`, `adicionar`, `config` e nos
+  subcomandos de `fila`; `--atalho-json` é a linha JSON interna
+  da fila única (uso do `udl`/delegação, não do Atalho).
+- `fila` sem subcomando lista; subcomandos: `adicionar`/`add`
+  (`--simular` só mostra), `listar`, `nome`, `repetir` (devolve
+  falhos à fila), `retry [N]` (baixa só o que falhou),
+  `remover N`, `limpar [--falhados]`, `baixar [N]`
+  (`--simular` só lista). Flags de download em
+  `adicionar`/`fila adicionar` ficam guardadas no item e valem
+  no `baixar`.
+
+## Códigos de saída
+
+- `0` sucesso (inclusive dry-run/prévia e já-existia íntegro).
+- `1` falha ou parcial: item com erro/incompleto no lote,
+  `doctor` com falha, `auth` sem login, modo local com erro ou
+  pendência (ex.: `lyrics` sem letra fora de dry-run).
+- `2` erro de uso do parser (comando/flag/valor inválido).
+- `10` só `update --check` quando há versão nova.
+- `130` Ctrl+C/EOF cancelando.
 
 ## Ajuda completa (`dzdl --help`)
 
 ```
-usage: dzdl [-h] [--version] [--perfil PERFIL] [-r] [-v] [--quiet]
-            [--no-color]
+usage: dzdl [-h] [--version] [-r] [-v] [--quiet] [--no-color]
+            [--perfil PERFIL] [--proxy PROXY]
             [--ui {auto,compact,comfortable,cartao,compacto,tabela}]
             [--layout {auto,cartao,compacto,tabela}]
             [--log-level {DEBUG,INFO,WARNING,ERROR,CRITICAL}]
             [--sync-db [PASTA]] [--find-duplicates [PASTA]] [--watch [PASTA]]
-            [-sc]
+            [-sc] [-p]
             comando ...
 
-Terminal para o Deezer: catálogo gateway→pública, conta ARL/OAuth, downloads completos
-e prévia oficial.
+Terminal para o Deezer: catálogo gateway com fallback público, conta
+ARL/OAuth, downloads completos e prévia oficial.
 
 positional arguments:
   comando
@@ -192,7 +270,8 @@ positional arguments:
     scan (library-scan)
                         varrer pasta para o catálogo local
     inspect             inspecionar arquivo ou pasta
-    artists             artistas da biblioteca
+    artists (artist-review)
+                        artistas da biblioteca/conta
     retry               retomar downloads incompletos
     library (lib)       biblioteca local
     stats               estatísticas da biblioteca
@@ -200,26 +279,27 @@ positional arguments:
     doctor (check)      diagnóstico do ambiente
     login               entrar com ARL (navegador, cookie local ou colagem) ou
                         OAuth oficial
-    auth (user, account, me, info)
+    auth (user, account, me, info, profile)
                         estado do login guardado
     logout              apagar a sessão guardada neste aparelho
-    perfis              listar perfis
+    perfis (profiles)   listar perfis
     perfil              mostrar ou criar perfil de configuração
     config (cfg)        configuração
-    completion          completar comandos no shell
-    update (upgrade)    verificar versão nova
-    adicionar           coloca links na fila única com nome
+    completion          completar comandos no shell (gerado do parser)
+    update (upgrade)    verificar/aplicar versão nova
+    adicionar (add)     coloca links na fila única com nome
     atalho              atalho iOS/a-Shell
 
 options:
   -h, --help            show this help message and exit
   --version             show program's version number and exit
-  --perfil PERFIL, --profile PERFIL
-                        perfil de configuração
   -r, --reset           assistente de configuração
   -v, --verbose
   --quiet
   --no-color            sem cor (equivale a NO_COLOR)
+  --perfil PERFIL, --profile PERFIL
+                        perfil de configuração
+  --proxy PROXY         proxy http(s):// ou socks5://
   --ui {auto,compact,comfortable,cartao,compacto,tabela}
                         densidade visual: auto detecta a largura; compact usa
                         cartões para celular/iPad; comfortable privilegia
@@ -234,6 +314,8 @@ options:
   --find-duplicates [PASTA]
   --watch [PASTA]
   -sc, --show-config
+  -p, --purge           apaga o índice local de downloads
+                        (catalogo-local.json) do perfil
 
 Início rápido: dzdl login | dzdl dl <url> | dzdl doctor Login sem app_id: dzdl
 login | OAuth: dzdl login --oauth

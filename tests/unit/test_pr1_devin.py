@@ -118,7 +118,8 @@ def test_3_4_retry_destino_original_preview_posicao_e_m3u(tmp_path, monkeypatch)
     assert cli.main(["config", "set", "directory", str(padrao)]) == 0
     # --preview só na linha de comando; destino customizado com -d.
     assert (
-        cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview", "-d", str(custom)]) == 1
+        cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview", "-y", "-d", str(custom)])
+        == 1
     )
     pasta_playlist = custom / "Minha"
     assert (pasta_playlist / ".missing.txt").is_file()
@@ -167,7 +168,7 @@ def test_5_retag_nao_marca_preview_como_flac(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: Falso())
     destino = tmp_path / "saida"
     assert cli.main(["config", "set", "directory", str(destino)]) == 0
-    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview"]) == 0
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/9", "--preview", "-y"]) == 0
     arquivo = destino / "Minha" / "01. Um.mp3"
     assert arquivo.is_file()
     # Retag sem --preview, tier padrão FLAC: COMMENT real preservado.

@@ -62,7 +62,24 @@ def apresentacao(
     return Apresentacao(terminal(accent_color, ui_density=ui_density, layout=layout), largura=largura)
 
 
+# Quiet da execução: só avisos/erros (stderr) e saída pedida
+# (JSON/Atalho/completion/config get) falam; painel/resumo/linha
+# informativa calam. Quem liga é a CLI, uma vez por comando.
+_QUIET = False
+
+
+def definir_quiet(quiet: bool) -> None:
+    global _QUIET
+    _QUIET = bool(quiet)
+
+
+def quiet_ativo() -> bool:
+    return _QUIET
+
+
 def emitir(accent_color: str, *blocos: Any) -> None:
+    if _QUIET:
+        return
     texto = juntar_blocos(*blocos)
     if texto:
         print(texto)
@@ -189,6 +206,8 @@ def comando(texto: str, accent_color: str | None = None) -> str:
 
 
 def emitir_linha(texto: Any, accent_color: str | None = None, *, recuo: int = 0) -> None:
+    if _QUIET:
+        return
     print(linha(texto, accent_color, recuo=recuo))
 
 

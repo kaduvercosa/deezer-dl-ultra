@@ -12,11 +12,23 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   em painéis com `accent_color` (só comandos e rótulos antes de `:`
   coloridos), assistente em 6 etapas, config unificada, pool com
   backpressure, tags/letras/biblioteca locais.
-- Catálogo/busca pela API pública oficial (`api.deezer.com`), sem
-  login. Conta com login ARL do Eduardo na main (`--browser`
-  Playwright, `--from-browser`, `--web` porta 11113, `--arl`
-  oculto) ou OAuth oficial de desenvolvedor (aplicativo próprio;
-  secret nunca gravado) / `--token`; favoritos/playlists privadas.
+- Catálogo substituível (`catalog_provider=gateway,publica`):
+  com ARL, gateway primeiro e API pública (`api.deezer.com`) só
+  como fallback; sem login, pública (chart/prévia seguem na
+  pública; fim anunciado p/ 2027). Conta com login ARL do Eduardo
+  na main (`--browser` Playwright e `--from-browser` no desktop,
+  `--web` porta 11113, `--arl` oculto -- caminho do a-Shell) ou
+  OAuth oficial de desenvolvedor (aplicativo próprio; secret
+  nunca gravado) / `--token`; favoritos/playlists privadas.
+- Estado de lançamento: 0.1.0 **não publicado no PyPI**
+  (instalação pelo clone; a-Shell via Working Copy +
+  `python3 -m pip install -e .`, nunca `--no-deps`);
+  ultra-core 0.10.6 no PyPI e integração Deezer no `udl` só na
+  master do núcleo. Tradução automática de letra **ligada por
+  padrão** neste programa (`lyrics_auto_translation=true`, linhas
+  ao Google Tradutor web sem tradução humana; desligável no
+  config) e `only_synced_lyrics=true`; capa Apple primeiro,
+  Deezer por último.
 - **ARL/gateway/browser login/descriptografia são do Eduardo
   (main a6e941b): paridade/rebase preserva sem tocar nem melhorar
   esse mecanismo sem pedido explícito dele** (formatação mecânica
@@ -97,9 +109,19 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   credencial de sessão sensível (ver `docs/LOGIN.md`); OAuth só
   leitura (`basic_access,offline_access`); sessão grava também no
   Windows (sem `os.fchmod`).
-- Extras que compilam (`speed`: rapidfuzz/brotli) com marker
-  `sys_platform != 'ios'` igual aos irmãos; CI Python 3.10–3.15,
-  macOS só semanal/manual, Codecov no Ubuntu 3.12.
+- Extras com binário/compilação (`crypto`, `browser`, `cookies`,
+  `speed`, `analyze`, `duplicates`) com marker
+  `sys_platform != 'ios'` (no iOS instalam vazios; alternativa
+  sem extra documentada); deps de runtime puras com piso/teto
+  (major novo só provado no CI/a-Shell); CI Python 3.10–3.15,
+  macOS só semanal/manual, cobertura/Codecov só no Ubuntu 3.12
+  (outras pernas sem `--cov`), Ruff pin `ruff==0.17.8` =
+  pre-commit, mypy/Vulture nas faixas do `dev-full`, build/Docker
+  com smoke, PyPI só em release após os mesmos portões do PR,
+  wiki só após versão lançada (workflow exige a tag publicada),
+  auto-merge do Dependabot esperando Codecov e sem review/thread
+  aberta. Aviso do próprio pacote em teste é erro
+  (`filterwarnings`), sem ignore genérico.
 - Fatia 2 paridade (2026-12-25, PR sem merge): busca interativa
   sobre `ultra_core.ui.seletor` (única/múltipla, drill-down,
   baixar/enfileirar, histórico, tabela/cartão/compacto, fallback
@@ -185,3 +207,15 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - 2026-12-26: fatia B sync/import/search/lucky P1/P2 (ver desenho
   acima), testes de regressão em `tests/unit/test_colecoes_p1.py`.
   PR sem merge/publicar; conta real/iPhone/a-Shell pendentes.
+- 2026-12-26: auditoria total, fatia docs/CI/pacote (sem
+  commit/push/PR/publicar): README sem badge PyPI/downloads e sem
+  redesign, instalação a-Shell/desktop corrigida (sem `--no-deps`,
+  Working Copy), `config.example.ini` completo conforme Settings,
+  COMANDOS/wiki/SKILLs conferidos no parser (33 comandos de topo
+  + 8 de `fila`, aliases, `--json`/`--dry-run`/`--force`/`--quiet`,
+  códigos de saída), extras com marker iOS e alternativas sem
+  extra, pisos/tetos de deps, workflows com cobertura só na
+  perna 3.12, pins consistentes, smoke build/Docker, PyPI com os
+  portões do PR, wiki travada por release, modelos ci-colavel
+  sincronizados. Pendente: colar/rodar no GitHub e validar no
+  aparelho/conta real.

@@ -599,14 +599,14 @@ def test_sync_favorites_diff_e_every(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteFake())
     # Primeira sync --download-new: todos novos; estado gravado.
-    assert cli.main(["sync-favorites", "--preview", "--download-new"]) == 0
+    assert cli.main(["sync-favorites", "--preview", "--download-new", "-y"]) == 0
     saida = capsys.readouterr().out
     assert "[01/02] • Um - A" in saida and "[02/02] • Dois - A" in saida
     # Segunda: nada novo, nada baixa.
-    assert cli.main(["sync-favorites", "--preview", "--download-new"]) == 0
+    assert cli.main(["sync-favorites", "--preview", "--download-new", "-y"]) == 0
     assert "já sincronizada (2 faixa(s))" in capsys.readouterr().out
     # --download-missing com tudo no disco: nada faltante.
-    assert cli.main(["sync-favorites", "--preview", "--download-missing"]) == 0
+    assert cli.main(["sync-favorites", "--preview", "--download-missing", "-y"]) == 0
     assert "já sincronizada (2 faixa(s))" in capsys.readouterr().out
     # --every repete (sono falso interrompe na 2ª volta).
     dormidas = []
@@ -619,7 +619,7 @@ def test_sync_favorites_diff_e_every(tmp_path, monkeypatch, capsys):
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli.time, "sleep", dormir)
-    assert cli.main(["sync-favorites", "--preview", "--every", "5"]) == 130
+    assert cli.main(["sync-favorites", "--preview", "--every", "5", "-y"]) == 130
     assert dormidas == [300]
 
 

@@ -220,6 +220,10 @@ def blocos_itens_simples(
 
 
 def emitir(*blocos: Any) -> None:
+    from deezer_dl.ui.apresentacao import quiet_ativo
+
+    if quiet_ativo():
+        return
     texto = juntar_blocos(*[b for b in blocos if b])
     if texto:
         # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.

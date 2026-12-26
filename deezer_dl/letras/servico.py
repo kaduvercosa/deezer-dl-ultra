@@ -4,7 +4,8 @@ A API pública do Deezer não entrega letras: quem busca é a cascata
 de provedores substituíveis do núcleo (LRCLIB, Musixmatch, BiniLyrics
 etc.), com ISRC/UPC/duração da faixa Deezer como identidade. Formato
 (lrc/ttml/ambos), local (embutida/arquivo/ambos), word-sync e
-tradução automática opt-in são as chaves comuns do núcleo; o
+tradução automática (ligada por padrão no deezer) são as chaves
+comuns do núcleo; o
 resultado informa provedor/sincronização p/ COMMENT e Atalho.
 Falha de letra nunca derruba o download.
 """
@@ -1039,6 +1040,15 @@ def completar_letra(
             "synchronized": all(s["sincronizada"] for s in saidas_antes),
         }
     total_saidas = len(saidas_antes)
+
+    # Etapa final uma vez só: matriz parcial (várias saídas alvo)
+    # emitia "Letra: provedor" por saída gravada -- linha repetida
+    # no terminal e tela repetida no Atalho. As chamadas internas
+    # registram; quem emite é o fim, com o provedor do resultado.
+    def _etapa_unica(texto: str) -> None:
+        if not texto.startswith("letra:") and etapa is not None:
+            etapa(texto)
+
     # Teto total da faixa vale somando cascata + nativa e as saídas
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
@@ -1057,7 +1067,7 @@ def completar_letra(
             settings,
             faixa,
             caminho,
-            etapa=etapa,
+            etapa=_etapa_unica,
             tempo_maximo=max(0.0, prazo_cascata - time.monotonic()),
             exigir_sincronizada=exigir_uniforme.pop(),
         )
@@ -1074,7 +1084,7 @@ def completar_letra(
                 parcial,
                 faixa,
                 caminho,
-                etapa=etapa,
+                etapa=_etapa_unica,
                 tempo_maximo=restante,
                 exigir_sincronizada=exigir,
             )
@@ -1143,9 +1153,8 @@ def completar_letra(
                 elif parcial_nativo.get("descartada_duracao_divergente") and not nativo.get("success"):
                     nativo = parcial_nativo
             if nativo.get("success"):
-                if etapa is not None:
-                    sincronia = "sincronizada" if sincronizada else "sem-sync"
-                    etapa(f"letra: Deezer|{sincronia}")
+                sincronia = "sincronizada" if sincronizada else "sem-sync"
+                _etapa_unica(f"letra: Deezer|{sincronia}")
                 resultado = nativo
             elif nativo.get("descartada_duracao_divergente") and not resultado.get("success"):
                 resultado = {**resultado, **nativo}
@@ -1179,4 +1188,10 @@ def completar_letra(
         # Slot único com origem por local: parte de outro local
         # (manual ou provedor sem sincronia) é preservada.
         resultado["origem_mesclada"] = mesclar_origem_letra(origem_registrada, origem_letra(resultado))
+    if etapa is not None and resultado.get("success"):
+        # Uma etapa final só, do provedor/sincronia do resultado.
+        fonte = resultado.get("source") or "provedor"
+        sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
+        traducao = "|traducao" if resultado.get("bilingual") else ""
+        etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado

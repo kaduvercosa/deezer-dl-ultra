@@ -82,7 +82,8 @@ def test_barra_sequencial_postfix_stall_retry_e_sem_dados():
     assert criadas[0].postfix == "HTTP 429 · tentativa 2/4"
     barra._ultimo_byte = time.monotonic() - 7
     barra.vigiar_sem_dados()
-    assert criadas[0].postfix == "sem dados há 7s"
+    # Sem-dados soma ao motivo do retry, nunca o apaga.
+    assert criadas[0].postfix == "HTTP 429 · tentativa 2/4 · sem dados há 7s"
     barra.fechar()
     assert criadas[0].fechada
 
@@ -119,3 +120,47 @@ def test_aguardar_fio_respeita_teto(monkeypatch):
     servico._aguardar_fio(fio, 0.3)
     assert time.monotonic() - inicio < 1.5
     assert fio.is_alive()  # teto vence: segue sem esperar o tardio
+
+
+def test_executar_plano_sequencial_barra_e_fim_da_letra(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    from deezer_dl import cli
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
+
+    faixas = [
+        Faixa(id="1", titulo="Um", artista="Artista", album="Disco", numero=1),
+        Faixa(id="2", titulo="Dois", artista="Artista", album="Disco", numero=2),
+    ]
+    settings = Settings(directory=str(tmp_path), max_workers=1, lyrics=True, check_storage=False)
+    plano = PlanoLote(faixas=faixas, pasta=str(tmp_path))
+
+    async def baixar_fake(settings_, cliente, plano_, **kw):
+        resultados = []
+        for indice, faixa in enumerate(plano_.faixas):
+            kw["inicio"](indice, faixa)
+            kw["progresso_download"](indice, faixa, _prog(50))
+            kw["progresso_download"](indice, faixa, _prog(100, estado="concluido"))
+            kw["etapa"](indice, faixa, "letra:inicio")
+            kw["etapa"](indice, faixa, "letra: LRCLIB|sincronizada" if indice == 0 else "letra:sem")
+            resultado = ResultadoItem(
+                faixa=faixa, caminho=str(tmp_path / f"{indice}.flac"), posicao_lote=indice + 1
+            )
+            kw["progresso"](resultado)
+            resultados.append(resultado)
+        return resultados
+
+    # Terminal vivo simulado: em pipe/log a barra não escreve.
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
+    monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)
+    args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=True, no_m3u=True)
+    assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
+    captura = capsys.readouterr()
+    assert "⬇️" in captura.err and "%|" in captura.err  # barra tqdm do sequencial
+    assert "Buscando letra: Um" in captura.out
+    assert "Letra: Um · LRCLIB · sincronizada" in captura.out
+    assert "Sem letra sincronizada: Dois" in captura.out

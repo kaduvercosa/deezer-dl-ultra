@@ -1,6 +1,12 @@
+# Espelho manual das dependências de runtime do pyproject.toml
+# (a fonte de verdade é o pyproject; ao mudar lá, mude aqui junto).
+# Só o núcleo Python puro: instala no a-Shell sem compilar nada.
+# Recursos opcionais são extras do pyproject (crypto, browser,
+# cookies, speed, analyze, duplicates, keyring, all) -- no iOS os
+# compilados têm marker e valem as alternativas sem extra do README.
 ultra-core>=0.10.6,<0.11
-httpx
-mutagen
-colorama>=0.4.6
-prompt_toolkit
-tqdm
+httpx[http2,socks]>=0.24,<1
+mutagen>=1.45,<2
+colorama>=0.4.6,<1
+prompt_toolkit>=3,<4
+tqdm>=4.62,<5

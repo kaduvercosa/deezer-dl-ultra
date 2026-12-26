@@ -131,16 +131,24 @@ def executar(
             marcar(2)
             _etapa(2, "Login", settings.accent_color)
             if interativo_real:
-                _guardou, app_id = login_mod.executar_login(
-                    pasta,
-                    accent=settings.accent_color,
-                    app_id_atual=settings.app_id,
-                    permitir_pular=True,
-                    perguntar=lambda prompt: input(prompt),
-                    oculto=oculto,
-                )
-                if app_id:
-                    settings.app_id = app_id
+                emitir_linha("Métodos: browser (Playwright), from-browser (cookie instalado),", recuo=2)
+                emitir_linha("web (página local), arl (colar oculto), token, oauth, pular", recuo=2)
+                metodo = perguntar("Método de login", "arl").strip().lower() or "arl"
+                if metodo not in ("browser", "from-browser", "web", "arl", "token", "oauth", "pular"):
+                    emitir_aviso(f"Método '{metodo}' não reconhecido: usando arl")
+                    metodo = "arl"
+                if metodo != "pular":
+                    _guardou, app_id = login_mod.executar_login(
+                        pasta,
+                        accent=settings.accent_color,
+                        app_id_atual=settings.app_id,
+                        permitir_pular=True,
+                        metodo=metodo,
+                        perguntar=lambda prompt: input(prompt),
+                        oculto=oculto,
+                    )
+                    if app_id:
+                        settings.app_id = app_id
             else:
                 perguntar("Login (vazio para pular; OAuth no interativo)", "")
             marcar(3)
@@ -168,7 +176,7 @@ def executar(
                 if bruto.isdigit() and int(bruto) in QUALITY_NAMES:
                     settings.quality = int(bruto)
                     break
-                emitir_aviso("Escolha 0 (MP3 128), 1 (MP3 320) ou 2 (FLAC)")
+                emitir_aviso("Escolha 0 (MP3 128), 1 (MP3 320), 2 (FLAC) ou 3 (FLAC Hi-Res, teto 24/192)")
             marcar(5)
 
         # 5. Nomes com atual + exemplo.
@@ -221,7 +229,9 @@ def executar(
                 "são enviadas ao Google Tradutor web não oficial."
             )
             settings.lyrics_auto_translation = _sim_nao(
-                perguntar, "Tradução automática opt-in? [s/n]", settings.lyrics_auto_translation
+                perguntar,
+                "Tradução automática (padrão ligada no deezer)? [s/n]",
+                settings.lyrics_auto_translation,
             )
         settings.preview = _sim_nao(
             perguntar, "Baixar prévia oficial de 30s por padrão? [s/n]", settings.preview

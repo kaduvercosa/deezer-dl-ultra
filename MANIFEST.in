@@ -1,1 +1,6 @@
-include README.md CHANGELOG.md LICENSE SKILL.md
+include README.md CHANGELOG.md LICENSE SKILL.md requirements.txt
+include docs/COMANDOS.md docs/LOGIN.md docs/INTEGRACAO_ULTRA_CORE.md
+include docs/config.example.ini
+recursive-include skills *.md
+global-exclude *.py[cod]
+prune tests

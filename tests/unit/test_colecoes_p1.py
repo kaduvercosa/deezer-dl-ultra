@@ -793,7 +793,7 @@ def test_sync_atalho_orfa_e_ja_sincronizada(ambiente, capsys):
     import deezer_dl.cli as cli
 
     pasta, _colecao = _preparar_sync(ambiente)
-    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--atalho"]) == 0
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--atalho", "-y"]) == 0
     saida = capsys.readouterr().out
     assert saida.startswith("Deezer: 1 baixada(s)")
     assert "Aviso: Orfa - Alguém [E] — movida p/ _removidas/" in saida
@@ -802,7 +802,7 @@ def test_sync_atalho_orfa_e_ja_sincronizada(ambiente, capsys):
     assert all(len(tela) <= 32 for tela in atalho_mod.EMISSOR.telas)
 
     _limpar_atalho()
-    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--atalho"]) == 0
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--atalho", "-y"]) == 0
     saida = capsys.readouterr().out
     assert "Aviso: Mix — já sincronizada" in saida
     assert len(ambiente["executar_chamadas"]) == 1
@@ -900,7 +900,9 @@ def test_import_dry_run_separa_encontradas_duvidas_e_sem_match(ambiente, monkeyp
         monkeypatch,
         ["Artista - Um", "Artista - Dois", "Artista - Três"],
     )
-    assert cli.main(["import-playlist", str(arquivo), "--name", "Prévia", "--dry-run"]) == 0
+    assert (
+        cli.main(["import-playlist", str(arquivo), "--name", "Prévia", "--dry-run"]) == 1
+    )  # dúvida/sem-match não é sucesso
     saida = capsys.readouterr().out
     assert "PRÉVIA DA IMPORTAÇÃO" in saida
     assert "Encontradas" in saida and "1 de 3" in saida
@@ -1022,9 +1024,12 @@ def test_export_force_dry_run_json_puro_e_idempotente(ambiente, capsys):
     saida = capsys.readouterr().out
     dados = json.loads(saida)  # JSON puro: nada além do manifesto
     assert dados["format"] == "ultra-playlist"
+    assert destino.read_text() == "antigo\n"  # --json não grava arquivo
+
+    assert cli.main(["export-playlist", alvo, "-o", str(destino), "--force"]) == 0
+    capsys.readouterr()
     assert json.loads(destino.read_text(encoding="utf-8")) == dados
     bytes_1 = destino.read_bytes()
-
     assert cli.main(["export-playlist", alvo, "-o", str(destino), "--force"]) == 0
     capsys.readouterr()
     assert destino.read_bytes() == bytes_1
@@ -1144,10 +1149,9 @@ def test_search_atalho_listar_nao_baixa_nem_enfileira(ambiente, capsys):
     import deezer_dl.cli as cli
 
     ambiente["cliente"].resultados = [_resultado("1", "Um")]
-    assert cli.main(["search", "amor", "--atalho", "--listar", "--enfileirar"]) == 0
+    assert cli.main(["search", "amor", "--atalho", "--listar", "--enfileirar"]) == 2  # conflito nomeado
     assert ambiente["baixar_chamadas"] == []
-    saida = capsys.readouterr().out
-    assert "listar: 1 resultado(s); nada baixado" in saida
+    assert "não combina" in capsys.readouterr().err
 
 
 def test_import_respeita_filtros_data_gravadora_e_albums_only(ambiente, monkeypatch, capsys):

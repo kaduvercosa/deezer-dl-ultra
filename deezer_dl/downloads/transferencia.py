@@ -68,6 +68,13 @@ __all__ = [
     "retry_after_segundos",
 ]
 
+# Capa é extra pequeno: a transferência dela termina (ou falha)
+# antes do teto de espera do lote, nunca o contrário -- esperar
+# 180 s por uma transferência com prazo de 300 s abandonava a capa
+# que ainda podia chegar e deixava a thread segurando a saída.
+PRAZO_TRANSFERENCIA_CAPA_S = 150.0
+PRAZO_ESPERA_CAPA_S = 180.0
+
 _STATUS_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 _STATUS_RENOVAR_URL = frozenset({401, 403, 410})
 _CONTENT_RANGE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+|\*)", re.IGNORECASE)

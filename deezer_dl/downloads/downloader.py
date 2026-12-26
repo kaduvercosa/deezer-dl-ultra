@@ -32,8 +32,9 @@ import shutil
 import signal
 import tempfile
 import threading
+import time
 import unicodedata
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -54,6 +55,7 @@ from deezer_dl.downloads.qualidade import (
     posto_qualidade,
 )
 from deezer_dl.downloads.transferencia import (
+    PRAZO_ESPERA_CAPA_S,
     ProgressoTransferencia,
     TransferenciaCancelada,
     formatar_progresso,
@@ -83,8 +85,9 @@ class ResultadoItem:
     capa_origem: str = ""
     letra_origem: str = ""
     # Estado do existente (fatia E): "existente completo" |
-    # "existente completado" | "existente incompleto" |
-    # "existente corrompido"; vazio = download novo comum.
+    # "existente completado" | "existente preservado" (capa/letra
+    # manual mantida, fora do loop de retry) | "existente
+    # incompleto" | "existente corrompido"; vazio = download novo.
     # ``detalhe_estado`` resume o que faltava/completou/restou com
     # motivo e ação, sem caminho. ``letra_tentada`` impede o estágio
     # de letra do pipeline de rebuscar o que o existente já tentou.
@@ -117,6 +120,9 @@ class PlanoLote:
     # difere da embutida; vazia = cover.jpg usa os mesmos bytes.
     capas_salvas: dict[str, bytes] = field(default_factory=dict)
     capa_origem: str = ""
+    # Aviso conciso único quando a busca de capa é abandonada por
+    # demora (quem chama exibe; abandono nunca é silencioso).
+    aviso_capa: str = ""
     apple_links: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Só coleção completa (playlist sincronizada, álbum inteiro)
     # substitui a ordem da sentinela; faixa avulsa e retry são
@@ -969,8 +975,17 @@ def _completar_letra(
     if not settings.lyrics:
         return ""
 
+    final_emitida = False
+
     def _etapa(texto: str) -> None:
-        # Progresso nunca derruba a gravação (review PR #18).
+        # Progresso nunca derruba a gravação (review PR #18). Etapa
+        # final da letra uma vez só: "sem" depois de provedor (ou
+        # provedor repetido) é falso erro na tela.
+        nonlocal final_emitida
+        if texto == "letra:sem" or texto.startswith("letra: "):
+            if final_emitida:
+                return
+            final_emitida = True
         if etapa is not None:
             try:
                 etapa(texto)
@@ -978,10 +993,11 @@ def _completar_letra(
                 pass
 
     _etapa("letra:inicio")
+    origem = ""
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
-        resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa, force=force)
+        resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa, force=force)
         origem = resultado.get("origem_mesclada") or origem_letra(resultado)
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
@@ -992,9 +1008,29 @@ def _completar_letra(
                 sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
                 traducao = "|traducao" if any("tradução" in parte for parte in partes) else ""
                 _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
+        if origem and not final_emitida:
+            # Provedor do resultado mesmo se o serviço não emitiu
+            # (dublê/compatível): a etapa final não some.
+            partes = [parte.strip() for parte in origem.split("·")]
+            sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
+            traducao = "|traducao" if any("tradução" in parte for parte in partes) else ""
+            _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
         if not origem:
             _etapa("letra:sem")
-        if origem:
+    except Exception:
+        # Letra gravada antes da falha não vira "sem letra": origem
+        # registrada no COMMENT prova o que ficou no arquivo.
+        origem = tags_escrita.origem_do_comentario(destino, "letra")
+        if origem and not final_emitida:
+            partes = [parte.strip() for parte in origem.split("·")]
+            sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
+            _etapa(f"letra: {partes[0]}|{sincronia}")
+        elif not origem:
+            _etapa("letra:sem")
+    if origem:
+        # Tags em try próprio: falha aqui não apaga a letra já
+        # gravada nem a origem devolvida (falso "Sem letra").
+        try:
             # Só faltantes: letra nova não troca tag editada à mão
             # nem apaga valor com vazio; COMMENT deduplica.
             tags_escrita.completar_tags_faltantes(
@@ -1008,12 +1044,10 @@ def _completar_letra(
                 apple_album=apple_album,
                 omitir=tags_escrita.toggles_ligados(settings),
             )
-        _etapa("tags")
-        return origem
-    except Exception:
-        _etapa("letra:sem")
-        _etapa("tags")
-        return ""  # letra é extra: nunca derruba o download
+        except Exception as exc:
+            _etapa(f"tags:erro:{type(exc).__name__}")
+    _etapa("tags")
+    return origem
 
 
 def trabalhadores_efetivos(settings: Settings, total: int) -> int:
@@ -1138,7 +1172,13 @@ def _completar_existente(
     valor existente com vazio nem trocar valor diferente. Truncado/
     prévia/corrompido provado devolve motivo p/ o chamador rebaixar
     substituindo só após download íntegro. Incerto não declara
-    completo: estado incompleto com motivo e ação.
+    completo: estado incompleto com motivo e ação. Capa/letra sem
+    origem registrada (pode ser edição manual) é preservada sem
+    esperar busca que nunca a trocaria e sem virar incompleto
+    eterno na fila/retry: estado ``existente preservado``, com o
+    motivo e a ação manual no detalhe -- não é falso sucesso.
+    Etapas capa/letra/tags saem como no download novo (terminal e
+    Atalho), com a final da letra uma vez só.
     """
     from deezer_dl.downloads.existente import (
         auditar_audio,
@@ -1148,6 +1188,20 @@ def _completar_existente(
         dimensoes_imagem,
     )
 
+    final_letra_emitida = False
+
+    def _etapa(texto: str) -> None:
+        nonlocal final_letra_emitida
+        if texto == "letra:sem" or texto.startswith("letra: "):
+            if final_letra_emitida:
+                return
+            final_letra_emitida = True
+        if etapa is not None:
+            try:
+                etapa(texto)
+            except Exception:
+                pass  # progresso nunca derruba o existente
+
     integridade = auditar_audio(settings, faixa, destino)
     if integridade.rebaixar:
         return None, f"existente {integridade.estado}: {integridade.motivo}"
@@ -1156,12 +1210,24 @@ def _completar_existente(
     faltava: list[str] = []
     completado: list[str] = []
     restante: list[str] = []
+    preservado: list[str] = []
     if integridade.estado == "incerto":
         restante.append(f"áudio incerto ({integridade.motivo}); ação: rebaixar com --force")
     # --- capa: Apple provada primeiro, Deezer última opção ---
+    if settings.embed_art or settings.save_cover_file:
+        _etapa("capa")
     capa_aud = auditar_capa(settings, destino)
     capa_origem_final = capa_aud.origem
-    if capa_precisa_completar(settings, capa_aud):
+    if capa_precisa_completar(settings, capa_aud) and capa_aud.estado == "desconhecida":
+        # Sem origem registrada pode ser capa personalizada: nunca
+        # é trocada sem --force, então esperar a busca da capa nova
+        # é espera impossível e marcar incompleto é loop eterno de
+        # fila/retry. Preserva e diz a ação manual, sem falso sucesso.
+        preservado.append(
+            "capa sem origem registrada mantida (pode ser personalizada); "
+            "ação: tags --force-covers ou dl --force"
+        )
+    elif capa_precisa_completar(settings, capa_aud):
         rotulo_capa = (
             "sem capa"
             if not capa_aud.presente
@@ -1184,11 +1250,7 @@ def _completar_existente(
                     maior = int(dimensoes_buscada.split("×")[0]) > int(capa_aud.dimensoes.split("×")[0])
                 except ValueError:
                     maior = False
-            trocar = (
-                not capa_aud.presente
-                or (capa_aud.estado == "deezer" and (buscada_apple or maior))
-                or (capa_aud.estado == "desconhecida" and False)
-            )
+            trocar = not capa_aud.presente or (capa_aud.estado == "deezer" and (buscada_apple or maior))
             if trocar:
                 try:
                     from deezer_dl.biblioteca.local import embutir_capa
@@ -1211,11 +1273,6 @@ def _completar_existente(
                         restante.append("capa não embutiu; ação: tags --force-covers")
                 except Exception as exc:
                     restante.append(f"capa não embutiu ({type(exc).__name__}); ação: tags --force-covers")
-            elif capa_aud.estado == "desconhecida":
-                restante.append(
-                    "capa sem origem registrada mantida (pode ser personalizada); "
-                    "ação: tags --force-covers ou dl --force"
-                )
             else:
                 # Deezer mantida: origem buscada traz o motivo da Apple.
                 motivo = capa_origem or "Apple não conferida nesta execução"
@@ -1225,6 +1282,7 @@ def _completar_existente(
     # --- letra: sincronizada vence, sem regressão ---
     letra_origem_final = tags_escrita.origem_do_comentario(destino, "letra")
     if settings.lyrics:
+        _etapa("letra:inicio")
         letra_aud = auditar_letra(settings, destino)
         quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
         if letra_aud.estado == "ausente":
@@ -1234,7 +1292,11 @@ def _completar_existente(
         elif letra_aud.estado == "sem_sincronia" and quer_sync and letra_aud.provedor_sem_sync:
             faltava.append(f"letra sem sincronia ({letra_aud.origem or 'provedor'})")
         elif letra_aud.estado == "sem_sincronia" and quer_sync:
-            restante.append(
+            # Análoga à capa manual: sem origem pode ser edição do
+            # usuário; não é trocada sem --force nem vira incompleto
+            # eterno. Ausente/instrumental é diferente: provedor pode
+            # surgir depois, então continua incompleto p/ retry.
+            preservado.append(
                 "letra sem sincronia sem origem registrada mantida (pode ser manual); ação: lyrics --force"
             )
         if letra_aud.estado in ("ausente", "parcial") or (
@@ -1243,7 +1305,7 @@ def _completar_existente(
             try:
                 from deezer_dl.letras.servico import completar_letra, origem_letra
 
-                resultado_letra = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa)
+                resultado_letra = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa)
                 letra_alterada = bool(resultado_letra.get("alterada"))
                 if letra_alterada:
                     letra_origem_final = (
@@ -1267,6 +1329,18 @@ def _completar_existente(
                     letra_origem_final = letra_depois.origem
             except Exception as exc:
                 restante.append(f"letra não completou ({type(exc).__name__}); ação: lyrics --force")
+        if not final_letra_emitida:
+            # Final uma vez só, com a verdade do arquivo: provedor
+            # registrado, manual preservada ou sem letra.
+            if letra_origem_final:
+                partes_letra = [parte.strip() for parte in letra_origem_final.split("·")]
+                sincronia_letra = "sincronizada" if "sincronizada" in partes_letra else "sem-sync"
+                traducao_letra = "|traducao" if any("tradução" in parte for parte in partes_letra) else ""
+                _etapa(f"letra: {partes_letra[0]}|{sincronia_letra}{traducao_letra}")
+            elif auditar_letra(settings, destino).estado == "sem_sincronia":
+                _etapa("letra: manual|sem-sync")
+            else:
+                _etapa("letra:sem")
     # --- COMMENT duplicado + tags faltantes ---
     comentarios_antes = tags_escrita.ler_comentarios(destino)
     comment_duplicado = bool(comentarios_antes) and (
@@ -1343,8 +1417,11 @@ def _completar_existente(
     ]
     if rotulos_restantes and not any("tags não completaram" in item for item in restante):
         restante.append("tags ainda faltando: " + "/".join(rotulos_restantes) + "; ação: tags --force")
+    _etapa("tags")
     if restante:
         estado = "existente incompleto"
+    elif preservado:
+        estado = "existente preservado"
     elif faltava or completado:
         estado = "existente completado"
     else:
@@ -1354,6 +1431,8 @@ def _completar_existente(
         partes.append("faltava " + ", ".join(faltava))
     if completado:
         partes.append("completado " + ", ".join(completado))
+    if preservado:
+        partes.append("preservado " + "; ".join(preservado))
     if restante:
         partes.append("restante " + "; ".join(restante))
     if estado == "existente completo":
@@ -2300,62 +2379,100 @@ async def baixar_plano(
     capa: bytes | None = None,
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
-    etapa: Callable[[Faixa, str], None] | None = None,
+    etapa: Callable[[int, Faixa, str], None] | None = None,
     buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
     progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
+    tick_progresso: Callable[[], None] | None = None,
     cancelar: threading.Event | None = None,
+    prazo_capa_s: float = PRAZO_ESPERA_CAPA_S,
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
 
-    ``buscar_capas`` roda em thread sobreposta aos downloads; cada
-    worker só espera a capa do seu álbum ao gravar as tags. Com
-    ``pipeline`` ligado (padrão), a letra é estágio próprio depois dos
-    downloads; desligado, volta para dentro do worker. ``delay``
-    pausa antes de cada faixa (nunca no dry-run).
-    ``progresso_download(indice, faixa, progresso)`` recebe bytes/
-    velocidade/ETA/tentativa de cada transferência; ``cancelar``
-    aborta as transferências em andamento entre blocos (Ctrl+C liga
-    o evento interno antes de propagar, sem esperar timeout de
-    leitura nem deixar parcial no destino).
+    ``buscar_capas`` roda em fio daemon sobreposto aos downloads;
+    cada worker só espera a capa do seu álbum ao gravar as tags, até
+    um prazo absoluto único (``prazo_capa_s`` desde a largada da
+    busca, não um teto novo por faixa): vencido, abandona com aviso
+    conciso em ``plano.aviso_capa`` e o fio daemon nunca segura a
+    saída do processo. Com ``pipeline`` ligado (padrão), a letra é
+    estágio próprio depois dos downloads; desligado, volta para
+    dentro do worker. ``delay`` pausa antes de cada faixa (nunca no
+    dry-run), com largadas escalonadas no paralelo (sem rajada) e
+    vigia de demora na pausa conhecida -- "Baixando" só sai depois
+    da pausa. ``etapa(indice, faixa, texto)`` leva a posição no
+    plano: playlist que repete o mesmo objeto não confunde o índice
+    (nada de ``id(objeto)``). ``progresso_download(indice, faixa,
+    progresso)`` recebe bytes/velocidade/ETA/tentativa;
+    ``tick_progresso`` é chamado 2x/s pelo laço principal (barra
+    sequencial/linha agregada redesenham o stall sem esperar byte
+    novo); ``cancelar`` aborta as transferências em andamento entre
+    blocos (Ctrl+C liga o evento interno antes de propagar, sem
+    esperar timeout de leitura nem deixar parcial no destino). O
+    tick da demora vive até o fim do plano, estágio de letra
+    inclusive, e é aguardado no cancelamento.
     """
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
     reservar_destinos(settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     pipeline = bool(settings.pipeline) and not dry_run
 
-    futuro_capas = None
-    executor_capas = None
+    futuro_capas: concurrent.futures.Future[dict[str, tuple[bytes, str]]] | None = None
+    prazo_capas = 0.0
+    capa_necessaria = False
+    capa_abandonada = False
     if buscar_capas is not None and not dry_run and plano.faixas and not plano.capas:
-        from concurrent.futures import ThreadPoolExecutor
-
-        executor_capas = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dzdl-capas")
         try:
             aceita_cancelar = "cancelar" in inspect.signature(buscar_capas).parameters
         except (TypeError, ValueError):
             aceita_cancelar = False
-        futuro_capas = (
-            executor_capas.submit(buscar_capas, evento_cancelar)
-            if aceita_cancelar
-            else executor_capas.submit(buscar_capas)
-        )
+        futuro_capas = concurrent.futures.Future()
+        prazo_capas = time.monotonic() + max(0.0, float(prazo_capa_s))
+
+        def _buscar_capas_daemon() -> None:
+            # Fio daemon, nunca executor: executor tem fios
+            # não-daemon e o atexit do concurrent.futures os espera
+            # na saída -- capa abandonada segurava o processo.
+            assert futuro_capas is not None
+            try:
+                capas = buscar_capas(evento_cancelar) if aceita_cancelar else buscar_capas()
+            except BaseException as exc:  # capa é extra
+                if not futuro_capas.done():
+                    futuro_capas.set_exception(exc)
+            else:
+                if not futuro_capas.done():
+                    futuro_capas.set_result(capas or {})
+
+        threading.Thread(target=_buscar_capas_daemon, name="dzdl-capas", daemon=True).start()
+
+    def _avisar_capa_abandonada() -> None:
+        nonlocal capa_abandonada
+        if not capa_abandonada:
+            capa_abandonada = True
+            plano.aviso_capa = (
+                "capa: busca demorou demais e foi abandonada; seguindo sem capa nova nesta rodada"
+            )
 
     def capa_do_album(album_id: str) -> tuple[bytes | None, str]:
+        nonlocal capa_necessaria
+        capa_necessaria = True
         if futuro_capas is not None:
             try:
-                # Fatias: capa pendurada não segura a faixa (áudio já
-                # baixado) além do teto, e cancelamento sai na hora.
-                capas = None
-                for _ in range(360):
+                # Prazo absoluto da busca: faixa sequencial seguinte
+                # não ganha outro teto inteiro de espera.
+                while not futuro_capas.done():
                     if evento_cancelar.is_set():
                         return capa, plano.capa_origem
+                    restante = prazo_capas - time.monotonic()
+                    if restante <= 0:
+                        _avisar_capa_abandonada()
+                        return capa, plano.capa_origem
                     try:
-                        capas = futuro_capas.result(timeout=0.5)
+                        capas = futuro_capas.result(timeout=min(0.5, restante))
                         break
                     except concurrent.futures.TimeoutError:
                         continue
-                if capas is None:
-                    return capa, plano.capa_origem
+                else:
+                    capas = futuro_capas.result()
             except Exception:
                 return capa, plano.capa_origem
             if capas:
@@ -2368,12 +2485,12 @@ async def baixar_plano(
             return capa, plano.capa_origem
         return plano.capas.get(album_id, (capa, plano.capa_origem))
 
-    def _etapa_da_faixa(faixa: Faixa) -> Callable[[str], None] | None:
+    def _etapa_da_faixa(indice: int, faixa: Faixa) -> Callable[[str], None] | None:
         if etapa is None:
             return None
 
         def _emitir(texto: str) -> None:
-            etapa(faixa, texto)
+            etapa(indice, faixa, texto)
 
         return _emitir
 
@@ -2386,10 +2503,43 @@ async def baixar_plano(
 
         return _emitir
 
+    # Largadas do delay: cada worker espera ao menos ``delay`` da
+    # sua vez e as largadas do paralelo são espaçadas de ``delay``
+    # (antes todos dormiam o mesmo tempo e disparavam em rajada).
+    trava_largada = asyncio.Lock()
+    proxima_largada = 0.0
+
+    async def _esperar_delay(indice: int, faixa: Faixa) -> None:
+        nonlocal proxima_largada
+        delay = float(settings.delay or 0)
+        if delay <= 0 or dry_run:
+            return
+        async with trava_largada:
+            agora = time.monotonic()
+            largada = max(agora + delay, proxima_largada)
+            proxima_largada = largada + delay
+        espera = largada - time.monotonic()
+        if espera <= 0:
+            return
+        if etapa is not None:
+            try:
+                etapa(indice, faixa, f"delay:{espera:.0f}")
+            except Exception:
+                pass
+        item = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+        with vigiar(
+            "pausa entre faixas",
+            servico="Deezer",
+            item=item,
+            motivo="pausa",
+            espera_conhecida=espera,
+        ) as espera_demora:
+            await vigia_padrao().dormir_async(espera, espera_demora)
+
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
-        if inicio is not None:
-            inicio(indice, faixa)
         if dry_run:
+            if inicio is not None:
+                inicio(indice, faixa)
             resultado = ResultadoItem(
                 faixa=faixa,
                 caminho=plano.destinos[indice],
@@ -2400,8 +2550,11 @@ async def baixar_plano(
             )
         else:
             try:
-                if settings.delay:
-                    await asyncio.sleep(float(settings.delay))
+                # Pausa antes do "Baixando": anunciar e depois ficar
+                # mudo na pausa é demora sem motivo na tela.
+                await _esperar_delay(indice, faixa)
+                if inicio is not None:
+                    inicio(indice, faixa)
                 capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await asyncio.to_thread(
@@ -2415,7 +2568,7 @@ async def baixar_plano(
                     capa_origem=origem_capa,
                     apple_faixa=apple_faixa,
                     apple_album=apple_album,
-                    etapa=_etapa_da_faixa(faixa),
+                    etapa=_etapa_da_faixa(indice, faixa),
                     letra_no_worker=not pipeline,
                     forcar=plano.forcar,
                     capa_pendente=(
@@ -2455,135 +2608,114 @@ async def baixar_plano(
     # letra registram esperas em threads de worker e, sem tick, a
     # linha viva nunca redesenha -- terminal mudo no stall e após
     # "Buscando letra" no paralelo (foto 2026-12-26). Uma tarefa
-    # só, 2x/s, sem thread nova.
+    # só, 2x/s, sem thread nova, viva até o fim do plano (letra do
+    # pipeline inclusive: antes era cancelada antes desse estágio
+    # e a busca lenta ficava muda). O mesmo tick redesenha a
+    # barra/linha agregada (stall sem byte novo não congela).
     async def _tick_demora() -> None:
         while True:
             try:
                 vigia_padrao().tick()
             except Exception:
                 pass
+            if tick_progresso is not None:
+                try:
+                    tick_progresso()
+                except Exception:
+                    pass
             await asyncio.sleep(0.5)
 
     tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
     try:
-        resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
-    except asyncio.CancelledError:
-        evento_cancelar.set()
-        raise
+        try:
+            resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
+        except asyncio.CancelledError:
+            evento_cancelar.set()
+            raise
+        finally:
+            if futuro_capas is not None and not futuro_capas.done():
+                # Só espera o resto do prazo se alguém precisou da
+                # capa ou se o cover.jpg ainda falta; existente com
+                # capa manual/Apple não espera busca à toa. No
+                # cancelamento, sair é o pedido: não espera.
+                cover_falta = bool(
+                    settings.save_cover_file and not os.path.isfile(os.path.join(plano.pasta, "cover.jpg"))
+                )
+                if not evento_cancelar.is_set() and (capa_necessaria or cover_falta):
+                    restante = prazo_capas - time.monotonic()
+                    if restante > 0:
+                        try:
+                            capas = await asyncio.wait_for(
+                                asyncio.wrap_future(futuro_capas), timeout=restante
+                            )
+                            if capas and not plano.capas:
+                                plano.capas = capas
+                        except Exception:
+                            _avisar_capa_abandonada()
+                    else:
+                        _avisar_capa_abandonada()
+            elif futuro_capas is not None and futuro_capas.done() and not futuro_capas.cancelled():
+                try:
+                    capas_prontas = futuro_capas.result()
+                except Exception:
+                    capas_prontas = {}
+                if capas_prontas and not plano.capas:
+                    plano.capas = capas_prontas
+        saida: list[ResultadoItem] = []
+        for item in resultados:
+            if isinstance(item, Exception):
+                raise DownloadError(str(item)) from item
+            saida.append(item)
+
+        if pipeline and settings.lyrics:
+            # Estágio próprio da letra: fora do worker de áudio, com
+            # pool limitado; falha de letra nunca muda o resultado
+            # do download. Existente/force já tentou a letra no
+            # worker (estado certo sem rebuscar 45s de novo).
+            alvos = [r for r in saida if r.caminho and not r.erro and not r.letra_tentada]
+
+            async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
+                faixa = resultado.faixa
+                capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+                if capa_faixa and settings.embed_art and not resultado.capa_origem:
+                    resultado.capa_origem = origem_capa
+                apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
+                resultado.letra_origem = await asyncio.to_thread(
+                    _completar_letra,
+                    settings,
+                    cliente,
+                    faixa,
+                    resultado.caminho,
+                    # Pulada: a qualidade da tag manda (o rótulo
+                    # genérico do plano apagava os kbps do COMMENT);
+                    # recém-baixada: a real entregue (devin PR #7).
+                    (
+                        qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
+                        if resultado.pulada
+                        else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
+                    ),
+                    capa_faixa,
+                    origem_capa,
+                    apple_faixa,
+                    apple_album,
+                    _etapa_da_faixa(max(0, resultado.posicao_lote - 1), faixa),
+                )
+                return resultado
+
+            if alvos:
+                await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
+        if not dry_run:
+            _pasta_qualidade_real(settings, plano, saida)
+        return saida
     finally:
         if manipulador_anterior is not None:
             try:
                 signal.signal(signal.SIGINT, manipulador_anterior)
             except (ValueError, OSError):
                 pass
-        if futuro_capas is not None:
-            # Garante plano.capas p/ cover.jpg/resumo mesmo se nenhum
-            # worker precisou esperar (ex.: tudo já existia). No
-            # cancelamento não espera a capa: sair é o pedido.
-            try:
-                teto_capas = 5 if evento_cancelar.is_set() else 180
-                capas = await asyncio.wait_for(asyncio.wrap_future(futuro_capas), timeout=teto_capas)
-                if capas and not plano.capas:
-                    plano.capas = capas
-            except Exception:
-                pass
-        if executor_capas is not None:
-            executor_capas.shutdown(wait=False)
         if tarefa_demora is not None:
             tarefa_demora.cancel()
-    saida: list[ResultadoItem] = []
-    for item in resultados:
-        if isinstance(item, Exception):
-            raise DownloadError(str(item)) from item
-        saida.append(item)
-
-    if pipeline and settings.lyrics:
-        # Estágio próprio da letra: fora do worker de áudio, com pool
-        # limitado; falha de letra nunca muda o resultado do download.
-        # Existente/force já tentou a letra no worker (estado certo
-        # sem rebuscar 45s de novo no estágio do pipeline).
-        alvos = [r for r in saida if r.caminho and not r.erro and not r.letra_tentada]
-
-        async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
-            faixa = resultado.faixa
-            capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
-            if capa_faixa and settings.embed_art and not resultado.capa_origem:
-                resultado.capa_origem = origem_capa
-            apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
-            resultado.letra_origem = await asyncio.to_thread(
-                _completar_letra,
-                settings,
-                cliente,
-                faixa,
-                resultado.caminho,
-                # Pulada: a qualidade da tag manda (o rótulo genérico
-                # do plano apagava os kbps do COMMENT); recém-baixada:
-                # a real entregue neste lote (review devin PR #7).
-                (
-                    qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
-                    if resultado.pulada
-                    else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
-                ),
-                capa_faixa,
-                origem_capa,
-                apple_faixa,
-                apple_album,
-                _etapa_da_faixa(faixa),
-            )
-            return resultado
-
-        if alvos:
-            await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
-    if not dry_run:
-        _pasta_qualidade_real(settings, plano, saida)
-    return saida
-
-
-async def baixar_lote(
-    settings: Settings,
-    faixas: list[Faixa],
-    baixar_um: Callable[[Faixa, str], Awaitable[str]],
-    *,
-    dry_run: bool = False,
-) -> list[ResultadoItem]:
-    # Reserva por pasta: homônimos do lote não disputam o mesmo destino.
-    usados: dict[str, set[str]] = {}
-    destinos: list[str] = []
-    for faixa in faixas:
-        pasta = pasta_album(settings, faixa)
-        destino = _destino_livre(
-            pasta, nome_arquivo(settings, faixa), faixa.id, usados.setdefault(pasta, set())
-        )
-        usados[pasta].add(_chave_caminho(destino))
-        destinos.append(destino)
-
-    async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
-        destino = destinos[indice]
-        if dry_run or os.path.isfile(destino):
-            return ResultadoItem(faixa=faixa, caminho=destino, pulada=True)
-        try:
-            if settings.delay:
-                await asyncio.sleep(float(settings.delay))
-            os.makedirs(os.path.dirname(destino), exist_ok=True)
-            caminho = await baixar_um(faixa, destino)
-        except Exception as exc:
-            return ResultadoItem(faixa=faixa, erro=str(exc))
-        return ResultadoItem(faixa=faixa, caminho=caminho)
-
-    resultados = await run_pool(faixas, worker, workers=trabalhadores_efetivos(settings, len(faixas)))
-    saida: list[ResultadoItem] = []
-    for item in resultados:
-        if isinstance(item, Exception):
-            raise DownloadError(str(item)) from item
-        saida.append(item)
-    return saida
-
-
-def baixar_lote_sync(
-    settings: Settings,
-    faixas: list[Faixa],
-    baixar_um: Callable[[Faixa, str], Awaitable[str]],
-    *,
-    dry_run: bool = False,
-) -> list[ResultadoItem]:
-    return asyncio.run(baixar_lote(settings, faixas, baixar_um, dry_run=dry_run))
+            try:
+                await tarefa_demora
+            except asyncio.CancelledError:
+                pass

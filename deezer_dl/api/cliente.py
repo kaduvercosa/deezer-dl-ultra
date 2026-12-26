@@ -28,6 +28,7 @@ from deezer_dl.downloads.qualidade import (
     sanitizar_headers,
 )
 from deezer_dl.downloads.transferencia import (
+    PRAZO_TRANSFERENCIA_CAPA_S,
     PoliticaTransferencia,
     ProgressoTransferencia,
     baixar_url_controlado,
@@ -39,9 +40,12 @@ BASE = "https://api.deezer.com"
 _LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
 _LIMITE_AUDIO = 300 * 1024 * 1024  # FLAC longo: teto defensivo de 300 MiB
 # Políticas de transferência: stream completo tem prazo generoso;
-# binário público (capa/prévia) é pequeno e não segura o lote.
+# binário público (prévia) é pequeno e não segura o lote. A capa
+# tem prazo menor que o teto de espera do lote (180 s): quem espera
+# a capa nunca abandona uma transferência ainda dentro do prazo.
 _POLITICA_STREAM = PoliticaTransferencia()
 _POLITICA_BINARIO = PoliticaTransferencia(tentativas=3, prazo_total_s=300.0)
+_POLITICA_CAPA = PoliticaTransferencia(tentativas=3, prazo_total_s=PRAZO_TRANSFERENCIA_CAPA_S)
 
 
 def _texto(valor: object) -> str:
@@ -1109,6 +1113,7 @@ class ClienteDeezer:
         limite: int = _LIMITE_BINARIO,
         progresso: Callable[[ProgressoTransferencia], None] | None = None,
         cancelar: threading.Event | None = None,
+        politica: PoliticaTransferencia | None = None,
     ) -> bytes:
         """Baixa arquivo com controle de transferência (timeout por
         fase, stall, retry com Range, progresso), no cliente
@@ -1117,7 +1122,7 @@ class ClienteDeezer:
             self._cliente_http(),
             url,
             limite_bytes=limite,
-            politica=_POLITICA_BINARIO,
+            politica=politica or _POLITICA_BINARIO,
             progresso=progresso,
             cancelar=cancelar,
             limite_taxa_bytes=self.limite_taxa_bytes,
@@ -1129,7 +1134,7 @@ class ClienteDeezer:
         *,
         cancelar: threading.Event | None = None,
     ) -> bytes:
-        return self.baixar_bytes(url, cancelar=cancelar) if cancelar is not None else self.baixar_bytes(url)
+        return self.baixar_bytes(url, cancelar=cancelar, politica=_POLITICA_CAPA)
 
     def baixar_preview(
         self,

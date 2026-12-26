@@ -14,8 +14,12 @@ e recursos de conta (favoritos, playlists privadas, letras), use uma sessão ARL
 
 ### 1. Navegador controlado (Playwright) — captura automática
 
+Desktop, a partir do clone (o programa ainda não está no PyPI;
+no iPhone/a-Shell este caminho não existe -- use a colagem oculta
+ou a página local abaixo):
+
 ```sh
-pip install "deezer-dl-ultra[browser]"
+pip install -e ".[browser]"
 playwright install chromium
 dzdl login --browser
 ```
@@ -27,8 +31,11 @@ fecha a janela e salva em `credentials.json` (permissão POSIX `0600`).
 
 ### 2. Ler cookie de um navegador já logado
 
+Desktop, a partir do clone (sem PyPI ainda; não é caminho do
+a-Shell):
+
 ```sh
-pip install "deezer-dl-ultra[cookies]"
+pip install -e ".[cookies]"
 dzdl login --from-browser           # detecta automaticamente
 dzdl login --from-browser firefox   # ou chrome, edge, brave, opera, vivaldi, safari
 ```
