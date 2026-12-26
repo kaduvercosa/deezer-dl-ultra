@@ -70,8 +70,9 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (Navidrome/Subsonic, Plex, Jellyfin) e `--resume/--incremental`
   nos retroativos. Detalhes em `docs/COMANDOS.md`.
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
-  álbum em paralelo sobrepostas ao download, letra em estágio
-  próprio (`--no-pipeline` volta ao worker), planejamento de
+  álbum e cascata de letras (motor único do lote) em paralelo
+  sobrepostas ao download do áudio, entrega da letra fora do worker
+  (`--no-pipeline` volta ao worker), planejamento de
   alvos/artista/playlist-como-álbuns/retry em paralelo,
   `--adaptive-workers`, `--delay`, `--limit-rate` (prévia/capa).
   `--segment-workers`/`--download-parts` removidos.

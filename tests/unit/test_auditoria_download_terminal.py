@@ -217,7 +217,7 @@ def test_tick_demora_e_progresso_ate_fim_da_letra(tmp_path, monkeypatch):
     monkeypatch.setattr(downloader, "vigia_padrao", lambda: _Vigia())
     marcas = {}
 
-    def letra_lenta(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa):
+    def letra_lenta(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
         marcas["letra_inicio"] = len(ticks_demora)
         marcas["progresso_inicio"] = len(ticks_progresso)
         time.sleep(1.2)

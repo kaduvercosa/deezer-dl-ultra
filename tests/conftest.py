@@ -31,6 +31,9 @@ def _sem_rede_externa(monkeypatch, tmp_path):
         "buscar_e_gravar",
         lambda settings, faixa, caminho, **kwargs: {"success": False, "source": None},
     )
+    # Pré-busca do pipeline também é rede: fora dos unitários (quem
+    # testa o pipeline injeta a própria e religa).
+    monkeypatch.setattr(letras_mod, "prebuscar_letra", lambda *a, **k: None)
     import deezer_dl.cli as cli_mod
 
     _catalogo_real = cli_mod._tags_catalogo_retroativas

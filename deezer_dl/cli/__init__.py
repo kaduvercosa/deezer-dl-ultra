@@ -1966,7 +1966,19 @@ def _ramos_resultado(
             )
         )
     elif resultado.caminho and not resultado.pulada:
-        ramos.append(("Arquivo", os.path.basename(resultado.caminho)))
+        # Ramo Arquivo com métricas reais da transferência
+        # (tamanho · tempo · velocidade média), igual aos irmãos;
+        # sem métrica (dublê/legado) só o nome, sem inventar número.
+        detalhe_arquivo = os.path.basename(resultado.caminho)
+        if resultado.tamanho_bytes:
+            mb = resultado.tamanho_bytes / 1_000_000
+            detalhe_arquivo += f" · {mb:.1f} MB".replace(".", ",")
+            if resultado.tempo_download_s >= 0.1:
+                velocidade = mb / resultado.tempo_download_s
+                detalhe_arquivo += f" · {resultado.tempo_download_s:.0f}s · {velocidade:.1f} MB/s".replace(
+                    ".", ","
+                )
+        ramos.append(("Arquivo", detalhe_arquivo))
     capa_origem = resultado.capa_origem
     if not capa_origem:
         capa_origem = plano.capas.get(resultado.faixa.album_id, (None, ""))[1]
@@ -2048,7 +2060,10 @@ def _emitir_arvore(
                     if ramo == "Arquivo":
                         terminal.done(terminal.tail("Áudio transferido", texto))
                     elif ramo == "Letras":
-                        terminal.lyrics(terminal.tail("Letras:", texto))
+                        # Mesmo ramo rotulado dos outros (ordem
+                        # Arquivo/Capa/Letras/Qualidade): terminal.lyrics
+                        # do núcleo reordenava Letras antes da Capa.
+                        terminal.anotar_ramo("Letras", texto)
                     else:
                         terminal.anotar_ramo(ramo, texto)
                 terminal.finish_track_view(nome, success=not resultado.erro)
@@ -2217,6 +2232,8 @@ def _executar_plano(
                 )
             )
     total = len(plano.faixas)
+    # indice -> (título, provedor atual, início da busca) da letra
+    _letra_ativa: dict[int, tuple[str, str, float]] = {}
     concluidas = 0
     ordem_conclusao: list[ResultadoItem] = []
     iniciou = False
@@ -2340,6 +2357,21 @@ def _executar_plano(
             # só sai depois do estágio inteiro, e sem esta linha o
             # terminal ficava mudo após "Buscando letra" enquanto
             # as outras faixas ainda buscavam (foto 2026-12-26).
+            if texto.startswith("letra:buscando:"):
+                # Provedor atual da cascata: registrado p/ o tick
+                # redesenhar a linha transitória única (flush, some
+                # no fim) quando a demora passa de 5s -- nunca linha
+                # permanente por provedor nem spam.
+                partes_busca = texto.split(":")
+                provedor_atual = partes_busca[2] if len(partes_busca) > 2 else "provedores"
+                decorrido = partes_busca[3] if len(partes_busca) > 3 else "0"
+                inicio_busca = time.monotonic() - (int(decorrido) if decorrido.isdigit() else 0)
+                with _progresso_trava:
+                    _letra_ativa[indice] = (faixa.titulo or faixa.id, provedor_atual, inicio_busca)
+                return
+            if texto == "letra:sem" or texto.startswith("letra: "):
+                with _progresso_trava:
+                    _letra_ativa.pop(indice, None)
             if (
                 humano
                 and mostrar_progresso
@@ -2557,6 +2589,19 @@ def _executar_plano(
             barra_sequencial.vigiar_sem_dados()
         elif not sequencial:
             _desenhar_progresso(force=True)
+        # Letra demorando sem download ativo: transitória única com
+        # provedor real e tempo (some na etapa final, que limpa).
+        if humano and mostrar_progresso and not usar_barra and not _progresso_ativos:
+            with _progresso_trava:
+                ativas = sorted(_letra_ativa.items())
+            for indice_letra, (titulo_letra, provedor_letra, inicio_letra) in ativas:
+                decorrido_letra = int(time.monotonic() - inicio_letra)
+                if decorrido_letra >= 5:
+                    _escrever_linha_transitoria(
+                        f"[*] [{indice_letra:02d}/{total:02d}] Buscando letra: "
+                        f"{titulo_letra} · {provedor_letra} · {decorrido_letra}s"
+                    )
+                    break
 
     if atalho and total:
         primeira = plano.faixas[0]

@@ -1,10 +1,11 @@
 """Orquestração de download sobre o pool do ultra-core.
 
-Pipeline (fatia 2): capas por álbum buscam em paralelo sobrepostas ao
-download (só são esperadas na gravação das tags) e a letra roda em
-estágio próprio depois dos downloads, fora do worker de áudio
-(``--no-pipeline``/``pipeline=false`` volta ao desenho antigo, letra
-dentro do worker). ``--delay`` pausa antes de cada faixa,
+Pipeline: capas por álbum e a cascata de letras buscam em paralelo
+sobrepostas ao download do áudio (pré-busca do lote com motor único;
+só a entrega da letra espera o arquivo) e a entrega roda fora do
+worker de áudio, sobreposta aos downloads seguintes -- nunca depois
+do lote inteiro (``--no-pipeline``/``pipeline=false`` volta a letra
+p/ dentro do worker, ainda com pré-busca junto do áudio). ``--delay`` pausa antes de cada faixa,
 ``--adaptive-workers`` ajusta os workers ao tamanho do lote e
 ``--limit-rate`` limita os bytes da prévia/capa no cliente HTTP.
 
@@ -94,6 +95,11 @@ class ResultadoItem:
     estado: str = ""
     detalhe_estado: str = ""
     letra_tentada: bool = False
+    # Métricas reais da transferência p/ o ramo Arquivo da árvore
+    # (tamanho entregue, tempo e velocidade média); 0 = existente/
+    # dry-run, onde só o tamanho do arquivo é mostrado.
+    tamanho_bytes: int = 0
+    tempo_download_s: float = 0.0
     # Posição 1-based no lote/fila (ordem do plano, não a de
     # conclusão do paralelo): árvore/resumo numeram por ela.
     posicao_lote: int = 0
@@ -966,6 +972,9 @@ def _completar_letra(
     etapa: Callable[[str], None] | None,
     *,
     force: bool = False,
+    engine: Any = None,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> str:
     """Letra completa na matriz formato x local, nova ou existente.
 
@@ -992,12 +1001,26 @@ def _completar_letra(
             except Exception:
                 pass
 
-    _etapa("letra:inicio")
+    # Pré-busca pronta: a busca já rodou junto do áudio (com linha
+    # de demora/provedor se demorou); "Buscando letra" agora seria
+    # falso. Sem pré-busca, a etapa abre como sempre.
+    if prefetch is None:
+        _etapa("letra:inicio")
     origem = ""
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
-        resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa, force=force)
+        resultado = completar_letra(
+            settings,
+            faixa,
+            destino,
+            cliente=cliente,
+            etapa=_etapa,
+            force=force,
+            engine=engine,
+            prefetch=prefetch,
+            cancelar=cancelar,
+        )
         origem = resultado.get("origem_mesclada") or origem_letra(resultado)
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
@@ -1161,6 +1184,9 @@ def _completar_existente(
     apple_faixa: str,
     apple_album: str,
     etapa: Callable[[str], None] | None,
+    engine: Any = None,
+    prefetch: Any = None,
+    cancelar: threading.Event | None = None,
 ) -> tuple[ResultadoItem | None, str]:
     """Audita e completa o existente; ``(None, motivo)`` = rebaixar.
 
@@ -1305,7 +1331,20 @@ def _completar_existente(
             try:
                 from deezer_dl.letras.servico import completar_letra, origem_letra
 
-                resultado_letra = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa)
+                # Pré-busca só é esperada se a letra realmente
+                # precisa completar: existente completo não espera
+                # busca nenhuma (callable preguiçoso do pipeline).
+                captura = prefetch() if callable(prefetch) else prefetch
+                resultado_letra = completar_letra(
+                    settings,
+                    faixa,
+                    destino,
+                    cliente=cliente,
+                    etapa=_etapa,
+                    engine=engine,
+                    prefetch=captura,
+                    cancelar=cancelar,
+                )
                 letra_alterada = bool(resultado_letra.get("alterada"))
                 if letra_alterada:
                     letra_origem_final = (
@@ -1511,6 +1550,8 @@ def baixar_faixa(
     forcar: bool = False,
     progresso_download: Callable[[ProgressoTransferencia], None] | None = None,
     cancelar: threading.Event | None = None,
+    motor_letra: Any = None,
+    obter_prefetch_letra: Callable[[], dict[str, Any] | None] | None = None,
 ) -> ResultadoItem:
     # Pipeline: com letra_no_worker=False a letra é estágio próprio do
     # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
@@ -1534,6 +1575,14 @@ def baixar_faixa(
             except Exception:
                 pass  # progresso nunca derruba o download
 
+    def _prefetch() -> dict[str, Any] | None:
+        if obter_prefetch_letra is None:
+            return None
+        try:
+            return obter_prefetch_letra()
+        except Exception:
+            return None
+
     def _letra(destino_letra: str, qualidade_letra: str) -> str:
         if letra_no_worker or motivo_rebaixar or forcar:
             return _completar_letra(
@@ -1548,6 +1597,9 @@ def baixar_faixa(
                 apple_album,
                 etapa,
                 force=forcar,
+                engine=motor_letra,
+                prefetch=_prefetch(),
+                cancelar=cancelar,
             )
         return ""
 
@@ -1610,6 +1662,9 @@ def baixar_faixa(
             apple_faixa=apple_faixa,
             apple_album=apple_album,
             etapa=etapa,
+            engine=motor_letra,
+            prefetch=_prefetch,
+            cancelar=cancelar,
         )
         if resultado is None:
             motivo_rebaixar = motivo
@@ -1655,6 +1710,7 @@ def baixar_faixa(
                 return resultado_existente
 
     _etapa("download")
+    inicio_transferencia = time.monotonic()
     if settings.preview:
         item_preview = f"{faixa.artista} — {faixa.titulo}".strip(" —")
         with vigiar(
@@ -1966,6 +2022,8 @@ def baixar_faixa(
         estado=estado,
         detalhe_estado=detalhe_estado,
         letra_tentada=bool(motivo_rebaixar or forcar),
+        tamanho_bytes=len(conteudo),
+        tempo_download_s=max(0.0, time.monotonic() - inicio_transferencia),
     )
 
 
@@ -2536,6 +2594,119 @@ async def baixar_plano(
         ) as espera_demora:
             await vigia_padrao().dormir_async(espera, espera_demora)
 
+    # Motor de letras único do lote (cache/token entre faixas) e
+    # pré-busca da cascata junto do áudio, igual qobuz/tidal: as
+    # tarefas largam com o plano (pool limitado) e só a entrega
+    # espera o arquivo. Existente já completo não pré-busca à toa.
+    motor_letra: Any = None
+    sessao_letra: Any = None
+    prefetch_caixas: dict[int, dict[str, Any]] = {}
+    tarefas_prefetch: list[asyncio.Task[Any]] = []
+    tarefas_letra: list[asyncio.Task[Any]] = []
+    if settings.lyrics and not dry_run and plano.faixas:
+        try:
+            from deezer_dl.letras import servico as _servico_letra
+
+            motor_letra, sessao_letra = _servico_letra.criar_motor(settings)
+        except Exception:
+            motor_letra, sessao_letra = None, None
+    semaforo_letra = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+
+    def _precisa_prefetch(indice: int, faixa: Faixa) -> bool:
+        if motor_letra is None or evento_cancelar.is_set():
+            return False
+        if plano.forcar:
+            return True
+        destino = plano.destinos.get(indice, "")
+        if destino and os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
+            try:
+                from deezer_dl.letras.servico import saidas_letra
+
+                saidas = saidas_letra(settings, destino)
+                if (
+                    saidas
+                    and all(saida["existe"] for saida in saidas)
+                    and (not settings.only_synced_lyrics or all(saida["sincronizada"] for saida in saidas))
+                ):
+                    return False
+            except Exception:
+                pass
+        return True
+
+    async def _prefetch(indice: int, faixa: Faixa) -> None:
+        caixa = prefetch_caixas[indice]
+        try:
+            async with semaforo_letra:
+                if evento_cancelar.is_set() or not _precisa_prefetch(indice, faixa):
+                    return
+                from deezer_dl.letras import servico as _servico_letra
+
+                tem_nativa = bool(
+                    cliente is not None
+                    and hasattr(cliente, "buscar_letra")
+                    and getattr(cliente, "pode_buscar_letra", True)
+                )
+                teto = _servico_letra.TEMPO_MAXIMO_LETRA_S - (
+                    _servico_letra.RESERVA_NATIVA_S if tem_nativa else 0.0
+                )
+                caixa["captura"] = await asyncio.to_thread(
+                    _servico_letra.prebuscar_letra,
+                    settings,
+                    faixa,
+                    engine=motor_letra,
+                    etapa=_etapa_da_faixa(indice, faixa),
+                    tempo_maximo=teto,
+                )
+        except Exception:
+            caixa["captura"] = None
+        finally:
+            caixa["pronta"].set()
+
+    def _obter_prefetch(indice: int) -> Callable[[], dict[str, Any] | None] | None:
+        caixa = prefetch_caixas.get(indice)
+        if caixa is None:
+            return None
+
+        def _esperar() -> dict[str, Any] | None:
+            # Espera só quem precisa entregar (existente completo
+            # nunca chama): teto da pré-busca + folga, sem travar.
+            caixa["pronta"].wait(timeout=60)
+            captura = caixa.get("captura")
+            return captura if isinstance(captura, dict) and captura else None
+
+        return _esperar
+
+    async def _entregar_letra(resultado: ResultadoItem) -> None:
+        faixa = resultado.faixa
+        indice = max(0, resultado.posicao_lote - 1)
+        capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+        if capa_faixa and settings.embed_art and not resultado.capa_origem:
+            resultado.capa_origem = origem_capa
+        apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
+        obter = _obter_prefetch(indice)
+        captura = await asyncio.to_thread(obter) if obter is not None else None
+        async with semaforo_letra:
+            resultado.letra_origem = await asyncio.to_thread(
+                _completar_letra,
+                settings,
+                cliente,
+                faixa,
+                resultado.caminho,
+                (
+                    qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
+                    if resultado.pulada
+                    else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
+                ),
+                capa_faixa,
+                origem_capa,
+                apple_faixa,
+                apple_album,
+                _etapa_da_faixa(indice, faixa),
+                engine=motor_letra,
+                prefetch=captura,
+                cancelar=evento_cancelar,
+            )
+
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
         if dry_run:
             if inicio is not None:
@@ -2576,12 +2747,25 @@ async def baixar_plano(
                     ),
                     progresso_download=_progresso_da_faixa(indice, faixa),
                     cancelar=evento_cancelar,
+                    motor_letra=motor_letra,
+                    obter_prefetch_letra=_obter_prefetch(indice),
                 )
             except TransferenciaCancelada as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         resultado.posicao_lote = indice + 1
+        if (
+            pipeline
+            and settings.lyrics
+            and resultado.caminho
+            and not resultado.erro
+            and not resultado.letra_tentada
+        ):
+            # Entrega da letra sobreposta aos downloads seguintes,
+            # fora do worker de áudio: o lote nunca serializa
+            # áudios -> letras (causa do travamento no iPad).
+            tarefas_letra.append(asyncio.ensure_future(_entregar_letra(resultado)))
         if progresso is not None:
             progresso(resultado)
         return resultado
@@ -2627,10 +2811,17 @@ async def baixar_plano(
 
     tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
     try:
+        if motor_letra is not None:
+            for indice_prefetch, faixa_prefetch in enumerate(plano.faixas):
+                caixa_prefetch: dict[str, Any] = {"pronta": threading.Event(), "captura": None}
+                prefetch_caixas[indice_prefetch] = caixa_prefetch
+                tarefas_prefetch.append(asyncio.ensure_future(_prefetch(indice_prefetch, faixa_prefetch)))
         try:
             resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
             evento_cancelar.set()
+            for tarefa in tarefas_prefetch + tarefas_letra:
+                tarefa.cancel()
             raise
         finally:
             if futuro_capas is not None and not futuro_capas.done():
@@ -2667,43 +2858,10 @@ async def baixar_plano(
                 raise DownloadError(str(item)) from item
             saida.append(item)
 
-        if pipeline and settings.lyrics:
-            # Estágio próprio da letra: fora do worker de áudio, com
-            # pool limitado; falha de letra nunca muda o resultado
-            # do download. Existente/force já tentou a letra no
-            # worker (estado certo sem rebuscar 45s de novo).
-            alvos = [r for r in saida if r.caminho and not r.erro and not r.letra_tentada]
-
-            async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
-                faixa = resultado.faixa
-                capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
-                if capa_faixa and settings.embed_art and not resultado.capa_origem:
-                    resultado.capa_origem = origem_capa
-                apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
-                resultado.letra_origem = await asyncio.to_thread(
-                    _completar_letra,
-                    settings,
-                    cliente,
-                    faixa,
-                    resultado.caminho,
-                    # Pulada: a qualidade da tag manda (o rótulo
-                    # genérico do plano apagava os kbps do COMMENT);
-                    # recém-baixada: a real entregue (devin PR #7).
-                    (
-                        qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
-                        if resultado.pulada
-                        else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
-                    ),
-                    capa_faixa,
-                    origem_capa,
-                    apple_faixa,
-                    apple_album,
-                    _etapa_da_faixa(max(0, resultado.posicao_lote - 1), faixa),
-                )
-                return resultado
-
-            if alvos:
-                await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
+        if tarefas_letra:
+            # Entregas já rodaram sobrepostas; aqui só espera as
+            # restantes (falha de letra nunca muda o download).
+            await asyncio.gather(*tarefas_letra, return_exceptions=True)
         if not dry_run:
             _pasta_qualidade_real(settings, plano, saida)
         return saida
@@ -2718,4 +2876,16 @@ async def baixar_plano(
             try:
                 await tarefa_demora
             except asyncio.CancelledError:
+                pass
+        if motor_letra is not None:
+            # Pré-buscas órfãs (faixa que falhou/existente completo)
+            # não seguram a saída: cancela a espera e fecha o motor
+            # do lote (fios daemon não gravam nada).
+            for tarefa in tarefas_prefetch:
+                tarefa.cancel()
+            try:
+                from deezer_dl.letras.servico import fechar_motor
+
+                fechar_motor(motor_letra, sessao_letra)
+            except Exception:
                 pass

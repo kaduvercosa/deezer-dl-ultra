@@ -290,7 +290,7 @@ def test_pipeline_letra_fora_do_worker_e_capas_sobrepostas(tmp_path, monkeypatch
             ordem.append(f"audio:{faixa.id}")
             return MP3
 
-    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa):
+    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
         ordem.append(f"letra:{faixa.id}")
 
     monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
@@ -307,9 +307,10 @@ def test_pipeline_letra_fora_do_worker_e_capas_sobrepostas(tmp_path, monkeypatch
     resultados = asyncio.run(baixar_plano(settings, ClienteFake(), plano, buscar_capas=buscar_capas))
     assert all(not r.erro for r in resultados)
     assert plano.capas["9"][1] == "Deezer"
-    # Letra é estágio próprio: depois de todos os áudios.
-    assert ordem.index("letra:1") > ordem.index("audio:2")
-    assert ordem.index("letra:2") > ordem.index("audio:1")
+    # Letra sobreposta: entrega fora do worker de áudio, sem
+    # serializar o lote (não espera todos os áudios p/ começar).
+    assert ordem.index("letra:1") > ordem.index("audio:1")
+    assert ordem.index("letra:2") > ordem.index("audio:2")
 
 
 def test_no_pipeline_letra_no_worker(tmp_path, monkeypatch):

@@ -37,9 +37,9 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   com login ARL baixa a faixa completa conforme o plano da conta;
   `--preview` baixa a prévia oficial de 30s sem login; sem ARL e
   sem `--preview`, erro claro por faixa. `--dry-run` simula sem
-  gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum em
-  paralelo sobrepostas ao download, letra em estágio próprio depois
-  (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
+  gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum e cascata de letras (motor único do
+  lote, prazo total da faixa) em paralelo sobrepostas ao download
+  do áudio, entrega fora do worker (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
   `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
   apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
   capa do Deezer só como última opção se a Apple HQ não encontrar;

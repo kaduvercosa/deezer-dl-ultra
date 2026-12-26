@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Letra em pipeline igual qobuz/tidal (sem publicar): cascata de
+  provedores em pré-busca junto do download do áudio (sequencial e
+  paralelo), motor de letras único por lote (cache/token entre
+  faixas), entrega sobreposta aos downloads seguintes sem serializar
+  o lote, prazo total da faixa via `total_budget` quando o núcleo
+  instalado aceita (reserva sincronizada entregue no vencimento;
+  com ultra-core 0.10.6 do PyPI vale o teto externo, sem depender de
+  API nova), provedor atual em linha transitória na demora e ramo
+  Arquivo da árvore com tamanho/tempo/velocidade reais.
+
 - Retroativos/biblioteca + inspect igual qobuz (sem publicar):
   `--force` sozinho nunca apaga/move/grava (só `--apagar`/`--mover`/
   `--gravar`); catálogo local mescla sem truncar em `--limit`/
