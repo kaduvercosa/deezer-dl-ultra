@@ -483,7 +483,11 @@ def test_devin_no_fallback_nao_reaproveita_mp3_de_fallback(tmp_path):
     resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
     # --no-fallback: o MP3 anterior não substitui o FLAC pedido.
     assert cliente.qualidades == [3] and resultados[0].pulada is False
-    assert resultados[0].caminho.endswith("[FLAC 24／192]/01. Um.flac")
+    # Caminho exato via tmp_path: separador literal "/" quebra no
+    # Windows, onde caminho usa "\" (CI cross-platform do PR #8).
+    assert resultados[0].caminho == str(
+        tmp_path / "dl" / "Artista - Álbum (2026) [FLAC 24／192]" / "01. Um.flac"
+    )
     assert (etiquetada / "01. Um.mp3").is_file()
 
 
