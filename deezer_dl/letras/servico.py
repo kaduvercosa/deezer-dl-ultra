@@ -191,7 +191,11 @@ def buscar_e_gravar(
                 pass
     if not isinstance(resultado, dict):
         resultado = {"success": bool(resultado), "source": None}
-    if resultado.get("success") and settings.lyrics_location != "arquivo":
+    if (
+        resultado.get("success")
+        and settings.lyrics_format in ("lrc", "ambos")
+        and settings.lyrics_location in ("embutida", "ambos")
+    ):
         try:
             if intercalar_traducao_no_campo_principal(caminho):
                 resultado["bilingual"] = True
@@ -239,16 +243,25 @@ def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
     originais = linhas(principal)
     if not originais:
         return False
-    existentes = {linha for _t, _o, linha in originais}
+
+    def chave(tempo: float, linha: str) -> tuple[int, str]:
+        texto = linha.split("]", 1)[-1].strip()
+        return round(tempo * 1000), texto
+
+    existentes = {chave(tempo, linha) for tempo, _o, linha in originais}
     novas: list[tuple[float, int, str]] = []
     for traducao in traducoes:
         for tempo, _ordem, linha in linhas(traducao):
-            if linha not in existentes:
+            if chave(tempo, linha) not in existentes:
                 novas.append((tempo, 1, linha))
     if not novas:
         return False
     mescladas = sorted([*originais, *novas], key=lambda item: (item[0], item[1]))
-    gravar_valores(caminho, {"LYRICS": ["\n".join(linha for _t, _o, linha in mescladas)]})
+    cabecalho = [
+        linha.strip() for linha in principal.splitlines() if linha.strip() and not padrao.match(linha.strip())
+    ]
+    texto_final = "\n".join([*cabecalho, *[linha for _t, _o, linha in mescladas]])
+    gravar_valores(caminho, {"LYRICS": [texto_final]})
     return True
 
 
