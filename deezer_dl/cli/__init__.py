@@ -3999,6 +3999,8 @@ def _gravar_estado_sync(args: argparse.Namespace, chave: str, ids: list[str], pa
 
 def _dono_pasta_sync(pasta: str, args: argparse.Namespace) -> str:
     """Identidade dona da pasta: sentinela, senão estado do sync."""
+    if not os.path.isdir(pasta):
+        return ""  # pasta apagada não bloqueia homônima nova
     try:
         with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
             for linha in fh:

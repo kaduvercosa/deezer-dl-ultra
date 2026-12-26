@@ -49,8 +49,19 @@ def chave_texto(texto: str) -> str:
     apagar alfabetos não latinos confundia artistas diferentes com o
     mesmo título em inglês no matching (review devin PR #21).
     """
-    sem_acento = unicodedata.normalize("NFKD", texto or "")
-    limpo = "".join(c for c in sem_acento if not unicodedata.combining(c)).casefold()
+    decomposto = unicodedata.normalize("NFKD", texto or "")
+    partes: list[str] = []
+    base_latina = False
+    for caractere in decomposto:
+        if unicodedata.combining(caractere):
+            # Acento latino sai; marca significativa de outro
+            # alfabeto fica (ガラス != カラス, devin PR #21).
+            if not base_latina:
+                partes.append(caractere)
+            continue
+        partes.append(caractere)
+        base_latina = ord(caractere) < 0x0250
+    limpo = unicodedata.normalize("NFC", "".join(partes)).casefold()
     limpo = re.sub(r"[^\w]+|_+", " ", limpo, flags=re.UNICODE)
     return " ".join(limpo.split())
 

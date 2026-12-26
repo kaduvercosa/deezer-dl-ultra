@@ -1052,6 +1052,9 @@ def test_export_force_dry_run_json_puro_e_idempotente(ambiente, capsys):
 def test_chave_texto_preserva_alfabetos_nao_latinos():
     assert col.chave_texto("宇多田ヒカル") == "宇多田ヒカル"
     assert col.chave_texto("Земфира") == "земфира"
+    assert col.chave_texto("ガラス") != col.chave_texto("カラス")
+    assert col.chave_texto("カ\u3099ラス") == col.chave_texto("ガラス")
+    assert col.chave_texto("Canção") == col.chave_texto("Cancao")
     assert col.similaridade("", "") == 0.0
     cliente = ClienteFake()
     cliente.resultados = [
@@ -1092,6 +1095,14 @@ def test_sync_homonima_recusa_e_legada_preserva_na_primeira(ambiente, capsys):
     assert "órfãs preservadas" in capsys.readouterr().out
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 0
     assert not (pasta / "99. Orfa.mp3").exists()
+
+    # Pasta apagada não bloqueia homônima nova pelo estado salvo.
+    import shutil
+
+    shutil.rmtree(pasta)
+    ambiente["cliente"].playlist_obj = Playlist(id="77", titulo="Mix", faixas=[_faixa("7", "Sete")])
+    assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/77", "-y"]) == 0
+    assert ambiente["executar_chamadas"][-1]["ids"] == ["7"]
 
 
 def test_sync_favoritos_pede_lista_completa_e_truncada_preserva(ambiente, capsys):
