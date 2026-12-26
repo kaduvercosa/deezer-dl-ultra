@@ -383,3 +383,33 @@ def test_capa_playlist_total_album_separado(monkeypatch):
     assert total == 13
     assert faixa.total_faixas == 20  # numeração da playlist intacta
     assert faixa.total_faixas_album == 13
+
+
+def test_navegador_inspect_nomes_curtos_e_teclas(tmp_path):
+    from deezer_dl.cli.navegador import EstadoNavegador, caminho_curto, renderizar
+
+    album = tmp_path / "Artista - Álbum (2026)"
+    album.mkdir()
+    (album / "01. Faixa.mp3").write_bytes(b"x")
+    (tmp_path / "solto.flac").write_bytes(b"x")
+    (tmp_path / ".oculta").mkdir()
+    (tmp_path / "leia.txt").write_text("x")
+    estado = EstadoNavegador(str(tmp_path))
+    assert [e.rotulo for e in estado.entradas] == [
+        "📁 Artista - Álbum (2026)/",
+        "🎵 solto.flac",
+    ]
+    texto = "\n".join(renderizar(estado, largura=60))
+    assert str(tmp_path) not in texto  # nada de caminho absoluto gigante
+    assert "📂" in texto
+    # Enter entra na pasta; Enter no arquivo escolhe; voltar funciona.
+    assert estado.tecla("enter") is None
+    assert estado.diretorio == str(album)
+    assert estado.tecla("enter") == str(album / "01. Faixa.mp3")
+    estado.tecla("left")
+    assert estado.diretorio == str(tmp_path)
+    assert estado.tecla("escape") == "cancelar"
+    longo = "/a/b/c/d/e/f/g/h/i/Artista - Álbum (2026)/01. Faixa.mp3"
+    curto = caminho_curto(longo)
+    assert curto.startswith("…/") and len(curto) <= 48
+    assert curto.endswith("01. Faixa.mp3")

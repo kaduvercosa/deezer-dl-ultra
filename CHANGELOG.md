@@ -17,6 +17,9 @@
   Letra tardia grava isolada e não sobrescreve o fallback; pasta
   antiga com `()` segue reconhecida; sync periódica relê a
   playlist; capa Apple usa total do álbum, não o da playlist.
+  `inspect` sem caminho abre navegador prompt_toolkit de
+  pastas/arquivos igual qobuz, com caminho curto e só nomes
+  (sem lista de caminho absoluto gigante).
 
 - Catálogo substituível: com ARL, gateway primeiro e API pública
   como fallback (`catalog_provider`); sem login, pública. Busca,
