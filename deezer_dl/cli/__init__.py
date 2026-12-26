@@ -2729,7 +2729,11 @@ def _executar_plano(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(),
             "download",
             pasta=plano.pasta,
-            detalhe=f"{titulo}: {sum(1 for r in resultados if not r.erro)}/{len(resultados)} faixa(s)",
+            detalhe=(
+                f"{titulo}: "
+                f"{sum(1 for r in resultados if not r.erro and getattr(r, 'estado', '') not in ('existente incompleto', 'existente corrompido'))}"
+                f"/{len(resultados)} faixa(s)"
+            ),
         )
         if playlist and not getattr(args, "no_m3u", False) and not settings.no_m3u:
             _gravar_m3u(plano, resultados, settings)

@@ -283,6 +283,10 @@ def normalizar_catalog_provider(valor: object) -> str:
     return ",".join(fontes)
 
 
+_INSTANTES_API: list[float] = []
+_TRAVA_API = threading.Lock()
+
+
 class _Limitador:
     """50 requisições / 5 s por processo (limite público documentado).
 
@@ -298,15 +302,17 @@ class _Limitador:
         self._janelas = [(maximo, janela)]
         if por_minuto and por_minuto > 0:
             self._janelas.append((int(por_minuto), 60.0))
-        self._instantes: list[float] = []
-        self._trava = threading.Lock()
+        # Histórico compartilhado no processo: cliente novo por item
+        # da fila não reinicia a janela (50/5s nem requests/min).
+        self._instantes = _INSTANTES_API
+        self._trava = _TRAVA_API
 
     def esperar(self) -> None:
         while True:
             with self._trava:
                 agora = time.monotonic()
                 maior_janela = max(janela for _m, janela in self._janelas)
-                self._instantes = [i for i in self._instantes if agora - i < maior_janela]
+                self._instantes[:] = [i for i in self._instantes if agora - i < maior_janela]
                 espera = 0.0
                 motivo = ""
                 for maximo, janela in self._janelas:

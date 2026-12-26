@@ -63,10 +63,14 @@ def test_retries_e_rpm_aplicados_no_cliente():
     assert cliente._politica_capa.tentativas == 3  # capa limitada
     assert (120, 60.0) in cliente._limitador._janelas
     assert (50, 5.0) in cliente._limitador._janelas
+    import deezer_dl.api.cliente as cliente_mod
+
+    cliente_mod._INSTANTES_API.clear()
     limitador = _Limitador(maximo=2, janela=5.0, por_minuto=2)
     limitador.esperar()
     limitador.esperar()
     assert len(limitador._instantes) == 2
+    cliente_mod._INSTANTES_API.clear()
 
 
 def test_biblioteca_legada_nao_duplica(tmp_path):
@@ -113,3 +117,40 @@ def test_organize_preserva_playlist(tmp_path):
         include_playlists=True,
     )
     assert movidos2  # com a flag, a playlist entra no organize
+
+
+def test_devin_legado_nao_anula_personalizado_nem_agrupador(tmp_path):
+    settings = Settings(directory=str(tmp_path))
+    mix = tmp_path / "Mix"
+    mix.mkdir()
+    (mix / "01. Um.mp3").write_bytes(MP3)
+    personalizado = Settings(directory=str(tmp_path), playlist_folder="Seleções/{playlist_name}")
+    plano = planejar_playlist(personalizado, None, "Mix", [_faixa()])
+    assert plano.pasta == os.path.join(str(tmp_path), "Seleções", "Mix")
+    # Coleção chamada Playlist: agrupador não é destino legado.
+    agrupador = tmp_path / "Playlist" / "Mix"
+    agrupador.mkdir(parents=True)
+    (agrupador / "01. Um.mp3").write_bytes(MP3)
+    plano2 = planejar_playlist(settings, None, "Playlist", [_faixa()])
+    assert plano2.pasta == os.path.join(str(tmp_path), "Playlist", "Playlist")
+
+
+def test_devin_nome_alternativo_exige_id(tmp_path):
+    from deezer_dl.downloads.downloader import _existente
+
+    (tmp_path / "01. Intro.mp3").write_bytes(MP3)  # sem DEEZER_ID
+    assert _existente(str(tmp_path), "01. Intro [E]", "42") == ""
+    assert _existente(str(tmp_path), "01. Intro", "42").endswith("01. Intro.mp3")
+
+
+def test_devin_limitador_historico_compartilhado():
+    import deezer_dl.api.cliente as cliente_mod
+
+    cliente_mod._INSTANTES_API.clear()
+    try:
+        um = _Limitador(maximo=50, janela=5.0, por_minuto=240)
+        dois = _Limitador(maximo=50, janela=5.0, por_minuto=240)
+        um.esperar()
+        assert len(dois._instantes) == 1
+    finally:
+        cliente_mod._INSTANTES_API.clear()
