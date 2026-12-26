@@ -119,6 +119,17 @@ def _enriquecer_album(
     return total_album, upc, str(getattr(album, "record_type", "") or "")
 
 
+def _unicas_por_id(faixas: list[Faixa]) -> list[Faixa]:
+    vistas: set[str] = set()
+    saida = []
+    for faixa in faixas:
+        if faixa.id and faixa.id in vistas:
+            continue
+        vistas.add(faixa.id)
+        saida.append(faixa)
+    return saida
+
+
 def _motivo_curto(motivo: str) -> str:
     """Motivo da Apple em poucas palavras, sem perder a verdade.
 
@@ -155,9 +166,9 @@ async def _capa_apple(
         return "", "", "Apple desligada (og_cover=false)"
     unicas = {f.id for f in faixas_album if f.id}
     grupo_completo = bool(total_album and len(unicas) >= total_album)
-    # Grupo completo tenta modo álbum (lista confirma) e, se não
-    # confirmar, modo faixa (contagem exata veta) -- igual qobuz.
-    modos = [True, False] if grupo_completo else [False]
+    # Grupo completo busca só em modo álbum: fallback por faixa
+    # aceitaria edição que a lista vetou (devin PR #9).
+    modos = [grupo_completo]
     motivo: str | None = ""
     try:
         from ultra_core.apple.capa import get_apple_hq_cover
@@ -176,9 +187,9 @@ async def _capa_apple(
                     deep_album_search=modo_album,
                     # Lista só quando é o álbum inteiro; parcial
                     # engana a prova (grupo baixado != álbum).
-                    album_tracks=(
-                        list(dict.fromkeys(f.titulo for f in faixas_album)) if modo_album else None
-                    ),
+                    # Títulos por ID único: homônimas distintas
+                    # contam duas vezes na prova, repetida não.
+                    album_tracks=([f.titulo for f in _unicas_por_id(faixas_album)] if modo_album else None),
                     fallback_countries=True,
                     strict_edition=True,
                     album_track_count=total_album,

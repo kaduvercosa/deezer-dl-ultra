@@ -295,3 +295,18 @@ def test_ep_de_uma_faixa_nao_e_single(monkeypatch):
     faixa.upc = "00602400000000"
     capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
     assert pedidos[0]["release_kind"] == "full"
+
+
+def test_homonimas_distintas_contam_na_lista(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixas = []
+    for numero, titulo in enumerate(["Intro", "Tema", "Tema"], 1):
+        faixa = _faixa()
+        faixa.id = str(numero)
+        faixa.titulo = titulo
+        faixa.numero = numero
+        faixa.total_faixas = 3
+        faixa.upc = "00602400000000"
+        faixas.append(faixa)
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
+    assert pedidos[0]["album_tracks"] == ["Intro", "Tema", "Tema"]
