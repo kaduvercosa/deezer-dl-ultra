@@ -831,11 +831,9 @@ def _escolher_modo_tags(args: argparse.Namespace) -> None:
     print("  1) tags e capas   (padrão)")
     print("  2) só tags        (a capa não é pesquisada nem alterada)")
     print("  3) só capas       (nenhuma tag é regravada)")
-    try:
-        resposta = input("Escolha [1-3, Enter = 1]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        resposta = ""
-        print()
+    # Ctrl+C/EOF cancelam de verdade (CLI retorna 130); Enter é
+    # a única resposta vazia que escolhe o padrão.
+    resposta = input("Escolha [1-3, Enter = 1]: ").strip()
     if resposta == "2":
         args.tags_only = True
     elif resposta == "3":
@@ -4339,6 +4337,7 @@ def _capas_retroativas(
     forcar: bool,
     dry_run: bool,
     ao_processar=None,
+    arquivos: list[str] | None = None,
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
@@ -4347,9 +4346,10 @@ def _capas_retroativas(
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
 
-    arquivos = listar_audio(pasta)
-    if limite is not None:
-        arquivos = arquivos[: max(0, limite)]
+    if arquivos is None:
+        arquivos = listar_audio(pasta)
+        if limite is not None:
+            arquivos = arquivos[: max(0, limite)]
     candidatos: list[tuple[str, str]] = []
     for caminho in arquivos:
         faixa_id = _primeira(_tags(caminho), "deezer_id")
@@ -4436,6 +4436,7 @@ def _tags_catalogo_retroativas(
     ao_falhar: object = None,
     continuo: bool = False,
     preservar_numeracao: bool = False,
+    atualizar_capas: bool = True,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
@@ -4609,7 +4610,8 @@ def _tags_catalogo_retroativas(
         capa: bytes | None = None
         capa_origem = _escrita.origem_do_comentario(caminho, "capa")
         if (
-            settings.embed_art
+            atualizar_capas
+            and settings.embed_art
             and callable(getattr(cliente_real, "baixar_capa", None))
             and not tem_capa(caminho)
         ):
@@ -5486,8 +5488,19 @@ def _cmd_local(args: argparse.Namespace) -> int:
         # os arquivos tocados pelo comando (união das etapas, na
         # ordem do catálogo); o cálculo do retag continua no
         # catálogo inteiro (numeração/gênero, review devin PR #8).
-        candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
-        pulados = len(catalogo_tags) - len(candidatos) if (quer_retag or calcular_rg) else 0
+        arquivos_capas = []
+        if quer_capas:
+            from deezer_dl.biblioteca.local import _primeira as _primeira_capa
+            from deezer_dl.biblioteca.local import _tags as _tags_capa
+
+            for caminho_capa in catalogo_tags:
+                if _primeira_capa(_tags_capa(caminho_capa), "deezer_id") and (
+                    getattr(args, "force_covers", False) or not tem_capa(caminho_capa)
+                ):
+                    arquivos_capas.append(caminho_capa)
+        candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo) | set(arquivos_capas)
+        candidatos_retag = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
+        pulados = len(catalogo_tags) - len(candidatos_retag) if (quer_retag or calcular_rg) else 0
         # Quem o filtro pulou já tinha o retag feito: etapa posterior
         # que regrava o arquivo (capa/ReplayGain) renova a assinatura
         # do checkpoint dele sem refazer o retag. Candidato que
@@ -5516,6 +5529,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             arquivos_tags = [c for c in arquivos_tags if c in tocados]
             arquivos_rg = [c for c in arquivos_rg if c in tocados]
             arquivos_catalogo = [c for c in arquivos_catalogo if c in tocados]
+            arquivos_capas = [c for c in arquivos_capas if c in tocados]
         import threading
 
         trava_prontos = threading.Lock()
@@ -5606,6 +5620,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     ao_falhar=_ao_falhar_catalogo,
                     continuo=continuo,
                     preservar_numeracao=preservar_numeracao,
+                    atualizar_capas=quer_capas,
                 )
                 # Arquivo alterado nas duas etapas conta uma vez no
                 # total de arquivos; grupos somam as etapas.
@@ -5670,6 +5685,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 forcar=bool(getattr(args, "force_covers", False)),
                 dry_run=dry,
                 ao_processar=_renovar_tags,
+                arquivos=arquivos_capas,
             )
             erros_tags.extend(erros_capas)
         sugestoes: list[tuple[str, str]] = []
