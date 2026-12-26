@@ -14,6 +14,8 @@ from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads import capa as capa_mod
 from deezer_dl.nucleo.exceptions import ConfigError
 
+_CAPA_APPLE_REAL = capa_mod._capa_apple  # conftest troca por fake sem rede
+
 
 class _Cliente:
     def __init__(self, falhas=()):
@@ -40,8 +42,8 @@ def _faixa() -> Faixa:
 
 @pytest.fixture()
 def _apple(monkeypatch):
-    async def _com_prova(settings, faixa, faixas_album):
-        return "https://apple/capa.jpg", "Apple Music HQ (teste)"
+    async def _com_prova(settings, faixa, faixas_album, total_album, upc):
+        return "https://apple/capa.jpg", "Apple Music HQ (teste)", ""
 
     monkeypatch.setattr(capa_mod, "_capa_apple", _com_prova)
 
@@ -54,19 +56,21 @@ def test_padrao_apple_primeiro_deezer_nem_tenta(_apple):
 
 
 def test_deezer_ultima_opcao_se_apple_nao_encontrar(monkeypatch):
-    async def _sem_prova(settings, faixa, faixas_album):
-        return "", ""
+    async def _sem_prova(settings, faixa, faixas_album, total_album, upc):
+        return "", "", "número de faixas do álbum diferente (Deezer 1, Apple 13)"
 
     monkeypatch.setattr(capa_mod, "_capa_apple", _sem_prova)
     cliente = _Cliente()
     conteudo, origem = capa_mod.buscar_capa_album(Settings(), cliente, [_faixa()])
-    assert (conteudo, origem) == (b"capa:https://deezer/capa.jpg", "Deezer")
+    # Motivo da Apple vai junto: fallback silencioso escondia o veto.
+    assert conteudo == b"capa:https://deezer/capa.jpg"
+    assert origem == "Deezer (Apple sem prova: número de faixas do álbum diferente (Deezer 1, Apple 13))"
 
 
 def test_deezer_ultima_opcao_se_download_apple_falhar(_apple):
     cliente = _Cliente(falhas={"https://apple/capa.jpg"})
     _conteudo, origem = capa_mod.buscar_capa_album(Settings(), cliente, [_faixa()])
-    assert origem == "Deezer"
+    assert origem == "Deezer (Apple sem prova: download da capa Apple falhou)"
     assert cliente.baixadas == ["https://apple/capa.jpg", "https://deezer/capa.jpg"]
 
 
@@ -107,3 +111,118 @@ def test_flag_cover_priority():
     args = _parser().parse_args(["dl", "123", "--cover-priority", "spotify"])
     with pytest.raises(ConfigError):
         _aplicar_flags(args, Settings())
+
+
+# -- Prova Apple: total real do álbum, nunca o tamanho do grupo ------
+# Regressão da foto do Eduardo: faixa avulsa de álbum de 13 passava
+# album_track_count=1 e todo candidato Apple era vetado.
+
+
+def _capturar_apple(monkeypatch, resultado=("https://apple/capa.jpg", "upc", None)):
+    import ultra_core.apple.capa as apple_capa
+
+    pedidos = []
+
+    async def _fake(**kwargs):
+        pedidos.append(kwargs)
+        return resultado
+
+    monkeypatch.setattr(apple_capa, "get_apple_hq_cover", _fake)
+    monkeypatch.setattr(capa_mod, "_capa_apple", _CAPA_APPLE_REAL)
+    return pedidos
+
+
+def test_faixa_avulsa_usa_total_real_do_album(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixa = _faixa()
+    faixa.total_faixas = 13
+    faixa.upc = "00602400000000"
+    _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
+    assert origem.startswith("Apple Music HQ")
+    (pedido,) = pedidos
+    assert pedido["album_track_count"] == 13
+    assert pedido["album_tracks"] is None  # grupo parcial não é o álbum
+    assert pedido["release_kind"] == "full"
+    assert pedido["deep_album_search"] is False
+    assert pedido["fallback_countries"] is True
+    assert pedido["strict_edition"] is True
+    assert pedido["upc"] == "00602400000000"
+
+
+def test_album_inteiro_lista_faixas_e_busca_profunda(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixas = []
+    for numero in range(1, 14):
+        faixa = _faixa()
+        faixa.id = str(numero)
+        faixa.titulo = f"Faixa {numero}"
+        faixa.numero = numero
+        faixa.total_faixas = 13
+        faixa.upc = "00602400000000"
+        faixas.append(faixa)
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
+    (pedido,) = pedidos
+    assert pedido["album_track_count"] == 13
+    assert pedido["album_tracks"] == [f"Faixa {n}" for n in range(1, 14)]
+    assert pedido["deep_album_search"] is True
+
+
+def test_single_release_kind_single(monkeypatch):
+    pedidos = _capturar_apple(monkeypatch)
+    faixa = _faixa()
+    faixa.total_faixas = 1
+    faixa.upc = "00602400000000"
+    capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
+    assert pedidos[0]["release_kind"] == "single"
+    assert pedidos[0]["album_track_count"] == 1
+
+
+def test_sem_total_e_upc_enriquece_pela_api_publica(monkeypatch):
+    from deezer_dl.api.models import Album
+
+    pedidos = _capturar_apple(monkeypatch)
+
+    class _ClienteAlbum(_Cliente):
+        def album_info(self, album_id):
+            assert album_id == "a1"
+            return Album(id="a1", titulo="Álbum", total_faixas=13, upc="00602400000000")
+
+    faixa = _faixa()  # gateway/avulsa: sem total, sem UPC
+    capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), [faixa])
+    (pedido,) = pedidos
+    assert pedido["album_track_count"] == 13
+    assert pedido["upc"] == "00602400000000"
+    # Campos vazios preenchidos p/ as tags; nada existente apagado.
+    assert faixa.total_faixas == 13
+    assert faixa.upc == "00602400000000"
+
+
+def test_playlist_parcial_total_da_playlist_nao_veta(monkeypatch):
+    from deezer_dl.api.models import Album
+
+    pedidos = _capturar_apple(monkeypatch)
+
+    class _ClienteAlbum(_Cliente):
+        def album_info(self, album_id):
+            return Album(id="a1", titulo="Álbum", total_faixas=13, upc="00602400000000")
+
+    faixa = _faixa()
+    faixa.total_faixas = 20  # tamanho da playlist, não do álbum
+    capa_mod.buscar_capa_album(Settings(), _ClienteAlbum(), [faixa])
+    assert pedidos[0]["album_track_count"] == 13
+    assert faixa.total_faixas == 20  # existente não é trocado na faixa
+
+
+def test_erro_na_busca_apple_vira_motivo_exibido(monkeypatch):
+    import ultra_core.apple.capa as apple_capa
+
+    async def _explode(**kwargs):
+        raise RuntimeError("rede caiu")
+
+    monkeypatch.setattr(apple_capa, "get_apple_hq_cover", _explode)
+    monkeypatch.setattr(capa_mod, "_capa_apple", _CAPA_APPLE_REAL)
+    faixa = _faixa()
+    faixa.total_faixas = 13
+    faixa.upc = "00602400000000"
+    _c, origem = capa_mod.buscar_capa_album(Settings(), _Cliente(), [faixa])
+    assert origem == "Deezer (Apple sem prova: erro na busca Apple (RuntimeError))"

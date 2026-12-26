@@ -393,7 +393,11 @@ class ClienteDeezer:
     def faixa(self, faixa_id: str) -> Faixa:
         return faixa_de(self._get(f"/track/{faixa_id}"))
 
-    def album(self, album_id: str) -> Album:
+    def album_info(self, album_id: str) -> Album:
+        """Metadados do álbum (sem faixas): total/UPC p/ capa Apple.
+
+        Uma requisição só; ``album()`` completa com as faixas.
+        """
         dados = self._get(f"/album/{album_id}")
         artista = _dict(dados.get("artist"))
         generos = dados.get("genres")
@@ -424,6 +428,10 @@ class ClienteDeezer:
             artista_link=_texto(artista.get("link")),
             duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
         )
+        return album
+
+    def album(self, album_id: str) -> Album:
+        album = self.album_info(album_id)
         faixas_brutas = self._paginas(f"/album/{album_id}/tracks", 1000)
         album.faixas = [faixa_de(f, album) for f in faixas_brutas]
         for i, faixa in enumerate(album.faixas, 1):

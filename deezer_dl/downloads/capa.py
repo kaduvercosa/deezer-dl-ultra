@@ -12,6 +12,15 @@ inteiro busca uma vez e reutiliza em todas as faixas; faixa avulsa
 busca só a dela. Quem chama avisa o reuso uma única vez. Capa é
 extra: qualquer falha degrada para a capa do Deezer ou nenhuma,
 nunca derruba o download.
+
+A prova de identidade da Apple recebe o total REAL do álbum
+(``nb_tracks``), nunca o tamanho do grupo baixado: faixa avulsa de
+álbum de 13 faixas passava ``album_track_count=1`` e todo candidato
+Apple era vetado (``Deezer 1, Apple 13``), sobrando a capa do Deezer
+sem motivo exibido. Total/UPC que faltam (rota gateway, faixa
+avulsa, playlist) são enriquecidos pela API pública uma vez por
+álbum, sem apagar valor existente; quando a Apple perde, o motivo
+vai junto da origem exibida (``Deezer (Apple sem prova: ...)``).
 """
 
 from __future__ import annotations
@@ -20,6 +29,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from ultra_core.biblioteca.nomes import classify_release_type
 from ultra_core.demora import vigiar, vigiar_async
 
 from deezer_dl.api.models import Faixa
@@ -37,32 +47,101 @@ def ordem_fontes(settings: Settings) -> tuple[str, ...]:
     return fontes
 
 
-async def _capa_apple(settings: Settings, faixa: Faixa, faixas_album: list[Faixa]) -> tuple[str, str]:
-    """(url, origem) da capa Apple HQ, ou ("", "") sem prova."""
+def _release_kind(faixa: Faixa, total_album: int | None) -> str | None:
+    """'single' x 'full' (EP/álbum) p/ a prova Apple, como no qobuz.
+
+    Single só casa com "X - Single" da Apple e álbum/EP nunca recebe
+    capa de single. Sem total conhecido, None (não cobra o que não
+    sabe), salvo título que já diz o tipo.
+    """
+    try:
+        kind = classify_release_type(title=faixa.album, track_count=total_album)
+    except Exception:
+        return None
+    if kind == "single":
+        return "single"
+    if kind in ("ep", "album", "compilation", "live"):
+        return "full"
+    return None
+
+
+def _enriquecer_album(
+    cliente: Any, faixa: Faixa, total_album: int | None, upc: str
+) -> tuple[int | None, str]:
+    """Total/UPC do álbum pela API pública, uma vez, sem apagar nada.
+
+    Rota gateway e faixa avulsa/playlist chegam sem UPC e às vezes
+    com total errado (tamanho da playlist) ou ausente; o álbum
+    público traz ``nb_tracks``/``upc``. Só busca quando falta UPC ou
+    total. Falha degrada: capa é extra, prova segue com o que há.
+    Campos vazios da faixa são preenchidos (tags ganham o total/UPC
+    reais); valor existente nunca é apagado nem trocado.
+    """
+    if upc and total_album:
+        return total_album, upc
+    album_id = faixa.album_id
+    buscar = getattr(cliente, "album_info", None) or getattr(cliente, "album", None)
+    if not album_id or not callable(buscar):
+        return total_album, upc
+    try:
+        with vigiar("buscando dados do álbum no Deezer", servico="Deezer", item=faixa.album):
+            album = buscar(album_id)
+    except Exception:
+        return total_album, upc
+    total_publico = getattr(album, "total_faixas", None)
+    if total_publico:
+        # Total público é o do álbum; o que veio pode ser o tamanho
+        # da playlist/lote, que vetava a prova Apple.
+        total_album = int(total_publico)
+        if not faixa.total_faixas:
+            faixa.total_faixas = total_album
+    upc_publico = str(getattr(album, "upc", "") or "")
+    if upc_publico and not upc:
+        upc = upc_publico
+        if not faixa.upc:
+            faixa.upc = upc
+    return total_album, upc
+
+
+async def _capa_apple(
+    settings: Settings,
+    faixa: Faixa,
+    faixas_album: list[Faixa],
+    total_album: int | None,
+    upc: str,
+) -> tuple[str, str, str]:
+    """(url, origem, motivo) da capa Apple HQ; motivo explica a perda."""
     if not settings.og_cover:
-        return "", ""
+        return "", "", "Apple desligada (og_cover=false)"
+    grupo_completo = bool(total_album and len(faixas_album) >= total_album)
     try:
         from ultra_core.apple.capa import get_apple_hq_cover
 
         async with vigiar_async("buscando capa na Apple", servico="Apple Music", item=faixa.album):
-            url, fonte, _motivo = await get_apple_hq_cover(
-                upc=faixa.upc or None,
+            url, fonte, motivo = await get_apple_hq_cover(
+                upc=upc or None,
                 isrc=faixa.isrc or None,
                 artist=faixa.artista_album or faixa.artista,
                 album=faixa.album,
                 track_title=faixa.titulo,
-                album_tracks=[f.titulo for f in faixas_album] or None,
-                album_track_count=len(faixas_album) or faixa.total_faixas,
+                release_kind=_release_kind(faixa, total_album),
+                deep_album_search=grupo_completo,
+                # Lista só quando é o álbum inteiro; parcial engana a
+                # prova (grupo baixado != álbum).
+                album_tracks=[f.titulo for f in faixas_album] if grupo_completo else None,
+                fallback_countries=True,
+                strict_edition=True,
+                album_track_count=total_album,
                 reference_cover_url=faixa.capa_url or None,
                 duration=faixa.duracao_segundos,
                 track_number=faixa.numero,
                 disc_number=faixa.disco,
             )
-    except Exception:
-        return "", ""
+    except Exception as exc:
+        return "", "", f"erro na busca Apple ({type(exc).__name__})"
     if url:
-        return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ"
-    return "", ""
+        return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
+    return "", "", " ".join(str(motivo or "sem prova de identidade").split())[:200]
 
 
 def buscar_capa_album(
@@ -70,24 +149,43 @@ def buscar_capa_album(
     cliente: Any,
     faixas_album: list[Faixa],
 ) -> tuple[bytes | None, str]:
-    """Capa de um álbum (bytes, origem), buscada uma vez p/ o grupo."""
+    """Capa de um álbum (bytes, origem), buscada uma vez p/ o grupo.
+
+    Origem diz a fonte real; se a Apple foi tentada antes e perdeu,
+    o motivo vai junto (``Deezer (Apple sem prova: ...)``) em vez de
+    sumir -- era assim que o veto por contagem ficou invisível.
+    """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
         return None, ""
     faixa = faixas_album[0]
-    for fonte in ordem_fontes(settings):
+    fontes = ordem_fontes(settings)
+    total_album = next((f.total_faixas for f in faixas_album if f.total_faixas), None)
+    upc = next((f.upc for f in faixas_album if f.upc), "")
+    if "apple" in fontes:
+        total_album, upc = _enriquecer_album(cliente, faixa, total_album, upc)
+    motivo_apple = ""
+    for fonte in fontes:
         if fonte == "apple":
-            url, origem = asyncio.run(_capa_apple(settings, faixa, faixas_album))
+            url, origem, motivo_apple = asyncio.run(
+                _capa_apple(settings, faixa, faixas_album, total_album, upc)
+            )
         else:
             url, origem = faixa.capa_url, "Deezer"
+            if motivo_apple:
+                origem = f"Deezer (Apple sem prova: {motivo_apple})"
         if not url:
             continue
         try:
             with vigiar("baixando capa", servico=origem, item=faixa.album):
                 conteudo = cliente.baixar_capa(url)
         except Exception:
+            if fonte == "apple" and not motivo_apple:
+                motivo_apple = "download da capa Apple falhou"
             continue  # próxima fonte da prioridade (Deezer por último)
         if conteudo:
             return conteudo, origem
+        if fonte == "apple" and not motivo_apple:
+            motivo_apple = "download da capa Apple veio vazio"
     return None, ""
 
 

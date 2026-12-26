@@ -16,8 +16,8 @@ def _sem_rede_externa(monkeypatch, tmp_path):
     import deezer_dl.downloads.capa as capa_mod
     import deezer_dl.letras.servico as letras_mod
 
-    async def _sem_capa_apple(settings, faixa, faixas_album):
-        return "", ""
+    async def _sem_capa_apple(settings, faixa, faixas_album, total_album, upc):
+        return "", "", "sem rede nos testes"
 
     monkeypatch.setattr(capa_mod, "_capa_apple", _sem_capa_apple)
     monkeypatch.setattr(

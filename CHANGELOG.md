@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Capa Apple HQ volta a encontrar em faixa avulsa/playlist parcial:
+  a prova de identidade recebia o tamanho do grupo baixado como
+  total do álbum (`Deezer 1, Apple 13`) e vetava todo candidato,
+  sobrando a capa do Deezer sem motivo. Agora usa o total real
+  (`nb_tracks`), enriquece total/UPC que faltam pela API pública
+  uma vez por álbum (sem apagar valor existente), passa
+  `release_kind` single x álbum, edição estrita e fallback de
+  países como o qobuz, lista de faixas só com o álbum inteiro e
+  exibe o motivo quando a Apple perde
+  (`Deezer (Apple sem prova: ...)`).
+
 - Correções do review devin do PR #8: tipo de destino explícito
   (álbum/playlist/retry) na etiqueta de qualidade real da pasta --
   álbum inteiro com `--quality 3` ganha `[FLAC 24／192]`, playlist e

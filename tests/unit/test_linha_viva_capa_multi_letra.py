@@ -71,8 +71,8 @@ def test_retroativo_multi() -> None:
 def test_capa_apple_prioridade(monkeypatch) -> None:
     from deezer_dl.downloads import capa as capa_mod
 
-    async def fake_apple(settings, faixa, grupo):
-        return "https://apple/capa.jpg", "Apple Music HQ"
+    async def fake_apple(settings, faixa, grupo, total_album, upc):
+        return "https://apple/capa.jpg", "Apple Music HQ", ""
 
     class Cliente:
         def baixar_capa(self, url):
