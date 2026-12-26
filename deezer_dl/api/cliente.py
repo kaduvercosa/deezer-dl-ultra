@@ -439,6 +439,7 @@ class ClienteDeezer:
                 self._arl,
                 proxy=self._proxy or "",
                 transporte=self._transporte,
+                limitador=self._limitador,
             )
         return self._gateway
 

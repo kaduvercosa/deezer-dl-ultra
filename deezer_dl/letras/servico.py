@@ -1560,9 +1560,13 @@ def completar_letra(
                     if engine is not None and hasattr(engine, "nativa_em_cache")
                     else None
                 )
-                caixa_nativa["resultado"] = (
-                    em_cache if em_cache is not None else cliente.buscar_letra(faixa.id)
-                )
+                if em_cache is not None:
+                    caixa_nativa["resultado"] = em_cache
+                elif expirada:
+                    # Prazo total já gasto: nada de nova rede.
+                    caixa_nativa["resultado"] = ("", False)
+                else:
+                    caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
             except Exception:
                 caixa_nativa["resultado"] = ("", False)
 

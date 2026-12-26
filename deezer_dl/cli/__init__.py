@@ -1821,7 +1821,8 @@ def _aplicar_flags(args: argparse.Namespace, settings: settings_mod.Settings) ->
         settings.lyrics_auto_translation = False
     if getattr(args, "lyrics_provider", None):
         settings.lyrics_providers = ",".join(args.lyrics_provider)
-        _validar_provedores_letra(settings)  # inválido é erro de uso, não "todas"
+    if settings.lyrics and settings.lyrics_providers:
+        _validar_provedores_letra(settings)  # config/flag inválido: erro de uso
     if getattr(args, "cover_priority", ""):
         settings.cover_priority = args.cover_priority
     if getattr(args, "no_og_cover", False):
@@ -9056,6 +9057,27 @@ def _cmd_library_catalogo(
                 [("Total", str(dados["total_pendencias"]))],
             ),
         ]
+        if dados.get("duplicatas"):
+            grupos = list(dados["duplicatas"].values()) if isinstance(dados["duplicatas"], dict) else dados["duplicatas"]
+            itens.append(
+                (
+                    "Duplicatas",
+                    "atencao",
+                    [("Grupos", str(len(grupos)))]
+                    + [
+                        (
+                            f"Grupo {i}",
+                            "; ".join(
+                                str(c)
+                                for c in (
+                                    g.get("caminhos") or g.get("arquivos") or [] if isinstance(g, dict) else g
+                                )
+                            ),
+                        )
+                        for i, g in enumerate(grupos[:10], 1)
+                    ],
+                )
+            )
         if gravado:
             itens.append(("Relatório", "alterado", [("Arquivo", _curto(gravado))]))
         return emitir(dados, "REVISÃO", itens, f"Revisão: {resumo['arquivos']} arquivo(s) auditados")

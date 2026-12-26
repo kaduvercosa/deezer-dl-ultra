@@ -33,7 +33,17 @@ _PASTAS_ARQUIVADAS = {"_duplicatas", "_removidas", "_quarentena"}
 def sentinelas(pasta: str) -> list[dict[str, Any]]:
     """Pendências estruturadas dos ``.missing.txt`` sob a pasta."""
     achadas: list[dict[str, Any]] = []
-    for raiz, subpastas, arquivos in os.walk(pasta, onerror=lambda _e: None):
+    visitados: set[tuple[int, int]] = set()
+    for raiz, subpastas, arquivos in os.walk(pasta, onerror=lambda _e: None, followlinks=True):
+        try:
+            st = os.stat(raiz)
+            chave = (st.st_dev, st.st_ino)
+        except OSError:
+            chave = (0, 0)
+        if chave in visitados:
+            subpastas[:] = []
+            continue
+        visitados.add(chave)
         subpastas[:] = sorted(s for s in subpastas if s.casefold() not in _PASTAS_ARQUIVADAS)
         for nome in sorted(arquivos):
             if nome.casefold() != ".missing.txt":
@@ -234,7 +244,17 @@ def relatorio_review_html(dados: dict[str, Any]) -> str:
         total = len(valor) if isinstance(valor, list) else valor
         linhas.append(f"<li>{rotulo}: {html.escape(str(total if total is not None else '?'))}</li>")
     linhas.append(f"<li>Pendências de sentinela: {dados.get('total_pendencias', 0)}</li>")
-    linhas.append("</ul></body></html>")
+    linhas.append("</ul>")
+    duplicatas_dados = dados.get("duplicatas")
+    if duplicatas_dados:
+        linhas.append("<h2>Duplicatas</h2><ul>")
+        for grupo in (duplicatas_dados.values() if isinstance(duplicatas_dados, dict) else duplicatas_dados if isinstance(duplicatas_dados, list) else []):
+            caminhos = (
+                grupo.get("caminhos") or grupo.get("arquivos") or [] if isinstance(grupo, dict) else grupo
+            )
+            linhas.append("<li>" + html.escape("; ".join(str(c) for c in caminhos)) + "</li>")
+        linhas.append("</ul>")
+    linhas.append("</body></html>")
     return "\n".join(linhas) + "\n"
 
 
@@ -248,6 +268,14 @@ def relatorio_review_csv(dados: dict[str, Any]) -> str:
         valor = resumo.get(chave)
         linhas.append(f"{chave};{len(valor) if isinstance(valor, list) else ''}")
     linhas.append(f"pendencias_sentinela;{dados.get('total_pendencias', 0)}")
+    duplicatas_dados = dados.get("duplicatas")
+    if duplicatas_dados:
+        linhas.append(f"duplicatas;{len(duplicatas_dados)}")
+        for grupo in (duplicatas_dados.values() if isinstance(duplicatas_dados, dict) else duplicatas_dados if isinstance(duplicatas_dados, list) else []):
+            caminhos = (
+                grupo.get("caminhos") or grupo.get("arquivos") or [] if isinstance(grupo, dict) else grupo
+            )
+            linhas.append("duplicata;" + ";".join(str(c) for c in caminhos))
     return "\n".join(linhas) + "\n"
 
 
@@ -347,7 +375,7 @@ def gravar_relatorios_download(
                         else {"situacao": "nao_encontrada"}
                     ),
                 )
-            completo = all(
+            completo = bool(getattr(plano, "album_completo", True) or tipo == "playlist") and all(
                 not r.erro
                 and getattr(r, "estado", "") not in ("existente incompleto", "existente corrompido")
                 for r in resultados

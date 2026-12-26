@@ -316,17 +316,25 @@ def _pasta_legada_existente(nova: str, legada: str) -> str:
         return nova
     if os.path.abspath(legada) == os.path.dirname(os.path.abspath(nova)):
         return nova  # agrupador (Playlist/Album) nunca é a coleção
+    if os.path.basename(legada).casefold() in ("album", "single", "ep", "playlist"):
+        # Nome igual ao agrupador: só é coleção legada com evidência
+        # no próprio diretório (sentinela/m3u), não áudio recursivo.
+        if not any(os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u")):
+            return nova
     candidatas = [legada]
     pai, base = os.path.dirname(legada), os.path.basename(legada)
     prefixo = base.split(" [")[0]
-    try:
-        candidatas += [
-            os.path.join(pai, entrada)
-            for entrada in sorted(os.listdir(pai))
-            if entrada.startswith(prefixo + " [")
-        ]
-    except OSError:
-        pass
+    # Prévia só aceita a pasta exata de prévias: variante FLAC
+    # legada nunca recebe MP3 de 30s por cima da faixa completa.
+    if "[MP3 prévia]" not in base:
+        try:
+            candidatas += [
+                os.path.join(pai, entrada)
+                for entrada in sorted(os.listdir(pai))
+                if entrada.startswith(prefixo + " [")
+            ]
+        except OSError:
+            pass
     for candidata in candidatas:
         if os.path.isdir(candidata) and any(
             nome.lower().endswith(_EXTENSOES_CONHECIDAS)

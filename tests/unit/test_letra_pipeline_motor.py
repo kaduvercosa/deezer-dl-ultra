@@ -204,7 +204,8 @@ def test_prefetch_expirada_nao_reabre_cascata(tmp_path):
     )
     assert captura2 == {"tipo": "abandonada"}
     assert time.monotonic() - inicio < 0.5
-    # Entrega expirada: só reserva nativa, sem cascata nova.
+    # Entrega expirada: sem cascata nova e sem rede nativa nova
+    # (prazo total já gasto; só cache local valeria).
     caminho = tmp_path / "01. T1.mp3"
     caminho.write_bytes(MP3)
 
@@ -222,8 +223,8 @@ def test_prefetch_expirada_nao_reabre_cascata(tmp_path):
         engine=MotorLento(),
         prefetch=captura,
     )
-    assert resultado["success"] is True
-    assert resultado["source"] == "Deezer"
+    assert resultado["success"] is False
+    assert resultado["letra_tempo_esgotado"] is True
 
 
 def test_cancelamento_impede_letra_nativa(tmp_path):

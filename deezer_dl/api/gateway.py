@@ -406,6 +406,7 @@ class ClienteGateway:
         *,
         proxy: str = "",
         transporte: httpx.BaseTransport | None = None,
+        limitador: Any = None,
     ) -> None:
         valor = (arl or "").strip()
         if not valor or any(ch.isspace() for ch in valor):
@@ -413,6 +414,7 @@ class ClienteGateway:
         self._arl = valor
         self._proxy = proxy or None
         self._transporte = transporte
+        self._limitador = limitador
         self._api_token: str | None = None
         self._usuario: UsuarioGateway | None = None
         self._lock = threading.RLock()
@@ -448,6 +450,8 @@ class ClienteGateway:
             token_usado = self._api_token
             token = token_usado if (metodo != "deezer.getUserData" and token_usado) else "null"
             cookies_snapshot = dict(self._cookies)
+        if self._limitador is not None:
+            self._limitador.esperar()
         try:
             with make_sync_client(
                 transport=self._transporte,

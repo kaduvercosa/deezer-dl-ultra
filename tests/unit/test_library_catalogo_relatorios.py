@@ -145,3 +145,23 @@ def test_relatorio_sem_fantasma_e_titulo_canonico(tmp_path):
     )
     indice2 = open(os.path.join(raiz, "collection_index.jsonl"), encoding="utf-8").read()
     assert "Mix" not in indice2
+
+
+def test_review_duplicatas_visiveis_e_symlink(tmp_path):
+    raiz, faixa = _biblioteca(tmp_path)
+    dados = catalogo.dados_review(raiz, None, com_duplicatas=True)
+    dados["duplicatas"] = {"hash": ["/a/01.mp3", "/b/01.mp3"]}
+    assert "/a/01.mp3" in catalogo.relatorio_review_html(dados)
+    assert "/b/01.mp3" in catalogo.relatorio_review_csv(dados)
+    # Sentinela atrás de symlink de pasta aparece.
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / ".missing.txt").write_text("#contexto:album:9\n7\n", encoding="utf-8")
+    link = tmp_path / "raiz2"
+    link.mkdir()
+    try:
+        os.symlink(fora, link / "Disco")
+    except OSError:
+        return
+    achadas = catalogo.sentinelas(str(link))
+    assert achadas and achadas[0]["ids"] == ["7"]
