@@ -425,7 +425,10 @@ def test_letra_publica_no_alvo_do_link_e_so_arquivo_nao_toca(tmp_path):
     real = tmp_path / "real.mp3"
     real.write_bytes(b"original")
     link = tmp_path / "link.mp3"
-    link.symlink_to(real)
+    try:
+        link.symlink_to(real)
+    except OSError:
+        pytest.skip("symlink sem privilégio (Windows)")
 
     class Motor:
         def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
@@ -452,6 +455,20 @@ def test_letra_publica_no_alvo_do_link_e_so_arquivo_nao_toca(tmp_path):
 def test_navegador_voltar_na_raiz_fica(tmp_path):
     from deezer_dl.cli.navegador import EstadoNavegador
 
-    estado = EstadoNavegador("/")
+    raiz = os.path.abspath(os.sep)
+    estado = EstadoNavegador(raiz)
     estado.tecla("left")
-    assert estado.diretorio == "/"
+    assert estado.diretorio == raiz
+
+
+def test_preview_nao_rebaixa_sentinela_completa(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, gravar_capa_e_sentinela
+
+    (tmp_path / ".missing.txt").write_text("#contexto:album:9\n#preview:0\n2\n", encoding="utf-8")
+    faixa = _faixa(id="1")
+    plano = PlanoLote(faixas=[faixa], pasta=str(tmp_path), destinos={0: str(tmp_path / "01.mp3")})
+    resultado = ResultadoItem(faixa=faixa, caminho=str(tmp_path / "01.mp3"))
+    gravar_capa_e_sentinela(Settings(preview=True), plano, [resultado], None, preview=True)
+    texto = (tmp_path / ".missing.txt").read_text(encoding="utf-8")
+    assert "#preview:0" in texto
+    assert "\n2" in texto
