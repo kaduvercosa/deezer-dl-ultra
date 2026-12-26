@@ -222,39 +222,52 @@ def _truncar_visivel(texto: str, limite: int) -> str:
     if orcamento < 8:  # rótulo gigante em tela estreita: corta tudo
         cabeca, resto, orcamento = "", _RE_ANSI_CLI.sub("", texto), limite
     segmentos = resto.split(" · ")
-    # Bytes/serviço cedem primeiro; %/velocidade/contagem ficam.
-    cortou = False
-    while len(segmentos) > 3 and sum(_celulas(c) for c in " · ".join(segmentos)) > orcamento:
-        segmentos.pop(1)
-        cortou = True
-    if cortou:
-        segmentos.insert(1, "…")
-    resto = " · ".join(segmentos)
-    if sum(_celulas(c) for c in resto) > orcamento:
-        cauda = segmentos[-1] if segmentos else resto
-        if sum(_celulas(c) for c in cauda) > orcamento - 2:
+
+    def _largura(texto_seg: str) -> int:
+        return sum(_celulas(c) for c in texto_seg)
+
+    def _prioridade(seg: str) -> int:
+        if seg.startswith("aguardando"):
+            return 6
+        if seg.endswith("faixas") or seg.endswith("faixa"):
+            return 5
+        if seg.endswith("%"):
+            return 4
+        if "/s" in seg:
+            return 3
+        if seg.startswith("restam"):
+            return 2
+        return 1
+
+    # Título cede primeiro; %/velocidade/ETA/contagem ficam inteiros.
+    # Sem espaço nem assim, campo inteiro cai por prioridade (bytes e
+    # serviço primeiro) -- número nunca é fatiado (646 não vira 646 K…).
+    titulo, essenciais = segmentos[0], segmentos[1:]
+    while essenciais and _largura(" · ".join([titulo, *essenciais])) > orcamento:
+        cauda = " · ".join(essenciais)
+        cabe_titulo = orcamento - _largura(cauda) - 4
+        if cabe_titulo >= 4:
             corte = []
             largura = 0
-            for caractere in cauda:
-                if largura + _celulas(caractere) > orcamento - 1:
+            for caractere in titulo:
+                if largura + _celulas(caractere) > cabe_titulo:
                     break
                 corte.append(caractere)
                 largura += _celulas(caractere)
-            resto = "".join(corte).rstrip() + "…"
-        else:
-            prefixo = " · ".join(segmentos[:-1])
-            if sum(_celulas(c) for c in cauda) + 4 > orcamento:
-                resto = "…" + cauda
-                return cabeca + resto + "\033[0m"
-            cabe = max(1, orcamento - sum(_celulas(c) for c in cauda) - 4)
-            corte = []
-            largura = 0
-            for caractere in prefixo:
-                if largura + _celulas(caractere) > cabe:
-                    break
-                corte.append(caractere)
-                largura += _celulas(caractere)
-            resto = "".join(corte).rstrip() + "… · " + cauda
+            titulo = "".join(corte).rstrip() + "…"
+            break
+        pior = min(range(len(essenciais)), key=lambda i: _prioridade(essenciais[i]))
+        essenciais.pop(pior)
+    resto = " · ".join([titulo, *essenciais]) if essenciais else titulo
+    if _largura(resto) > orcamento:
+        corte = []
+        largura = 0
+        for caractere in resto:
+            if largura + _celulas(caractere) > orcamento - 1:
+                break
+            corte.append(caractere)
+            largura += _celulas(caractere)
+        resto = "".join(corte).rstrip() + "…"
     return cabeca + resto + "\033[0m"
 
 

@@ -92,3 +92,23 @@ def test_truncar_nao_fatia_numero_da_velocidade():
     assert len(_ANSI.sub("", cortado)) <= 79
     assert "…6 KiB/s" not in cortado
     assert "646 KiB/s" in cortado or "KiB/s" not in cortado
+
+
+def test_progresso_80_preserva_percentual_e_velocidade_inteiros():
+    from deezer_dl.cli import _truncar_visivel
+
+    linha = (
+        "\033[35m[*] Baixando:\033[0m [10/20] chrome hearts (feat. Sully10x) "
+        "· 12,3 MiB de 26,7 MiB · 46% · 646 KiB/s · restam ~17s"
+    )
+    visivel = _ANSI.sub("", _truncar_visivel(linha, 79))
+    assert len(visivel) <= 79
+    assert "46%" in visivel and "646 KiB/s" in visivel
+
+
+def test_progresso_38_nao_ocupa_ultima_coluna():
+    from deezer_dl.cli import _truncar_visivel
+
+    linha = "\033[35m[*] Baixando [10/20]:\033[0m chrome hearts · 46% · 646 KiB/s · restam ~17s"
+    visivel = _ANSI.sub("", _truncar_visivel(linha, 37))
+    assert len(visivel) <= 37
