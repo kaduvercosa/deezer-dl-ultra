@@ -2,22 +2,33 @@
 
 ## Em desenvolvimento
 
-- Biblioteca/retroativos (fatia C): `library` com
-  sem-capa/sem-id/sem-isrc/formatos/generos/anos e resumo completo;
-  `inspect --auditar/--comparar/--abrir/--espectro/--sem-espectro`;
-  `tags`/`lyrics --undo` por diário (organize já tinha) e `--force`
-  em todos os modos locais aplicáveis (config atual, sem prompt,
-  vence resume/incremental, dry-run continua prévia, JSON puro);
-  índices `[03/16]` na posição real do total verificado, erros
-  antes do resumo, flags/JSON antes ignorados agora valem
-  (lyrics/duplicates/scan/organize/sync-db). `completion` gerado
-  do parser (aliases/subcomandos/flags); `config
-  backup/exportar/importar/validar`, completar com prévia/JSON e
-  reset/importar com `-y/--force` sem travar sem terminal; `hooks
-  --exemplos/--json`; `update -y/--force/--dry-run` conforme a
-  origem (pip x editável/clone); `doctor --json` sai 1 com falha e
-  mostra origem editável/clone; perfis por
-  `DEEZER_DL_PERFIL` com validação completa e `--json`.
+- Atalho igual qobuz/tidal: buffer ordenado por item na ordem total
+  do plano (paralelo baixa, exibição mostra Download/Capa/Letra/
+  provedor + sincronia real/Tags/Pronta ✓ de um item antes do
+  próximo, 1 s/tela, nome cortado com `…` e etapa inteira em até
+  32 caracteres), heartbeat só no banner, anel monotônico que só
+  fecha em 100% depois da última tela, resumo total em texto puro
+  com `Artista — Título` também no sucesso e erro antes do plano
+  como falha nomeada (nunca `0 de 0`). Fila/portas: `adicionar`
+  aceita `@arquivo`, flags de download guardadas no item e
+  `--atalho`, confirma com nome completo ou `Sem o nome: motivo`;
+  `fila baixar`/`retry` (e `dl @fila`) consomem a ordem global
+  delegando qobuz/tidal ao programa dono; porta leve
+  `python3 -m deezer_dl.fila` com nome/adicionar/listar/baixar/
+  retry/repetir/remover/limpar; `config reset --force` sobrescreve
+  a config pelos padrões sem prompt, idempotente.
+
+- Download não trava mais mudo em "Baixando": transferência
+  controlada do stream/prévia/capa com timeout por fase (conectar
+  10s, sem dados 20s), detecção de servidor pingando, retry limitado
+  com backoff/jitter respeitando `Retry-After` (429/5xx/rede/corpo
+  interrompido), retomada por `Range` validada dentro da chamada,
+  URL assinada expirada resolvida de novo, tamanho entregue
+  conferido (parcial nunca é sucesso nem vira arquivo), progresso
+  real (bytes/velocidade/ETA/tentativa) na linha viva, no
+  `--progress-json` e em marcos no Atalho, e Ctrl+C cancelando
+  entre blocos sem parcial no destino. Media API transitória repete
+  o mesmo formato antes de degradar a qualidade.
 
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
