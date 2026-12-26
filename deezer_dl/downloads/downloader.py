@@ -939,16 +939,6 @@ def _completar_letra(
     """
     if not settings.lyrics:
         return ""
-
-    def _etapa(texto: str) -> None:
-        # Progresso nunca derruba a gravação (review PR #18).
-        if etapa is not None:
-            try:
-                etapa(texto)
-            except Exception:
-                pass
-
-    _etapa("letra:inicio")
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
@@ -956,15 +946,6 @@ def _completar_letra(
         origem = origem_letra(resultado)
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
-            if origem:
-                # Já completa: provedor/sincronia reais do COMMENT
-                # (``LRCLIB · sincronizada · lrc/embutida``).
-                partes = [parte.strip() for parte in origem.split("·")]
-                sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
-                traducao = "|traducao" if any("tradução" in parte for parte in partes) else ""
-                _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
-        if not origem:
-            _etapa("letra:sem")
         if origem:
             tags_escrita.gravar(
                 destino,
@@ -977,11 +958,8 @@ def _completar_letra(
                 apple_album=apple_album,
                 omitir=tags_escrita.toggles_ligados(settings),
             )
-        _etapa("tags")
         return origem
     except Exception:
-        _etapa("letra:sem")
-        _etapa("tags")
         return ""  # letra é extra: nunca derruba o download
 
 
@@ -1131,13 +1109,6 @@ def baixar_faixa(
     # download) só na hora de gravar as tags.
     ext_padrao = _extensao_padrao(settings)
 
-    def _etapa(texto: str) -> None:
-        if etapa is not None:
-            try:
-                etapa(texto)
-            except Exception:
-                pass  # progresso nunca derruba o download
-
     def _letra(destino_letra: str, qualidade_letra: str) -> str:
         if letra_no_worker:
             return _completar_letra(
@@ -1229,7 +1200,6 @@ def baixar_faixa(
                 letra_origem=letra_origem or tags_escrita.origem_do_comentario(destino, "letra"),
             )
 
-    _etapa("download")
     if settings.preview:
         item_preview = f"{faixa.artista} — {faixa.titulo}".strip(" —")
         with vigiar(
@@ -1331,8 +1301,6 @@ def baixar_faixa(
                     f"{faixa.titulo or faixa.id}: verificação pós-download falhou "
                     f"({motivo}; nada foi gravado no destino)"
                 )
-        if settings.embed_art or settings.save_cover_file:
-            _etapa("capa")
         if capa_pendente is not None and capa is None:
             try:
                 capa, capa_origem = capa_pendente()
@@ -1353,8 +1321,6 @@ def baixar_faixa(
         )
         os.replace(temporario, destino)
         temporario = ""
-        if not settings.lyrics:
-            _etapa("tags")
     finally:
         if temporario and os.path.exists(temporario):
             os.remove(temporario)
@@ -1754,7 +1720,7 @@ async def baixar_plano(
     capa: bytes | None = None,
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
-    etapa: Callable[[Faixa, str], None] | None = None,
+    etapa: Callable[[str], None] | None = None,
     buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
     progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
@@ -1822,15 +1788,6 @@ async def baixar_plano(
             return capa, plano.capa_origem
         return plano.capas.get(album_id, (capa, plano.capa_origem))
 
-    def _etapa_da_faixa(faixa: Faixa) -> Callable[[str], None] | None:
-        if etapa is None:
-            return None
-
-        def _emitir(texto: str) -> None:
-            etapa(faixa, texto)
-
-        return _emitir
-
     def _progresso_da_faixa(indice: int, faixa: Faixa) -> Callable[[ProgressoTransferencia], None] | None:
         if progresso_download is None:
             return None
@@ -1869,7 +1826,7 @@ async def baixar_plano(
                     capa_origem=origem_capa,
                     apple_faixa=apple_faixa,
                     apple_album=apple_album,
-                    etapa=_etapa_da_faixa(faixa),
+                    etapa=etapa,
                     letra_no_worker=not pipeline,
                     capa_pendente=(
                         (lambda: capa_do_album(faixa.album_id)) if futuro_capas is not None else None
@@ -1961,7 +1918,7 @@ async def baixar_plano(
                 origem_capa,
                 apple_faixa,
                 apple_album,
-                _etapa_da_faixa(faixa),
+                etapa,
             )
             return resultado
 
