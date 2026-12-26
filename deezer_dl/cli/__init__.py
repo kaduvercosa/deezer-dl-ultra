@@ -246,7 +246,7 @@ def _truncar_visivel(texto: str, limite: int) -> str:
     while essenciais and _largura(" · ".join([titulo, *essenciais])) > orcamento:
         cauda = " · ".join(essenciais)
         cabe_titulo = orcamento - _largura(cauda) - 4
-        if cabe_titulo >= 4:
+        if cabe_titulo >= 1:
             corte = []
             largura = 0
             for caractere in titulo:
@@ -256,9 +256,12 @@ def _truncar_visivel(texto: str, limite: int) -> str:
                 largura += _celulas(caractere)
             titulo = "".join(corte).rstrip() + "…"
             break
+        if len(essenciais) == 1 and _largura(essenciais[0]) <= orcamento:
+            titulo = ""
+            break
         pior = min(range(len(essenciais)), key=lambda i: _prioridade(essenciais[i]))
         essenciais.pop(pior)
-    resto = " · ".join([titulo, *essenciais]) if essenciais else titulo
+    resto = " · ".join([seg for seg in [titulo, *essenciais] if seg])
     if _largura(resto) > orcamento:
         corte = []
         largura = 0

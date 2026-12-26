@@ -112,3 +112,12 @@ def test_progresso_38_nao_ocupa_ultima_coluna():
     linha = "\033[35m[*] Baixando [10/20]:\033[0m chrome hearts · 46% · 646 KiB/s · restam ~17s"
     visivel = _ANSI.sub("", _truncar_visivel(linha, 37))
     assert len(visivel) <= 37
+
+
+def test_progresso_38_paralelo_mantem_contagem_de_faixas():
+    linha = (
+        "\033[35m[*] Baixando [10/20]:\033[0m chrome hearts (feat. Sully10x) "
+        "· 46% · 646 KiB/s · restam ~17s · 4 faixas"
+    )
+    visivel = _ANSI.sub("", _truncar_visivel(linha, 37))
+    assert len(visivel) <= 37 and "4 faixas" in visivel
