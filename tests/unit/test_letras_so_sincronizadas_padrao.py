@@ -455,3 +455,206 @@ def test_buscar_e_gravar_motor_travado_timeout_sem_publicar(tmp_path, monkeypatc
     assert resultado["success"] is False
     assert "tempo esgotado" in resultado["error"]
     assert open(caminho, "rb").read() == antes
+
+
+LETRA_PT = (
+    "[00:01.00] eu não sei o que você quer de mim\n"
+    "[00:02.00] mas eu sei que o meu amor é para você\n"
+    "[00:03.00] e quando você não está aqui comigo\n"
+    "[00:04.00] eu fico sem saber o que fazer da vida"
+)
+LETRA_EN = (
+    "[00:01.00] I don't know what you want from me\n"
+    "[00:02.00] but I know that my love is for you\n"
+    "[00:03.00] and when you are not here with me\n"
+    "[00:04.00] I don't know what to do with my life"
+)
+
+
+def test_idioma_real_pt_nao_vira_en_e_unknown_nao_chuta():
+    assert servico.idioma_real(LETRA_PT, "en") == "pt"
+    assert servico.idioma_real(LETRA_PT, "unknown") == "pt"
+    assert servico.idioma_real(LETRA_EN, "pt") == "en"
+    assert servico.idioma_real("[00:01.00] oh oh oh", "unknown") == ""
+    assert servico.idioma_real("[00:01.00] oh oh oh", "") == ""
+    # Bilíngue declarado fica bilíngue.
+    assert servico.idioma_real(LETRA_EN + "\n" + LETRA_PT, "en+pt") == "en+pt"
+    # COMMENT/resumo: PT aparece PT, unknown some, EN+PT aparece.
+    origem_pt = servico.origem_letra(
+        {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+    )
+    assert "· PT" in origem_pt and "EN" not in origem_pt
+    origem_unknown = servico.origem_letra(
+        {"success": True, "source": "LRCLIB", "synchronized": True, "language": "unknown"}
+    )
+    assert "EN" not in origem_unknown and "PT" not in origem_unknown
+    origem_bilingue = servico.origem_letra(
+        {
+            "success": True,
+            "source": "Musixmatch",
+            "synchronized": True,
+            "language": "en+pt",
+            "bilingual": True,
+            "translation_kind": "humana",
+        }
+    )
+    assert "EN+PT" in origem_bilingue
+
+
+def test_buscar_e_gravar_corrige_idioma_e_uslt(tmp_path):
+    import importlib
+
+    from mutagen.id3 import USLT
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path)
+    # Tradução automática ligada por padrão no deezer, destino pt:
+    # letra PT do provedor rotulada EN não vira bilíngue EN+PT.
+    settings = Settings()
+    assert settings.lyrics_auto_translation is True
+    assert settings.lyrics_translation_lang == "pt"
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [LETRA_PT]})
+            audio = MutagenMP3(caminho_motor)
+            audio.tags.delall("USLT")
+            audio.tags.add(USLT(encoding=3, lang="eng", desc="", text=LETRA_PT))
+            audio.save()
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "en"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(settings, _faixa(), caminho, engine=Motor())
+    assert resultado["success"] is True
+    assert resultado["language"] == "pt"
+    assert "· PT" in real.origem_letra(resultado)
+    audio = MutagenMP3(caminho)
+    assert [q.lang for q in audio.tags.getall("USLT")] == ["por"]
+
+
+def test_nativa_idioma_detectado_e_uslt_sem_chute(tmp_path):
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    caminho = _arquivo(tmp_path)
+    resultado = servico.gravar_letra_nativa(Settings(), _faixa(), caminho, LETRA_PT, True)
+    assert resultado["success"] is True
+    assert resultado["language"] == "pt"
+    audio = MutagenMP3(caminho)
+    assert [q.lang for q in audio.tags.getall("USLT")] == ["por"]
+    # Texto curto sem evidência: unknown/xxx, nunca EN.
+    caminho2 = str(tmp_path / "curta.mp3")
+    with open(caminho2, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho2, _faixa(), qualidade_real="MP3 128kbps")
+    resultado2 = servico.gravar_letra_nativa(Settings(), _faixa(), caminho2, "[00:01.00] oh oh oh", True)
+    assert resultado2["language"] == "unknown"
+    audio2 = MutagenMP3(caminho2)
+    assert [q.lang for q in audio2.tags.getall("USLT")] == ["xxx"]
+
+
+def test_ttml_nativa_pt_sai_pt_br_e_en_unknown_sem_chute(tmp_path):
+    settings = Settings(lyrics_format="ambos", lyrics_location="ambos")
+    caminho = _arquivo(tmp_path)
+    resultado = servico.gravar_letra_nativa(settings, _faixa(), caminho, LETRA_PT, True)
+    assert resultado["success"] is True
+    lado = open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8").read()
+    assert 'xml:lang="pt-BR"' in lado and 'xml:lang="en"' not in lado
+    from deezer_dl.biblioteca.local import _tags
+
+    assert 'xml:lang="pt-BR"' in (_tags(caminho).get("lyrics_ttml") or [""])[0]
+    # EN real sai en; curto/unknown omite o atributo, nunca en.
+    caminho_en = str(tmp_path / "en.mp3")
+    with open(caminho_en, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho_en, _faixa(), qualidade_real="MP3 128kbps")
+    servico.gravar_letra_nativa(settings, _faixa(), caminho_en, LETRA_EN, True)
+    assert 'xml:lang="en"' in open(os.path.splitext(caminho_en)[0] + ".ttml", encoding="utf-8").read()
+    caminho_curto = str(tmp_path / "curto.mp3")
+    with open(caminho_curto, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho_curto, _faixa(), qualidade_real="MP3 128kbps")
+    servico.gravar_letra_nativa(settings, _faixa(), caminho_curto, "[00:01.00] oh oh oh", True)
+    ttml_curto = open(os.path.splitext(caminho_curto)[0] + ".ttml", encoding="utf-8").read()
+    assert "xml:lang" not in ttml_curto.split("<head>")[0]
+
+
+def test_ttml_motor_pt_rotulado_en_corrigido_pt_br(tmp_path):
+    caminho = _arquivo(tmp_path)
+    settings = Settings(lyrics_format="ttml", lyrics_location="ambos")
+    ttml_en = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en"><head><metadata>'
+        '<ttm:translation xml:lang="en"/></metadata></head><body><div>'
+        + "".join(
+            f'<p begin="00:0{i}.000">{linha.split("] ", 1)[-1]}</p>'
+            for i, linha in enumerate(LETRA_PT.splitlines(), 1)
+        )
+        + "</div></body></tt>"
+    )
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS_TTML": [ttml_en]})
+            with open(os.path.splitext(caminho_motor)[0] + ".ttml", "w", encoding="utf-8") as fh:
+                fh.write(ttml_en)
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "en"}
+
+        def close(self):
+            pass
+
+    import importlib
+
+    real = importlib.reload(servico)
+    resultado = real.buscar_e_gravar(settings, _faixa(), caminho, engine=Motor())
+    assert resultado["success"] is True and resultado["language"] == "pt"
+    lado = open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8").read()
+    # Raiz pt-BR; tradução do head preservada.
+    assert '<tt xmlns="http://www.w3.org/ns/ttml" xml:lang="pt-BR">' in lado
+    assert '<ttm:translation xml:lang="en"/>' in lado
+    from deezer_dl.biblioteca.local import _tags
+
+    assert 'xml:lang="pt-BR"' in (_tags(caminho).get("lyrics_ttml") or [""])[0]
+
+
+def test_duracao_divergente_descartada_dentro_da_tolerancia_aceita(tmp_path):
+    faixa = _faixa()
+    faixa.duracao_segundos = 10
+    longa = LETRA_PT.replace("[00:04.00]", "[00:40.00]")
+    caminho = _arquivo(tmp_path)
+
+    class Motor:
+        def __init__(self, texto):
+            self.texto = texto
+
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            assert kw["duration"] == 10
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [self.texto]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    import importlib
+
+    real = importlib.reload(servico)
+    resultado = real.buscar_e_gravar(Settings(), faixa, caminho, engine=Motor(longa))
+    assert resultado["success"] is False
+    assert resultado["descartada_duracao_divergente"] is True
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert letra_embutida(caminho).strip() == ""
+    # Dentro da folga (último verso até duração+5s): aceita.
+    dentro = LETRA_PT.replace("[00:04.00]", "[00:14.00]")
+    resultado2 = real.buscar_e_gravar(Settings(), faixa, caminho, engine=Motor(dentro))
+    assert resultado2["success"] is True
+    # Nativa divergente também não grava.
+    caminho2 = str(tmp_path / "nativa.mp3")
+    with open(caminho2, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho2, faixa, qualidade_real="MP3 128kbps")
+    nativa = real.gravar_letra_nativa(Settings(), faixa, caminho2, longa, True)
+    assert nativa["success"] is False and nativa["descartada_duracao_divergente"] is True
+    assert letra_embutida(caminho2).strip() == ""

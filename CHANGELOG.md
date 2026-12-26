@@ -25,6 +25,14 @@
   com teto total por faixa (cascata + nativa), etapa
   `Buscando letra:` visível com flush, aviso de demora transitório
   com motivo e timeout sem gravar tardio nem travar o download.
+  Idioma da letra é o entregue: detecção do texto (núcleo) vence
+  metadado do provedor/nativo — português não é rotulado EN no
+  COMMENT/resumo/USLT, bilíngue aparece `EN+PT` e desconhecido
+  não vira EN (some do rótulo, USLT `xxx`). TTML em português sai
+  `xml:lang="pt-BR"` na raiz (sidecar e campo; tradução bilíngue
+  preservada, desconhecido omite o atributo) e candidata com
+  duração divergente da faixa (último verso além do fim + folga)
+  é descartada sem publicar, na cascata e na nativa.
 
 - Telas básicas/design igual qobuz/tidal em todos os modos:
   comandos e rótulos antes de `:` em `accent_color`, explicações

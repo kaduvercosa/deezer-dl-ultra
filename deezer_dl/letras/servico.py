@@ -131,6 +131,7 @@ def buscar_e_gravar(
         else:
             open(caminho_tmp, "wb").close()
         caixa: dict[str, Any] = {}
+        duracao = _duracao_faixa(faixa, caminho)
 
         def _buscar() -> None:
             try:
@@ -144,7 +145,7 @@ def buscar_e_gravar(
                     track_number=faixa.numero,
                     isrc=faixa.isrc or None,
                     upc=faixa.upc or None,
-                    duration=int(faixa.duracao_segundos) if faixa.duracao_segundos else None,
+                    duration=int(duracao) if duracao else None,
                     track_id=faixa.id or None,
                     network_budget=LYRICS_NETWORK_BUDGET,
                     quiet=True,
@@ -211,6 +212,31 @@ def buscar_e_gravar(
                     "descartada_sem_sincronia": True,
                     "error": "provedor só entregou letra sem sincronia",
                 }
+            if sucesso and duracao:
+                # Candidata com duração divergente (último verso
+                # além do fim da faixa) não vence como certa nem
+                # publica: prova no conteúdo da cópia temporária,
+                # mesma folga do núcleo, p/ LRC e TTML.
+                entregue = ""
+                for extensao in (".lrc", ".ttml"):
+                    lado_tmp = os.path.splitext(caminho_tmp)[0] + extensao
+                    if os.path.isfile(lado_tmp):
+                        with open(lado_tmp, encoding="utf-8", errors="replace") as fh:
+                            entregue = fh.read()
+                        break
+                if not entregue.strip():
+                    from deezer_dl.biblioteca.local import letra_embutida
+
+                    entregue = letra_embutida(caminho_tmp)
+                if entregue.strip() and not _letra_cabe_na_duracao(entregue, duracao):
+                    fonte = resultado.get("source") if isinstance(resultado, dict) else None
+                    return {
+                        "success": False,
+                        "source": fonte,
+                        "synchronized": False,
+                        "descartada_duracao_divergente": True,
+                        "error": "letra com duração divergente da faixa descartada",
+                    }
             if sucesso:
                 # Publica só o que o motor gravou na cópia: sidecars
                 # e o áudio com a letra embutida.
@@ -253,6 +279,31 @@ def buscar_e_gravar(
         try:
             if intercalar_traducao_no_campo_principal(caminho):
                 resultado["bilingual"] = True
+        except Exception:
+            pass
+    if resultado.get("success"):
+        # Idioma do rótulo é o da letra entregue, não o metadado
+        # chutado do provedor: PT rotulado EN vira PT e unknown
+        # nunca vira EN (some). Bilíngue EN+PT declarado fica.
+        try:
+            from deezer_dl.biblioteca.local import letra_embutida
+
+            texto_entregue = letra_embutida(caminho)
+            if not texto_entregue.strip():
+                for extensao in (".lrc", ".ttml"):
+                    lado = os.path.splitext(caminho)[0] + extensao
+                    if os.path.isfile(lado):
+                        with open(lado, encoding="utf-8", errors="replace") as fh:
+                            texto_entregue = fh.read()
+                        break
+            if not texto_entregue.strip():
+                from deezer_dl.biblioteca.local import _tags
+
+                valores_ttml = _tags(caminho).get("lyrics_ttml") or []
+                texto_entregue = valores_ttml[0] if valores_ttml else ""
+            resultado["language"] = idioma_real(texto_entregue, resultado.get("language")) or "unknown"
+            _corrigir_lang_uslt(caminho, resultado["language"], bool(resultado.get("bilingual")))
+            _corrigir_xml_lang_ttml(caminho, resultado["language"])
         except Exception:
             pass
     if etapa is not None and resultado.get("success"):
@@ -321,13 +372,182 @@ def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
     return True
 
 
+def idioma_real(texto: str, declarado: object = "") -> str:
+    """Idioma da letra entregue: detecção forte vence metadado.
+
+    Reusa a detecção por palavras comuns do núcleo
+    (``ultra_core.letras.mxm_traducao.detect_language``), sem
+    duplicar lógica: texto em português rotulado ``en`` pelo
+    provedor vira ``pt``; ``unknown``/ausente nunca vira ``en``
+    chutado (sem evidência forte, devolve o declarado conhecido ou
+    ``""``). Par bilíngue declarado (``en+pt``) é mantido: o texto
+    intercalado mistura os dois e não prova um só.
+    """
+    bruto = str(declarado or "").strip().lower().replace("_", "-")
+    if "+" in bruto:
+        partes = [parte.split("-")[0] for parte in bruto.split("+") if parte.strip()]
+        return "+".join(partes) if len(partes) > 1 else (partes[0] if partes else "")
+    base = bruto.split("-")[0] if bruto else ""
+    import re
+
+    # TTML entregue: só o texto dos versos conta, tag/atributo não.
+    limpo = re.sub(r"<[^>]+>", " ", texto or "")
+    linhas = [
+        linha.split("]", 1)[-1].strip() if linha.strip().startswith("[") else linha.strip()
+        for linha in limpo.splitlines()
+    ]
+    linhas = [linha for linha in linhas if linha]
+    try:
+        from ultra_core.letras.mxm_traducao import MIN_EVIDENCIA_IDIOMA, detect_language
+
+        detectado, evidencia = detect_language(linhas)
+    except Exception:
+        detectado, evidencia, MIN_EVIDENCIA_IDIOMA = None, 0, 6
+    if detectado and evidencia >= MIN_EVIDENCIA_IDIOMA:
+        return str(detectado)
+    if base and base != "unknown":
+        return base
+    return ""
+
+
+def _xml_lang(idioma: object) -> str:
+    """``xml:lang`` da raiz TTML: PT sai ``pt-BR``, unknown some.
+
+    Bilíngue (``en+pt``/``pt+en``): a raiz é o idioma original
+    (primeiro do par); a tradução fica no ``<head>``. Desconhecido
+    devolve ``""`` -- atributo omitido, nunca ``en`` chutado.
+    """
+    bruto = str(idioma or "").strip().lower().replace("_", "-")
+    original = bruto.split("+")[0].split("-")[0] if bruto else ""
+    if not original or original == "unknown":
+        return ""
+    return "pt-BR" if original == "pt" else original
+
+
+def _corrigir_xml_lang_ttml(caminho: str, idioma: str) -> None:
+    """Raiz do TTML entregue com o idioma real (PT não fica ``en``).
+
+    O motor renderiza pelo metadado do provedor; se a detecção
+    corrigiu o idioma, sidecar ``.ttml`` e campo ``LYRICS_TTML``
+    acompanham. Só o atributo da raiz ``<tt>`` muda: a tradução
+    bilíngue do ``<head>`` é preservada. Unknown remove o atributo.
+    """
+    import re
+
+    alvo = _xml_lang(idioma)
+    padrao = re.compile(r"(<tt\b[^>]*?)(\s+xml:lang=\"[^\"]*\")?(\s*>)")
+
+    def corrigir(texto: str) -> str:
+        if not texto or "<tt" not in texto:
+            return texto
+        atributo = f' xml:lang="{alvo}"' if alvo else ""
+        return padrao.sub(lambda m: f"{m.group(1)}{atributo}{m.group(3)}", texto, count=1)
+
+    lado = os.path.splitext(caminho)[0] + ".ttml"
+    if os.path.isfile(lado):
+        with open(lado, encoding="utf-8", errors="replace") as fh:
+            atual = fh.read()
+        novo = corrigir(atual)
+        if novo != atual:
+            with open(lado, "w", encoding="utf-8") as fh:
+                fh.write(novo)
+    if os.path.isfile(caminho):
+        from deezer_dl.biblioteca.local import _tags
+        from deezer_dl.tags.escrita import gravar_valores
+
+        valores = _tags(caminho).get("lyrics_ttml") or []
+        if valores and corrigir(valores[0]) != valores[0]:
+            gravar_valores(caminho, {"LYRICS_TTML": [corrigir(valores[0])]})
+
+
+def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
+    """Duração p/ validar candidata: catálogo ou o próprio arquivo.
+
+    Retroativo monta a faixa das tags sem duração; sem ela o motor
+    não valida e candidata de outra versão (duração divergente)
+    venceria como certa. Sonda o áudio local como reserva.
+    """
+    if faixa.duracao_segundos:
+        return float(faixa.duracao_segundos)
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho)
+        comprimento = float(getattr(getattr(audio, "info", None), "length", 0) or 0)
+        return comprimento or None
+    except Exception:
+        return None
+
+
+def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:
+    """Último verso dentro da faixa (+ folga do núcleo: 5s).
+
+    Reusa ``lrc_fits_duration`` do núcleo p/ LRC; p/ TTML compara
+    o maior ``begin=`` com a mesma folga. Sem duração/timestamps
+    não há o que checar. Letra que termina antes (instrumental)
+    cabe: só divergência p/ além do fim reprova.
+    """
+    if not duracao or duracao <= 0 or not texto:
+        return True
+    try:
+        from ultra_core.letras.engine import lrc_fits_duration
+
+        if not lrc_fits_duration(texto, duracao):
+            return False
+    except Exception:
+        pass
+    import re
+
+    ultimo = 0.0
+    for achado in re.finditer(r'begin="(\d+):(\d{2}(?:\.\d+)?)"', texto):
+        ultimo = max(ultimo, int(achado.group(1)) * 60 + float(achado.group(2)))
+    return ultimo <= duracao + 5
+
+
+def _corrigir_lang_uslt(caminho: str, idioma: str, bilingue: bool) -> None:
+    """Frame USLT do MP3 com o idioma real (PT não fica ``eng``).
+
+    O motor grava o USLT pelo metadado do provedor; se a detecção
+    corrigiu o idioma, o frame acompanha. Bilíngue/desconhecido =
+    ``xxx`` neutro, nunca EN chutado. Só MP3 tem USLT.
+    """
+    if not caminho.lower().endswith(".mp3") or not os.path.isfile(caminho):
+        return
+    try:
+        from ultra_core.letras.idiomas import uslt_lang
+
+        alvo = str(uslt_lang(None if idioma == "unknown" else idioma, bilingual=bilingue))
+    except Exception:
+        alvo = "xxx" if bilingue or idioma == "unknown" else {"pt": "por", "en": "eng"}.get(idioma, "xxx")
+    from mutagen.mp3 import MP3
+
+    audio = MP3(caminho)
+    if audio.tags is None:
+        return
+    mudou = False
+    for quadro in audio.tags.getall("USLT"):
+        if str(getattr(quadro, "lang", "")) != alvo:
+            quadro.lang = alvo
+            mudou = True
+    if mudou:
+        audio.save()
+
+
 def origem_letra(resultado: dict[str, Any]) -> str:
-    """Linha do slot 07 (LETRA) do COMMENT a partir do resultado."""
+    """Linha do slot 07 (LETRA) do COMMENT a partir do resultado.
+
+    Idioma é o da letra entregue (``language`` já corrigido pela
+    detecção em ``buscar_e_gravar``/nativa): PT aparece PT, bilíngue
+    aparece ``EN+PT`` e ``unknown`` não vira EN -- some do rótulo.
+    """
     if not resultado.get("success"):
         return ""
     fonte = str(resultado.get("source") or "provedor")
     partes = [fonte]
     partes.append("sincronizada" if resultado.get("synchronized") else "sem sincronização")
+    idioma = str(resultado.get("language") or "").strip().lower()
+    if idioma and idioma != "unknown":
+        partes.append(idioma.upper())
     if resultado.get("bilingual"):
         tipo = resultado.get("translation_kind") or "humana"
         partes.append(f"tradução {tipo} no mesmo campo LYRICS, timestamps iguais")
@@ -527,6 +747,14 @@ def gravar_letra_nativa(
             "descartada_sem_sincronia": True,
             "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
         }
+    if sincronizada and not _letra_cabe_na_duracao(texto, _duracao_faixa(faixa, caminho)):
+        return {
+            "success": False,
+            "source": "Deezer",
+            "synchronized": False,
+            "descartada_duracao_divergente": True,
+            "error": "letra nativa com duração divergente da faixa descartada",
+        }
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
     ttml = ""
@@ -534,7 +762,8 @@ def gravar_letra_nativa(
         try:
             from ultra_core.letras.ttml import letra_de_lrcs, renderizar_ttml
 
-            estruturada = letra_de_lrcs(texto)
+            # PT sai pt-BR na raiz; unknown omite xml:lang.
+            estruturada = letra_de_lrcs(texto, idioma_original=_xml_lang(idioma_real(texto)))
             ttml = renderizar_ttml(estruturada) if estruturada is not None else ""
         except Exception:
             ttml = ""
@@ -608,6 +837,9 @@ def gravar_letra_nativa(
         "success": True,
         "source": "Deezer",
         "synchronized": sincronizada,
+        # Nativa não traz idioma: detecção do texto ou unknown,
+        # nunca EN/PT chutado.
+        "language": idioma_real(texto) or "unknown",
         "lyrics_format": settings.lyrics_format,
         "lyrics_location": settings.lyrics_location,
     }
@@ -709,7 +941,10 @@ def completar_letra(
             )
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
-            elif parcial_resultado.get("descartada_sem_sincronia") and not resultado.get("success"):
+            elif (
+                parcial_resultado.get("descartada_sem_sincronia")
+                or parcial_resultado.get("descartada_duracao_divergente")
+            ) and not resultado.get("success"):
                 resultado = parcial_resultado
     # Fallback nativo nas mesmas regras: só alvo ainda pendente, e
     # sem sincronia só entra em saída ausente sem only_synced.
@@ -766,11 +1001,15 @@ def completar_letra(
                 )
                 if parcial_nativo.get("success"):
                     nativo = parcial_nativo
+                elif parcial_nativo.get("descartada_duracao_divergente") and not nativo.get("success"):
+                    nativo = parcial_nativo
             if nativo.get("success"):
                 if etapa is not None:
                     sincronia = "sincronizada" if sincronizada else "sem-sync"
                     etapa(f"letra: Deezer|{sincronia}")
                 resultado = nativo
+            elif nativo.get("descartada_duracao_divergente") and not resultado.get("success"):
+                resultado = {**resultado, **nativo}
             elif not sincronizada and any(exigir for _f, _l, exigir in pendentes):
                 # Só havia nativa sem sincronia e ela foi descartada:
                 # o resultado diz isso (resumo/Atalho/COMMENT não

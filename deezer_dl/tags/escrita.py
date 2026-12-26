@@ -19,6 +19,28 @@ from ultra_core.comentario import mesclar_comentario, montar_comentario, valor_d
 
 from deezer_dl.api.models import Faixa
 
+
+def lang_uslt(texto: str) -> str:
+    """Idioma ISO do USLT pelo texto entregue; desconhecido = ``xxx``.
+
+    Nunca chuta ``por``/``eng``: detecção forte do núcleo nomeia o
+    idioma (PT vira ``por``, EN vira ``eng``) e sem evidência o
+    frame fica neutro (``xxx``), igual ao motor do ultra-core.
+    """
+    try:
+        from deezer_dl.letras.servico import idioma_real
+
+        idioma = idioma_real(texto)
+    except Exception:
+        idioma = ""
+    try:
+        from ultra_core.letras.idiomas import uslt_lang
+
+        return str(uslt_lang(idioma or None))
+    except Exception:
+        return {"pt": "por", "en": "eng"}.get(idioma, "xxx")
+
+
 # Toggle ``no_*_tag`` ligado => a tag não é gravada E a que uma
 # gravação anterior deixou sai do arquivo (mesmo contrato dos
 # irmãos). É ordem explícita de quem desligou, não "vazio apaga":
@@ -1106,9 +1128,11 @@ def _gravar_mp3(
             mudancas.append("COMMENT")
     if tags.get("LYRICS"):
         atuais_uslt = [str(q.text) for q in id3.getall("USLT")]
-        if atuais_uslt != [tags["LYRICS"][0]]:
+        lang = lang_uslt(tags["LYRICS"][0])
+        langs_atuais = [str(getattr(q, "lang", "")) for q in id3.getall("USLT")]
+        if atuais_uslt != [tags["LYRICS"][0]] or langs_atuais != [lang]:
             id3.delall("USLT")
-            id3.add(USLT(encoding=3, lang="por", desc="", text=tags["LYRICS"][0]))
+            id3.add(USLT(encoding=3, lang=lang, desc="", text=tags["LYRICS"][0]))
             mudancas.append("LYRICS")
     if capa:
         id3.delall("APIC")

@@ -15,6 +15,12 @@ def _sem_rede_externa(monkeypatch, tmp_path):
     """
     import deezer_dl.downloads.capa as capa_mod
     import deezer_dl.letras.servico as letras_mod
+    import deezer_dl.ui.apresentacao as apresentacao_mod
+
+    # Accent global da execução não vaza entre testes (ordem
+    # aleatória: um teste com accent vermelho pintava as telas
+    # básicas de outro e o CI caía só em algumas pernas).
+    monkeypatch.setattr(apresentacao_mod, "_ACCENT_ATUAL", "")
 
     async def _sem_capa_apple(settings, faixa, faixas_album, total_album, upc, record_type=""):
         return "", "", "sem rede nos testes"
