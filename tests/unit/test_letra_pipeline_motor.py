@@ -41,7 +41,7 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
         motores_criados.append(motor)
         return motor, None
 
-    def prebuscar_fake(settings, faixa, *, engine, etapa=None, tempo_maximo=None):
+    def prebuscar_fake(settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None):
         ordem.append(f"prefetch:{faixa.id}")
         assert tempo_maximo and tempo_maximo <= servico.TEMPO_MAXIMO_LETRA_S
         return {"tipo": "entrega", "faixa": faixa.id}
@@ -171,3 +171,164 @@ def test_ramo_arquivo_com_metricas_reais(tmp_path):
     ramos = dict(_ramos_resultado(settings, plano, resultado))
     assert ramos["Arquivo"] == "01. T1.flac · 24,1 MB · 8s · 3,0 MB/s"
     assert ramos["Qualidade"] == "FLAC 16/44,1"
+
+
+def test_prefetch_expirada_nao_reabre_cascata(tmp_path):
+    """Devin #31: prazo gasto na pré-busca não dobra na entrega."""
+    import importlib
+    import threading
+
+    real = importlib.reload(servico)
+
+    class MotorLento:
+        def buscar_prefetch(self, **kw):
+            time.sleep(1)
+            return {"tipo": "entrega"}
+
+        def fetch_and_inject(self, **kw):  # pragma: no cover
+            raise AssertionError("cascata não pode reabrir")
+
+    faixa = _faixas(1)[0]
+    captura = real.prebuscar_letra(Settings(), faixa, engine=MotorLento(), tempo_maximo=0.1)
+    assert captura == {"tipo": "expirada", "gasto_s": 0.1}
+    # Abandono solta a espera na hora (áudio falhou).
+    abandonar = threading.Event()
+    abandonar.set()
+    inicio = time.monotonic()
+    captura2 = real.prebuscar_letra(
+        Settings(), faixa, engine=MotorLento(), tempo_maximo=5, abandonar=abandonar
+    )
+    assert captura2 == {"tipo": "abandonada"}
+    assert time.monotonic() - inicio < 0.5
+    # Entrega expirada: só reserva nativa, sem cascata nova.
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+
+    class ClienteNativo:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            return "[00:01.00]linha", True
+
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativo(),
+        engine=MotorLento(),
+        prefetch=captura,
+    )
+    assert resultado["success"] is True
+    assert resultado["source"] == "Deezer"
+
+
+def test_cancelamento_impede_letra_nativa(tmp_path):
+    """Devin #31: Ctrl+C durante a nativa não grava depois."""
+    import importlib
+    import threading
+
+    real = importlib.reload(servico)
+    faixa = _faixas(1)[0]
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+    cancelar = threading.Event()
+    cancelar.set()
+
+    class ClienteNativo:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):  # pragma: no cover
+            raise AssertionError("nativa não pode buscar após cancelar")
+
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativo(),
+        prefetch={"tipo": "expirada", "gasto_s": 35.0},
+        cancelar=cancelar,
+    )
+    assert resultado["success"] is False
+
+
+def test_motor_captura_e_entrega_prefetch(tmp_path, monkeypatch):
+    """Captura por thread + entrega sem rede (cobertura do motor)."""
+    import importlib
+
+    real = importlib.reload(servico)
+    motor = object.__new__(real.MotorLetras)
+
+    def fetch_fake(**kw):
+        captura = motor._captura_local().atual
+        motor._entregar_letra(
+            object(),
+            {"success": True, "source": "LRCLIB", "synchronized": True},
+            None,
+            "ident",
+            "T1",
+            [],
+            ("prefetch.flac", True, False, False, False, []),
+        )
+        assert captura["tipo"] == "entrega"
+        return {"success": True}
+
+    motor.fetch_and_inject = fetch_fake  # type: ignore[method-assign]
+    captura = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura["tipo"] == "entrega"
+
+    entregas = []
+    monkeypatch.setattr(
+        real.LyricsEngine,
+        "_entregar_letra",
+        lambda self, cand, result, tw, ident, track, lim, destino: entregas.append(destino) or result,
+    )
+    resultado = motor.entregar_prefetch(
+        captura, file_path=str(tmp_path / "01. T1.flac"), formato="lrc", local="embutida"
+    )
+    assert resultado["success"] is True
+    assert entregas and entregas[0][0].endswith("01. T1.flac")
+
+    # Sem letra: captura nomeia erro, entrega devolve sem gravar.
+    def fetch_sem(**kw):
+        motor._avisar_sem_letra({"success": False}, None, "ident", "sem fonte", [])
+        return {"success": False}
+
+    motor.fetch_and_inject = fetch_sem  # type: ignore[method-assign]
+    captura_sem = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura_sem["tipo"] == "sem_letra"
+    resultado_sem = motor.entregar_prefetch(captura_sem, file_path="x.flac")
+    assert resultado_sem["success"] is False
+    assert resultado_sem["error"] == "sem fonte"
+
+    # Timeout direto do núcleo novo (sem ganchos) é preservado.
+    motor.fetch_and_inject = lambda **kw: {  # type: ignore[method-assign]
+        "success": False,
+        "deadline_exceeded": True,
+    }
+    captura_timeout = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura_timeout["result"]["deadline_exceeded"] is True
+
+
+def test_kwargs_prazo_e_motor_do_lote(monkeypatch):
+    import importlib
+
+    real = importlib.reload(servico)
+    etapas = []
+
+    class MotorNovo:
+        def fetch_and_inject(self, total_budget=None, on_provider=None):
+            return {}
+
+    extras = real._kwargs_prazo(MotorNovo(), 35.0, etapas.append, time.monotonic())
+    assert extras["total_budget"] == 35.0
+    extras["on_provider"]("LRCLIB")
+    assert etapas and etapas[0].startswith("letra:buscando:LRCLIB:")
+
+    class MotorAntigo:
+        def fetch_and_inject(self, network_budget=None):
+            return {}
+
+    assert real._kwargs_prazo(MotorAntigo(), 35.0, etapas.append, time.monotonic()) == {}
+    motor, sessao = real.criar_motor(Settings())
+    real.fechar_motor(motor, sessao)
+    real.fechar_motor(None, None)

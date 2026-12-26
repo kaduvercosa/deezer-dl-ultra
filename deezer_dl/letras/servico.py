@@ -48,7 +48,7 @@ TEMPO_MAXIMO_LETRA_S = 45.0
 RESERVA_NATIVA_S = 10.0
 
 
-def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
+def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None) -> None:
     """Espera o fio em fatias, tickando o vigia de demora.
 
     A busca roda em thread e quem espera é outra thread (worker do
@@ -59,6 +59,8 @@ def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
     """
     prazo = time.monotonic() + max(0.0, segundos)
     while fio.is_alive():
+        if abandonar is not None and abandonar.is_set():
+            return  # resultado não será usado: não segura a saída
         restante = prazo - time.monotonic()
         if restante <= 0:
             return
@@ -152,9 +154,13 @@ class MotorLetras(LyricsEngine):
         try:
             kwargs["quiet"] = True
             kwargs["buffer_output"] = True
-            self.fetch_and_inject(**kwargs)
+            retorno = self.fetch_and_inject(**kwargs)
         finally:
             local.atual = anterior
+        if not captura and isinstance(retorno, dict) and retorno:
+            # Núcleo novo devolve timeout/reserva por retorno direto
+            # sem passar pelos ganchos: preservar, não rebuscar.
+            captura = {"tipo": "sem_letra", "result": retorno}
         return captura or None
 
     def entregar_prefetch(
@@ -263,15 +269,16 @@ def prebuscar_letra(
     engine: Any,
     etapa: Callable[[str], None] | None = None,
     tempo_maximo: float | None = None,
+    abandonar: Any = None,
 ) -> dict[str, Any] | None:
     """Pré-busca da cascata junto do download; captura p/ entregar depois.
 
     ``None`` = pré-busca indisponível (motor sem captura, letras
-    desligadas ou erro): quem chama busca no caminho normal. O teto
-    é o mesmo da entrega (``TEMPO_MAXIMO_LETRA_S`` por padrão, menos
-    a reserva do fallback nativo quando há cliente): pré-busca que
-    estoura devolve captura vazia/``None`` e a entrega não espera
-    além do prazo honesto da faixa.
+    desligadas ou erro): quem chama busca no caminho normal.
+    ``{"tipo": "expirada"}`` = prazo da cascata já gasto na
+    pré-busca: a entrega NÃO reabre a cascata (só a reserva
+    nativa), senão o teto honesto da faixa dobrava. ``abandonar``
+    (áudio falhou/cancelou) solta a espera na hora.
     """
     if not settings.lyrics or engine is None or not hasattr(engine, "buscar_prefetch"):
         return None
@@ -279,6 +286,7 @@ def prebuscar_letra(
     if teto <= 0:
         return None
     caixa: dict[str, Any] = {}
+    extras_prazo = _kwargs_prazo(engine, teto, etapa, time.monotonic())
 
     def _buscar() -> None:
         try:
@@ -296,7 +304,7 @@ def prebuscar_letra(
                 duration=int(duracao) if duracao else None,
                 track_id=faixa.id or None,
                 network_budget=min(LYRICS_NETWORK_BUDGET, teto),
-                **_kwargs_prazo(engine, teto, etapa, time.monotonic()),
+                **extras_prazo,
             )
         except Exception:
             caixa["captura"] = None
@@ -308,11 +316,15 @@ def prebuscar_letra(
         item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
     ):
         fio.start()
-        _aguardar_fio(fio, teto)
+        # Com total_budget o núcleo encerra a rede no teto e pode
+        # entregar a reserva logo depois: folga curta de entrega
+        # (sem renovar prazo de rede) p/ não descartar a reserva.
+        folga = 2.0 if "total_budget" in extras_prazo else 0.0
+        _aguardar_fio(fio, teto + folga, abandonar)
+    if abandonar is not None and abandonar.is_set():
+        return {"tipo": "abandonada"}
     if fio.is_alive():
-        # Prazo vencido com o núcleo antigo (sem total_budget): a
-        # captura tardia é ignorada; o fio daemon não grava nada.
-        return None
+        return {"tipo": "expirada", "gasto_s": teto}
     captura = caixa.get("captura")
     return captura if isinstance(captura, dict) and captura else None
 
@@ -1323,7 +1335,8 @@ def completar_letra(
     # Teto total da faixa vale somando cascata + nativa e as saídas
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
-    prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
+    expirada = isinstance(prefetch, dict) and prefetch.get("tipo") in ("expirada", "abandonada")
+    prazo = time.monotonic() + (RESERVA_NATIVA_S if expirada else TEMPO_MAXIMO_LETRA_S)
     tem_nativa = (
         cliente is not None
         and hasattr(cliente, "buscar_letra")
@@ -1332,8 +1345,17 @@ def completar_letra(
     reserva = min(RESERVA_NATIVA_S, TEMPO_MAXIMO_LETRA_S / 2) if tem_nativa else 0.0
     prazo_cascata = prazo - reserva
     resultado: dict[str, Any] = {"success": False, "source": None}
+    if expirada:
+        resultado = {
+            "success": False,
+            "source": None,
+            "letra_tempo_esgotado": True,
+            "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+        }
     exigir_uniforme = {exigir for _f, _l, exigir in alvos}
-    if len(alvos) == total_saidas and len(exigir_uniforme) == 1:
+    if expirada:
+        pass  # cascata já gastou o prazo na pré-busca: só nativa
+    elif len(alvos) == total_saidas and len(exigir_uniforme) == 1:
         resultado = buscar_e_gravar(
             settings,
             faixa,
@@ -1377,7 +1399,7 @@ def completar_letra(
     pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
     if force and not resultado.get("success"):
         pendentes = alvos
-    if pendentes and tem_nativa:
+    if pendentes and tem_nativa and not (cancelar is not None and cancelar.is_set()):
         # Nativa dentro do mesmo teto total, com vigia de demora
         # transitória (motivo visível, flush, some depois) e fio
         # daemon: vencido o prazo, segue sem letra e o resultado
@@ -1402,7 +1424,7 @@ def completar_letra(
                 motivo="fallback nativo após os provedores",
             ):
                 fio_nativo.start()
-                _aguardar_fio(fio_nativo, restante_nativa)
+                _aguardar_fio(fio_nativo, restante_nativa, cancelar)
             if fio_nativo.is_alive():
                 if not resultado.get("success"):
                     resultado = {
@@ -1414,7 +1436,7 @@ def completar_letra(
                     }
             else:
                 texto, sincronizada = caixa_nativa.get("resultado", ("", False))
-        if texto:
+        if texto and not (cancelar is not None and cancelar.is_set()):
             nativo: dict[str, Any] = {"success": False, "source": None}
             for formato_alvo, local_alvo, exigir in pendentes:
                 if exigir and not sincronizada:
