@@ -248,7 +248,13 @@ def relatorio_review_html(dados: dict[str, Any]) -> str:
     duplicatas_dados = dados.get("duplicatas")
     if duplicatas_dados:
         linhas.append("<h2>Duplicatas</h2><ul>")
-        for grupo in (duplicatas_dados.values() if isinstance(duplicatas_dados, dict) else duplicatas_dados if isinstance(duplicatas_dados, list) else []):
+        for grupo in (
+            duplicatas_dados.values()
+            if isinstance(duplicatas_dados, dict)
+            else duplicatas_dados
+            if isinstance(duplicatas_dados, list)
+            else []
+        ):
             caminhos = (
                 grupo.get("caminhos") or grupo.get("arquivos") or [] if isinstance(grupo, dict) else grupo
             )
@@ -271,7 +277,13 @@ def relatorio_review_csv(dados: dict[str, Any]) -> str:
     duplicatas_dados = dados.get("duplicatas")
     if duplicatas_dados:
         linhas.append(f"duplicatas;{len(duplicatas_dados)}")
-        for grupo in (duplicatas_dados.values() if isinstance(duplicatas_dados, dict) else duplicatas_dados if isinstance(duplicatas_dados, list) else []):
+        for grupo in (
+            duplicatas_dados.values()
+            if isinstance(duplicatas_dados, dict)
+            else duplicatas_dados
+            if isinstance(duplicatas_dados, list)
+            else []
+        ):
             caminhos = (
                 grupo.get("caminhos") or grupo.get("arquivos") or [] if isinstance(grupo, dict) else grupo
             )

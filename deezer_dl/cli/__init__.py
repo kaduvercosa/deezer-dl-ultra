@@ -9058,7 +9058,11 @@ def _cmd_library_catalogo(
             ),
         ]
         if dados.get("duplicatas"):
-            grupos = list(dados["duplicatas"].values()) if isinstance(dados["duplicatas"], dict) else dados["duplicatas"]
+            grupos = (
+                list(dados["duplicatas"].values())
+                if isinstance(dados["duplicatas"], dict)
+                else dados["duplicatas"]
+            )
             itens.append(
                 (
                     "Duplicatas",
