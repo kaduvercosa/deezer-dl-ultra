@@ -1569,10 +1569,15 @@ def _buscar_catalogo(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str
             raise valor
         return valor
     if tipo == "track":
-        return cliente.faixa(item_id)
-    if tipo == "album":
-        return cliente.album(item_id)
-    return cliente.playlist(item_id)
+        valor = cliente.faixa(item_id)
+    elif tipo == "album":
+        valor = cliente.album(item_id)
+    else:
+        valor = cliente.playlist(item_id)
+    # Grava p/ painel e download reaproveitarem a mesma busca
+    # (painel de conteúdo busca antes; sem isto buscava 2x).
+    cache[chave] = valor
+    return valor
 
 
 def _prefetch_alvos(
@@ -1615,6 +1620,103 @@ def _prefetch_alvos(
 
     for pedido, valor in _paralelo_limite(pedidos, buscar, settings.max_workers):
         cache.setdefault(pedido, valor)
+
+
+def _duracao_texto(segundos: float | None) -> str:
+    if not segundos:
+        return ""
+    total = int(round(segundos))
+    horas, resto = divmod(total, 3600)
+    minutos, segs = divmod(resto, 60)
+    return f"{horas}:{minutos:02d}:{segs:02d}" if horas else f"{minutos}:{segs:02d}"
+
+
+def _ano_texto(ano: int | None, data: str = "") -> str:
+    if ano:
+        return str(ano)
+    trecho = (data or "")[:4]
+    return trecho if trecho.isdigit() else ""
+
+
+def _pares_conteudo(
+    args: argparse.Namespace, cliente: ClienteDeezer, ref: Referencia
+) -> tuple[Referencia, list[tuple[str, str]]]:
+    """Conteúdo do painel inicial, igual qobuz/tidal.
+
+    Busca o item antes do painel (cache reaproveitado no download)
+    e devolve só campos reais, sem vazio. ID pelado resolve o tipo
+    pela primeira busca que responder, mesma ordem do download.
+    Falha levanta: painel só com ID é enganoso, o erro sai normal.
+    """
+    tipos = (
+        [ref.tipo]
+        if ref.tipo in ("track", "album", "playlist", "artist")
+        else [
+            "track",
+            "album",
+            "playlist",
+            "artist",
+        ]
+    )
+    ultimo: Exception | None = None
+    for tipo in tipos:
+        try:
+            if tipo == "artist":
+                bruto = cliente.artista(ref.id)
+                nome = str(bruto.get("name") or "")
+                if not nome:
+                    raise DeezerUltraError(f"artista {ref.id}: catálogo não devolveu o nome")
+                pares_artista = [("Nome", nome)]
+                lancamentos = bruto.get("nb_album")
+                if lancamentos:
+                    pares_artista.append(("Lançamentos", str(lancamentos)))
+                return Referencia(tipo="artist", id=ref.id), pares_artista
+            item = _buscar_catalogo(args, cliente, tipo, ref.track_id or ref.id)
+        except Exception as exc:  # ID pelado tenta o próximo tipo
+            ultimo = exc
+            if ref.tipo:
+                raise
+            continue
+        pares: list[tuple[str, str]] = []
+
+        def juntar(rotulo: str, valor: object, destino: list = pares) -> None:
+            texto = str(valor or "").strip()
+            if texto:
+                destino.append((rotulo, texto))
+
+        if tipo == "album":
+            juntar("Título", item.titulo)
+            juntar("Artista", item.artista)
+            juntar("Tipo", {"album": "Álbum", "ep": "EP", "single": "Single"}.get(item.record_type, ""))
+            juntar("Ano", _ano_texto(item.ano, item.data))
+            juntar("Gravadora", item.gravadora)
+            juntar("Gênero", item.genero or ", ".join(item.generos))
+            total = item.total_faixas or len(item.faixas)
+            discos = max((f.total_discos or 1) for f in item.faixas) if item.faixas else 1
+            juntar("Faixas", f"{total} · {discos} discos" if total and discos > 1 else total or "")
+            duracao = item.duracao_segundos or sum(f.duracao_segundos or 0 for f in item.faixas)
+            juntar("Duração", _duracao_texto(duracao))
+        elif tipo == "track":
+            juntar("Título", item.titulo)
+            juntar("Artista", item.artista)
+            juntar("Álbum", item.album)
+            if item.numero:
+                juntar(
+                    "Faixa",
+                    f"{item.numero} de {item.total_faixas}" if item.total_faixas else item.numero,
+                )
+            juntar("Ano", _ano_texto(item.ano, item.data))
+            juntar("Duração", _duracao_texto(item.duracao_segundos))
+            juntar("Gênero", item.genero or ", ".join(item.generos))
+            juntar("Gravadora", item.gravadora)
+            juntar("ISRC", item.isrc)
+        else:  # playlist
+            juntar("Título", item.titulo)
+            juntar("Criador", item.curador)
+            juntar("Faixas", item.total_faixas or len(item.faixas) or "")
+            juntar("Duração", _duracao_texto(sum(f.duracao_segundos or 0 for f in item.faixas)))
+        return Referencia(tipo=tipo, id=ref.id, track_id=ref.track_id), pares
+    raise DeezerUltraError(f"ID {ref.id} não encontrado no catálogo") from ultimo
 
 
 def _baixar_ref(
@@ -2018,30 +2120,38 @@ def _cmd_dl(
                     capa = " → ".join(rotulos[f] for f in ordem_fontes(settings)) + " · uma vez por álbum"
                 else:
                     capa = "desligada"
-                pares = [
-                    ("ID", ref.id),
-                    (
-                        "Qualidade pedida",
-                        f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                    ),
-                    ("Destino", destino_curto(settings.directory)),
-                    ("Modo", modo),
-                    ("Capa", capa),
-                    ("Letra", letra),
-                ]
-                if aviso:
-                    pares.append(("Espaço livre", aviso))
-                _emitir_linhas(
-                    ap.painel(
-                        {
-                            "album": "ÁLBUM",
-                            "track": "FAIXA",
-                            "playlist": "PLAYLIST",
-                            "artist": "ARTISTA",
-                        }.get(ref.tipo, "DEEZER"),
-                        pares=pares,
+                # Conteúdo antes do painel, igual qobuz/tidal:
+                # título/artista/ano/faixas/duração reais, nunca só
+                # o ID. Falha de busca não emite painel enganoso;
+                # o download tenta de novo e reporta o erro normal.
+                try:
+                    ref, pares = _pares_conteudo(args, cliente, ref)
+                except Exception:
+                    pares = []
+                if pares:
+                    pares += [
+                        (
+                            "Qualidade pedida",
+                            f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                        ),
+                        ("Destino", destino_curto(settings.directory)),
+                        ("Modo", modo),
+                        ("Capa", capa),
+                        ("Letra", letra),
+                    ]
+                    if aviso:
+                        pares.append(("Espaço livre", aviso))
+                    _emitir_linhas(
+                        ap.painel(
+                            {
+                                "album": "ÁLBUM",
+                                "track": "FAIXA",
+                                "playlist": "PLAYLIST",
+                                "artist": "ARTISTA",
+                            }.get(ref.tipo, "DEEZER"),
+                            pares=pares,
+                        )
                     )
-                )
             if dry_run and not atalho:
                 _emitir_linhas(
                     ap.texto(f"Simulação: {ref.tipo or 'id'} {ref.id} -- nada será baixado nem gravado")
@@ -5138,8 +5248,10 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
 
     Sem isto o vigia padrão no a-Shell (stderr sem TTY) só emitia
     linhas permanentes repetidas de "Aguardando". Terminal de
-    verdade (stdout TTY ou a-Shell/iOS) ganha linha sobrescritível;
-    pipe/log/JSON/Atalho não recebem transitória.
+    verdade (stdout TTY ou a-Shell/iOS) ganha linha sobrescritível
+    com flush, só em demora real, que some ao terminar: sem linha
+    permanente repetida nem fechamento (regra de Eduardo). Pipe/
+    log/JSON/Atalho mantêm o aviso permanente do núcleo.
     """
     try:
         from ultra_core.demora import configurar_demora
@@ -5148,12 +5260,18 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
         atalho = "--atalho" in argv or "--atalho-json" in argv
         json_modo = modo_env == "json" or "--json" in argv or "--progress-json" in argv
         terminal = bool(getattr(sys.stdout, "isatty", lambda: False)()) or paths_mod.eh_ios()
+        quiet = modo_env == "quiet" or "--quiet" in argv
+        viva = terminal and not atalho and not json_modo
         configurar_demora(
-            quiet=modo_env == "quiet" or "--quiet" in argv,
+            quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
             json_modo=json_modo,
             atalho=atalho,
-            tty=terminal and not atalho and not json_modo,
+            tty=viva,
+            # Terminal: só a linha viva transitória (flush, some
+            # depois); permanente/fechamento nunca. Quiet e pipe
+            # mantêm os limiares do núcleo.
+            limiar_permanente=float("inf") if viva and not quiet else 30.0,
             cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
         )
     except Exception:

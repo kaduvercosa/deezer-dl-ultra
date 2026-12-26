@@ -11,15 +11,23 @@ Falha de letra nunca derruba o download.
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
 from ultra_core.demora import vigiar
-from ultra_core.letras.engine import LyricsEngine
+from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
 from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+
+# Teto total da cascata de provedores por faixa: sem ele, cooldown
+# de 429 por fonte somava minutos e travava o lote (foto de Eduardo:
+# 4 esperas, mais antiga há 2min13s; álbum levou 3min14s na letra).
+# Vencido o teto, entra o fallback nativo do Deezer.
+TEMPO_MAXIMO_LETRA_S = 45.0
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
@@ -42,15 +50,22 @@ def buscar_e_gravar(
     *,
     engine: Any = None,
     etapa: Callable[[str], None] | None = None,
+    tempo_maximo: float | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
     ``etapa`` recebe o provedor vencedor (``letra: LRCLIB``) p/ a tela
     do Atalho/árvore; sem letra, devolve ``success=False`` sem erro.
+    Orçamento por fonte (``network_budget``, igual qobuz) e teto
+    total por faixa: vencido, fecha a sessão (cancela requisições
+    em voo), ignora resultado tardio e devolve falha p/ o fallback
+    nativo entrar sem travar o download.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
     fechar = engine is None
+    motor: Any = engine
+    sessao: Any = None
     try:
         if engine is None:
             import httpx
@@ -59,35 +74,62 @@ def buscar_e_gravar(
                 follow_redirects=True,
                 trust_env=False,
                 proxy=settings.proxy or None,
-                timeout=30,
+                timeout=15,
             )
             motor = LyricsEngine(settings=opcoes(settings), session=sessao)
-        else:
-            motor = engine
+        caixa: dict[str, Any] = {}
+
+        def _buscar() -> None:
+            try:
+                caixa["resultado"] = motor.fetch_and_inject(
+                    caminho,
+                    faixa.artista,
+                    faixa.titulo,
+                    faixa.album,
+                    lyrics_format=settings.lyrics_format,
+                    lyrics_location=settings.lyrics_location,
+                    track_number=faixa.numero,
+                    isrc=faixa.isrc or None,
+                    upc=faixa.upc or None,
+                    duration=int(faixa.duracao_segundos) if faixa.duracao_segundos else None,
+                    track_id=faixa.id or None,
+                    network_budget=LYRICS_NETWORK_BUDGET,
+                    quiet=True,
+                    buffer_output=True,
+                )
+            except Exception as exc:  # letra é extra: nunca derruba o lote
+                caixa["erro"] = exc
+
+        teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
+        fio = threading.Thread(target=_buscar, name="dzdl-letra", daemon=True)
         with vigiar(
             "buscando letra",
             servico="provedores de letra",
             item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
         ):
-            resultado = motor.fetch_and_inject(
-                caminho,
-                faixa.artista,
-                faixa.titulo,
-                faixa.album,
-                lyrics_format=settings.lyrics_format,
-                lyrics_location=settings.lyrics_location,
-                track_number=faixa.numero,
-                isrc=faixa.isrc or None,
-                upc=faixa.upc or None,
-                duration=int(faixa.duracao_segundos) if faixa.duracao_segundos else None,
-                track_id=faixa.id or None,
-                quiet=True,
-                buffer_output=True,
-            )
+            fio.start()
+            fio.join(teto)
+        if fio.is_alive():
+            # Cancela o que está em voo; o fio daemon termina sozinho
+            # e o resultado tardio é ignorado (caixa descartada).
+            for alvo in (motor, sessao):
+                try:
+                    if alvo is not None:
+                        alvo.close()
+                except Exception:
+                    pass
+            return {
+                "success": False,
+                "source": None,
+                "error": f"letra: tempo esgotado ({int(teto)}s)",
+            }
+        if "erro" in caixa:
+            raise caixa["erro"]
+        resultado = caixa.get("resultado")
     except Exception as exc:  # letra é extra: nunca derruba o lote
         return {"success": False, "source": None, "error": str(exc)}
     finally:
-        if fechar:
+        if fechar and motor is not None:
             try:
                 motor.close()
             except Exception:
@@ -226,13 +268,21 @@ def completar_letra(
     total_saidas = (2 if settings.lyrics_location == "ambos" else 1) * (
         2 if settings.lyrics_format == "ambos" else 1
     )
+    # Teto total da faixa vale somando as saídas parciais, não por
+    # combinação: 4 saídas não podem virar 4 tetos seguidos.
+    prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
     if len(faltantes) == total_saidas:
-        resultado = buscar_e_gravar(settings, faixa, caminho, etapa=etapa)
+        resultado = buscar_e_gravar(
+            settings, faixa, caminho, etapa=etapa, tempo_maximo=max(0.0, prazo - time.monotonic())
+        )
     else:
         resultado = {"success": False, "source": None}
         for formato_falta, local_falta in faltantes:
+            restante = prazo - time.monotonic()
+            if restante <= 0:
+                break
             parcial = dataclasses.replace(settings, lyrics_location=local_falta, lyrics_format=formato_falta)
-            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa)
+            parcial_resultado = buscar_e_gravar(parcial, faixa, caminho, etapa=etapa, tempo_maximo=restante)
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
     restantes = saidas_faltantes(settings, caminho)

@@ -110,14 +110,17 @@ def _handler(gateway_falha=False, publica_falha=False, chamadas=None):
     return handler
 
 
-def test_gateway_primeiro_nao_chama_publica():
+def test_gateway_primeiro_publica_so_completa_metadados():
     chamadas: list[str] = []
     cliente = _cliente(_handler(chamadas=chamadas))
     faixa = cliente.faixa("3135556")
     assert faixa.titulo == "One More Time"
     assert cliente.ultima_fonte_catalogo == "gateway"
-    assert cliente.ultimo_fallback_catalogo == ""
-    assert not any("api.deezer.com" in url for url in chamadas)
+    # Faixa do gateway sem gênero/data/gravadora/UPC: pública só é
+    # chamada p/ completar metadados do álbum, nunca p/ substituir
+    # a faixa (handler devolve 404 e o gateway fica intacto).
+    publicas = [url for url in chamadas if "api.deezer.com" in url]
+    assert publicas and all("/album/302127" in url for url in publicas)
 
 
 def test_busca_e_album_pelo_gateway():

@@ -389,10 +389,10 @@ def organizar(
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue
-        if not etiqueta:
-            # Igual a downloader.pasta_album: marcador vazio não fica.
-            pasta_rel = pasta_rel.replace("[]", "").replace("[ ]", "").strip()
-            nome = nome.replace("[]", "").replace("[ ]", "").strip()
+        # Igual a downloader.pasta_album: marcador vazio não fica
+        # (``({year})`` sem ano virava ``Álbum ()`` na pasta).
+        pasta_rel = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", pasta_rel).split()).strip(" -")
+        nome = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", nome).split()).strip(" -")
         # Limpa cada parte e descarta as que esvaziam (".", "..", "..."):
         # nenhuma parte vazia pode virar barra inicial que escape da raiz
         # no os.path.join. Raiz da biblioteca só quando o formato pede

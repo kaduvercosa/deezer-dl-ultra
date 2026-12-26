@@ -129,6 +129,24 @@ def _limpar_nome(nome: str) -> str:
     return " ".join(limpo.split()).strip(" .")
 
 
+def _ano_faixa(faixa: Faixa) -> str:
+    if faixa.ano:
+        return str(faixa.ano)
+    trecho = (faixa.data or "")[:4]
+    return trecho if trecho.isdigit() else ""
+
+
+def _colapsar_vazios(texto: str) -> str:
+    """Marcador sem valor não fica: ``({year})`` sem ano some inteiro.
+
+    Sem isto a pasta/resumo mostravam ``Álbum ()`` quando o catálogo
+    não trazia o ano (foto de Eduardo).
+    """
+    texto = re.sub(r"\(\s*\)", "", texto)
+    texto = re.sub(r"\[\s*\]", "", texto)
+    return " ".join(texto.split()).strip(" -")
+
+
 def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
@@ -139,7 +157,7 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         "artist": faixa.artista,
         "album_artist": faixa.artista_album or faixa.artista,
         "album": faixa.album,
-        "year": faixa.ano or "",
+        "year": _ano_faixa(faixa),
         "id": faixa.id,
     }
     formato = settings.track_format
@@ -149,7 +167,7 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
         nome = f"{valores['track_number']}. {faixa.titulo}"
-    return _limpar_nome(nome) or faixa.id
+    return _limpar_nome(_colapsar_vazios(nome)) or faixa.id
 
 
 def artista_principal(nome: str) -> str:
@@ -167,7 +185,7 @@ def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> s
         "album_artist": artista_principal(faixa.artista_album or faixa.artista),
         "artist": faixa.artista,
         "album": faixa.album,
-        "year": faixa.ano or "",
+        "year": _ano_faixa(faixa),
         "quality_tag": quality_tag,
     }
     try:
@@ -184,8 +202,7 @@ def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> s
             pasta = ""
         if not pasta:
             pasta = f"{valores['album_artist']} - {faixa.album}".strip(" -")
-    if not quality_tag:
-        pasta = pasta.replace("[]", "").replace("[ ]", "").strip()
+    pasta = _colapsar_vazios(pasta)
     return os.path.join(settings.directory, _limpar_nome(pasta))
 
 

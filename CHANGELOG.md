@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Painel inicial com conteúdo igual qobuz/tidal (título, artista,
+  tipo, ano, gravadora, gênero, faixas, duração; faixa/playlist/
+  artista idem), buscando antes e reaproveitando no download.
+  Letra com orçamento por fonte e teto total de 45s por faixa,
+  com fallback nativo no vencimento, sem travar o lote. No
+  terminal, aviso de demora só como linha viva com flush em
+  demora real, sumindo ao terminar, sem permanente repetida.
+  Ano ausente não vira `()` na pasta/resumo (deriva da data
+  quando presente), igual no `organize`. Álbum/faixa/playlist do
+  gateway sem gênero/data/ano/gravadora/UPC completam na API
+  pública (1 requisição por álbum, sem apagar valor existente),
+  p/ tags, pasta, painel e tracklist sem Unknown Genre/Date.
+
 - Catálogo substituível: com ARL, gateway primeiro e API pública
   como fallback (`catalog_provider`); sem login, pública. Busca,
   faixa, álbum, artista, playlist e favoritos pelo gateway;
