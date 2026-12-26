@@ -5461,6 +5461,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         arquivos_tags: list[str] = []
         arquivos_rg: list[str] = []
         arquivos_catalogo: list[str] = []
+        progresso_capas = None
         quer_catalogo = quer_retag and not getattr(args, "offline", False)
         if quer_retag:
             progresso_tags, arquivos_tags, _pulados_tags = _progresso_retroativo(
@@ -5498,6 +5499,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     getattr(args, "force_covers", False) or not tem_capa(caminho_capa)
                 ):
                     arquivos_capas.append(caminho_capa)
+            if getattr(args, "force_covers", False):
+                # Capa forçada tem progresso próprio: retomada não
+                # recoloca no lote quem já teve a capa substituída
+                # nesta sequência (review devin PR #17).
+                progresso_capas, arquivos_capas, _pulados_capas = _progresso_retroativo(
+                    args, pasta, modo_tags + ":capas-forcadas", arquivos_capas, dry=dry
+                )
         candidatos = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo) | set(arquivos_capas)
         candidatos_retag = set(arquivos_tags) | set(arquivos_rg) | set(arquivos_catalogo)
         pulados = len(catalogo_tags) - len(candidatos_retag) if (quer_retag or calcular_rg) else 0
@@ -5517,7 +5525,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
             # prever o mesmo lote. Ordem de caminho dentro de
             # cada grupo (ordenação estável).
             usa_tentados = bool(getattr(args, "resume", False) or getattr(args, "incremental", False))
-            progressos = [p for p in (progresso_tags, progresso_catalogo, progresso_rg) if p is not None]
+            progressos = [
+                p
+                for p in (progresso_tags, progresso_catalogo, progresso_rg, progresso_capas)
+                if p is not None
+            ]
 
             def _prioridade_lote(caminho: str) -> int:
                 if usa_tentados and any(p.ja_tentado(caminho) for p in progressos):
@@ -5544,6 +5556,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 progresso_tags.marcar(caminho)
             if pronto_cat and progresso_catalogo is not None:
                 progresso_catalogo.marcar(caminho)
+            if progresso_capas is not None:
+                progresso_capas.marcar(caminho)
 
         def _ao_processar_catalogo(caminho: str) -> None:
             if dry:
