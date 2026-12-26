@@ -244,3 +244,55 @@ def test_dl_atalho_etapas_reais_e_resumo_com_nome(tmp_path, monkeypatch, capsys)
     assert "Baixada: Daft Punk — One More Time" in saida
     # Texto final puro: sem caixa/ANSI/painel do terminal.
     assert "\x1b[" not in saida and "ÁLBUM" not in saida
+
+
+def test_flags_guardadas_canonicaliza_abreviacao_e_anexado() -> None:
+    """Devin PR: --dry-r e -q0 que o parser aceita não se perdem."""
+    import argparse
+
+    from deezer_dl.cli import _flags_guardadas
+
+    args = argparse.Namespace(_argv_bruto=["fila", "baixar", "--dry-r", "-q0", "--quality=2"])
+    assert _flags_guardadas(args) == ["--dry-run", "-q", "0", "--quality=2"]
+
+
+def test_item_padrao_nao_herda_perfil_da_rodada() -> None:
+    """Devin PR: item do perfil padrão baixa no padrão, não no da rodada."""
+    import argparse
+
+    from deezer_dl.cli import _args_item_deezer
+
+    args = argparse.Namespace(perfil="outro", tag_only=False, no_sentinel=False)
+    item = {"link": "https://www.deezer.com/track/1", "perfil": "", "flags": []}
+    assert _args_item_deezer(args, item, []).perfil == ""
+
+
+def test_delegado_dry_run_sem_programa_nao_mexe_na_fila(tmp_path, monkeypatch) -> None:
+    """Devin PR: dry-run delegado sem programa não marca falhou."""
+    import argparse
+    import json as _json
+
+    from deezer_dl.cli import _delegar_item_fila
+
+    caminho = tmp_path / "000001-qobuz.json"
+    caminho.write_text(_json.dumps({"link": "https://www.qobuz.com/album/x"}), encoding="utf-8")
+    item = {
+        "programa": "qobuz",
+        "link": "https://www.qobuz.com/album/x",
+        "nome": "A — B",
+        "perfil": "",
+        "flags": [],
+        "caminho": str(caminho),
+    }
+    monkeypatch.setattr("shutil.which", lambda _nome: None)
+    codigo = _delegar_item_fila(
+        argparse.Namespace(tag_only=False, no_sentinel=False),
+        item,
+        indice=1,
+        total=1,
+        atalho=False,
+        flags_rodada=["--dry-run"],
+    )
+    assert codigo == 1
+    assert caminho.exists()  # continua pendente, sem .falhou
+    assert not list(tmp_path.glob("*.falhou"))

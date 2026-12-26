@@ -91,18 +91,30 @@ def _comando_nome(links: list[str]) -> int:
     código 0 (contrato da porta leve dos irmãos); link não
     reconhecido é erro de uso do item, código 1.
     """
-    from deezer_dl.api.referencia import parse_referencia
+    from deezer_dl.api.referencia import eh_link_curto, parse_referencia
 
     tipos = {"album": "ÁLBUM", "track": "FAIXA", "playlist": "PLAYLIST", "artist": "ARTISTA"}
     codigo = 0
     for link in links:
+        alvo = link
+        if eh_link_curto(link):
+            # Link curto compartilhado: resolve o destino antes de
+            # interpretar (buscar_nome já resolvia; o rótulo também).
+            try:
+                from deezer_dl.api.cliente import ClienteDeezer
+
+                alvo = ClienteDeezer().resolver_link_curto(link)
+            except Exception as exc:
+                print(f"Link não reconhecido: {link} ({exc})", file=sys.stderr)
+                codigo = 1
+                continue
         try:
-            ref = parse_referencia(link)
+            ref = parse_referencia(alvo)
         except Exception as exc:
             print(f"Link não reconhecido: {link} ({exc})", file=sys.stderr)
             codigo = 1
             continue
-        nome = buscar_nome(link)
+        nome = buscar_nome(alvo)
         rotulo = tipos.get(ref.tipo, ref.tipo.upper() or "LINK")
         print(f"[ DEEZER · {rotulo} ] {nome or ref.track_id or ref.id}")
         if not nome and ultimo_erro():

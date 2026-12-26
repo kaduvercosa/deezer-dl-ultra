@@ -3632,12 +3632,27 @@ def _flags_guardadas(args: argparse.Namespace) -> list[str]:
     indice = 0
     while indice < len(bruto):
         token = bruto[indice]
-        nome, igual, _valor = token.partition("=")
+        nome, igual, valor = token.partition("=")
+        if nome not in mapa and nome.startswith("--") and len(nome) > 2:
+            # Abreviação longa que o argparse aceita (--dry-r):
+            # canonicaliza p/ a flag real, senão o baixar a perde.
+            candidatas = [opcao for opcao in mapa if opcao.startswith(nome)]
+            if len(candidatas) == 1:
+                nome = candidatas[0]
+                token = nome + (f"={valor}" if igual else "")
         if nome in mapa:
             flags.append(token)
             if mapa[nome] and not igual and indice + 1 < len(bruto):
                 flags.append(bruto[indice + 1])
                 indice += 1
+        elif token.startswith("-") and not token.startswith("--") and len(token) > 2:
+            # Valor anexado/combinado que o argparse aceita
+            # (-q0, -q=0): separa flag e valor p/ guardar fiel.
+            curta = token[:2]
+            if curta in mapa and mapa[curta]:
+                flags += [curta, token[2:].lstrip("=")]
+            elif all(f"-{letra}" in mapa and not mapa[f"-{letra}"] for letra in token[1:]):
+                flags += [f"-{letra}" for letra in token[1:]]
         indice += 1
     return flags
 
@@ -3714,7 +3729,7 @@ def _args_item_deezer(
         args_item = _parser().parse_args(argv)
     except SystemExit:
         args_item = _parser().parse_args(["dl", str(item["link"]), *flags_rodada])
-    args_item.perfil = str(item.get("perfil") or "") or (getattr(args, "perfil", "") or "")
+    args_item.perfil = str(item.get("perfil") or "")
     for atributo in ("tag_only", "no_sentinel"):
         if getattr(args, atributo, False):
             setattr(args_item, atributo, True)
@@ -3746,6 +3761,10 @@ def _delegar_item_fila(
     dono = str(item["programa"])
     link = str(item["link"])
     nome_item = str(item.get("nome") or "")
+    # Simulação/só-tags decididos antes de resolver o programa:
+    # nenhum ramo deles grava estado na fila (nem programa ausente).
+    simulacao = "--dry-run" in (flags_rodada or []) or "--dry-run" in _flags_do_item(item)
+    so_tags = bool(getattr(args, "tag_only", False))
     comando: list[str] | None = None
     motivo_ausente = ""
     try:
@@ -3772,9 +3791,16 @@ def _delegar_item_fila(
             atalho_mod.registrar_falha(nome_item or link, motivo, programa=dono)
         else:
             print(f"[!] {nome_item or link}: {motivo}", file=sys.stderr)
-        _mover_item_fila(item, "falhou", erro=motivo)
+        if not simulacao and not so_tags:
+            _mover_item_fila(item, "falhou", erro=motivo)
         return 1
     argv = [*comando, "dl", link, *_flags_do_item(item), *(flags_rodada or [])]
+    # Restrições da rodada valem também p/ o dono: --tag-only nunca
+    # vira download normal no programa delegado.
+    if so_tags:
+        argv.append("--tag-only")
+    if getattr(args, "no_sentinel", False):
+        argv.append("--no-sentinel")
     perfil = str(item.get("perfil") or "")
     if perfil:
         argv += ["--perfil", perfil]
@@ -3800,12 +3826,12 @@ def _delegar_item_fila(
             atalho_mod.registrar_falha(nome_item or link, motivo, programa=dono)
         else:
             print(f"[!] {nome_item or link}: {motivo}", file=sys.stderr)
-        _mover_item_fila(item, "falhou", erro=motivo)
+        if not simulacao and not so_tags:
+            _mover_item_fila(item, "falhou", erro=motivo)
         return 1
     if atalho:
         _registrar_delegado_atalho(dono, item, saida, erro_texto, codigo)
-    simulacao = "--dry-run" in (flags_rodada or []) or "--dry-run" in _flags_do_item(item)
-    if simulacao:
+    if simulacao or so_tags:
         return codigo
     if codigo == 0:
         try:
@@ -4121,7 +4147,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             # falha nem apagar falhas anteriores do lote.
             if codigo_item == 3:
                 pass
-            elif not getattr(args, "dry_run", False) and not getattr(args_item, "tag_only", False):
+            elif not getattr(args_item, "dry_run", False) and not getattr(args_item, "tag_only", False):
                 if codigo_item == 0:
                     try:
                         os.remove(str(item["caminho"]))
