@@ -1474,8 +1474,14 @@ def completar_letra(
         and hasattr(cliente, "buscar_letra")
         and bool(getattr(cliente, "pode_buscar_letra", True))
     )
-    reserva = min(RESERVA_NATIVA_S, TEMPO_MAXIMO_LETRA_S / 2) if tem_nativa else 0.0
-    prazo_cascata = prazo - reserva
+    # Nativa já é a 1ª fonte da cascata (igual qobuz/tidal): sem
+    # reserva separada cortando a cascata. Orçamento deezer
+    # nomeado: 15s/fonte (network_budget do núcleo) dentro do
+    # prazo total de 45s/faixa (total_budget quando o núcleo
+    # aceita); reserva sincronizada entregue no vencimento, nunca
+    # retida além dele. RESERVA_NATIVA_S só p/ plana em cache
+    # após cascata expirada.
+    prazo_cascata = prazo
     resultado: dict[str, Any] = {"success": False, "source": None}
     if expirada:
         resultado = {
@@ -1555,6 +1561,12 @@ def completar_letra(
 
         restante_nativa = prazo - time.monotonic()
         texto, sincronizada = "", False
+        if restante_nativa <= 0 and not resultado.get("success"):
+            resultado = {
+                **resultado,
+                "letra_tempo_esgotado": True,
+                "error": resultado.get("error") or f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+            }
         if restante_nativa > 0:
             fio_nativo = threading.Thread(target=_buscar_nativa, name="dzdl-letra-nativa", daemon=True)
             with vigiar(

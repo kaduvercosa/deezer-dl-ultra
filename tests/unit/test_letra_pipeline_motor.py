@@ -443,3 +443,24 @@ def test_provedor_deezer_primeiro_sincronizada_e_cache():
     assert motor._provider_deezer(None) is None  # plana só na reserva
     motor.definir_nativa(None, "44")
     assert motor._provider_deezer(None) is None  # sem login: cascata segue
+
+
+def test_orcamento_e_ranks_iguais_irmaos():
+    import importlib
+
+    real = importlib.reload(servico)
+    # Orçamento nomeado: 15s/fonte dentro de 45s total/faixa.
+    assert real.LYRICS_NETWORK_BUDGET == 15.0
+    assert real.TEMPO_MAXIMO_LETRA_S == 45.0
+    motor = object.__new__(real.MotorLetras)
+    ranks = motor.PROVIDER_RANKS
+    assert ranks["_provider_deezer"] == 2
+    for nome in ("lrcred", "betterlyrics", "binilyrics", "lyricsplus", "simpmusic", "unison"):
+        assert ranks[f"_provider_{nome}"] == 3, nome
+    assert ranks["_provider_musixmatch"] == 4
+    for nome in ("lrclib", "kugou", "megalobiz"):
+        assert ranks[f"_provider_{nome}"] == 5, nome
+    # Nativa busca tradução (reserva), mas não traduz (igual tidal).
+    assert "_provider_deezer" in motor.TRANSLATION_SEEKERS
+    assert "_provider_deezer" not in motor.TRANSLATING_PROVIDERS
+    assert Settings().only_synced_lyrics is True
