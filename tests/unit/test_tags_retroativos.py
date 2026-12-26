@@ -342,3 +342,67 @@ def test_tags_falha_album_nao_bloqueia_proximo_lote(tmp_path, monkeypatch):
     assert _tags(str(raiz / "b.mp3"))["date"] == ["2026-01-10"]
     # Terceiro lote tenta a.mp3 de novo (elegível, sem checkpoint).
     assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+
+
+class _ClienteAlbumQuebrado:
+    def __init__(self):
+        self.consultas_album = 0
+        self.faixas_consultadas: list[str] = []
+
+    def faixa(self, faixa_id):
+        self.faixas_consultadas.append(faixa_id)
+        return Faixa(
+            id=faixa_id,
+            titulo="Faixa",
+            artista="Artista",
+            album="Álbum A",
+            album_id="9",
+            isrc="BRXXX2600001",
+        )
+
+    def album_info(self, album_id):
+        self.consultas_album += 1
+        raise RuntimeError("404")
+
+
+def test_tags_replaygain_pendente_nao_bloqueia_catalogo(tmp_path, monkeypatch):
+    importlib.reload(cli)
+    from deezer_dl.tags import replaygain
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1")
+    _mp3(raiz / "b.mp3", deezer_id="")
+    cliente = _ClienteAlbumQuebrado()
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: cliente)
+    monkeypatch.setattr(
+        replaygain,
+        "_medir_padrao",
+        lambda c, *, ffmpeg_location="", tolerante=False: (None, "FFmpeg não encontrado"),
+    )
+    comando = ["tags", str(raiz), "--incremental", "--limit", "1", "--calcular-replaygain"]
+    assert cli.main(comando) == 0  # a.mp3: catálogo falha, RG pendente
+    assert cliente.consultas_album == 1
+    assert cli.main(comando) == 0  # b.mp3: sem ID, RG pendente
+    assert cliente.consultas_album == 1
+    assert cli.main(comando) == 0  # a.mp3 volta a consultar o catálogo
+    assert cliente.consultas_album == 2
+
+
+def test_tags_dry_run_sem_retomada_escolhe_mesmo_lote(tmp_path, monkeypatch):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1")
+    _mp3(raiz / "b.mp3", deezer_id="2")
+    cliente = _ClienteAlbumQuebrado()
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: cliente)
+    # Deixa tentativa registrada em a.mp3.
+    assert cli.main(["tags", str(raiz), "--incremental", "--limit", "1"]) == 0
+    cliente.faixas_consultadas.clear()
+    # Sem retomada, simulação e real começam do zero: mesmo lote.
+    assert cli.main(["tags", str(raiz), "--limit", "1", "--dry-run"]) == 0
+    assert cliente.faixas_consultadas == ["1"]
+    cliente.faixas_consultadas.clear()
+    assert cli.main(["tags", str(raiz), "--limit", "1"]) == 0
+    assert cliente.faixas_consultadas == ["1"]

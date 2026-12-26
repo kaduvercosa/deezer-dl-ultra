@@ -4714,13 +4714,18 @@ def _cmd_local(args: argparse.Namespace) -> int:
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
         catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
-            # Quem já tentou o catálogo e falhou vai p/ o fim da
-            # fila do lote: continua elegível, mas não bloqueia
-            # álbuns disponíveis (review devin PR #13). Tentado
-            # já passou por um lote inteiro (local incluído);
-            # ordem de caminho dentro de cada grupo (estável).
+            # Quem já tentou alguma etapa e ficou pendente vai
+            # p/ o fim da fila do lote: continua elegível, mas
+            # não bloqueia os demais (review devin PR #13).
+            # Sem retomada, a execução real descarta tentativas
+            # anteriores (comecar limpa): a simulação idem, p/
+            # prever o mesmo lote. Ordem de caminho dentro de
+            # cada grupo (ordenação estável).
+            usa_tentados = bool(getattr(args, "resume", False) or getattr(args, "incremental", False))
+            progressos = [p for p in (progresso_tags, progresso_catalogo, progresso_rg) if p is not None]
+
             def _prioridade_lote(caminho: str) -> int:
-                if progresso_catalogo is not None and progresso_catalogo.ja_tentado(caminho):
+                if usa_tentados and any(p.ja_tentado(caminho) for p in progressos):
                     return 1
                 return 0
 
@@ -4769,7 +4774,11 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 progresso_tags.marcar(caminho)
 
         def _ao_processar(caminho: str, erro: bool) -> None:
-            if erro or dry:
+            if dry:
+                return
+            if erro:
+                if progresso_tags is not None:
+                    progresso_tags.marcar_tentado(caminho)
                 return
             with trava_prontos:
                 tags_prontos.add(caminho)
@@ -4869,8 +4878,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
             def _ao_processar_rg(caminho: str, estado: str) -> None:
                 # Só válido/gravado vira checkpoint; pendente (sem
                 # FFmpeg) e erro ficam p/ a próxima execução
-                # (review devin PR #8).
-                if dry or estado not in ("valido", "gravado"):
+                # (review devin PR #8), registrados como tentativa
+                # p/ não bloquear o lote (review devin PR #13).
+                if dry:
+                    return
+                if estado not in ("valido", "gravado"):
+                    if progresso_rg is not None:
+                        progresso_rg.marcar_tentado(caminho)
                     return
                 if progresso_rg is not None:
                     progresso_rg.marcar(caminho)
