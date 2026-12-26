@@ -337,7 +337,8 @@ def test_devin_backup_permissao_e_export_proxy(tmp_path, monkeypatch, capsys):
     import os
     import stat
 
-    assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
+    if os.name != "nt":  # Windows não tem modo POSIX
+        assert stat.S_IMODE(os.stat(backup).st_mode) == 0o600
 
 
 def test_devin_update_clone_sem_raiz_nao_roda_git(tmp_path, monkeypatch, capsys):
