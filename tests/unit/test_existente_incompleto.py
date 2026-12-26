@@ -860,3 +860,17 @@ def test_devin_ttml_manual_nao_sobrescreve_por_origem_lrc(tmp_path, monkeypatch)
     assert estado == "existente"
     assert "manual" in motivo or "sem origem" in motivo
     assert open(ttml, encoding="utf-8").read() == "<tt>manual sem tempos</tt>"
+
+
+def test_devin_lyrics_sem_exigir_sincronia_nao_falha(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=False, fonte="Genius")
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/embutida",
+    )
+    settings = _settings(tmp_path, synced_lyrics=False, only_synced_lyrics=False)
+    estado, _motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "existente"
