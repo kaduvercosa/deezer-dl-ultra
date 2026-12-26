@@ -529,6 +529,27 @@ def registrar(resultados: list) -> None:
         )
 
 
+def registrar_aviso(nome: str, aviso: str) -> None:
+    """Nome + aviso no resumo total, sem contar como faixa baixada.
+
+    P/ search/lucky/sync/import no Atalho: nada encontrado, órfã
+    movida p/ ``_removidas/`` e já sincronizada aparecem com o nome
+    no resumo, sem inflar baixadas/existentes/falhas.
+    """
+    if nome:
+        _ITENS.append(
+            {
+                "nome": nome,
+                "estado": "aviso",
+                "qualidade_real": "",
+                "aviso": aviso,
+                "erro": "",
+                "programa": "deezer",
+                "detalhe_estado": "",
+            }
+        )
+
+
 def registrar_falha(nome: str, erro: str, *, programa: str = "deezer") -> None:
     """Falha antes do plano (link/login/catálogo): entra no resumo.
 
@@ -617,13 +638,15 @@ def resumo_texto() -> str:
                 if detalhe
                 else f"{rotulos[item['estado']]}: {nome}"
             )
+        elif item["estado"] == "aviso":
+            linhas.append(f"Aviso: {nome} — {item['aviso']}" if item.get("aviso") else f"Aviso: {nome}")
         elif item["estado"] == "existente":
             detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
             linhas.append(f"Existente: {nome}{detalhe}")
         else:
             detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
             linhas.append(f"Baixada: {nome}{detalhe}")
-        if item.get("aviso") and item["estado"] != "falha":
+        if item.get("aviso") and item["estado"] not in ("falha", "aviso"):
             linhas.append(f"Aviso: {nome} — {item['aviso']}")
     return "\n".join(linhas)
 
