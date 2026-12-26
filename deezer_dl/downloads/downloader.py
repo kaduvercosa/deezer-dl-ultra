@@ -1721,7 +1721,7 @@ async def baixar_plano(
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[str], None] | None = None,
-    buscar_capas: Callable[[], dict[str, tuple[bytes, str]]] | None = None,
+    buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
     progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
     cancelar: threading.Event | None = None,
@@ -1750,7 +1750,15 @@ async def baixar_plano(
         from concurrent.futures import ThreadPoolExecutor
 
         executor_capas = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dzdl-capas")
-        futuro_capas = executor_capas.submit(buscar_capas)
+        try:
+            aceita_cancelar = "cancelar" in inspect.signature(buscar_capas).parameters
+        except (TypeError, ValueError):
+            aceita_cancelar = False
+        futuro_capas = (
+            executor_capas.submit(buscar_capas, evento_cancelar)
+            if aceita_cancelar
+            else executor_capas.submit(buscar_capas)
+        )
 
     def capa_do_album(album_id: str) -> tuple[bytes | None, str]:
         if futuro_capas is not None:

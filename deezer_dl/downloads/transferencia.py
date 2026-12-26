@@ -65,6 +65,7 @@ __all__ = [
     "baixar_url_controlado",
     "formatar_bytes",
     "formatar_progresso",
+    "retry_after_segundos",
 ]
 
 _STATUS_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -186,7 +187,8 @@ class _FalhaTentativa(Exception):
         self.status = status
 
 
-def _retry_after(headers: httpx.Headers, teto: float) -> float | None:
+def retry_after_segundos(headers: httpx.Headers, teto: float) -> float | None:
+    """``Retry-After`` em segundos ou data HTTP, limitado ao teto."""
     bruto = (headers.get("retry-after") or "").strip()
     if not bruto:
         return None
@@ -487,7 +489,7 @@ def _tentativa(
                 raise _FalhaTentativa(
                     "limite" if status == 429 else "servidor",
                     f"HTTP {status}",
-                    retry_after=_retry_after(resposta.headers, pol.retry_after_teto_s),
+                    retry_after=retry_after_segundos(resposta.headers, pol.retry_after_teto_s),
                     status=status,
                 )
             if status == 416 and retomando:
@@ -498,12 +500,14 @@ def _tentativa(
                     r"bytes\s+\*/(\d+)", resposta.headers.get("content-range", ""), re.IGNORECASE
                 )
                 total_416 = int(faixa_416.group(1)) if faixa_416 else estado_total()
-                if total_416 is not None and len(buffer) == total_416:
+                conhecido = estado_total()
+                if total_416 is not None and len(buffer) == total_416 and conhecido in (None, total_416):
                     definir_total(total_416)
                     return  # completo provado, não inferido
-                if total_416 is not None and len(buffer) < total_416:
-                    definir_total(total_416)
-                    raise _FalhaTentativa("interrompido", "confirmado que falta trecho, retomando")
+                # Total divergente do conhecido: os bytes são prefixo
+                # de outra versão. Falta trecho mas o servidor recusou
+                # este Range: repetir o mesmo pedido não avança. Nos
+                # dois casos descarta e recomeça sem Range.
                 buffer.clear()
                 definir_total(None)
                 definir_etag("")
@@ -561,6 +565,10 @@ def _tentativa(
                 total = None  # content-length é do corpo codificado
             definir_total(total)
             definir_etag((resposta.headers.get("etag") or "").strip())
+            # Janela de ritmo é desta tentativa: amostras da conexão
+            # anterior (parada + espera) abortavam retomada saudável
+            # no primeiro bloco (review devin PR #22).
+            janela.clear()
             if ao_responder is not None:
                 ao_responder(dict(resposta.headers))
             emitir("baixando", "retomando" if retomando and status == 206 else "", True)

@@ -624,3 +624,126 @@ def test_cli_progresso_json_e_marcos_do_atalho(tmp_path, monkeypatch, capsys):
     cli.atalho_mod._CONTAGEM.clear()
     cli.atalho_mod._CONTAGEM.update(contagem_antes)
     cli.atalho_mod._ITENS[:] = itens_antes
+
+
+def test_retomada_saudavel_nao_aborta_pela_janela_da_tentativa_anterior():
+    # Devin PR #22: amostras da conexão parada não podem abortar a
+    # retomada no primeiro bloco.
+    relogio = _Relogio()
+    pedidos: list[httpx.Request] = []
+
+    class _LentoDepoisCai(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"x" * 1024
+            relogio.t += 15
+            yield b"x" * 1024
+            relogio.t += 20
+            raise httpx.ReadTimeout("sem dados")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pedidos.append(request)
+        if len(pedidos) == 1:
+            return httpx.Response(200, headers={"content-length": str(len(_CORPO))}, stream=_LentoDepoisCai())
+        return _resposta_parcial(request)
+
+    assert _baixar(handler, relogio=relogio) == _CORPO
+    assert len(pedidos) == 2
+
+
+def test_416_total_divergente_descarta_prefixo_de_outra_versao():
+    pedidos: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pedidos.append(request)
+        if len(pedidos) == 1:
+            return httpx.Response(200, headers={"content-length": "240000"}, content=b"a" * 80_000)
+        if len(pedidos) == 2:
+            return httpx.Response(416, headers={"content-range": "bytes */80000"}, content=b"")
+        assert "range" not in request.headers
+        return httpx.Response(200, headers={"content-length": "80000"}, content=b"b" * 80_000)
+
+    assert _baixar(handler) == b"b" * 80_000
+
+
+def test_416_com_falta_recomeca_sem_range_em_vez_de_repetir_recusado():
+    pedidos: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pedidos.append(request)
+        if len(pedidos) == 1:
+            return httpx.Response(200, headers={"content-length": "80000"}, content=b"a" * 20_000)
+        if len(pedidos) == 2:
+            return httpx.Response(416, headers={"content-range": "bytes */80000"}, content=b"")
+        assert "range" not in request.headers
+        return httpx.Response(200, headers={"content-length": "80000"}, content=b"a" * 80_000)
+
+    assert _baixar(handler) == b"a" * 80_000
+    assert len(pedidos) == 3
+
+
+def test_media_api_cooldown_retry_after_data_vale_proximo_formato(monkeypatch):
+    import email.utils
+    import time as time_mod
+
+    pedidos = 0
+    dormiu: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal pedidos
+        pedidos += 1
+        if pedidos <= 3:
+            data = email.utils.formatdate(time_mod.time() + 20, usegmt=True)
+            return httpx.Response(429, headers={"retry-after": data}, content=b"limite")
+        return httpx.Response(
+            200,
+            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/z"}]}]}]},
+        )
+
+    gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
+    gw._usuario = UsuarioGateway(id="1", name="Teste", license_token="licenca")
+    gw._api_token = "token-de-teste"
+    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", lambda s: dormiu.append(s))
+    # FLAC esgota com cooldown; MP3 seguinte espera o cooldown antes.
+    assert gw.get_track_url("token", "FLAC", faixa_id="123") is None
+    assert gw.get_track_url("token", "MP3_320", faixa_id="123") == "https://cdn.exemplo/z"
+    assert sum(dormiu) >= 15  # respeitou a data, não repetiu em 0,5s
+
+
+def test_media_api_cancelamento_interrompe_espera(monkeypatch):
+    cancelar = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"retry-after": "30"}, content=b"limite")
+
+    gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
+    gw._usuario = UsuarioGateway(id="1", name="Teste", license_token="licenca")
+    gw._api_token = "token-de-teste"
+
+    def dormir_e_cancelar(_s: float) -> None:
+        cancelar.set()
+
+    monkeypatch.setattr("deezer_dl.api.gateway.time.sleep", dormir_e_cancelar)
+    with pytest.raises(TransferenciaCancelada):
+        gw.get_track_url("token", "FLAC", faixa_id="123", cancelar=cancelar)
+
+
+def test_capas_canceladas_nao_iniciam_nem_baixam(tmp_path):
+    from deezer_dl.downloads.capa import capas_do_plano
+
+    class _ClienteCapa:
+        chamadas = 0
+
+        def baixar_capa(self, url, *, cancelar=None):
+            self.chamadas += 1
+            return b"capa"
+
+    cliente = _ClienteCapa()
+    settings = Settings(directory=str(tmp_path), quality=2)
+    faixas = [
+        Faixa(id=str(i), titulo="T", artista="A", album="Álbum", album_id=f"a{i}", capa_url="https://x/c.jpg")
+        for i in range(4)
+    ]
+    cancelar = threading.Event()
+    cancelar.set()
+    assert capas_do_plano(settings, cliente, faixas, cancelar=cancelar) == {}
+    assert cliente.chamadas == 0

@@ -1270,13 +1270,14 @@ def _executar_plano(
     if not dry_run and plano.faixas and (settings.embed_art or settings.save_cover_file):
         from deezer_dl.downloads.capa import capas_do_plano
 
-        def buscar_capas() -> dict[str, tuple[bytes, str]]:
+        def buscar_capas(cancelar=None) -> dict[str, tuple[bytes, str]]:
             capas = capas_do_plano(
                 settings,
                 cliente,
                 plano.faixas,
                 trabalhadores=settings.max_workers,
                 salvas=plano.capas_salvas,
+                cancelar=cancelar,
             )
             if not capas and capa_url:
                 conteudo = _capa_do_lote(cliente, capa_url, settings)

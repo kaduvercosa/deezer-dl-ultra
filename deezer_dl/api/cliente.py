@@ -1206,6 +1206,7 @@ class ClienteDeezer:
                     track_data,
                     qualidade,
                     allow_fallback=allow_fallback,
+                    cancelar=cancelar,
                 )
                 with self._entregas_trava:
                     self.ultimas_entregas_stream[faixa.id] = {
