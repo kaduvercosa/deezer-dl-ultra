@@ -1,0 +1,102 @@
+---
+name: deezer-dl-ultra
+description: Guia de atualização do deezer-dl-ultra (CLI em Python sobre o ultra-core para catálogo, conta ARL/OAuth, download completo e prévia oficial do Deezer, com tags, capa Apple e letras). Leia antes de alterar deezer_dl/, catálogo gateway ou API pública, login, qualidade ou entitlement, capa, letras, fila, Atalho, inspect, tags, testes, CI ou README deste repositório.
+---
+
+# deezer-dl-ultra - guia de atualização
+
+Camada curta; a memória oficial é o [SKILL.md da raiz](../../SKILL.md) e
+as regras comuns estão em
+[ultra-compartilhado](https://github.com/kaduvercosa/ultra-core/blob/master/skills/ultra-compartilhado/SKILL.md).
+Mapa de módulos e comandos em
+[arquitetura e comandos](references/arquitetura-e-comandos.md).
+Comandos do usuário em [docs/COMANDOS.md](../../docs/COMANDOS.md), login em
+[docs/LOGIN.md](../../docs/LOGIN.md) e integração em
+[docs/INTEGRACAO_ULTRA_CORE.md](../../docs/INTEGRACAO_ULTRA_CORE.md).
+
+## O que é
+
+Pacote `deezer-dl-ultra` (import `deezer_dl`), comandos `dzdl` e
+`deezer-dl` (também `python -m deezer_dl`), sobre
+`ultra-core>=0.10.6,<0.11`, Python puro 3.10-3.15, branch padrão `main`
+(os irmãos usam `master`: confira antes de abrir PR ou linkar). Mesmo
+nível e organização do qobuz/tidal: painéis com `accent_color`, assistente
+em 6 etapas, terminal igual ao qobuz, letras nos arquivos. Ainda sem
+publicação: versão do código 0.1.0 na última sincronização, lançamento é
+decisão do dono e nada se anuncia como lançado antes disso. A integração
+com o `udl` (fila/Atalho/nome/retry reconhecendo Deezer) está na `master`
+do ultra-core depois da 0.10.6 publicada; confira ao vivo o que o núcleo
+instalado conhece.
+
+## Específico do Deezer (não generalizar para os irmãos)
+
+- **Mecanismo do dono intocado**: ARL, gateway, login pelo navegador e
+  descriptografia são código do Eduardo na `main`; paridade e rebase
+  preservam sem tocar nem "melhorar" esse mecanismo sem pedido explícito
+  dele (formatação mecânica do Ruff é a única exceção, sem mudar lógica).
+  Com ARL, download completo conforme o plano; sem ARL, prévia oficial de
+  30 s com `--preview`; sem os dois, erro claro por faixa, sentinela e
+  `retry` coerentes, dry-run sem gravar nada.
+- **Catálogo substituível** (`catalog_provider=gateway,publica`): com ARL,
+  gateway primeiro para busca, faixa, álbum, artista, playlist e
+  favoritos, API pública só como fallback avisado; sem login, pública.
+  Chart e prévia seguem na pública, sem rota provada no gateway. A API
+  pública pode parar em 2027 (aviso no doctor): não construir caminho novo
+  só sobre ela, e não inventar método de gateway não provado.
+- **Qualidade e entitlement tri-state**: tier pedido 0/1/2/3 nunca é
+  promessa; 3 é teto Hi-Res até 24/192 pedindo o formato conhecido da API,
+  sem campo inventado. HQ/lossless/Hi-Res (`can_stream_hires`) só se afirma
+  quando a resposta prova; ausente, OAuth ou sessão antiga é "não
+  confirmado", nunca padrão baixo. Veredito, pasta e tags só pelo arquivo
+  sondado; erro da qualidade maior aparece classificado, sem falso sucesso
+  nem fallback silencioso; fallback de qualidade avisa. Canário com
+  credenciais reais é do dono no a-Shell
+  (`dzdl doctor --canario-qualidade "LINK"`), fora do CI.
+- **DRM**: detectado, para com motivo claro, sem contorno e sem derrubar o
+  restante legítimo do lote. Headers de diagnóstico só por allowlist
+  sanitizada, sem URL assinada nem segredo.
+- **Capa Apple padrão**: `cover_priority` padrão `apple,deezer`, capa do
+  Deezer só como última opção, com motivo conciso quando a Apple recusa e
+  prova pelo total real do álbum. Painel mostra a fonte real da capa.
+- **Login**: ARL é credencial de sessão sensível, nunca com eco, em chat,
+  log ou argumento; OAuth oficial de desenvolvedor é só leitura e o secret
+  nunca é gravado. Caminhos de config/credenciais seguem a matriz dos
+  irmãos (a-Shell em `Documents/.deezer-dl-ultra`), com autocorreção de
+  container iOS antigo igual aos outros.
+- **Origem e homônimos**: `DEEZER_ID` nas tags é a identidade; destino é
+  reservado por faixa antes do lote e existente de outro ID nunca é pulado
+  nem retagado. Sentinela guarda contexto, posição e nome para o `retry`
+  retomar na pasta e no modo originais.
+
+## Validar
+
+```sh
+pip install -e ".[dev-full]"
+pytest
+ruff check .
+ruff format --check .
+mypy deezer_dl
+vulture
+```
+
+CI igual aos irmãos: Ubuntu Python 3.10-3.15 (cobertura só na perna 3.12),
+Windows em push/PR, macOS só semanal/manual, Ruff unificado, mypy/Vulture,
+build e canário diário da API pública sem conta. Cobertura com piso no
+`pyproject.toml` (`fail_under = 70` na última sincronização) e meta no
+`codecov.yml`: melhorar com teste de verdade, nunca baixar. Modelos em
+`docs/ci-colavel/` byte a byte com `.github/workflows/` têm teste próprio.
+Linha temporária ("buscando Letra", "Aguardando") só em demora real, com
+flush e sumindo depois; no terminal do deezer, sem linha permanente de
+demora.
+
+## Ao entregar
+
+Atualize esta skill se arquitetura/comando/comportamento mudar, o
+[SKILL.md da raiz](../../SKILL.md) (seções afetadas + registro),
+[README](../../README.md) quando visível ao usuário, docs e fonte da wiki
+em `docs/wiki/` (nomes com acentuação correta) sem publicar wiki antes de
+lançamento, e o [CHANGELOG](../../CHANGELOG.md) em "Em desenvolvimento".
+Há PRs de paridade em andamento tocando README, CHANGELOG e SKILL: confira
+os abertos antes de editar esses arquivos e documente conflito possível no
+PR. Merge só com tudo verde e devin resolvido; lançamento, tag e wiki só
+com decisão do dono.

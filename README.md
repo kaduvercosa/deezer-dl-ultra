@@ -137,6 +137,8 @@ pip install -e ".[dev-full]"   # pytest, "ruff>=0.17.8", mypy, vulture
 pre-commit install             # hooks do Ruff (.pre-commit-config.yaml)
 ```
 
+Para acelerar atualizações, as skills do projeto ficam em [`skills/`](skills/README.md): o específico deste programa aqui e as regras compartilhadas dos programas ultra no ultra-core.
+
 CI igual aos irmãos: testes Ubuntu Python 3.10–3.15 (cobertura só na
 perna 3.12), Windows 3.10/3.13 em push/PR e macOS só no semanal/manual,
 Ruff unificado (lint + formato; correção só no disparo manual),

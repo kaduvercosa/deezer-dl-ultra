@@ -2,6 +2,12 @@
 
 ## Em desenvolvimento
 
+- Pasta `skills/` do projeto (sem mudança de comportamento nem de
+  versão): skill curta do deezer-dl-ultra com arquitetura/comandos e
+  ponte para a skill compartilhada dos programas ultra no ultra-core,
+  para acelerar atualizações sem duplicar as regras comuns. README e
+  SKILL apontam para ela; segue sem lançamento.
+
 - `tags` retroativo igual irmãos: além da normalização local,
   busca no catálogo por DEEZER_ID (agrupado por álbum) e grava
   gênero/data/gravadora/UPC/ISRC reais respeitando multi_tags e
