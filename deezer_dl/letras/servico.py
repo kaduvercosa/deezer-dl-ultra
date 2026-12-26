@@ -300,6 +300,43 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     return " · ".join(partes)
 
 
+def _local_da_origem(parte: str) -> str:
+    """Local (embutida/arquivo) registrado numa parte da origem."""
+    sufixo = parte.rsplit(" · ", 1)[-1].strip().lower()
+    if "/" in sufixo:
+        return sufixo.rsplit("/", 1)[-1]
+    return sufixo if sufixo in ("embutida", "arquivo") else ""
+
+
+def provedor_sem_sync_saida(origem: str, local: str) -> bool:
+    """Origem prova provedor sem sincronia p/ esta saída?
+
+    Origem pode ter uma parte por local (``... · lrc/arquivo;
+    ... · lrc/embutida``): parte de outro local não prova nada
+    sobre esta saída (manual não vira provedor, e provedor sem
+    sincronia não some atrás de LRC sincronizado). Parte legada
+    sem local vale p/ todas.
+    """
+    for parte in origem.split("; "):
+        if "sem sincronização" not in parte.lower():
+            continue
+        local_parte = _local_da_origem(parte)
+        if not local_parte or local_parte == local:
+            return True
+    return False
+
+
+def mesclar_origem_letra(atual: str, nova: str) -> str:
+    """Origem nova substitui só a parte do mesmo local."""
+    if not atual:
+        return nova
+    local_nova = _local_da_origem(nova)
+    if not local_nova or local_nova == "ambos":
+        return nova
+    partes = [parte for parte in atual.split("; ") if _local_da_origem(parte) not in (local_nova, "")]
+    return "; ".join([*partes, nova])
+
+
 def saidas_faltantes(settings: Settings, caminho: str) -> list[tuple[str, str]]:
     """(formato, local) da matriz configurada ainda sem saída no disco."""
     import os
@@ -494,7 +531,6 @@ def completar_letra(
 
     quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
     origem_registrada = origem_letra_registrada(caminho)
-    provedor_sem_sync = "sem sincronização" in origem_registrada.lower()
 
     def alvos_de(saidas: list[dict[str, Any]]) -> list[tuple[str, str, bool]]:
         """(formato, local, exigir_sincronizada) a buscar agora."""
@@ -504,7 +540,11 @@ def completar_letra(
                 alvos.append((saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync)))
             elif not saida["existe"]:
                 alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics)))
-            elif quer_sync and not saida["sincronizada"] and provedor_sem_sync:
+            elif (
+                quer_sync
+                and not saida["sincronizada"]
+                and provedor_sem_sync_saida(origem_registrada, saida["local"])
+            ):
                 alvos.append((saida["formato"], saida["local"], True))
         return alvos
 
@@ -597,4 +637,7 @@ def completar_letra(
         # da chamada parcial que por acaso venceu.
         resultado.setdefault("lyrics_format", settings.lyrics_format)
         resultado.setdefault("lyrics_location", settings.lyrics_location)
+        # Slot único com origem por local: parte de outro local
+        # (manual ou provedor sem sincronia) é preservada.
+        resultado["origem_mesclada"] = mesclar_origem_letra(origem_registrada, origem_letra(resultado))
     return resultado

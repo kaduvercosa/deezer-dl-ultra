@@ -123,13 +123,19 @@ def _letra_fake(monkeypatch, *, sincronizada: bool = True, fonte: str = "LRCLIB"
     def buscar(settings, faixa, caminho, **kwargs):
         if kwargs.get("exigir_sincronizada") and not sincronizada:
             return {"success": False, "source": fonte, "descartada_sem_sincronia": True}
-        escrita.gravar_valores(caminho, {"LYRICS": [LETRA_SYNC if sincronizada else LETRA_SEM_SYNC]})
+        texto = LETRA_SYNC if sincronizada else LETRA_SEM_SYNC
+        local = getattr(settings, "lyrics_location", "embutida")
+        if local in ("arquivo", "ambos"):
+            with open(caminho.rsplit(".", 1)[0] + ".lrc", "w", encoding="utf-8") as fh:
+                fh.write(texto)
+        if local in ("embutida", "ambos"):
+            escrita.gravar_valores(caminho, {"LYRICS": [texto]})
         return {
             "success": True,
             "source": fonte,
             "synchronized": sincronizada,
             "lyrics_format": "lrc",
-            "lyrics_location": "embutida",
+            "lyrics_location": local,
         }
 
     monkeypatch.setattr(servico, "buscar_e_gravar", buscar)
@@ -789,3 +795,29 @@ def test_devin_manual_nao_vira_provedor_sem_sincronia(tmp_path, monkeypatch):
     from deezer_dl.biblioteca.local import letra_embutida
 
     assert LETRA_SEM_SYNC in letra_embutida(caminho)
+
+
+def test_devin_origem_por_local_nao_bloqueia_upgrade(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=True)
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Deezer · sem sincronização · lrc/embutida",
+    )
+    # synced desligado + ambos: grava LRC sincronizado, origem da
+    # embutida (provedor sem sincronia) é preservada na mescla.
+    settings = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=False)
+    estado, _f = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "gravada"
+    comentario = escrita.ler_comentario(caminho)
+    assert "Deezer · sem sincronização · lrc/embutida" in comentario
+    assert "LRCLIB · sincronizada" in comentario
+    # Religando synced: embutida de provedor sobe p/ sincronizada.
+    settings2 = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=True)
+    estado2, _f2 = cli._processar_letra_arquivo(argparse.Namespace(), settings2, caminho, force=False)
+    assert estado2 == "gravada"
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert LETRA_SYNC in letra_embutida(caminho)

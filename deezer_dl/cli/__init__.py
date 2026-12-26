@@ -4379,7 +4379,7 @@ def _processar_letra_arquivo(
             cliente = None
     resultado_letra = completar_letra(settings, faixa_local, caminho, cliente=cliente, force=force)
     if resultado_letra.get("alterada"):
-        origem = origem_letra(resultado_letra)
+        origem = resultado_letra.get("origem_mesclada") or origem_letra(resultado_letra)
         if origem:
             try:
                 _atualizar_origem_letra(caminho, origem)

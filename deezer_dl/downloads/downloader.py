@@ -952,7 +952,7 @@ def _completar_letra(
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
         resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa, force=force)
-        origem = origem_letra(resultado)
+        origem = resultado.get("origem_mesclada") or origem_letra(resultado)
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
         if origem:
@@ -1204,7 +1204,11 @@ def _completar_existente(
                 resultado_letra = completar_letra(settings, faixa, destino, cliente=cliente, etapa=etapa)
                 letra_alterada = bool(resultado_letra.get("alterada"))
                 if letra_alterada:
-                    letra_origem_final = origem_letra(resultado_letra) or letra_origem_final
+                    letra_origem_final = (
+                        resultado_letra.get("origem_mesclada")
+                        or origem_letra(resultado_letra)
+                        or letra_origem_final
+                    )
                     completado.append(f"letra {letra_origem_final}")
                 letra_depois = auditar_letra(settings, destino)
                 if letra_depois.estado in ("ausente", "parcial"):
