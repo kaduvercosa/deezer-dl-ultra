@@ -31,8 +31,8 @@ from collections.abc import Callable
 from typing import Any
 
 from ultra_core.demora import vigia_padrao, vigiar
-from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
-from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
+from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsCandidate, LyricsEngine
+from ultra_core.letras.provedores import OpcoesLetra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
@@ -46,6 +46,60 @@ from deezer_dl.configuracao.settings import Settings
 # ignorado sem gravar nada.
 TEMPO_MAXIMO_LETRA_S = 45.0
 RESERVA_NATIVA_S = 10.0
+
+# Ordem/prioridade da cascata IGUAL qobuz/tidal (decisão Eduardo
+# 2026-12-26): fonte da casa primeiro (Qobuz no qobuz, Tidal no
+# tidal, Deezer aqui), depois a mesma ordem do núcleo. O provedor
+# "qobuz" do núcleo sai: neste programa quem ocupa o slot é o
+# Deezer (gateway com ARL); sem login ele devolve ausência e a
+# cascata segue igual aos irmãos.
+PROVEDORES_DEEZER: tuple[str, ...] = (
+    "deezer",
+    "lrcred",
+    "betterlyrics",
+    "binilyrics",
+    "musixmatch",
+    "unison",
+    "lyricsplus",
+    "simpmusic",
+    "lrclib",
+    "kugou",
+    "megalobiz",
+)
+
+
+def normalizar_provedores_deezer(valor: Any) -> tuple[str, ...]:
+    """Texto/lista -> tupla canônica na ordem da cascata (vazio=todos).
+
+    ``qobuz``/``tidal`` são apelidos da fonte da casa (``deezer``),
+    p/ config copiado dos irmãos valer com o mesmo significado.
+    Nome desconhecido levanta ``ValueError`` listando os válidos.
+    A ordem devolvida é sempre a da cascata, não a escrita.
+    """
+    import re
+
+    if valor is None:
+        return ()
+    if isinstance(valor, str):
+        itens = re.split(r"[,;\s]+", valor)
+    else:
+        itens = []
+        for item in valor:
+            itens.extend(re.split(r"[,;\s]+", str(item)))
+    escolhidos: list[str] = []
+    for item in itens:
+        nome = item.strip().lower()
+        if not nome:
+            continue
+        if nome in ("qobuz", "tidal"):
+            nome = "deezer"
+        if nome not in PROVEDORES_DEEZER:
+            raise ValueError(
+                f"provedor de letra desconhecido: {nome!r} (valores: {', '.join(PROVEDORES_DEEZER)})"
+            )
+        if nome not in escolhidos:
+            escolhidos.append(nome)
+    return tuple(n for n in PROVEDORES_DEEZER if n in escolhidos)
 
 
 def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None) -> None:
@@ -72,7 +126,10 @@ def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None)
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
-    provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+    try:
+        provedores = normalizar_provedores_deezer(settings.lyrics_providers)
+    except ValueError:
+        provedores = ()  # inválido já é erro de uso na CLI; aqui não derruba
     campos: dict[str, Any] = {
         "lyrics_providers": provedores,
         "lyrics_word_sync": settings.lyrics_word_sync,
@@ -94,15 +151,60 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
 
 class MotorLetras(LyricsEngine):
-    """Motor do núcleo com pré-busca capturada (mesmo desenho do qobuz).
+    """Motor do núcleo com Deezer primeiro + pré-busca capturada.
 
-    A cascata (rede + tradução automática) roda junto do download do
-    áudio; os dois pontos de saída do núcleo (``_entregar_letra`` /
-    ``_avisar_sem_letra``) são capturados por thread sem gravar nem
-    imprimir nada, e ``entregar_prefetch`` reproduz a entrega no
-    arquivo final. Núcleo sem esses pontos: a pré-busca devolve
-    ``None`` e quem chama cai na busca normal, sem erro.
+    Tabelas iguais ao _EngineTidal: fonte da casa no slot/rank do
+    Qobuz, restante na ordem do núcleo; com tradução pedida, a
+    sincronizada do Deezer fica de reserva enquanto as fontes que
+    traduzem tentam a bilíngue (humana vence; automática só na
+    vencedora, dentro do prazo total).
     """
+
+    cliente_nativo_padrao: Any = None
+    PROVIDERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
+        nome for nome in LyricsEngine.PROVIDERS if nome != "_provider_qobuz"
+    )
+    PROVIDER_RANKS = {
+        **LyricsEngine.PROVIDER_RANKS,
+        "_provider_deezer": LyricsEngine.PROVIDER_RANKS["_provider_qobuz"],
+    }
+    PROVIDER_LABELS = {**LyricsEngine.PROVIDER_LABELS, "_provider_deezer": "Deezer"}
+    TRANSLATION_SEEKERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
+        nome for nome in LyricsEngine.TRANSLATION_SEEKERS if nome != "_provider_qobuz"
+    )
+    TRANSLATING_PROVIDERS: tuple[str, ...] = tuple(
+        nome for nome in LyricsEngine.TRANSLATING_PROVIDERS if nome != "_provider_qobuz"
+    )
+
+    def definir_nativa(self, cliente: Any, faixa_id: str) -> None:
+        """Cliente/faixa da busca corrente (por thread, motor único)."""
+        local = self._captura_local()
+        local.cliente_nativo = cliente
+        local.faixa_nativa = faixa_id
+
+    def _provider_deezer(self, query: Any) -> Any:
+        local = self._captura_local()
+        cliente = getattr(local, "cliente_nativo", None)
+        faixa_id = getattr(local, "faixa_nativa", "")
+        if cliente is None or not faixa_id or not getattr(cliente, "pode_buscar_letra", True):
+            return None
+        cache = self.__dict__.setdefault("_cache_nativa", {})
+        if faixa_id not in cache:
+            try:
+                cache[faixa_id] = cliente.buscar_letra(faixa_id)
+            except Exception:
+                cache[faixa_id] = ("", False)
+        texto, sincronizada = cache[faixa_id]
+        # Cascata é de sincronizada (igual irmãos); plana do Deezer
+        # só entra na reserva pós-cascata com only_synced=false.
+        if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
+            return None
+        return LyricsCandidate(texto, "Deezer", True, language=idioma_real(texto))
+
+    def nativa_em_cache(self, faixa_id: str) -> tuple[str, bool] | None:
+        cache = self.__dict__.get("_cache_nativa") or {}
+        valor = cache.get(faixa_id)
+        return valor if isinstance(valor, tuple) else None
 
     def _captura_local(self) -> Any:
         local = self.__dict__.get("_prefetch_local")
@@ -208,7 +310,7 @@ class MotorLetras(LyricsEngine):
         return entregue if isinstance(entregue, dict) else resultado
 
 
-def criar_motor(settings: Settings) -> tuple[Any, Any]:
+def criar_motor(settings: Settings, cliente: Any = None) -> tuple[Any, Any]:
     """Um motor (e sessão) p/ o lote inteiro: cache/token reaproveitados."""
     import httpx
 
@@ -218,7 +320,9 @@ def criar_motor(settings: Settings) -> tuple[Any, Any]:
         proxy=settings.proxy or None,
         timeout=15,
     )
-    return MotorLetras(settings=opcoes(settings), session=sessao), sessao
+    motor = MotorLetras(settings=opcoes(settings), session=sessao)
+    motor.cliente_nativo_padrao = cliente
+    return motor, sessao
 
 
 def fechar_motor(motor: Any, sessao: Any = None) -> None:
@@ -270,6 +374,7 @@ def prebuscar_letra(
     etapa: Callable[[str], None] | None = None,
     tempo_maximo: float | None = None,
     abandonar: Any = None,
+    cliente: Any = None,
 ) -> dict[str, Any] | None:
     """Pré-busca da cascata junto do download; captura p/ entregar depois.
 
@@ -290,6 +395,8 @@ def prebuscar_letra(
 
     def _buscar() -> None:
         try:
+            if hasattr(engine, "definir_nativa"):
+                engine.definir_nativa(cliente or getattr(engine, "cliente_nativo_padrao", None), faixa.id)
             duracao = faixa.duracao_segundos or None
             caixa["captura"] = engine.buscar_prefetch(
                 file_path=f"prefetch-{faixa.id or 'faixa'}.flac",
@@ -352,6 +459,7 @@ def _buscar_e_gravar_uma_vez(
     exigir_sincronizada: bool = False,
     prefetch: dict[str, Any] | None = None,
     cancelar: Any = None,
+    cliente: Any = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -383,7 +491,7 @@ def _buscar_e_gravar_uma_vez(
     sessao: Any = None
     try:
         if engine is None:
-            motor, sessao = criar_motor(settings)
+            motor, sessao = criar_motor(settings, cliente)
         # Isolamento: motor busca E grava numa cópia temporária;
         # publicar é decisão do chamador, só dentro do prazo.
         pasta_tmp = tempfile.mkdtemp(prefix="dzdl-letra-")
@@ -420,6 +528,8 @@ def _buscar_e_gravar_uma_vez(
 
         def _buscar() -> None:
             try:
+                if hasattr(motor, "definir_nativa"):
+                    motor.definir_nativa(cliente or getattr(motor, "cliente_nativo_padrao", None), faixa.id)
                 if prefetch is not None and hasattr(motor, "entregar_prefetch"):
                     # Entrega da pré-busca (rede já feita junto do
                     # áudio): grava na cópia temporária p/ as mesmas
@@ -647,6 +757,7 @@ def buscar_e_gravar(
     exigir_sincronizada: bool = False,
     prefetch: dict[str, Any] | None = None,
     cancelar: Any = None,
+    cliente: Any = None,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -674,16 +785,21 @@ def buscar_e_gravar(
             exigir_sincronizada=exigir_sincronizada,
             prefetch=captura,
             cancelar=cancelar,
+            cliente=cliente,
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
             return resultado
         try:
-            from ultra_core.letras.provedores import PROVEDORES_DE_LETRA, PROVEDORES_ROTULOS
+            from ultra_core.letras.provedores import PROVEDORES_ROTULOS
 
             rotulo = str(resultado.get("source") or "").split(" (")[0].strip()
-            nome = next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
-            todos = list(normalizar_provedores_de_letra(settings.lyrics_providers) or PROVEDORES_DE_LETRA)
+            nome = (
+                "deezer"
+                if rotulo == "Deezer"
+                else next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
+            )
+            todos = list(normalizar_provedores_deezer(settings.lyrics_providers) or PROVEDORES_DEEZER)
         except Exception:
             return resultado
         if nome not in todos or nome in excluidos or prazo - time.monotonic() <= 0:
@@ -1372,6 +1488,7 @@ def completar_letra(
             engine=engine,
             prefetch=prefetch,
             cancelar=cancelar,
+            cliente=cliente,
         )
     else:
         # Só as combinações alvo recebem gravação: passar a matriz
@@ -1415,7 +1532,14 @@ def completar_letra(
 
         def _buscar_nativa() -> None:
             try:
-                caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
+                em_cache = (
+                    engine.nativa_em_cache(faixa.id)
+                    if engine is not None and hasattr(engine, "nativa_em_cache")
+                    else None
+                )
+                caixa_nativa["resultado"] = (
+                    em_cache if em_cache is not None else cliente.buscar_letra(faixa.id)
+                )
             except Exception:
                 caixa_nativa["resultado"] = ("", False)
 

@@ -8852,10 +8852,10 @@ def _comando_undo(args: argparse.Namespace, pasta: str, modo: str) -> str:
 
 def _validar_provedores_letra(settings: settings_mod.Settings) -> tuple[str, ...]:
     """Normaliza provedores antes do lote; inválido é erro de uso."""
-    from ultra_core.letras.provedores import normalizar_provedores_de_letra
+    from deezer_dl.letras.servico import normalizar_provedores_deezer
 
     try:
-        provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+        provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     except ValueError as exc:
         raise _ErroUso(f"uso: {exc}") from exc
     settings.lyrics_providers = ",".join(provedores)

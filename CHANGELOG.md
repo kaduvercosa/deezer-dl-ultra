@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Ordem/prioridade de provedores de letra igual qobuz/tidal:
+  Deezer (fonte da casa, gateway com ARL) primeiro no slot do
+  Qobuz/Tidal, depois LrcRed, BetterLyrics, BiniLyrics,
+  Musixmatch, Unison, LyricsPlus, SimpMusic, LRCLIB, KuGou e
+  Megalobiz; tradução humana vence, automática só na vencedora
+  dentro do prazo total, `only_synced` padrão e motor único do
+  lote com cache da nativa. (main, sem lançamento)
+
 - Config honrada: `retries` (tentativas da transferência; capa/binário
   até 3), `requests_per_minute` (teto da API além de 50/5 s) e
   `artists_with_comma` (nomes protegidos separados por `;`) deixam de

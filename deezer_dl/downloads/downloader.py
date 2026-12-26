@@ -2744,7 +2744,7 @@ async def baixar_plano(
         try:
             from deezer_dl.letras import servico as _servico_letra
 
-            motor_letra, sessao_letra = _servico_letra.criar_motor(settings)
+            motor_letra, sessao_letra = _servico_letra.criar_motor(settings, cliente)
         except Exception:
             motor_letra, sessao_letra = None, None
     # Pré-busca e entrega com limites próprios: letra pronta nunca
@@ -2806,6 +2806,7 @@ async def baixar_plano(
                     etapa=_etapa_da_faixa(indice, faixa),
                     tempo_maximo=teto,
                     abandonar=caixa["abandonar"],
+                    cliente=cliente,
                 )
         except Exception:
             caixa["captura"] = None
