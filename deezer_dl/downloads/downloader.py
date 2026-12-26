@@ -37,7 +37,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.pool import run_pool
 from ultra_core.qualidade import sondar_qualidade
 
@@ -2450,6 +2450,21 @@ async def baixar_plano(
                 manipulador_anterior = atual
         except (ValueError, OSError):
             manipulador_anterior = None
+
+    # Vigia de demora tickando no laço principal: download/capa/
+    # letra registram esperas em threads de worker e, sem tick, a
+    # linha viva nunca redesenha -- terminal mudo no stall e após
+    # "Buscando letra" no paralelo (foto 2026-12-26). Uma tarefa
+    # só, 2x/s, sem thread nova.
+    async def _tick_demora() -> None:
+        while True:
+            try:
+                vigia_padrao().tick()
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+
+    tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
     try:
         resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
     except asyncio.CancelledError:
@@ -2474,6 +2489,8 @@ async def baixar_plano(
                 pass
         if executor_capas is not None:
             executor_capas.shutdown(wait=False)
+        if tarefa_demora is not None:
+            tarefa_demora.cancel()
     saida: list[ResultadoItem] = []
     for item in resultados:
         if isinstance(item, Exception):

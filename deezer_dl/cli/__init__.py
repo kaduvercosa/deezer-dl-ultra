@@ -313,6 +313,137 @@ def _escrever_linha_transitoria(texto: str) -> None:
         pass
 
 
+class _BarraSequencial:
+    """Barra tqdm do sequencial, no mesmo desenho do qobuz.
+
+    Sequencial (1 worker) não é modo básico: ``⬇️: 46%|████▌ |``
+    ``12,3M/26,7M [00:08<00:09]`` redesenhando no lugar, com
+    postfix de stall/retry (``sem dados há Xs``/motivo) e fechando
+    sem deixar linha (``leave=False``) antes da etapa da letra e da
+    árvore. O paralelo mantém a linha transitória agregada + árvore.
+    Redesenho no máximo 10x/s, igual ao qobuz; o fechamento sempre
+    descarrega o total. Falha da barra nunca derruba o download.
+    """
+
+    def __init__(self, fabrica: Callable[..., Any] | None = None) -> None:
+        self._fabrica = fabrica
+        self._barra: Any = None
+        self._indice: int | None = None
+        self._pendente = 0
+        self._ultimo_desenho = 0.0
+        self._ultimo_byte: float | None = None
+        self._postfix = ""
+
+    @property
+    def ativa(self) -> bool:
+        return self._barra is not None
+
+    def _criar(self, indice: int) -> None:
+        if self._fabrica is None:
+            from tqdm import tqdm  # type: ignore[import-untyped]
+
+            self._fabrica = tqdm
+        self._barra = self._fabrica(
+            disable=False,
+            total=0,
+            unit="iB",
+            unit_scale=True,
+            unit_divisor=1024,
+            desc="  ⬇️",
+            bar_format=(
+                "{desc}: {percentage:3.0f}%|{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}] {postfix}"
+            ),
+            dynamic_ncols=True,
+            leave=False,
+        )
+        self._indice = indice
+        self._pendente = 0
+        self._ultimo_desenho = 0.0
+        self._ultimo_byte = time.monotonic()
+        self._postfix = ""
+
+    def _descarregar(self) -> None:
+        if self._barra is None:
+            return
+        if self._pendente:
+            self._barra.update(self._pendente)
+            self._pendente = 0
+        self._ultimo_desenho = time.monotonic()
+
+    def _definir_postfix(self, texto: str) -> None:
+        if self._barra is None or texto == self._postfix:
+            return
+        self._postfix = texto
+        if hasattr(self._barra, "set_postfix_str"):
+            self._barra.set_postfix_str(texto, refresh=True)
+
+    def atualizar(self, indice: int, prog: ProgressoTransferencia) -> None:
+        try:
+            if self._barra is not None and self._indice != indice:
+                self.fechar()
+            if self._barra is None:
+                if prog.estado == "concluido":
+                    return
+                self._criar(indice)
+            barra = self._barra
+            if prog.total is not None and barra.total != prog.total:
+                barra.total = prog.total
+            efetivo = int(barra.n) + self._pendente
+            delta = prog.baixados - efetivo
+            if delta > 0:
+                self._pendente += delta
+                self._ultimo_byte = time.monotonic()
+            elif delta < 0:
+                # Retry recomeçou do zero: a barra acompanha a verdade.
+                self._descarregar()
+                barra.n = max(0, prog.baixados)
+                if hasattr(barra, "refresh"):
+                    barra.refresh()
+            if prog.estado == "aguardando":
+                motivo = prog.motivo or "aguardando a rede"
+                tentativa = (
+                    f" · tentativa {prog.tentativa}/{prog.total_tentativas}" if prog.tentativa > 1 else ""
+                )
+                self._definir_postfix(f"{motivo}{tentativa}")
+                self._descarregar()
+            elif prog.estado == "concluido":
+                self._definir_postfix("")
+                self.fechar()
+            else:
+                self._definir_postfix("")
+                agora = time.monotonic()
+                if agora - self._ultimo_desenho >= 0.1 or (
+                    prog.total is not None and prog.baixados >= prog.total
+                ):
+                    self._descarregar()
+        except Exception:
+            self.fechar()
+
+    def vigiar_sem_dados(self) -> None:
+        """Postfix ``sem dados há Xs`` quando o fluxo para (stall)."""
+        if self._barra is None or self._ultimo_byte is None:
+            return
+        sem = time.monotonic() - self._ultimo_byte
+        if sem >= 5:
+            try:
+                self._definir_postfix(f"sem dados há {int(sem)}s")
+            except Exception:
+                self.fechar()
+
+    def fechar(self) -> None:
+        barra, self._barra = self._barra, None
+        self._indice = None
+        if barra is None:
+            return
+        try:
+            if self._pendente:
+                barra.update(self._pendente)
+                self._pendente = 0
+            barra.close()
+        except Exception:
+            pass
+
+
 class _Parser(argparse.ArgumentParser):
     """Erro de uso no desenho único, igual qobuz/tidal, saída 2.
 
@@ -1782,6 +1913,13 @@ def _executar_plano(
     concluidas = 0
     ordem_conclusao: list[ResultadoItem] = []
     iniciou = False
+    # Sequencial = 1 worker efetivo: barra tqdm igual qobuz.
+    # Paralelo: linha transitória agregada + árvore (sem barra).
+    sequencial = trabalhadores_efetivos(settings, total) == 1
+    barra_sequencial = _BarraSequencial()
+    usar_barra = (
+        sequencial and not atalho and not dry_run and settings.progress_bar and not settings.progress_json
+    )
 
     def inicio(indice: int, faixa: Faixa) -> None:
         # Etapa ao vivo igual aos irmãos: [01/02] Baixando: título.
@@ -1835,9 +1973,11 @@ def _executar_plano(
             # Resultado fecha a faixa na linha de progresso mesmo em
             # falha definitiva (sem evento concluido/aguardando):
             # senão o percentual parado dela congela a linha do lote.
+            barra_sequencial.fechar()
             with _progresso_trava:
                 _progresso_ativos.pop(resultado.posicao_lote - 1, None)
-            _desenhar_progresso(force=True)
+            if not sequencial:
+                _desenhar_progresso(force=True)
         if atalho:
             # Terminal (Pronta/Falha/Já existia) só depois do estágio
             # de letra, na ordem do plano -- nunca na ordem de
@@ -1867,16 +2007,35 @@ def _executar_plano(
             # Terminal: etapa da letra visível com flush e índice
             # do lote ([01/01], faixa do álbum separada) -- busca
             # lenta nunca fica muda nem em [08/01]; a demora em si
-            # é a linha viva transitória do vigia. Provedor/
-            # sincronia finais saem na árvore, sem duplicar aqui.
-            if texto == "letra:inicio" and settings.progress_bar and not dry_run:
+            # é a linha viva transitória do vigia. O fim da busca
+            # também sai na hora, por faixa: no paralelo a árvore
+            # só sai depois do estágio inteiro, e sem esta linha o
+            # terminal ficava mudo após "Buscando letra" enquanto
+            # as outras faixas ainda buscavam (foto 2026-12-26).
+            if (
+                settings.progress_bar
+                and not dry_run
+                and (texto in ("letra:inicio", "letra:sem") or texto.startswith("letra:"))
+            ):
+                barra_sequencial.fechar()
                 _limpar_linha_transitoria()
                 terminal = ap.terminal
                 token = terminal.set_track_index(_indice_faixa(indice, total).strip("[]"))
                 try:
                     rotulo_album = _rotulo_faixa_album(faixa, indice)
                     sufixo = f" ({rotulo_album})" if rotulo_album else ""
-                    terminal.progress(f"Buscando letra: {faixa.titulo or faixa.id}{sufixo}")
+                    titulo = faixa.titulo or faixa.id
+                    if texto == "letra:inicio":
+                        terminal.progress(f"Buscando letra: {titulo}{sufixo}")
+                    elif texto == "letra:sem":
+                        rotulo = "Sem letra sincronizada" if settings.only_synced_lyrics else "Sem letra"
+                        terminal.progress(f"{rotulo}: {titulo}{sufixo}")
+                    else:
+                        partes = texto.split(":", 1)[1].strip().split("|")
+                        provedor = partes[0] or "provedor"
+                        sincronia = "sincronizada" if "sincronizada" in partes else "sem sincronização"
+                        traducao = " · tradução" if "traducao" in partes else ""
+                        terminal.progress(f"Letra: {titulo}{sufixo} · {provedor} · {sincronia}{traducao}")
                 finally:
                     terminal.reset_track_index(token)
             return
@@ -1922,7 +2081,7 @@ def _executar_plano(
 
     def _desenhar_progresso(force: bool = False) -> None:
         nonlocal _progresso_ultimo
-        if atalho or dry_run or not settings.progress_bar or settings.progress_json:
+        if sequencial or atalho or dry_run or not settings.progress_bar or settings.progress_json:
             return
         agora = time.monotonic()
         with _progresso_trava:
@@ -1969,6 +2128,11 @@ def _executar_plano(
             )
             return
         if not atalho:
+            if usar_barra:
+                # Sequencial: barra tqdm igual qobuz, não a linha
+                # agregada do paralelo.
+                barra_sequencial.atualizar(indice, prog)
+                return
             with _progresso_trava:
                 if prog.estado == "concluido":
                     _progresso_ativos.pop(indice, None)
@@ -2013,10 +2177,12 @@ def _executar_plano(
             )
         )
     except BaseException:
+        barra_sequencial.fechar()
         _limpar_linha_transitoria()
         if plano_atalho >= 0:
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
+    barra_sequencial.fechar()
     _limpar_linha_transitoria()
     if atalho and plano_atalho >= 0:
         for indice, resultado in enumerate(resultados, start=1):

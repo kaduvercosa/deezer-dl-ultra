@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
 from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
 
@@ -36,6 +36,27 @@ from deezer_dl.configuracao.settings import Settings
 # ignorado sem gravar nada.
 TEMPO_MAXIMO_LETRA_S = 45.0
 RESERVA_NATIVA_S = 10.0
+
+
+def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
+    """Espera o fio em fatias, tickando o vigia de demora.
+
+    A busca roda em thread e quem espera é outra thread (worker do
+    paralelo): sem tick, o registro do ``vigiar`` nunca redesenha e
+    o terminal fica mudo após "Buscando letra" até o teto de 45s
+    (foto 2026-12-26, paralelo). Em fatias de 0,5s a linha viva
+    aparece aos 5s, atualiza 1x/s e some no fim, igual aos irmãos.
+    """
+    prazo = time.monotonic() + max(0.0, segundos)
+    while fio.is_alive():
+        restante = prazo - time.monotonic()
+        if restante <= 0:
+            return
+        fio.join(min(0.5, restante))
+        try:
+            vigia_padrao().tick()
+        except Exception:
+            pass  # aviso de demora nunca derruba a letra
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
@@ -181,7 +202,7 @@ def _buscar_e_gravar_uma_vez(
             item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
         ):
             fio.start()
-            fio.join(teto)
+            _aguardar_fio(fio, teto)
         if fio.is_alive():
             # Cancela o que está em voo; o fio daemon só escreve na
             # cópia temporária, nunca no caminho real nem no fallback.
@@ -1094,7 +1115,7 @@ def completar_letra(
                 motivo="fallback nativo após os provedores",
             ):
                 fio_nativo.start()
-                fio_nativo.join(restante_nativa)
+                _aguardar_fio(fio_nativo, restante_nativa)
             if fio_nativo.is_alive():
                 if not resultado.get("success"):
                     resultado = {

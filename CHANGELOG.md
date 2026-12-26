@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Sequencial com barra e paralelo sem silêncio na letra (sem
+  publicar): download sequencial (1 worker) ganha a barra tqdm do
+  qobuz (`⬇️`, percentual, bytes, tempo decorrido/restante, postfix
+  de stall/retry e `sem dados há Xs`, fechando sem deixar linha),
+  em vez da linha agregada do paralelo. No paralelo, quem espera o
+  fio da letra ticka o vigia de demora em fatias e o laço do plano
+  ticka durante download/capa: a linha viva aparece aos 5s,
+  atualiza e some no fim -- terminal nunca fica mudo após
+  "Buscando letra" até o teto de 45s. O fim da busca de cada faixa
+  (`Letra: título · provedor · sincronizada` ou `Sem letra
+  sincronizada: título`) sai na hora, sem esperar o estágio inteiro
+  para a árvore.
+
 - Progresso do download em uma linha transitória única (sem
   publicar): álbum paralelo não despeja mais "Aguardando" repetido
   a cada atualização -- bytes/percentual/velocidade/ETA agregados
