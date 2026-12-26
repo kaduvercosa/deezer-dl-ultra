@@ -4390,8 +4390,10 @@ def _processar_letra_arquivo(
     estado_letra = auditoria.estado
     origem_registrada = auditoria.origem
     provedor_sem_sync = auditoria.provedor_sem_sync
-    if resultado_letra.get("ja_completa") or estado_letra == "sincronizada":
+    if estado_letra == "sincronizada":
         return "existente", origem_registrada or "já sincronizada"
+    if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
+        return "existente", origem_registrada or "já completa"
     if estado_letra == "sem_sincronia" and not provedor_sem_sync and not force:
         return (
             "existente",

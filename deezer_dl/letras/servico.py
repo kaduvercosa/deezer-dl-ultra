@@ -300,47 +300,73 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     return " · ".join(partes)
 
 
-def _local_da_origem(parte: str) -> str:
-    """Local (embutida/arquivo) registrado numa parte da origem."""
+def _combo_da_origem(parte: str) -> tuple[str, str]:
+    """(formato, local) registrados numa parte da origem."""
     sufixo = parte.rsplit(" · ", 1)[-1].strip().lower()
     if "/" in sufixo:
-        return sufixo.rsplit("/", 1)[-1]
-    return sufixo if sufixo in ("embutida", "arquivo") else ""
+        formato, _, local = sufixo.partition("/")
+        return formato, local
+    if sufixo in ("embutida", "arquivo"):
+        return "", sufixo
+    return "", ""
 
 
-def provedor_sem_sync_saida(origem: str, local: str) -> bool:
+def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
+    formatos = ("lrc", "ttml") if formato == "ambos" else (formato,)
+    locais = ("arquivo", "embutida") if local == "ambos" else (local,)
+    return {(fmt, loc) for fmt in formatos for loc in locais if fmt and loc}
+
+
+def provedor_sem_sync_saida(origem: str, formato: str, local: str) -> bool:
     """Origem prova provedor sem sincronia p/ esta saída?
 
-    Origem pode ter uma parte por local (``... · lrc/arquivo;
-    ... · lrc/embutida``): parte de outro local não prova nada
-    sobre esta saída (manual não vira provedor, e provedor sem
-    sincronia não some atrás de LRC sincronizado). Parte legada
-    sem local vale p/ todas.
+    Origem pode ter uma parte por combinação formato×local
+    (``... · lrc/arquivo; ... · ttml/embutida``): parte de outra
+    combinação não prova nada sobre esta saída (manual não vira
+    provedor, e provedor sem sincronia não some atrás de outra
+    saída sincronizada). ``ambos`` vale só na dimensão registrada;
+    parte legada sem formato/local vale p/ todas.
     """
     for parte in origem.split("; "):
         if "sem sincronização" not in parte.lower():
             continue
-        local_parte = _local_da_origem(parte)
-        if not local_parte or local_parte in (local, "ambos"):
+        formato_parte, local_parte = _combo_da_origem(parte)
+        if not formato_parte and not local_parte:
+            return True
+        if (formato, local) in _combos_expandidos(formato_parte or formato, local_parte or local):
+            # Dimensão ausente na parte legada não restringe.
+            if formato_parte and formato_parte not in (formato, "ambos"):
+                continue
+            if local_parte and local_parte not in (local, "ambos"):
+                continue
             return True
     return False
 
 
 def mesclar_origem_letra(atual: str, nova: str) -> str:
-    """Origem nova substitui só a parte do mesmo local."""
+    """Origem nova substitui só as combinações que ela cobre."""
     if not atual:
         return nova
-    local_nova = _local_da_origem(nova)
-    if not local_nova or local_nova == "ambos":
+    formato_nova, local_nova = _combo_da_origem(nova)
+    if not formato_nova and not local_nova:
         return nova
+    cobertos = _combos_expandidos(formato_nova or "ambos", local_nova or "ambos")
     partes: list[str] = []
     for parte in atual.split("; "):
-        local_parte = _local_da_origem(parte)
-        if local_parte == "ambos":
-            outro = "embutida" if local_nova == "arquivo" else "arquivo"
-            partes.append(parte.rsplit("/", 1)[0] + "/" + outro)
-        elif local_parte not in (local_nova, ""):
+        formato_parte, local_parte = _combo_da_origem(parte)
+        if not formato_parte and not local_parte:
+            continue
+        combos = _combos_expandidos(formato_parte or "ambos", local_parte or "ambos")
+        restantes = combos - cobertos
+        if not restantes:
+            continue
+        if restantes == combos:
             partes.append(parte)
+            continue
+        # Desdobra preservando só combinações não substituídas.
+        base = parte.rsplit(" · ", 1)[0]
+        for formato_restante, local_restante in sorted(restantes):
+            partes.append(f"{base} · {formato_restante}/{local_restante}")
     return "; ".join([*partes, nova])
 
 
@@ -550,7 +576,7 @@ def completar_letra(
             elif (
                 quer_sync
                 and not saida["sincronizada"]
-                and provedor_sem_sync_saida(origem_registrada, saida["local"])
+                and provedor_sem_sync_saida(origem_registrada, saida["formato"], saida["local"])
             ):
                 alvos.append((saida["formato"], saida["local"], True))
         return alvos

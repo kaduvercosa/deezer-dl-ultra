@@ -350,13 +350,22 @@ def auditar_letra(settings: Settings, caminho: str) -> AuditoriaLetra:
     """Estado da letra nas saídas pedidas pela config atual."""
     if not settings.lyrics:
         return AuditoriaLetra(estado="desligada")
-    from deezer_dl.letras.servico import origem_letra_registrada, saidas_letra
+    from deezer_dl.letras.servico import (
+        origem_letra_registrada,
+        provedor_sem_sync_saida,
+        saidas_letra,
+    )
 
     saidas = saidas_letra(settings, caminho)
     origem = origem_letra_registrada(caminho)
     auditoria = AuditoriaLetra(
         origem=origem,
-        provedor_sem_sync="sem sincronização" in origem.lower(),
+        provedor_sem_sync=any(
+            s["existe"]
+            and not s["sincronizada"]
+            and provedor_sem_sync_saida(origem, s["formato"], s["local"])
+            for s in saidas
+        ),
         saidas=saidas,
     )
     if all(s["existe"] and s["sincronizada"] for s in saidas):

@@ -841,3 +841,22 @@ def test_devin_origem_ambos_sobe_nos_dois_locais(tmp_path, monkeypatch):
 
     assert LETRA_SYNC in letra_embutida(caminho)
     assert LETRA_SYNC in open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
+
+
+def test_devin_ttml_manual_nao_sobrescreve_por_origem_lrc(tmp_path, monkeypatch):
+    _letra_fake(monkeypatch, sincronizada=True)
+    faixa = _faixa()
+    caminho = _existente(
+        tmp_path,
+        faixa,
+        letra=LETRA_SEM_SYNC,
+        letra_origem="Genius · sem sincronização · lrc/ambos",
+    )
+    ttml = str(tmp_path / "03. Música.ttml")
+    with open(ttml, "w", encoding="utf-8") as fh:
+        fh.write("<tt>manual sem tempos</tt>")
+    settings = _settings(tmp_path, lyrics_format="ttml", lyrics_location="arquivo", synced_lyrics=True)
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "existente"
+    assert "manual" in motivo or "sem origem" in motivo
+    assert open(ttml, encoding="utf-8").read() == "<tt>manual sem tempos</tt>"
