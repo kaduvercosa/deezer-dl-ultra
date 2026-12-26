@@ -1,6 +1,6 @@
 # Login no Deezer-DL-Ultra
 
-O catálogo público, busca, metadados e prévias oficiais (`--preview`) funcionam sem login.
+Sem login, catálogo/busca/prévia pela API pública. Com ARL, catálogo pelo gateway primeiro (pública como fallback).
 Para downloads completos (conforme o plano da sua conta via `media.deezer.com/v1/get_url`)
 e recursos de conta (favoritos, playlists privadas, letras), use uma sessão ARL.
 

@@ -44,6 +44,8 @@ repositório. Chaves principais:
 - **Tags**: `multi_value_tags`, `musicbrainz`, `no_credits` e os
   toggles `no_*_tag` (ex.: `no_genre_tag`, `no_replaygain_tag`,
   `no_isrc_tag`: ligado não grava e remove a tag existente).
+- **Catálogo**: `catalog_provider` (`gateway,publica` padrão: com
+  ARL gateway primeiro, pública fallback; sem login, pública).
 - **Rede e hooks**: `proxy`, `ffmpeg_location`, `events_file`,
   `on_complete`, `on_error`, `on_finish`, `hook_timeout`,
   `hook_http_timeout`, `webhook_events`, `ntfy_events`, `rescan`,

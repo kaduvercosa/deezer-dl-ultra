@@ -2,6 +2,11 @@
 
 ## Em desenvolvimento
 
+- Catálogo substituível: com ARL, gateway primeiro e API pública
+  como fallback (`catalog_provider`); sem login, pública. Busca,
+  faixa, álbum, artista, playlist e favoritos pelo gateway;
+  chart/prévia seguem na pública. Doctor mostra a fonte real.
+
 - Paridade (fatia 3): home pelo `render_home` do núcleo (logo
   DEEZER-DL/ULTRA em 62+, DZDL em 40, versão em cinza, sessão,
   probe de update do PyPI) e `--help` em painéis agrupados do

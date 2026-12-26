@@ -207,7 +207,7 @@ def test_doctor_ffmpeg(tmp_path, monkeypatch, capsys):
     assert cli.main(["doctor", "--json"]) == 0
     dados = json.loads(capsys.readouterr().out)
     nomes = [i["nome"] for i in dados["itens"]]
-    assert "FFmpeg" in nomes and "API pública" in nomes
+    assert "FFmpeg" in nomes and "Catálogo" in nomes
 
 
 def test_fila_dono_nome_e_erro(monkeypatch):

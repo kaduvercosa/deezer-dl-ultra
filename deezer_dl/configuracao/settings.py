@@ -100,6 +100,12 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
     ChaveConfig("pipeline", "bool", "true", descricao="pipeline: letra em estágio próprio após o download"),
     ChaveConfig(
+        "catalog_provider",
+        "texto",
+        "gateway,publica",
+        descricao="catálogo: gateway,publica (ARL primeiro, pública fallback) | publica,gateway | gateway | publica",
+    ),
+    ChaveConfig(
         "cover_priority",
         "texto",
         "apple,deezer",
@@ -176,6 +182,23 @@ def normalizar_cover_priority(valor: object) -> str:
     return ",".join(fontes)
 
 
+def normalizar_catalog_provider(valor: object) -> str:
+    aliases = {
+        "gateway": "gateway",
+        "gw": "gateway",
+        "publica": "publica",
+        "public": "publica",
+        "api-publica": "publica",
+        "api_publica": "publica",
+    }
+    fontes = [aliases.get(f.strip().lower(), "") for f in str(valor or "").split(",") if f.strip()]
+    if not fontes or "" in fontes or len(set(fontes)) != len(fontes):
+        raise ConfigError(
+            f"catalog_provider inválido: {valor!r} (use gateway,publica | publica,gateway | gateway | publica)"
+        )
+    return ",".join(fontes)
+
+
 def _eh_ios() -> bool:
     return paths.eh_ios()
 
@@ -219,6 +242,7 @@ class Settings:
     check_storage: bool = True
     multi_value_tags: bool = False
     og_cover: bool = True
+    catalog_provider: str = "gateway,publica"
     cover_priority: str = "apple,deezer"
     embed_art: bool = True
     save_cover_file: bool = True
@@ -346,6 +370,7 @@ class Settings:
         limite_taxa_bytes(self.limit_rate)  # valida o formato (erro claro)
         if self.ui_density not in ("auto", "compact", "comfortable"):
             raise ConfigError(f"--ui inválido: {self.ui_density!r} (use auto, compact ou comfortable)")
+        self.catalog_provider = normalizar_catalog_provider(self.catalog_provider)
         self.cover_priority = normalizar_cover_priority(self.cover_priority)
         for campo in ("embedded_art_size", "saved_art_size"):
             valor = str(getattr(self, campo) or "org").strip().lower()
@@ -634,6 +659,8 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
         if desde and ate and desde > ate:
             raise ConfigError(f"since_date ({desde}) depois de before_date ({ate}): intervalo vazio")
         valor = valor_limpo
+    if chave == "catalog_provider":
+        valor = normalizar_catalog_provider(valor)
     if chave == "cover_priority":
         # Normalizado (espaços/caixa) é o que grava; inválido é erro
         # sem gravar nada (review devin PR #8).
