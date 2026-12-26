@@ -1644,13 +1644,28 @@ def _baixar_ref(
             return codigo
         faixas = _filtrar_blacklist(args, settings, playlist.faixas)
         if settings.since_date or settings.before_date:
+            # A resposta resumida da playlist não traz a data:
+            # enriquece quem não tem pela faixa do catálogo antes de
+            # filtrar (devin PR #10), em paralelo com limite.
+            sem_data = [f for f in faixas if not f.data and not f.ano]
+            if sem_data:
+
+                def _enriquecer(faixa):
+                    try:
+                        completa = cliente.faixa(faixa.id)
+                        faixa.data, faixa.ano = completa.data, completa.ano
+                    except Exception:
+                        pass  # sem prova, o filtro corta e avisa
+                    return faixa
+
+                _paralelo_limite(sem_data, _enriquecer, settings.max_workers)
             antes = len(faixas)
             faixas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
             if len(faixas) < antes:
                 print(f"playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
         if not faixas:
             print(f"playlist {playlist.titulo}: nada a baixar após os filtros")
-            return 0
+            return 3
         plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
         return _executar_plano(
             args,
@@ -1667,7 +1682,7 @@ def _baixar_ref(
         faixa = _buscar_catalogo(args, cliente, "track", ref.track_id or ref.id)
         if not _data_no_intervalo(faixa.data, faixa.ano, settings):
             print(f"faixa fora do intervalo de datas ({faixa.data or 'sem data'}); nada a baixar")
-            return 0
+            return 3  # filtrado: fila mantém o link
         if settings.filter_label and not faixa.gravadora and faixa.album_id:
             try:
                 faixa.gravadora = cliente.album_info(faixa.album_id).gravadora
@@ -1675,7 +1690,7 @@ def _baixar_ref(
                 pass
         if not _gravadora_confere(faixa.gravadora, settings):
             print(f"faixa fora da gravadora {settings.filter_label}; nada a baixar")
-            return 0
+            return 3  # filtrado: fila mantém o link
         if not _filtrar_blacklist(args, settings, [faixa]):
             return 0
         # Faixa avulsa: pedido parcial, não desmembra álbum etiquetado.
@@ -1694,13 +1709,13 @@ def _baixar_ref(
         album = _buscar_catalogo(args, cliente, "album", ref.id)
         if not _data_no_intervalo(album.data, album.ano, settings):
             print(f"álbum fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar")
-            return 0
+            return 3  # filtrado: fila mantém o link
         if not _gravadora_confere(album.gravadora, settings):
             print(f"álbum fora da gravadora {settings.filter_label}; nada a baixar")
-            return 0
+            return 3  # filtrado: fila mantém o link
         if settings.eps and album.record_type and album.record_type != "ep":
             print(f"--eps: {album.titulo} é {album.record_type}, não EP; nada a baixar")
-            return 0
+            return 3  # filtrado: fila mantém o link
         if not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
         faixas_album = _filtrar_blacklist(args, settings, album.faixas)
@@ -1887,6 +1902,10 @@ def _cmd_dl(
     def _registrar_item_fila(item: dict[str, object] | None, codigo_item: int) -> None:
         # @fila registra igual a `fila baixar`; dry-run não grava e
         # item legado em memória (sem caminho) não tem onde gravar.
+        # Código 3 = filtrado (data/gravadora/eps): não baixou, o
+        # link fica pendente p/ baixar sem o filtro (devin PR #10).
+        if codigo_item == 3:
+            return
         if item is None or dry_run or getattr(args, "tag_only", False) or not item.get("caminho"):
             return
         if codigo_item == 0:
@@ -1935,6 +1954,7 @@ def _cmd_dl(
         if len(expandidos_prefetch) > 1:
             _prefetch_alvos(args, settings, cliente, expandidos_prefetch)
     codigo = 0
+    filtrado = False
     for bruto, perfil, item_fila in alvos_perfil:
         if perfil != perfil_atual:
             args_perfil = argparse.Namespace(**vars(args))
@@ -2024,12 +2044,20 @@ def _cmd_dl(
             except DeezerUltraError as exc:
                 print(f"[!] {exc}", file=sys.stderr)
                 codigo_alvo = 1
-            codigo_bruto |= codigo_alvo
+            if codigo_alvo == 3:
+                codigo_bruto = 3 if codigo_bruto == 0 else codigo_bruto
+            else:
+                codigo_bruto |= codigo_alvo
         if codigos_por_alvo is not None:
             codigos_por_alvo[bruto] = codigo_bruto
         _registrar_item_fila(item_fila, codigo_bruto)
-        codigo |= codigo_bruto
-    return codigo
+        if codigo_bruto == 3:
+            filtrado = True
+        else:
+            codigo |= codigo_bruto
+    # 3 = tudo filtrado, nada baixado (a fila mantém o link); com
+    # download ou erro de verdade, o código real vence.
+    return codigo if codigo else (3 if filtrado else 0)
 
 
 def _retag_ref(
@@ -3193,7 +3221,10 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             codigo_item = _cmd_dl(args_item, [link], codigos)
             codigo |= codigo_item
             # --tag-only não baixa: item continua pendente/falho.
-            if not getattr(args, "dry_run", False) and not getattr(args, "tag_only", False):
+            # Código 3 = filtrado: continua pendente, sem virar falha.
+            if codigo_item == 3:
+                codigo &= ~3
+            elif not getattr(args, "dry_run", False) and not getattr(args, "tag_only", False):
                 if codigo_item == 0:
                     try:
                         os.remove(str(item["caminho"]))
@@ -3941,7 +3972,15 @@ def _mover_duplicatas(pasta: str, dups: dict[str, list[str]], diario: str, *, dr
     destino_base = os.path.join(pasta, "_duplicatas")
     movidos = 0
     for caminhos in dups.values():
-        for origem in sorted(caminhos)[1:]:
+        # Cópia já em _duplicatas não conta como a que fica: repetir
+        # --mover movia a última cópia da biblioteca (devin PR #10).
+        fora = [
+            c
+            for c in sorted(caminhos)
+            if os.path.commonpath([os.path.abspath(c), os.path.abspath(destino_base)])
+            != os.path.abspath(destino_base)
+        ]
+        for origem in fora[1:]:
             relativo = os.path.relpath(origem, pasta)
             destino = os.path.join(destino_base, relativo)
             if os.path.abspath(destino) == os.path.abspath(origem):

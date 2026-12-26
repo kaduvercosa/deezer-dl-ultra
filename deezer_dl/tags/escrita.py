@@ -544,6 +544,9 @@ def _gravar_mp4(
         "EXPLICIT",
         "REPLAYGAIN_TRACK_GAIN",
         "REPLAYGAIN_TRACK_PEAK",
+        "MUSICBRAINZ_TRACKID",
+        "MUSICBRAINZ_ALBUMID",
+        "MUSICBRAINZ_ARTISTID",
     ):
         valores = tags.get(chave)
         if valores:
@@ -603,6 +606,7 @@ def _gravar_mp3(
         TPUB,
         TRCK,
         TXXX,
+        UFID,
         USLT,
     )
     from mutagen.mp3 import MP3
@@ -669,6 +673,30 @@ def _gravar_mp3(
             id3.delall("TPOS")
             id3.add(TPOS(encoding=3, text=texto))
             mudancas.append("DISCNUMBER")
+    # MusicBrainz no padrão Picard (igual ao núcleo/qobuz): track
+    # em UFID http://musicbrainz.org, álbum/artista em TXXX.
+    if tags.get("MUSICBRAINZ_TRACKID"):
+        atuais_ufid = [
+            q.data.decode("ascii", "replace")
+            for q in id3.getall("UFID")
+            if q.owner == "http://musicbrainz.org"
+        ]
+        if atuais_ufid != tags["MUSICBRAINZ_TRACKID"]:
+            for quadro in list(id3.getall("UFID")):
+                if quadro.owner == "http://musicbrainz.org":
+                    del id3[quadro.HashKey]
+            id3.add(UFID(owner="http://musicbrainz.org", data=tags["MUSICBRAINZ_TRACKID"][0].encode()))
+            mudancas.append("MUSICBRAINZ_TRACKID")
+    for chave, descricao in (
+        ("MUSICBRAINZ_ALBUMID", "MusicBrainz Album Id"),
+        ("MUSICBRAINZ_ARTISTID", "MusicBrainz Artist Id"),
+    ):
+        if tags.get(chave):
+            atuais_mb = [str(v) for q in id3.getall(f"TXXX:{descricao}") for v in q.text]
+            if atuais_mb != tags[chave]:
+                id3.delall(f"TXXX:{descricao}")
+                id3.add(TXXX(encoding=3, desc=descricao, text=tags[chave]))
+                mudancas.append(chave)
     for chave in (
         "DEEZER_ID",
         "ISRC",

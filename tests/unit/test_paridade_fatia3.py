@@ -235,3 +235,100 @@ def test_purge(tmp_path, monkeypatch, capsys):
     assert cli.main(["--purge"]) == 0
     assert not indice.exists()
     assert "purge" in capsys.readouterr().out
+
+
+def test_musicbrainz_paralelo_serializado(monkeypatch):
+    """Workers paralelos não travam no semáforo entre loops (devin)."""
+    import sys
+    import threading
+    import time
+    import types
+
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads import downloader
+
+    ativos = {"n": 0, "max": 0}
+    trava = threading.Lock()
+
+    async def lookup_falso(**kwargs):
+        with trava:
+            ativos["n"] += 1
+            ativos["max"] = max(ativos["max"], ativos["n"])
+        time.sleep(0.05)
+        with trava:
+            ativos["n"] -= 1
+        return {"track": "t", "album": "a", "artists": ["x"]}
+
+    modulo = types.ModuleType("ultra_core.musicbrainz")
+    modulo.lookup_matching = lookup_falso
+    monkeypatch.setitem(sys.modules, "ultra_core.musicbrainz", modulo)
+    settings = Settings(musicbrainz=True)
+    faixa = Faixa(id="1", titulo="T", isrc="BRXXX0000001")
+    resultados = []
+    fios = [
+        threading.Thread(target=lambda: resultados.append(downloader.ids_musicbrainz(settings, faixa)))
+        for _ in range(3)
+    ]
+    for fio in fios:
+        fio.start()
+    for fio in fios:
+        fio.join(timeout=10)
+    assert len(resultados) == 3 and all(r["track"] == "t" for r in resultados)
+    assert ativos["max"] == 1  # serializado, sem loops concorrentes
+
+
+def test_duplicatas_mover_repetido_nao_move_ultima(tmp_path, capsys):
+    from deezer_dl.cli import _mover_duplicatas
+
+    pasta = tmp_path / "musica"
+    (pasta / "a").mkdir(parents=True)
+    (pasta / "b").mkdir()
+    (pasta / "a" / "x.flac").write_bytes(b"1")
+    (pasta / "b" / "x.flac").write_bytes(b"1")
+    dups = {"x": [str(pasta / "a" / "x.flac"), str(pasta / "b" / "x.flac")]}
+    assert _mover_duplicatas(str(pasta), dups, str(pasta / ".diario.jsonl"), dry_run=False) == 1
+    restantes = [p for p in pasta.rglob("x.flac") if "_duplicatas" not in p.parts]
+    assert len(restantes) == 1
+    # Segunda passada, já com a cópia em _duplicatas: nada se move.
+    dups2 = {"x": [str(p) for p in pasta.rglob("x.flac")]}
+    assert _mover_duplicatas(str(pasta), dups2, str(pasta / ".diario.jsonl"), dry_run=False) == 0
+    restantes = [p for p in pasta.rglob("x.flac") if "_duplicatas" not in p.parts]
+    assert len(restantes) == 1
+
+
+def test_config_set_data_invalida_nao_grava(tmp_path):
+    from deezer_dl.configuracao import settings as settings_mod
+    from deezer_dl.nucleo.exceptions import ConfigError
+
+    pasta = str(tmp_path)
+    settings_mod.definir("since_date", "2020-01-01", pasta)
+    with pytest.raises(ConfigError):
+        settings_mod.definir("before_date", "2019-01-01", pasta)  # intervalo vazio
+    with pytest.raises(ConfigError):
+        settings_mod.definir("since_date", "ontem", pasta)
+    cfg = settings_mod.carregar(pasta)
+    assert cfg.since_date == "2020-01-01" and cfg.before_date == ""
+
+
+def test_musicbrainz_mp3_e_m4a(tmp_path):
+    """IDs MB gravados em MP3 (Picard) e M4A (freeform), não só FLAC."""
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.tags import escrita
+
+    ids = {
+        "track": "11111111-1111-1111-1111-111111111111",
+        "album": "22222222-2222-2222-2222-222222222222",
+        "artists": ["33333333-3333-3333-3333-333333333333"],
+    }
+    faixa = Faixa(id="1", titulo="T", artista="A")
+    mp3 = tmp_path / "x.mp3"
+    mp3.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
+    mudancas = escrita.gravar(str(mp3), faixa, musicbrainz_ids=ids)
+    assert "MUSICBRAINZ_TRACKID" in mudancas
+    from mutagen.id3 import ID3
+
+    id3 = ID3(str(mp3))
+    ufid = [q for q in id3.getall("UFID") if q.owner == "http://musicbrainz.org"]
+    assert ufid and ufid[0].data.decode() == ids["track"]
+    assert str(id3.get("TXXX:MusicBrainz Album Id").text[0]) == ids["album"]

@@ -606,6 +606,18 @@ def definir(chave: str, valor: str, pasta: str | None = None) -> Settings:
         raise ConfigError(f"quality inválida: {valor!r} (use 0, 1, 2 ou 3)")
     if chave == "directory":
         normalizar_pasta_download(valor, "directory")
+    if chave in ("since_date", "before_date"):
+        # Valida formato e intervalo ANTES de gravar (review devin
+        # PR #10): data inválida no arquivo bloqueava todo download.
+        valor_limpo = valor.strip()
+        if valor_limpo and not re.fullmatch(r"\d{4}(-\d{2}-\d{2})?", valor_limpo):
+            raise ConfigError(f"{chave} inválida: {valor!r} (use YYYY-MM-DD ou YYYY)")
+        atual = carregar(pasta) if os.path.isfile(caminho_config(pasta)) else Settings()
+        desde = valor_limpo if chave == "since_date" else atual.since_date
+        ate = valor_limpo if chave == "before_date" else atual.before_date
+        if desde and ate and desde > ate:
+            raise ConfigError(f"since_date ({desde}) depois de before_date ({ate}): intervalo vazio")
+        valor = valor_limpo
     if chave == "cover_priority":
         # Normalizado (espaços/caixa) é o que grava; inválido é erro
         # sem gravar nada (review devin PR #8).

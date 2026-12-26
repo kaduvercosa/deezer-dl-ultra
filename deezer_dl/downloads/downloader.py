@@ -28,6 +28,7 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -907,6 +908,9 @@ def _aviso_entrega(
     return "; ".join(avisos)
 
 
+_TRAVA_MUSICBRAINZ = threading.Lock()
+
+
 def ids_musicbrainz(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
     """IDs do MusicBrainz conferidos (opt-in ``musicbrainz``/flag).
 
@@ -919,17 +923,21 @@ def ids_musicbrainz(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
     try:
         from ultra_core.musicbrainz import lookup_matching
 
-        return asyncio.run(
-            lookup_matching(
-                isrc=faixa.isrc,
-                title=faixa.titulo,
-                album=faixa.album,
-                artists=tuple(faixa.artistas or [faixa.artista]),
-                artist_text=faixa.artista,
-                upc=faixa.upc,
-                duration=faixa.duracao_segundos,
+        # Serializado: cada worker abriria seu loop com asyncio.run e
+        # o semáforo compartilhado do núcleo travaria entre loops
+        # (review devin PR #10). O MusicBrainz pede 1 req/s mesmo.
+        with _TRAVA_MUSICBRAINZ:
+            return asyncio.run(
+                lookup_matching(
+                    isrc=faixa.isrc,
+                    title=faixa.titulo,
+                    album=faixa.album,
+                    artists=tuple(faixa.artistas or [faixa.artista]),
+                    artist_text=faixa.artista,
+                    upc=faixa.upc,
+                    duration=faixa.duracao_segundos,
+                )
             )
-        )
     except Exception:
         return None
 
