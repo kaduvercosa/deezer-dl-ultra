@@ -508,7 +508,16 @@ def _gravar_bytes_atomico(caminho: str, dados: bytes) -> None:
     """
     alvo = os.path.realpath(caminho) if os.path.islink(caminho) else caminho
     pasta = os.path.dirname(os.path.abspath(alvo))
-    fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-undo-", suffix=".tmp")
+    try:
+        fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-undo-", suffix=".tmp")
+    except OSError:
+        # Pasta compartilhada sem criação, mas arquivo gravável:
+        # escreve no lugar só sem hardlink (senão vazaria p/ fora).
+        if os.path.isfile(alvo) and os.stat(alvo).st_nlink <= 1:
+            with open(alvo, "wb") as fh:
+                fh.write(dados)
+            return
+        raise
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(dados)
