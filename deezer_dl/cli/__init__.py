@@ -1457,10 +1457,15 @@ def _executar_plano(
     capa_url: str = "",
     playlist: bool = False,
     contexto: str = "",
+    forcar_download: bool | None = None,
 ) -> int:
     ap = _apresentacao(settings)
     dry_run = bool(getattr(args, "dry_run", False))
-    plano.forcar = bool(getattr(args, "force", False)) or plano.forcar
+    # Sync/import: --force é "sem prompt/menu", nunca ordem de
+    # substituir áudio existente (prévia apagaria faixa completa).
+    plano.forcar = (
+        bool(getattr(args, "force", False)) if forcar_download is None else forcar_download
+    ) or plano.forcar
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
     # playlist agrupa por álbum, álbum/faixa uma vez; reuso avisa uma
@@ -5313,6 +5318,7 @@ def _sync_colecao(
             capa_url=capa_url,
             playlist=True,
             contexto=contexto,
+            forcar_download=False,
         )
     removidas = 0
     if orfas_bloqueadas and codigo == 0:
@@ -5797,6 +5803,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         subtitulo=f"{len(faixas)} de {len(matches)} faixa(s) importada(s)",
         playlist=True,
         contexto=f"playlist:{nome}",
+        forcar_download=False,
     )
     if sem_match or duvidas:
         codigo |= 1
@@ -9399,9 +9406,13 @@ def main(argv: list[str] | None = None) -> int:
         ) or (comando == "fila" and acao in ("baixar", "retry"))
         atalho_mod.EMISSOR.fechar()
         if eh_download:
-            if codigo not in (0, 3) and atalho_mod.contagem_total() == 0 and not atalho_mod._ITENS:
-                # Erro antes de qualquer plano/item: falha nomeada,
-                # nunca resumo 0 de 0 com código de erro.
+            if (
+                codigo not in (0, 3)
+                and atalho_mod._CONTAGEM["falhas"] == 0
+                and atalho_mod._CONTAGEM.get("incompletos", 0) == 0
+            ):
+                # Código de erro sem falha registrada (ex.: busca
+                # sem resultado só com aviso): JSON nunca diz ok.
                 atalho_mod.registrar_falha("Download Deezer", "não concluído")
             if codigo == 0 and atalho_mod.contagem_total() == 0 and not atalho_mod._ITENS:
                 print("Deezer: nada para baixar.")

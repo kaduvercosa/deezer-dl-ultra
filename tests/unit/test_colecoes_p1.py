@@ -44,7 +44,9 @@ def _mp3(caminho, faixa: Faixa, qualidade: str = "MP3 320 kbps") -> str:
 
 
 def _limpar_atalho() -> None:
-    atalho_mod._CONTAGEM.update({"baixadas": 0, "existentes": 0, "falhas": 0})
+    atalho_mod._CONTAGEM.update(
+        {"baixadas": 0, "existentes": 0, "falhas": 0, "completados": 0, "incompletos": 0}
+    )
     atalho_mod._ITENS.clear()
     atalho_mod.EMISSOR.telas.clear()
     atalho_mod.EMISSOR._intervalo = 0
@@ -1182,3 +1184,40 @@ def test_export_pasta_ignora_removidas_mas_exporta_arquivo_explicito(ambiente):
     assert cli.main(["export-playlist", str(pasta / "_removidas"), "-o", str(arquivo)]) == 0
     dados = json.loads(arquivo.read_text(encoding="utf-8"))
     assert [t["title"] for t in dados["tracks"]] == ["Dois"]
+
+
+def test_force_sync_import_nao_forca_download(tmp_path, monkeypatch):
+    """Devin integração: --force sem prompt não substitui existente."""
+    import argparse
+
+    import deezer_dl.cli as cli
+    from deezer_dl.downloads import downloader
+
+    settings = Settings(directory=str(tmp_path), quality=1, check_storage=False, lyrics=False)
+    plano = downloader.planejar_album(settings, None, [_faixa("1", "Um")])
+    vistos = []
+
+    async def plano_fake(*args, **kwargs):
+        vistos.append(plano.forcar)
+        return []
+
+    monkeypatch.setattr(cli, "baixar_plano", plano_fake)
+    args = argparse.Namespace(dry_run=False, atalho=True, no_sentinel=True, no_m3u=True, force=True)
+    assert (
+        cli._executar_plano(
+            args, settings, object(), plano, titulo="Álbum", subtitulo="Artista", forcar_download=False
+        )
+        == 0
+    )
+    assert vistos == [False]
+
+
+def test_search_atalho_json_sem_resultado_nao_e_ok(ambiente, capsys):
+    """Devin integração: código 1 com só aviso => ok false no JSON."""
+    import deezer_dl.cli as cli
+
+    ambiente["cliente"].resultados = []
+    assert cli.main(["search", "nada", "--atalho-json"]) == 1
+    saida = capsys.readouterr().out
+    dados = json.loads(saida.strip().splitlines()[-1])
+    assert dados["ok"] is False and dados["falhas"] == 1
