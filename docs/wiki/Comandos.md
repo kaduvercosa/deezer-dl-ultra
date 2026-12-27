@@ -24,8 +24,10 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
   preferencias/backup/exportar/importar/validar (`--json`,
   `--dry-run`, `--force` em reset/importar com backup)
 - `doctor` (`check`) — diagnóstico (login, stream/backend,
-  ultra-core, pasta, FFmpeg; `--json` sai 1 com falha,
-  `--fix [--force|--dry-run]`, `--canario-qualidade`)
+  ultra-core, pasta, FFmpeg, item `Lixeira` do iOS + `trash` no
+  JSON; `--json` sai 1 com falha,
+  `--fix [--force|--dry-run]` força o throttle da lixeira,
+  `--dry-run` nunca apaga, `--canario-qualidade`)
 - `perfil [nome]` / `perfis` (`profiles`) — perfis de
   configuração (`--json`; `perfil --force/--dry-run`)
 

@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Limpeza automática da lixeira do iOS/a-Shell (main, sem
+  lançamento), igual ultra-core/qobuz/tidal: só no iOS, candidatos
+  fechados `~/Documents/.Trash` + `~/.Trash` validados sem symlink,
+  `trash_auto_clean=true`, retenção 7 dias, teto 1024 MB, graça de
+  1h, throttle de 24h com bypass de espaço livre baixo/força e
+  `ULTRA_TRASH_AUTO_CLEAN=0/1`. Gatilhos em dl/fila baixar/fila
+  retry/retry/delegado, item `Lixeira` + objeto `trash` no doctor
+  (`--fix` força o throttle, `--dry-run` nunca apaga) e no
+  cleanup (simulação reporta, `--apagar` força, `--force` sozinho
+  nunca apaga); quiet/JSON/Atalho sem linha solta.
+
 - Sequencial/linha viva aprovados (main, sem lançamento): barra
   sequencial desde a largada, antes do primeiro byte, com a etapa
   demorada no postfix (`Letra Musixmatch 6s de 15s`, somando com

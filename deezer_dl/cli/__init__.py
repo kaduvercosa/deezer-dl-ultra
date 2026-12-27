@@ -1950,11 +1950,65 @@ def _pasta_perfil(args: argparse.Namespace) -> str | None:
 def _settings(args: argparse.Namespace) -> settings_mod.Settings:
     # --dry-run não grava nada: nem a autocorreção de container
     # iOS antigo regrava o config (vale só em memória).
-    somente_leitura = bool(getattr(args, "dry_run", False))
+    somente_leitura = bool(getattr(args, "dry_run", False) or getattr(args, "simular", False))
     settings = settings_mod.carregar(_pasta_perfil(args), persistir=not somente_leitura)
     if getattr(args, "proxy", None):
         settings.proxy = args.proxy
     return settings
+
+
+def _gatilho_lixeira(
+    args: argparse.Namespace,
+    *,
+    forcar: bool = False,
+    dry_run: bool | None = None,
+    limite_itens: int | None = None,
+    medir_restantes: bool | None = None,
+):
+    """Limpeza automática da lixeira do iOS no início do comando.
+
+    Gatilhos: dl/fila baixar/fila retry/retry (delegado entra por
+    essas portas) e doctor/cleanup com força/simulação próprios.
+    Dry-run/simulação nunca apaga; quiet/JSON/Atalho/progress_json
+    limpam sem linha solta. Nunca levanta nem derruba o comando.
+    """
+    from deezer_dl.biblioteca import lixeira
+
+    try:
+        settings = _settings(args)
+    except Exception as exc:
+        # Config inválida nunca reativa a limpeza com padrões:
+        # trash_auto_clean=false pode estar no arquivo que falhou.
+        return lixeira.ResultadoLimpezaLixeira(
+            motivo="configuração inválida; lixeira não varrida",
+            erros=[str(exc)],
+            simulado=bool(dry_run),
+        )
+    simular = (
+        bool(getattr(args, "dry_run", False) or getattr(args, "simular", False))
+        if dry_run is None
+        else dry_run
+    )
+    silencioso = (
+        _quiet(args)
+        or quiet_ativo()
+        or bool(getattr(args, "json", False))
+        or bool(getattr(args, "atalho", False))
+        or atalho_mod.ativo()
+        or bool(getattr(settings, "progress_json", False))
+        or bool(getattr(args, "progress_json", False))
+    )
+    return lixeira.executar(
+        settings,
+        forcar=forcar,
+        dry_run=simular,
+        mostrar_linha=not silencioso,
+        emitir=_linha,
+        # Download não espera varredura recursiva dentro do throttle;
+        # doctor/cleanup (força/simulação) medem p/ detalhar.
+        medir_restantes=(forcar or simular) if medir_restantes is None else medir_restantes,
+        limite_itens=limite_itens,
+    )
 
 
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
@@ -5475,6 +5529,35 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         if not getattr(args, "dry_run", False):
             os.makedirs(settings.directory, exist_ok=True)
             settings_mod.completar(pasta)
+    # Lixeira do iOS: automática com throttle; --fix/--force força
+    # o throttle (nunca atropela desligada/env=0); --dry-run nunca
+    # apaga e reporta o que liberaria, vencendo o --fix. --json
+    # limpa igual, sem linha solta, e devolve o objeto trash.
+    from deezer_dl.biblioteca import lixeira as lixeira_mod
+
+    resultado_lixeira = _gatilho_lixeira(
+        args,
+        forcar=bool(getattr(args, "fix", False) or getattr(args, "force", False)),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        medir_restantes=True,  # doctor detalha tamanho/teto sempre
+    )
+    # _gatilho lê settings de novo; detalhe usa o do doctor.
+    _hab_lix, _ret_lix, _teto_lix = lixeira_mod._config(settings)
+    nivel_lixeira = (
+        "aviso"
+        if resultado_lixeira.erros
+        or (
+            _teto_lix
+            and resultado_lixeira.bytes_restantes > _teto_lix * 1024**2
+            and resultado_lixeira.motivo != "fora do iOS/a-Shell"
+        )
+        else "ok"
+    )
+    item_lixeira = (
+        nivel_lixeira,
+        "Lixeira",
+        lixeira_mod.detalhe_doctor(resultado_lixeira, settings),
+    )
     from deezer_dl.api import browser_login
     from deezer_dl.downloads import criptografia
 
@@ -5547,6 +5630,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             else "desligadas (lyrics=false)",
         ),
         _item_catalogo_doctor(pasta, settings),
+        item_lixeira,
     ]
     from deezer_dl.configuracao.origem import origem_instalacao
 
@@ -5690,6 +5774,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             "origem_ultra_core": {"modo": origem_core.modo, "caminho": origem_core.caminho},
             "correcoes": correcoes_doctor,
             "dry_run": bool(getattr(args, "dry_run", False)),
+            "trash": resultado_lixeira.como_dict(),
         }
         if canario is not None:
             dados["canario_qualidade"] = canario
@@ -11928,8 +12013,15 @@ def _cmd_local(args: argparse.Namespace) -> int:
             _retro.emitir(*blocos_tags)
         return 1 if erros_tags or erros_varredura_tags else 0
     elif args.comando == "cleanup":
-        # --force sozinho nunca apaga: só --apagar remove.
+        # --force sozinho nunca apaga: só --apagar remove. Lixeira
+        # do iOS acompanha: simulação reporta o que liberaria,
+        # --apagar força o throttle (sem atropelar desligada/env).
         apagar = bool(getattr(args, "apagar", False)) and not dry
+        from deezer_dl.biblioteca import lixeira as lixeira_mod
+
+        resultado_lixeira = _gatilho_lixeira(
+            args, forcar=apagar, dry_run=not apagar, limite_itens=limite_local
+        )
         resultado = limpeza(
             pasta, apagar=apagar, idade_horas=getattr(args, "idade", None), limite=limite_local
         )
@@ -11940,7 +12032,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if quer_json:
             print(
                 json.dumps(
-                    {**resultado, "apagado": apagar, "dry_run": dry, "total": total},
+                    {
+                        **resultado,
+                        "apagado": apagar,
+                        "dry_run": dry,
+                        "total": total,
+                        "trash": resultado_lixeira.como_dict(),
+                    },
                     ensure_ascii=False,
                     indent=2,
                 )
@@ -11968,6 +12066,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                                 int(str(resultado.get("total_candidatos") or total)), total, limite_local
                             ),
                         ),
+                        ("Lixeira", lixeira_mod.detalhe_curto(resultado_lixeira)),
                     ],
                 ),
                 ap.legenda_cores(),
@@ -11983,7 +12082,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     )
                 )
             comando_limpeza = ""
-            if not apagar and total:
+            if not apagar and (total or resultado_lixeira.bytes_liberados):
                 import shlex
 
                 comando_limpeza = "dzdl "
@@ -12002,7 +12101,15 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ("Pastas vazias", len(pastas_limpeza), "pasta(s)"),
                         ("Erros", len(erros_limpeza), "item(ns)"),
                     ],
-                    conclusao=f"Cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}",
+                    conclusao=(
+                        f"Cleanup: {total} item(ns) {'removido(s)' if apagar else 'seriam removidos'}"
+                        + (
+                            f" · lixeira {'liberou' if apagar else 'liberaria'} "
+                            f"{lixeira_mod.formatar_bytes(resultado_lixeira.bytes_liberados)}"
+                            if resultado_lixeira.bytes_liberados
+                            else ""
+                        )
+                    ),
                     status_conclusao="atencao" if erros_limpeza else "alterado",
                     comando=comando_limpeza,
                     rotulo_comando="Para apagar",
@@ -13242,6 +13349,7 @@ def _main_interno(argv: list[str] | None = None) -> int:
             )
             return 0
         if comando == "dl":
+            _gatilho_lixeira(args)
             return _cmd_dl(args)
         if comando == "config":
             return _cmd_config(args)
@@ -13272,6 +13380,7 @@ def _main_interno(argv: list[str] | None = None) -> int:
             )
             return 0
         if comando == "retry":
+            _gatilho_lixeira(args)
             return _cmd_retry(args)
         if comando in (
             "stats",
@@ -13289,6 +13398,8 @@ def _main_interno(argv: list[str] | None = None) -> int:
         ):
             return _cmd_local(args)
         if comando == "fila":
+            if getattr(args, "acao", "") in ("baixar", "retry"):
+                _gatilho_lixeira(args)
             return _cmd_fila(args)
         if comando == "import-playlist":
             return _cmd_import_playlist(args)

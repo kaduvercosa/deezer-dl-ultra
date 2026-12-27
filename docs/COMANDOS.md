@@ -25,8 +25,11 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   (`reset -y`/`--force` grava padrão com backup; `--dry-run` prévia;
   `--json` JSON puro; sem terminal nunca trava esperando prompt)
 - `doctor` (`check`) — diagnóstico (login, stream/backend,
-  ultra-core, origem pip/editável/clone, FFmpeg, fonte do catálogo;
-  `--json` sai 1 com falha, `--fix [--force|--dry-run]`,
+  ultra-core, origem pip/editável/clone, FFmpeg, fonte do catálogo,
+  item `Lixeira` do iOS com objeto `trash` no `--json`;
+  `--json` sai 1 com falha, `--fix [--force|--dry-run]` força o
+  throttle da lixeira sem atropelar desligada/env, `--dry-run`
+  nunca apaga e reporta o que liberaria,
   `--canario-qualidade [URL|ID]` veredito Hi-Res na conta)
 - `perfil [nome]` / `perfis` (`profiles`) — perfis de configuração
   (`--json`; `perfil --force` recria com backup, `--dry-run` prévia)
@@ -193,7 +196,8 @@ o fallback compatível, sem depender de API nova.
   maior qualidade; sobras + relacionados p/ `_duplicatas`, sem
   apagar; `--mover --limit` é erro de uso), `cleanup` (simula;
   `--apagar` remove, `--force` sozinho não; `--limit` é orçamento
-  único), `organize` (relacionados em qualquer caixa, diário
+  único; painel/JSON incluem a lixeira do iOS em `Lixeira`/`trash`,
+  simulação reporta o que liberaria), `organize` (relacionados em qualquer caixa, diário
   write-ahead, `--undo` só último lote/parcial, `--show-files`;
   `--force` manda destino ocupado p/ quarentena restaurável),
   `library [listar|resumo|missing|history|review|reconcile|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`

@@ -52,6 +52,11 @@ instalado conhece.
   nem fallback silencioso; fallback de qualidade avisa. Canário com
   credenciais reais é do dono no a-Shell
   (`dzdl doctor --canario-qualidade "LINK"`), fora do CI.
+- **Lixeira do iOS**: limpeza automática só no iOS/a-Shell
+  (`~/Documents/.Trash`+`~/.Trash` validados sem symlink, retenção
+  7d, teto 1024MB, graça 1h, throttle 24h, env
+  `ULTRA_TRASH_AUTO_CLEAN`); dl/fila/retry/doctor/cleanup, dry-run
+  nunca apaga, superfícies silenciosas sem linha solta.
 - **DRM**: detectado, para com motivo claro, sem contorno e sem derrubar o
   restante legítimo do lote. Headers de diagnóstico só por allowlist
   sanitizada, sem URL assinada nem segredo.

@@ -109,6 +109,12 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   dl/search/lucky/sync/import/retry, telas de 32 ordenadas, resumo
   total em texto puro); `tags`/`lyrics --undo` e `--force` nos
   modos locais.
+- **Lixeira do iOS**: limpeza automática só no iOS/a-Shell
+  (`~/Documents/.Trash` + `~/.Trash` validados, retenção 7 dias,
+  teto 1024 MB, graça de 1h, no máximo 1x/24h; `trash_auto_clean`,
+  `trash_retention_days`, `trash_max_size_mb` e
+  `ULTRA_TRASH_AUTO_CLEAN=0/1`); roda em dl/fila/retry, doctor
+  (item `Lixeira`; `--dry-run` só simula) e cleanup.
 - Demora nunca fica muda: espera longa avisa operação/serviço/tempo/
   motivo. API pública pode desligar em 2027 (anunciado): com ARL o
   catálogo segue pelo gateway; sem login, erro claro. Canário diário
