@@ -84,11 +84,18 @@ def _letra_curta(origem: str) -> str:
         return ""
     provedor = partes[0]
     sincronia = ""
-    if any(parte == "sincronizada" for parte in partes):
+    if any(parte in ("sincronizada", "sincronizadas") for parte in partes):
         sincronia = "sincronizada"
     elif any(parte == "sem sincronização" for parte in partes):
         sincronia = "sem sincronização"
-    bilingue = "bilíngue" if any(parte.startswith(("tradução", "bilíngue")) for parte in partes) else ""
+    bilingue = (
+        "bilíngue"
+        if any(
+            parte.lower().startswith(("tradução", "traducao", "bilíngue", "bilingue", "bilingual"))
+            for parte in partes
+        )
+        else ""
+    )
     return " ".join(parte for parte in (provedor, sincronia, bilingue) if parte)
 
 

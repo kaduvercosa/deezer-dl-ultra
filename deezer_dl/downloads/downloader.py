@@ -3171,15 +3171,18 @@ async def baixar_plano(
     # barra sequencial (stall sem byte novo não congela).
     async def _tick_demora() -> None:
         while True:
-            try:
-                vigia_padrao().tick()
-            except Exception:
-                pass
+            # Viva da etapa primeiro: vigia de demora lento/
+            # bloqueado nunca segura spinner/tempo da capa Apple
+            # atrás dele (vídeo 2026-12-27, ``2s de 15s`` parado).
             if tick_progresso is not None:
                 try:
                     tick_progresso()
                 except Exception:
                     pass
+            try:
+                vigia_padrao().tick()
+            except Exception:
+                pass
             await asyncio.sleep(0.5)
 
     tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
