@@ -3193,11 +3193,25 @@ async def baixar_plano(
                     "consulta": threading.Event(),
                 }
             _liberar_prefetch(0)
+
         # Existente completo/incompleto sem áudio novo não espera a
         # capa aqui (quem completa espera na tags, como antes); só
         # lote com download de verdade põe a capa na frente dele.
+        def _precisa_audio(indice: int) -> bool:
+            destino = plano.destinos.get(indice, "")
+            if not os.path.isfile(destino):
+                return True
+            # Existente truncado/corrompido é reparado com áudio
+            # novo: também espera a capa primeiro (devin PR #44).
+            try:
+                from deezer_dl.downloads.existente import auditar_audio
+
+                return bool(auditar_audio(settings, plano.faixas[indice], destino).rebaixar)
+            except Exception:
+                return False
+
         _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or any(
-            not os.path.isfile(plano.destinos.get(i, "")) for i in range(len(plano.faixas))
+            _precisa_audio(i) for i in range(len(plano.faixas))
         )
         if futuro_capas is not None and not futuro_capas.done() and _vai_baixar_audio:
             # Capa primeiro, informação primeiro: etapa Capa do
