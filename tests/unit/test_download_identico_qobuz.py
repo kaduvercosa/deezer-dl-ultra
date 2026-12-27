@@ -122,7 +122,9 @@ def test_sequencial_ramos_ao_vivo_e_um_so_fecho(tmp_path, monkeypatch, capsys):
     saida = _ANSI.sub("", capsys.readouterr().out)
     linhas = [linha for linha in saida.splitlines() if "Faixa Um" in linha]
     assert linhas[0].startswith("[01/03] Baixando: Faixa Um")
-    assert "capa uma vez por álbum, reutilizada nas faixas" in " ".join(saida.split())
+    # Sem nota de reuso da capa na largada, idêntico ao qobuz.
+    assert "capa uma vez por álbum" not in saida
+    assert "reutilizada nas faixas" not in saida
     for ramo in (
         "[01/03] ├─ Áudio transferido",
         "[01/03] ├─ Procurando letras: Faixa Um",

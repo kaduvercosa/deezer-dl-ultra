@@ -60,8 +60,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   painel inicial é o header do núcleo (caixa de 48) em toda rota
   (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header
   próprio; sync/import mantêm painéis próprios); largada
-  `[01/03] Baixando: Título` com nota única de reuso da capa no
-  tail; sequencial = barra tqdm + ramos ao vivo
+  `[01/03] Baixando: Título` sem nota de reuso da capa no tail;
+  sequencial = barra tqdm + ramos ao vivo
   (`Áudio transferido`/`Procurando letras`/`Letras`/`Qualidade`,
   um só `└─ Concluído: Título`) e faixa fecha inteira antes da
   próxima (pipeline de entrega só no paralelo; pré-busca sempre
