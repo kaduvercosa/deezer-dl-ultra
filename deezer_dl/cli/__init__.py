@@ -1963,6 +1963,7 @@ def _gatilho_lixeira(
     forcar: bool = False,
     dry_run: bool | None = None,
     limite_itens: int | None = None,
+    medir_restantes: bool | None = None,
 ):
     """Limpeza automática da lixeira do iOS no início do comando.
 
@@ -2005,7 +2006,7 @@ def _gatilho_lixeira(
         emitir=_linha,
         # Download não espera varredura recursiva dentro do throttle;
         # doctor/cleanup (força/simulação) medem p/ detalhar.
-        medir_restantes=forcar or simular,
+        medir_restantes=(forcar or simular) if medir_restantes is None else medir_restantes,
         limite_itens=limite_itens,
     )
 
@@ -5538,6 +5539,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         args,
         forcar=bool(getattr(args, "fix", False) or getattr(args, "force", False)),
         dry_run=bool(getattr(args, "dry_run", False)),
+        medir_restantes=True,  # doctor detalha tamanho/teto sempre
     )
     # _gatilho lê settings de novo; detalhe usa o do doctor.
     _hab_lix, _ret_lix, _teto_lix = lixeira_mod._config(settings)
