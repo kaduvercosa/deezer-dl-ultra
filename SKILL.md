@@ -56,6 +56,28 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   regravar; falha ao gravar nunca bloqueia comando.
 - Ponte local de `accent_color` nomeado mantém aviso/doctor; o
   núcleo 0.10.6 já aceita nome de cor.
+- Design de download idêntico ao qobuz (2026-12-26, sem publicar):
+  painel inicial é o header do núcleo (caixa de 48) em toda rota
+  (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header
+  próprio; sync/import mantêm painéis próprios); largada
+  `[01/03] Baixando: Título` com nota única de reuso da capa no
+  tail; sequencial = barra tqdm + ramos ao vivo
+  (`Áudio transferido`/`Procurando letras`/`Letras`/`Qualidade`,
+  um só `└─ Concluído: Título`) e faixa fecha inteira antes da
+  próxima (pipeline de entrega só no paralelo; pré-busca sempre
+  sobreposta ao áudio); paralelo = bloco atômico na ordem de
+  conclusão via callback `concluido` do `baixar_plano` (pós-letra),
+  ramos Arquivo (métricas, sem nome)/Origem (`via provedor`)/
+  Letras/Qualidade, sem ramo Capa, sem linha agregada, sem
+  `Buscando letra` permanente; existente `Pulando: arquivo (Já
+  existe · qualidade)` (+ Estado do existente completado/
+  preservado/incompleto), falha `Não concluída`/`Erro:`; resumo
+  `summary_downloads` do núcleo (`RESUMO DO ÁLBUM` etc., itens
+  resumidos, qualidade mista agrupada, sem `[+]`); fallback de
+  capa Apple→Deezer e sem-capa avisam uma vez (`plano.aviso_capa`);
+  quiet só existente/erro, JSON sem desenho humano, Atalho sem
+  vazar terminal. Não reintroduzir árvore pós-lote ordenada pela
+  posição, ramo Capa, Arquivo com nome ou linha agregada.
 - Paridade fatia 1 (2026-12-25, sem publicar): ReplayGain calculado
   (`tags --calcular-replaygain`, ultra_core.replaygain, só
   ausente/zerado), `--no-*-tag` removendo existente, `--verify-download`
@@ -219,3 +241,6 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   portões do PR, wiki travada por release, modelos ci-colavel
   sincronizados. Pendente: colar/rodar no GitHub e validar no
   aparelho/conta real.
+- 2026-12-26: design de download idêntico ao qobuz (ver desenho
+  acima), testes em `tests/unit/test_download_identico_qobuz.py`.
+  Sem publicar/tag/wiki; aparelho/conta real pendentes.

@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- Design de download idêntico ao qobuz-dl-ultra (main, sem
+  lançamento; 0.1.0 segue não publicado): painel inicial no header
+  do núcleo em toda rota (direto/fila/busca/artista/retry), largada
+  `[01/03] Baixando: Título` em accent com nota única de reuso da
+  capa; sequencial com barra tqdm e ramos ao vivo dentro da árvore
+  (`Áudio transferido`, `Procurando letras`, `Letras`, `Qualidade`,
+  um só `└─ Concluído: Título`); paralelo com bloco atômico na ordem
+  de conclusão (Arquivo com métricas reais/Origem/Letras/Qualidade,
+  sem ramo Capa, sem linha agregada nem `Buscando letra` fora da
+  árvore, rótulos caindo na tela estreita); existente
+  `Pulando: arquivo (Já existe · qualidade)`, falha `Não concluída`,
+  resumo `RESUMO DO ÁLBUM/DA PLAYLIST/DA FAIXA` do núcleo sem `[+]`
+  e qualidade mista agrupada pela real. Demora/fallback seguem
+  transitórios com flush (vigia), somem depois e nunca viram linha
+  permanente repetida; Atalho continua texto puro com etapas e
+  resumo total próprios, sem vazar terminal.
+
 - Ordem/prioridade de provedores de letra igual qobuz/tidal:
   Deezer (fonte da casa, gateway com ARL) primeiro no slot do
   Qobuz/Tidal, depois LrcRed, BetterLyrics, BiniLyrics,
@@ -84,8 +101,7 @@
   nem linhas humanas no JSONL, tick de demora até o fim do estágio
   de letra, capa abandonada sem segurar a saída, existente manual
   preservado sem loop de fila/retry, letra gravada não vira
-  "Sem letra" se as tags falharem, delay sem rajada e linha
-  agregada sem flicker. Comandos: `adicionar --dry-run` não grava,
+  "Sem letra" se as tags falharem e delay sem rajada. Comandos: `adicionar --dry-run` não grava,
   sync sem terminal exige confirmação, doctor dry-run não baixa,
   códigos de saída sem máscara, busca enfileira com flags, perfil
   novo limpo, login explícito sem prompt, `--quiet` de verdade,
@@ -102,22 +118,19 @@
   publicar): download sequencial (1 worker) ganha a barra tqdm do
   qobuz (`⬇️`, percentual, bytes, tempo decorrido/restante, postfix
   de stall/retry e `sem dados há Xs`, fechando sem deixar linha),
-  em vez da linha agregada do paralelo. No paralelo, quem espera o
-  fio da letra ticka o vigia de demora em fatias e o laço do plano
-  ticka durante download/capa: a linha viva aparece aos 5s,
-  atualiza e some no fim -- terminal nunca fica mudo após
-  "Buscando letra" até o teto de 45s. O fim da busca de cada faixa
-  (`Letra: título · provedor · sincronizada` ou `Sem letra
-  sincronizada: título`) sai na hora, sem esperar o estágio inteiro
-  para a árvore.
+  No paralelo, quem espera o fio da letra ticka o vigia de demora
+  em fatias e o laço do plano ticka durante download/capa: a linha
+  viva aparece aos 5s, atualiza e some no fim -- terminal nunca
+  fica mudo na busca da letra até o teto de 45s, e o resultado
+  entra no bloco atômico da faixa (sequencial: ramo `Letras` ao
+  vivo na árvore).
 
-- Progresso do download em uma linha transitória única (sem
-  publicar): álbum paralelo não despeja mais "Aguardando" repetido
-  a cada atualização -- bytes/percentual/velocidade/ETA agregados
-  numa linha só, sobrescrita no lugar e limpa antes de qualquer
-  linha permanente (`[10/20] Baixando` não cola mais nela).
-  "Aguardando" fica só para demora real (stall/retry/letra/capa),
-  também numa linha só que some depois, igual qobuz/tidal.
+- Demora do download em linha viva transitória única (sem
+  publicar): álbum paralelo não despeja "Aguardando" repetido a
+  cada atualização nem tem linha agregada própria (igual ao
+  qobuz); "Aguardando" fica só para demora real
+  (stall/retry/letra/capa), numa linha só sobrescrita no lugar,
+  com flush, que some depois e nunca cola em linha permanente.
 
 - Letras só sincronizadas por padrão (sem publicar; segue 0.1.0,
   quem usa editável precisa atualizar a pasta):
@@ -140,7 +153,7 @@
   álbum separada (`faixa 08 do álbum`), nunca atual maior que
   total, em terminal, resumo, coleções e Atalho; busca de letra
   com teto total por faixa (cascata + nativa), etapa
-  `Buscando letra:` visível com flush, aviso de demora transitório
+  etapa de letra visível na árvore, aviso de demora transitório
   com motivo e timeout sem gravar tardio nem travar o download.
   Idioma da letra é o entregue: detecção do texto (núcleo) vence
   metadado do provedor/nativo — português não é rotulado EN no

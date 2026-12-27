@@ -105,7 +105,7 @@ def test_pares_conteudo_faixa_playlist_artista_sem_vazio():
     assert ("ISRC", "BRXXX2600001") in pares
     assert all(valor for _, valor in pares)
     _, pares = cli._pares_conteudo(argparse.Namespace(), cliente, Referencia(tipo="playlist", id="5"))
-    assert pares[:3] == [("Título", "Minha Playlist"), ("Criador", "Eduardo"), ("Faixas", "2")]
+    assert pares[:3] == [("Nome", "Minha Playlist"), ("Criador", "Eduardo"), ("Faixas", "2")]
     _, pares = cli._pares_conteudo(argparse.Namespace(), cliente, Referencia(tipo="artist", id="7"))
     assert pares == [("Nome", "Delacruz"), ("Lançamentos", "12")]
 

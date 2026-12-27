@@ -152,13 +152,13 @@ _ALIASES = {
 }
 
 
-# Dono exclusivo da linha transitória do stderr: barra tqdm do
-# sequencial ou linha agregada do paralelo enquanto ativas. A linha
-# viva da demora não disputa o mesmo "\r" (flicker/linha grudada):
-# stall/retry aparece no postfix da barra ou na linha agregada, e
-# ao fechar o dono devolve a linha ao vigia (tick imediato). A
-# trava serializa barra/agregada/demora/linha permanente vindas de
-# threads de worker diferentes.
+# Dono exclusivo da linha transitória do stderr: a barra tqdm do
+# sequencial enquanto ativa (o paralelo não tem linha própria,
+# igual ao qobuz). A linha viva da demora não disputa o mesmo
+# "\r" (flicker/linha grudada): stall/retry sequencial aparece no
+# postfix da barra e, ao fechar, a barra devolve a linha ao vigia
+# (tick imediato). A trava serializa barra/demora/linha permanente
+# vindas de threads de worker diferentes.
 _TRAVA_TERMINAL = threading.RLock()
 _DONO_STDERR: dict[str, Any] = {"nome": "", "barra": None}
 
@@ -422,7 +422,7 @@ class _BarraSequencial:
     ``12,3M/26,7M [00:08<00:09]`` redesenhando no lugar, com
     postfix de stall/retry (``sem dados há Xs``/motivo) e fechando
     sem deixar linha (``leave=False``) antes da etapa da letra e da
-    árvore. O paralelo mantém a linha transitória agregada + árvore.
+    árvore. O paralelo não tem barra nem linha agregada (qobuz).
     Redesenho no máximo 10x/s, igual ao qobuz; o fechamento sempre
     descarrega o total. Falha da barra nunca derruba o download.
 
@@ -1991,6 +1991,78 @@ def _nome_item_resumo(resultado: ResultadoItem, posicao_lote: int | None = None)
     return nome
 
 
+def _titulo_faixa(faixa: Faixa) -> str:
+    """Título da faixa na árvore, igual ao qobuz (sem artista)."""
+    return faixa.titulo or faixa.id
+
+
+def _sufixo_faixa_album(faixa: Faixa, posicao: int, total: int) -> str:
+    """``(faixa 08 do álbum)`` só na faixa avulsa (lote de uma).
+
+    Álbum/playlist numeram pela posição do lote, como o qobuz, sem
+    sufixo; na avulsa o índice é ``[01/01]`` e a posição no álbum
+    continua dita, nunca ``[08/01]``.
+    """
+    if total != 1:
+        return ""
+    rotulo = _rotulo_faixa_album(faixa, posicao)
+    return f" ({rotulo})" if rotulo else ""
+
+
+def _metricas_resultado(terminal: Any, resultado: ResultadoItem) -> str:
+    """Métricas reais do ramo Arquivo: ``24,1 MB · 8,0 s · 3,0 MB/s``."""
+    if not resultado.tamanho_bytes:
+        return ""
+    return terminal.stats_text(
+        resultado.tamanho_bytes,
+        resultado.tempo_download_s if resultado.tempo_download_s > 0 else None,
+        transferred=resultado.tamanho_bytes,
+    )
+
+
+def _destino_letra_texto(settings: settings_mod.Settings) -> str:
+    """Destino da letra no ramo, como o qobuz nomeia o parcial.
+
+    O padrão (embutida + arquivo) não se repete em toda faixa; só o
+    destino parcial é nomeado (``só no metadata``/``só em .lrc``).
+    """
+    formato = str(getattr(settings, "lyrics_format", "lrc") or "lrc")
+    local = str(getattr(settings, "lyrics_location", "embutida") or "embutida")
+    if local == "ambos":
+        return ""
+    if local == "arquivo":
+        return "só em .ttml" if formato == "ttml" else "só em .lrc"
+    return "só no metadata"
+
+
+def _meta_letra(
+    terminal: Any,
+    settings: settings_mod.Settings,
+    provedor: str,
+    sincronizada: bool,
+    traducao: bool = False,
+) -> str:
+    """Meta do ramo Letras: ``sincronizadas · só no metadata · via X``."""
+    return terminal.join_meta(
+        "BILINGUAL" if traducao else "",
+        "sincronizadas" if sincronizada else "sem sincronização",
+        _destino_letra_texto(settings),
+        f"via {provedor}" if provedor else "",
+    )
+
+
+def _meta_letra_origem(terminal: Any, settings: settings_mod.Settings, origem: str) -> str:
+    """Meta do ramo a partir da origem gravada (``LRCLIB · sincronizada · lrc/embutida``)."""
+    primeira = origem.split("; ", 1)[0]
+    partes = [parte.strip() for parte in primeira.split("·") if parte.strip()]
+    if not partes:
+        return ""
+    provedor = partes[0]
+    sincronizada = any(parte == "sincronizada" for parte in partes)
+    traducao = any(parte.startswith("tradução") for parte in partes)
+    return _meta_letra(terminal, settings, provedor, sincronizada, traducao)
+
+
 def _ramos_resultado(
     settings: settings_mod.Settings,
     plano: PlanoLote,
@@ -1998,54 +2070,33 @@ def _ramos_resultado(
     *,
     dry_run: bool = False,
 ) -> list[tuple[str, str]]:
-    """Ramos da árvore da faixa: Arquivo/Capa/Letras/Qualidade.
+    """Ramos da árvore da faixa, idênticos ao qobuz.
 
-    Só o que a execução/tag provam: capa com origem (e reuso do
-    álbum), letra com provedor e sincronização, qualidade real
-    entregue e aviso de fallback quando ficou abaixo do pedido.
+    ``Arquivo`` (métricas reais, nunca o nome do arquivo), ``Origem``
+    (``via <provedor da letra>``), ``Letras`` e ``Qualidade`` (real
+    entregue + aviso de fallback). Sem ramo ``Capa``: a fonte da capa
+    fica no COMMENT/resumo e o reuso avisa uma vez só, fora da árvore.
+    ``Estado`` só quando o existente foi completado/preservado/
+    incompleto (o qobuz não tem esse estado; a informação não some).
     """
+    from deezer_dl.ui.apresentacao import terminal as _terminal
+
+    terminal = _terminal(settings.accent_color)
     ramos: list[tuple[str, str]] = []
-    if resultado.estado:
-        ramos.append(
-            (
-                "Estado",
-                " · ".join(p for p in (resultado.estado, resultado.detalhe_estado) if p),
-            )
-        )
-    elif resultado.caminho and not resultado.pulada:
-        # Ramo Arquivo com métricas reais da transferência
-        # (tamanho · tempo · velocidade média), igual aos irmãos;
-        # sem métrica (dublê/legado) só o nome, sem inventar número.
-        detalhe_arquivo = os.path.basename(resultado.caminho)
-        if resultado.tamanho_bytes:
-            mb = resultado.tamanho_bytes / 1_000_000
-            detalhe_arquivo += f" · {mb:.1f} MB".replace(".", ",")
-            if resultado.tempo_download_s >= 0.1:
-                velocidade = mb / resultado.tempo_download_s
-                detalhe_arquivo += f" · {resultado.tempo_download_s:.0f}s · {velocidade:.1f} MB/s".replace(
-                    ".", ","
-                )
-        ramos.append(("Arquivo", detalhe_arquivo))
-    capa_origem = resultado.capa_origem
-    if not capa_origem:
-        capa_origem = plano.capas.get(resultado.faixa.album_id, (None, ""))[1]
-    if settings.embed_art or settings.save_cover_file:
-        if capa_origem:
-            reuso = (
-                "reutilizada do álbum"
-                if len(plano.faixas) > 1
-                and sum(1 for f in plano.faixas if f.album_id == resultado.faixa.album_id) > 1
-                else ""
-            )
-            ramos.append(("Capa", " · ".join(p for p in (capa_origem, reuso) if p)))
-        elif not dry_run and not resultado.erro:
-            ramos.append(("Capa", "sem capa encontrada"))
-    if settings.lyrics and not dry_run:
+    if resultado.caminho and not resultado.pulada and not resultado.erro:
+        metricas = _metricas_resultado(terminal, resultado)
+        if metricas:
+            ramos.append(("Arquivo", metricas))
+    if settings.lyrics and not dry_run and not resultado.erro:
         if resultado.letra_origem:
-            ramos.append(("Letras", resultado.letra_origem))
-        elif not resultado.erro:
-            # Sob only_synced (padrão), sem sincronia encontrada e
-            # descartada não vira "nenhuma letra" nem sucesso.
+            meta = _meta_letra_origem(terminal, settings, resultado.letra_origem)
+            letras = " · ".join(parte for parte in meta.split(" · ") if not parte.startswith("via "))
+            origem = " · ".join(parte for parte in meta.split(" · ") if parte.startswith("via "))
+            if origem:
+                ramos.append(("Origem", origem))
+            if letras:
+                ramos.append(("Letras", letras))
+        elif not resultado.pulada:
             ramos.append(
                 (
                     "Letras",
@@ -2054,70 +2105,95 @@ def _ramos_resultado(
                     else "nenhuma letra encontrada",
                 )
             )
+    if resultado.estado:
+        ramos.append(
+            (
+                "Estado",
+                " · ".join(parte for parte in (resultado.estado, resultado.detalhe_estado) if parte),
+            )
+        )
     qualidade = resultado.qualidade_real
     if qualidade or resultado.aviso:
         ramos.append(("Qualidade", " · ".join(p for p in (qualidade, resultado.aviso) if p)))
     return ramos
 
 
-def _emitir_arvore(
-    ap: Apresentacao,
+def _emitir_fecho_faixa(
+    terminal: Any,
     settings: settings_mod.Settings,
     plano: PlanoLote,
-    resultados: list[ResultadoItem],
+    resultado: ResultadoItem,
     *,
+    total: int,
     dry_run: bool = False,
+    avisos_ramo: list[tuple[str, str]] | None = None,
 ) -> None:
-    """Árvore de downloads no desenho do qobuz (bloco atômico/faixa).
+    """Fecha UMA faixa na árvore, na ordem de conclusão (qobuz).
 
-    Sequencial e paralelo usam o mesmo bloco do núcleo
-    (``Concluído``/``Não concluída`` + ramos rotulados no largo, sem
-    rótulo no estreito, quebra dentro da largura); existente/dry-run
-    sai como aviso amarelo com os mesmos ramos em detalhe. A árvore
-    sai depois do estágio de letra: provedor/sincronia entram de
-    verdade, nunca somem por pipeline. Ordem é a do álbum/lote
-    (``posicao_lote``), nunca a de conclusão do paralelo -- terminal
-    atrapalhado com [09/20] antes de [03/20] não se lê.
+    Bloco atômico do núcleo: ``Concluído: Título`` + ramos
+    Arquivo/Origem/Letras/Qualidade (rótulos caem na tela estreita).
+    Existente/dry-run é aviso amarelo ``Pulando: arquivo (Já existe ·
+    qualidade)``, sem fechar árvore; falha é ``Não concluída`` com o
+    erro no ramo. Quem chama segura ``_TRAVA_TERMINAL``.
     """
-    if not resultados or quiet_ativo():
-        return
-    _respiro()
-    terminal = ap.terminal
-    total = len(plano.faixas) or len(resultados)
-    ordenados = sorted(enumerate(resultados, start=1), key=lambda par: par[1].posicao_lote or par[0])
-    for ordem, resultado in ordenados:
-        posicao = resultado.posicao_lote or ordem
-        indice = _indice_faixa(posicao, total).strip("[]")
-        nome = _nome_item_resumo(resultado, posicao)
-        ramos = _ramos_resultado(settings, plano, resultado, dry_run=dry_run)
-        token_indice = terminal.set_track_index(indice)
+    posicao = resultado.posicao_lote or 1
+    indice = _indice_faixa(posicao, total).strip("[]")
+    titulo = _titulo_faixa(resultado.faixa) + _sufixo_faixa_album(resultado.faixa, posicao, total)
+    token_indice = terminal.set_track_index(indice)
+    try:
+        if resultado.pulada and not resultado.erro:
+            nome_arquivo = os.path.basename(resultado.caminho) or titulo
+            if dry_run:
+                terminal.skip(f"Dry-run: {titulo}")
+            else:
+                estado = resultado.estado or "Já existe"
+                detalhe = terminal.join_meta(estado, resultado.qualidade_real)
+                terminal.skip(f"Pulando: {nome_arquivo} ({detalhe})")
+            if resultado.detalhe_estado:
+                recuo = len(indice) + 6
+                terminal.detail(
+                    terminal.faint(f"{terminal.tree_last()} Estado  {resultado.detalhe_estado}"),
+                    indent=recuo,
+                )
+            return
+        token_vista = terminal.begin_track_view(parallel=True)
         try:
-            if resultado.pulada and not resultado.erro:
-                rotulo = "Dry-run" if dry_run else (resultado.estado or "Já existe")
-                terminal.skip(f"{rotulo}: {nome}")
-                for pos, (ramo, texto) in enumerate(ramos):
-                    marca = terminal.tree_last() if pos == len(ramos) - 1 else terminal.tree_mid()
-                    terminal.detail(terminal.faint(f"{marca} {ramo}  {texto}"), indent=11)
-                continue
-            token_vista = terminal.begin_track_view(parallel=True)
-            try:
-                if resultado.erro:
-                    terminal.anotar_ramo("Erro", resultado.erro)
-                for ramo, texto in ramos:
-                    if ramo == "Arquivo":
-                        terminal.done(terminal.tail("Áudio transferido", texto))
-                    elif ramo == "Letras":
-                        # Mesmo ramo rotulado dos outros (ordem
-                        # Arquivo/Capa/Letras/Qualidade): terminal.lyrics
-                        # do núcleo reordenava Letras antes da Capa.
-                        terminal.anotar_ramo("Letras", texto)
+            if resultado.erro:
+                terminal.anotar_ramo("Erro", resultado.erro)
+            else:
+                metricas = _metricas_resultado(terminal, resultado)
+                if metricas:
+                    terminal.done(terminal.tail(f"Concluído: {titulo}", metricas))
+                if settings.lyrics and not dry_run:
+                    if resultado.letra_origem:
+                        meta = _meta_letra_origem(terminal, settings, resultado.letra_origem)
+                        terminal.lyrics(terminal.tail(f"└─ Letras: {titulo}", meta))
                     else:
-                        terminal.anotar_ramo(ramo, texto)
-                terminal.finish_track_view(nome, success=not resultado.erro)
-            finally:
-                terminal.end_track_view(token_vista)
+                        terminal.lyrics(f"└─ Nenhuma letra encontrada: {titulo}")
+                if resultado.estado:
+                    terminal.anotar_ramo(
+                        "Estado",
+                        " · ".join(
+                            parte
+                            for parte in (
+                                resultado.estado,
+                                resultado.detalhe_estado,
+                            )
+                            if parte
+                        ),
+                    )
+                for rotulo_aviso, texto_aviso in avisos_ramo or []:
+                    terminal.anotar_ramo(rotulo_aviso, texto_aviso)
+                if resultado.qualidade_real or resultado.aviso:
+                    terminal.anotar_ramo(
+                        "Qualidade",
+                        " · ".join(parte for parte in (resultado.qualidade_real, resultado.aviso) if parte),
+                    )
+            terminal.finish_track_view(titulo, success=not resultado.erro)
         finally:
-            terminal.reset_track_index(token_indice)
+            terminal.end_track_view(token_vista)
+    finally:
+        terminal.reset_track_index(token_indice)
 
 
 def _resumo_lote(
@@ -2128,7 +2204,18 @@ def _resumo_lote(
     resultados: list[ResultadoItem],
     *,
     dry_run: bool = False,
+    decorrido: float | None = None,
 ) -> None:
+    """Resumo final idêntico ao qobuz (``RESUMO DO ÁLBUM`` etc.).
+
+    Mesmo painel do núcleo via ``summary_downloads``: contadores
+    ``Baixadas n/total``/``Já existentes``/``Falhas``, tamanho,
+    velocidade e tempo reais, itens resumidos (falhas e incompletos
+    sempre todos) e qualidade entregue agrupada pela real de cada
+    faixa (mista nunca vira o teto). Sem ``[+]``.
+    """
+    if quiet_ativo():
+        return
     baixadas = [r for r in resultados if r.caminho and not r.pulada and not r.erro]
     puladas = [r for r in resultados if r.pulada and not r.erro]
     falhas = [r for r in resultados if r.erro]
@@ -2141,76 +2228,92 @@ def _resumo_lote(
     qualidade = " · ".join(
         f"{nome} ×{total}" if total > 1 else nome
         for nome, total in sorted(
-            contagem.items(), key=lambda item: (-(posto_qualidade(item[0]) or -1), item[0])
+            contagem.items(),
+            key=lambda item: (-(posto_qualidade(item[0]) or -1), item[0]),
         )
     )
+    # Qualidade por item só quando mista (uniforme já está na seção).
+    detalhar_qualidade = len(contagem) > 1
     itens = []
-    ordenados = sorted(enumerate(resultados, start=1), key=lambda par: par[1].posicao_lote or par[0])
+    ordenados = sorted(
+        enumerate(resultados, start=1),
+        key=lambda par: par[1].posicao_lote or par[0],
+    )
     for ordem, resultado in ordenados:
         posicao = resultado.posicao_lote or ordem
+        nome = _nome_item_resumo(resultado, posicao if len(resultados) == 1 else resultado.faixa.numero)
         if resultado.erro:
             status, detalhe = "falha", resultado.erro
+        elif resultado.estado in ("existente incompleto", "existente corrompido"):
+            status = "falha"
+            detalhe = " · ".join(parte for parte in (resultado.estado, resultado.detalhe_estado) if parte)
         elif resultado.pulada:
-            status = "dry-run" if dry_run else (resultado.estado or "existente")
-            detalhe = " · ".join(
-                p
-                for p in (
-                    status if resultado.estado else "",
-                    resultado.qualidade_real,
-                    resultado.detalhe_estado,
-                    resultado.aviso,
-                )
-                if p
-            )
-        else:
-            status = resultado.estado or "baixada"
-            detalhe = resultado.qualidade_real
+            status = "existente"
+            detalhe = "dry-run" if dry_run else (resultado.estado or "já existia")
+            if detalhar_qualidade and resultado.qualidade_real:
+                detalhe = f"{detalhe} · {resultado.qualidade_real}"
             if resultado.detalhe_estado:
-                detalhe = " · ".join(
-                    p for p in (status if resultado.estado else "", detalhe, resultado.detalhe_estado) if p
-                )
-            else:
-                if resultado.capa_origem:
-                    detalhe = " · ".join(p for p in (detalhe, f"capa {resultado.capa_origem}") if p)
-                if resultado.letra_origem:
-                    detalhe = " · ".join(p for p in (detalhe, f"letra {resultado.letra_origem}") if p)
+                detalhe = f"{detalhe} · {resultado.detalhe_estado}"
+        else:
+            status = "ok"
+            partes = []
+            if resultado.estado:
+                partes.append(resultado.estado)
+            if detalhar_qualidade and resultado.qualidade_real:
+                partes.append(f"entregue {resultado.qualidade_real}")
             if resultado.aviso:
-                detalhe = f"{detalhe} · aviso: {resultado.aviso}"
-        itens.append(
-            (
-                _nome_item_resumo(resultado, posicao),
-                status,
-                _indice_faixa(posicao, len(resultados)),
-                detalhe,
-            )
-        )
-    completados = [r for r in resultados if r.estado == "existente completado" and not r.erro]
-    preservados = [r for r in resultados if r.estado == "existente preservado" and not r.erro]
-    incompletos = [r for r in resultados if r.estado == "existente incompleto" and not r.erro]
-    pares = [
-        ("Destino", destino_curto(pasta)),
-        ("Baixadas", str(len(baixadas))),
-        ("Existentes", str(len(puladas))),
-    ]
-    if completados:
-        pares.append(("Completados", str(len(completados))))
-    if preservados:
-        pares.append(("Preservados", str(len(preservados))))
-    if incompletos:
-        pares.append(("Incompletos", str(len(incompletos))))
-    pares.append(("Falhas", str(len(falhas))))
-    _emitir_linhas(
-        ap.resumo_download(
-            titulo,
-            subtitulo=subtitulo,
-            pares=pares,
+                partes.append(f"aviso: {resultado.aviso}")
+            detalhe = " · ".join(partes)
+        itens.append((nome, status, _indice_faixa(posicao, len(resultados)), detalhe))
+    pares_extras = []
+    for rotulo_estado, estado_nome in (
+        ("Completados", "existente completado"),
+        ("Preservados", "existente preservado"),
+        ("Incompletos", "existente incompleto"),
+        ("Corrompidos", "existente corrompido"),
+    ):
+        quantidade = sum(1 for r in resultados if r.estado == estado_nome and not r.erro)
+        if quantidade:
+            pares_extras.append((rotulo_estado, str(quantidade), "warn"))
+    kind, nome_resumo = _kind_resumo(titulo, subtitulo, resultados)
+    total_bytes = sum(r.tamanho_bytes for r in baixadas) or None
+    terminal = ap.terminal
+    with _TRAVA_TERMINAL:
+        _limpar_linha_transitoria()
+        _respiro()
+        terminal.summary_downloads(
+            kind,
+            nome_resumo,
+            len(baixadas),
+            len(resultados),
+            existing=len(puladas),
+            failed=len(falhas),
+            elapsed=decorrido,
+            total_bytes=total_bytes,
             itens=itens,
-            # Resumo por item: [03/16] Música - Artista [E] + estado,
-            # sem caminho/[+]; incompleto nunca some no corte de 5.
-            max_itens=None,
+            pares=pares_extras,
+            max_itens=5,
             qualidade=qualidade,
+            lead=False,
         )
-    )
+
+
+def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -> tuple[str, str]:
+    """(``DO ÁLBUM``/``DA PLAYLIST``/``DA FAIXA``/``DO RETRY``, nome)."""
+    if titulo == "Álbum":
+        nome = subtitulo.split(" -- ", 1)[-1] if subtitulo else ""
+        return "DO ÁLBUM", nome
+    if titulo == "Faixa":
+        nome = subtitulo.split(" -- ", 1)[-1] if subtitulo else ""
+        if not nome and resultados:
+            nome = _titulo_faixa(resultados[0].faixa)
+        return "DA FAIXA", nome
+    if titulo == "Playlist":
+        return "DA PLAYLIST", subtitulo
+    if titulo == "Retry":
+        return "DO RETRY", subtitulo
+    # Sync/import: o título já é o nome da coleção.
+    return "DA PLAYLIST", titulo
 
 
 def _capa_do_lote(cliente: ClienteDeezer, url: str, settings: settings_mod.Settings) -> bytes | None:
@@ -2234,6 +2337,7 @@ def _executar_plano(
     playlist: bool = False,
     contexto: str = "",
     forcar_download: bool | None = None,
+    painel_inicial: bool = False,
 ) -> int:
     ap = _apresentacao(settings)
     dry_run = bool(getattr(args, "dry_run", False))
@@ -2243,6 +2347,25 @@ def _executar_plano(
         bool(getattr(args, "force", False)) if forcar_download is None else forcar_download
     ) or plano.forcar
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
+    if painel_inicial and not atalho and not settings.progress_json and not _quiet(args):
+        # Retry não passa pelo painel de conteúdo: header próprio,
+        # mesmo desenho (nome/faixas/qualidade/modo/destino).
+        with _TRAVA_TERMINAL:
+            _respiro()
+            ap.terminal.header(
+                "RETRY",
+                [
+                    ("Nome", subtitulo),
+                    ("Faixas", str(len(plano.faixas))),
+                    (
+                        "Qualidade pedida",
+                        f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                    ),
+                    ("Modo", _rotulo_modo(settings, len(plano.faixas))),
+                    ("Destino", destino_curto(plano.pasta)),
+                ],
+                lead=False,
+            )
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
     # playlist agrupa por álbum, álbum/faixa uma vez; reuso avisa uma
     # única vez (nunca por faixa). A capa só é esperada nas tags.
@@ -2264,28 +2387,34 @@ def _executar_plano(
             )
             if avisos_capa and not plano.aviso_capa:
                 plano.aviso_capa = avisos_capa[0]
+            if not plano.aviso_capa:
+                # Sem ramo Capa na árvore (qobuz): fallback da Apple
+                # para o Deezer e ausência de capa avisam uma vez só,
+                # com o motivo, nunca em silêncio.
+                for _conteudo, origem_capa in capas.values():
+                    if origem_capa.startswith("Deezer (Apple:"):
+                        motivo = origem_capa[len("Deezer (Apple:") :].rstrip(")").strip()
+                        plano.aviso_capa = (
+                            f"capa: Apple não entregou ({motivo}); usando a do Deezer (última opção)"
+                        )
+                        break
             if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
                 conteudo = _capa_do_lote(cliente, capa_url, settings)
                 if conteudo:
                     capas = {(plano.faixas[0].album_id or plano.faixas[0].id): (conteudo, "Deezer")}
+            if not capas and not plano.aviso_capa and not (cancelar is not None and cancelar.is_set()):
+                plano.aviso_capa = "capa: nenhuma encontrada; seguindo sem capa nova"
             return capas
 
-        if len(plano.faixas) > 1 and not atalho and not settings.progress_json and not _quiet(args):
-            albuns = len({f.album_id or f.id for f in plano.faixas})
-            _emitir_linhas(
-                ap.texto(
-                    f"Capa: buscada uma vez por álbum ({albuns} álbum(ns)), "
-                    "em paralelo ao download, e reutilizada nas faixas."
-                )
-            )
     total = len(plano.faixas)
-    # indice -> (título, provedor atual, início da busca) da letra
-    _letra_ativa: dict[int, tuple[str, str, float]] = {}
     concluidas = 0
-    ordem_conclusao: list[ResultadoItem] = []
     iniciou = False
-    # Sequencial = 1 worker efetivo: barra tqdm igual qobuz.
-    # Paralelo: linha transitória agregada + árvore (sem barra).
+    comecou = time.monotonic()
+    # Sequencial = 1 worker efetivo: barra tqdm + ramos ao vivo.
+    # Paralelo: largadas + bloco atômico na ordem de conclusão, sem
+    # barra nem linha agregada -- idêntico ao qobuz; stall/retry/
+    # letra demorando é a linha viva transitória do vigia de demora
+    # (flush, some depois, nunca permanente repetida).
     sequencial = trabalhadores_efetivos(settings, total) == 1
     barra_sequencial = _BarraSequencial()
     quiet = _quiet(args) or quiet_ativo()
@@ -2303,22 +2432,63 @@ def _executar_plano(
         and not settings.progress_json
         and _terminal_vivo()
     )
-    # Linhas humanas de início/letra: nunca misturadas ao JSONL nem
-    # no quiet (só avisos/erros e o resumo final).
+    # Linhas humanas de largada/ramos: nunca misturadas ao JSONL nem
+    # no quiet (só avisos/erros e o fecho de existente/falha).
     humano = not atalho and not settings.progress_json and not quiet
+    # Estado da árvore por posição: ramos da letra podem chegar
+    # antes do fim do áudio (sem pipeline) e esperam o ramo
+    # ``Áudio transferido`` -- a ordem da árvore é a do qobuz.
+    _arvore: dict[int, dict[str, Any]] = {}
+    _fechadas: set[int] = set()
+    _letra_etapa: dict[int, tuple[str, bool, bool]] = {}
+    _tags_erro: set[int] = set()
+    _nota_capa_pendente = bool(
+        len(plano.faixas) > 1 and not dry_run and (settings.embed_art or settings.save_cover_file)
+    )
+
+    def _estado_arvore(posicao: int) -> dict[str, Any]:
+        return _arvore.setdefault(posicao, {"audio": False, "aberto": False, "pendentes": []})
+
+    def _ramo_seq(posicao: int, kind: str, mensagem: str) -> None:
+        """Ramo ao vivo do sequencial (``├─``), com o índice da faixa."""
+        with _TRAVA_TERMINAL:
+            barra_sequencial.fechar()
+            _limpar_linha_transitoria()
+            terminal = ap.terminal
+            token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
+            token_vista = terminal.begin_track_view(parallel=False)
+            try:
+                if kind == "search":
+                    terminal.search(mensagem)
+                elif kind == "lyrics":
+                    terminal.lyrics(mensagem)
+                elif kind == "done":
+                    terminal.done(mensagem)
+                elif kind == "anotar":
+                    rotulo, _, texto = mensagem.partition("\x00")
+                    terminal.anotar_ramo(rotulo, texto)
+                elif kind == "finish_ok":
+                    terminal.finish_track_view(mensagem, success=True)
+                elif kind == "finish_erro":
+                    terminal.finish_track_view(mensagem, success=False)
+                else:  # warn/error com ramo
+                    for linha in terminal.tagged_lines(kind, mensagem):
+                        terminal.emit(linha)
+            finally:
+                terminal.end_track_view(token_vista)
+                terminal.reset_track_index(token)
+            _estado_arvore(posicao)["aberto"] = True
 
     def inicio(indice: int, faixa: Faixa) -> None:
-        # Etapa ao vivo igual aos irmãos: [01/02] Baixando: título.
-        # O índice é a posição no lote/fila (``indice`` do worker),
-        # nunca o número da faixa no álbum contra o total do lote
-        # ([08/01] em link único); faixa do álbum vai separada.
-        # No paralelo as largadas saem conforme o worker pega a
-        # faixa; o bloco final de cada uma sai atômico na árvore.
-        nonlocal iniciou
-        if not humano or not mostrar_progresso:
+        # Largada igual ao qobuz: [01/03] Baixando: título (accent),
+        # com a nota de reuso da capa uma vez só, na primeira faixa.
+        # O índice é a posição no lote/fila, nunca o número da faixa
+        # no álbum contra o total do lote ([08/01] em link único);
+        # na avulsa a posição no álbum vai no sufixo. No paralelo as
+        # largadas saem conforme o worker pega a faixa.
+        nonlocal iniciou, _nota_capa_pendente
+        if not humano:
             return
-        # Limpar + imprimir atômico sob a trava: tick da agregada/
-        # demora não redesenha entre o "\r" e a linha permanente.
         with _TRAVA_TERMINAL:
             if not iniciou:
                 _respiro()
@@ -2328,10 +2498,16 @@ def _executar_plano(
             posicao = indice + 1
             token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
             try:
-                rotulo_album = _rotulo_faixa_album(faixa, posicao)
-                sufixo = f" ({rotulo_album})" if rotulo_album else ""
+                titulo = _titulo_faixa(faixa) + _sufixo_faixa_album(faixa, posicao, total)
+                nota = ""
+                if _nota_capa_pendente:
+                    _nota_capa_pendente = False
+                    nota = "capa uma vez por álbum, reutilizada nas faixas"
                 terminal.progress(
-                    f"{'Simulando' if dry_run else 'Baixando'}: {faixa.titulo or faixa.id}{sufixo}"
+                    terminal.tail(
+                        f"{'Simulando' if dry_run else 'Baixando'}: {titulo}",
+                        nota,
+                    )
                 )
             finally:
                 terminal.reset_track_index(token)
@@ -2360,24 +2536,92 @@ def _executar_plano(
                 ),
                 flush=True,
             )
-        if not atalho and resultado.posicao_lote:
-            # Resultado fecha a faixa na linha de progresso mesmo em
-            # falha definitiva (sem evento concluido/aguardando):
-            # senão o percentual parado dela congela a linha do lote.
-            with _TRAVA_TERMINAL:
-                barra_sequencial.fechar()
-                with _progresso_trava:
-                    _progresso_ativos.pop(resultado.posicao_lote - 1, None)
-                if not sequencial:
-                    _desenhar_progresso(force=True)
-            if atalho:
-                # Terminal (Pronta/Falha/Já existia) só depois do estágio
-                # de letra, na ordem do plano -- nunca na ordem de
-                # conclusão do paralelo (buffer ordenado do emissor).
+        if atalho or not resultado.posicao_lote:
+            return
+        with _TRAVA_TERMINAL:
+            barra_sequencial.fechar()
+        if not humano or not sequencial:
+            return
+        posicao = resultado.posicao_lote
+        estado = _estado_arvore(posicao)
+        if resultado.caminho and not resultado.pulada and not resultado.erro:
+            # Ramo do áudio antes dos ramos da letra já chegados.
+            metricas = _metricas_resultado(ap.terminal, resultado)
+            _ramo_seq(
+                posicao,
+                "done",
+                ap.terminal.tail(f"Concluído: {_titulo_faixa(resultado.faixa)}", metricas),
+            )
+            estado["audio"] = True
+            pendentes, estado["pendentes"] = estado["pendentes"], []
+            for kind, mensagem in pendentes:
+                _ramo_seq(posicao, kind, mensagem)
+        else:
+            # Existente/falha: ramos da letra não abrem árvore (o
+            # fecho é o aviso de pulada/erro, igual ao qobuz).
+            estado["pendentes"] = []
+
+    def concluido(resultado: ResultadoItem) -> None:
+        """Fecha a faixa na ordem de conclusão real (pós-letra)."""
+        posicao = resultado.posicao_lote or 0
+        if posicao in _fechadas:
+            return
+        _fechadas.add(posicao)
+        if atalho:
+            return
+        # Etapa final da letra sem origem gravada (dublê/compatível):
+        # o provedor/sincronia reais entram no bloco mesmo assim.
+        if not resultado.letra_origem and posicao in _letra_etapa:
+            provedor, sincronizada, _traducao = _letra_etapa[posicao]
+            resultado.letra_origem = f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
+        if quiet and not (resultado.pulada or resultado.erro):
+            return
+        if settings.progress_json and not (resultado.pulada or resultado.erro):
+            return
+        titulo = _titulo_faixa(resultado.faixa) + _sufixo_faixa_album(resultado.faixa, posicao, total)
+        with _TRAVA_TERMINAL:
+            barra_sequencial.fechar()
+            _limpar_linha_transitoria()
+            if not sequencial or resultado.pulada or dry_run:
+                _emitir_fecho_faixa(
+                    ap.terminal,
+                    settings,
+                    plano,
+                    resultado,
+                    total=total,
+                    dry_run=dry_run,
+                    avisos_ramo=(
+                        [("Tags", "não completaram; ação: tags --force")]
+                        if posicao in _tags_erro and not resultado.erro
+                        else []
+                    ),
+                )
                 return
-            # Terminal: a árvore sai depois do estágio de letra (provedor
-            # e sincronia dentro do bloco), na ordem de conclusão.
-            ordem_conclusao.append(resultado)
+            if resultado.erro:
+                terminal = ap.terminal
+                token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
+                try:
+                    terminal.error(f"Erro: {resultado.erro}")
+                finally:
+                    terminal.reset_track_index(token)
+                if _estado_arvore(posicao)["aberto"]:
+                    _ramo_seq(posicao, "finish_erro", titulo)
+                return
+            if resultado.estado:
+                _ramo_seq(
+                    posicao,
+                    "anotar",
+                    "Estado\x00"
+                    + " · ".join(parte for parte in (resultado.estado, resultado.detalhe_estado) if parte),
+                )
+            if resultado.qualidade_real or resultado.aviso:
+                _ramo_seq(
+                    posicao,
+                    "anotar",
+                    "Qualidade\x00"
+                    + " · ".join(parte for parte in (resultado.qualidade_real, resultado.aviso) if parte),
+                )
+            _ramo_seq(posicao, "finish_ok", titulo)
 
     # Atalho: plano registrado antes do pool fixa a ordem total;
     # cada etapa real (Download/Capa/Letra/provedor+sincronia/Tags)
@@ -2396,65 +2640,69 @@ def _executar_plano(
             return
         nome = _nome_faixa(faixa)
         if not atalho:
-            # Terminal: etapa da letra visível com flush e índice
-            # do lote ([01/01], faixa do álbum separada) -- busca
-            # lenta nunca fica muda nem em [08/01]; a demora em si
-            # é a linha viva transitória do vigia. O fim da busca
-            # também sai na hora, por faixa: no paralelo a árvore
-            # só sai depois do estágio inteiro, e sem esta linha o
-            # terminal ficava mudo após "Buscando letra" enquanto
-            # as outras faixas ainda buscavam (foto 2026-12-26).
-            if texto.startswith("letra:buscando:"):
-                # Provedor atual da cascata: registrado p/ o tick
-                # redesenhar a linha transitória única (flush, some
-                # no fim) quando a demora passa de 5s -- nunca linha
-                # permanente por provedor nem spam.
-                partes_busca = texto.split(":")
-                provedor_atual = partes_busca[2] if len(partes_busca) > 2 else "provedores"
-                decorrido = partes_busca[3] if len(partes_busca) > 3 else "0"
-                inicio_busca = time.monotonic() - (int(decorrido) if decorrido.isdigit() else 0)
-                with _progresso_trava:
-                    _letra_ativa[indice] = (faixa.titulo or faixa.id, provedor_atual, inicio_busca)
-                return
-            if texto == "letra:sem" or texto.startswith("letra: "):
-                with _progresso_trava:
-                    _letra_ativa.pop(indice, None)
+            # Terminal idêntico ao qobuz: no sequencial, ramos ao
+            # vivo da árvore (Procurando letras/Letras em cinza,
+            # dentro da árvore); no paralelo, nada permanente --
+            # o resultado entra no bloco atômico do fecho e a
+            # demora é a linha viva do vigia (provedor atual
+            # inclusive, via ``letra:buscando:`` do serviço).
             if (
-                humano
-                and mostrar_progresso
-                and not dry_run
-                and (
-                    texto in ("letra:inicio", "letra:sem")
-                    or texto.startswith("letra:")
-                    or texto.startswith("tags:erro:")
+                texto.startswith("letra:buscando:")
+                or texto
+                in (
+                    "download",
+                    "capa",
+                    "tags",
                 )
+                or texto.startswith("delay:")
             ):
-                with _TRAVA_TERMINAL:
-                    barra_sequencial.fechar()
-                    _limpar_linha_transitoria()
-                    terminal = ap.terminal
-                    token = terminal.set_track_index(_indice_faixa(indice, total).strip("[]"))
-                    try:
-                        rotulo_album = _rotulo_faixa_album(faixa, indice)
-                        sufixo = f" ({rotulo_album})" if rotulo_album else ""
-                        titulo = faixa.titulo or faixa.id
-                        if texto == "letra:inicio":
-                            terminal.progress(f"Buscando letra: {titulo}{sufixo}")
-                        elif texto.startswith("tags:erro:"):
-                            # Letra gravada, tags falharam: diz a etapa
-                            # certa, nunca "Sem letra" (falso erro).
-                            terminal.progress(f"Tags: {titulo}{sufixo} · não completaram; ação: tags --force")
-                        elif texto == "letra:sem":
-                            rotulo = "Sem letra sincronizada" if settings.only_synced_lyrics else "Sem letra"
-                            terminal.progress(f"{rotulo}: {titulo}{sufixo}")
-                        else:
-                            partes = texto.split(":", 1)[1].strip().split("|")
-                            provedor = partes[0] or "provedor"
-                            sincronia = "sincronizada" if "sincronizada" in partes else "sem sincronização"
-                            traducao = " · tradução" if "traducao" in partes else ""
-                            terminal.progress(f"Letra: {titulo}{sufixo} · {provedor} · {sincronia}{traducao}")
-                    finally:
-                        terminal.reset_track_index(token)
+                return
+            titulo = _titulo_faixa(faixa) + _sufixo_faixa_album(faixa, indice, total)
+            if texto.startswith("letra: "):
+                partes = texto.split(":", 1)[1].strip().split("|")
+                provedor = partes[0] or "provedor"
+                sincronizada = "sincronizada" in partes
+                traducao = "traducao" in partes
+                _letra_etapa[indice] = (provedor, sincronizada, traducao)
+                if humano and sequencial and not dry_run:
+                    meta = _meta_letra(ap.terminal, settings, provedor, sincronizada, traducao)
+                    mensagem = ap.terminal.tail(f"└─ Letras: {titulo}", meta)
+                    estado = _estado_arvore(indice)
+                    if estado["audio"]:
+                        _ramo_seq(indice, "lyrics", mensagem)
+                    else:
+                        estado["pendentes"].append(("lyrics", mensagem))
+                return
+            if texto == "letra:sem":
+                if humano and sequencial and not dry_run:
+                    mensagem = f"└─ Nenhuma letra encontrada: {titulo}"
+                    estado = _estado_arvore(indice)
+                    if estado["audio"]:
+                        _ramo_seq(indice, "warn", mensagem)
+                    else:
+                        estado["pendentes"].append(("warn", mensagem))
+                return
+            if texto == "letra:inicio":
+                if humano and sequencial and not dry_run:
+                    mensagem = f"Procurando letras: {titulo}"
+                    estado = _estado_arvore(indice)
+                    if estado["audio"]:
+                        _ramo_seq(indice, "search", mensagem)
+                    else:
+                        estado["pendentes"].append(("search", mensagem))
+                return
+            if texto.startswith("tags:erro:"):
+                # Letra gravada, tags falharam: diz a etapa certa,
+                # nunca "Sem letra" (falso erro).
+                _tags_erro.add(indice)
+                if humano and sequencial and not dry_run:
+                    mensagem = "├─ Tags: não completaram; ação: tags --force"
+                    estado = _estado_arvore(indice)
+                    if estado["audio"]:
+                        _ramo_seq(indice, "warn", mensagem)
+                    else:
+                        estado["pendentes"].append(("warn", mensagem))
+                return
             return
 
         if plano_atalho < 0:
@@ -2491,78 +2739,12 @@ def _executar_plano(
             )
 
     # Progresso real da transferência (bytes/velocidade/ETA/tentativa).
-    # Terminal: UMA linha transitória agregada, sobrescrita no lugar
-    # (igual à barra/árvore dos irmãos), nunca uma linha permanente
-    # por atualização nem "Aguardando" com bytes fluindo -- demora
-    # (stall/retry/letra/capa) é a linha viva do vigia, que só
-    # aparece sem progresso real. JSON estruturado e Atalho (marcos
-    # de 25% e espera de retry) seguem como antes.
+    # Terminal sequencial: barra tqdm igual ao qobuz. Paralelo: sem
+    # barra nem linha agregada (o qobuz desliga o tqdm no paralelo);
+    # stall/retry aparece na linha viva do vigia de demora. JSON
+    # estruturado e Atalho (marcos de 25% e espera de retry) seguem
+    # como antes.
     marcos_atalho: set[tuple[int, int]] = set()
-    _progresso_trava = threading.Lock()
-    # indice -> (nome, progresso, instante do último byte novo)
-    _progresso_ativos: dict[int, tuple[str, ProgressoTransferencia, float]] = {}
-    _progresso_ultimo = 0.0
-
-    def _desenhar_progresso(force: bool = False) -> None:
-        nonlocal _progresso_ultimo
-        if (
-            sequencial
-            or atalho
-            or dry_run
-            or not mostrar_progresso
-            or settings.progress_json
-            or not _terminal_vivo()
-        ):
-            return
-        agora = time.monotonic()
-        with _progresso_trava:
-            if not force and agora - _progresso_ultimo < 0.4:
-                return
-            _progresso_ultimo = agora
-            ativos = sorted(_progresso_ativos.items())
-        if not ativos:
-            if _dono_stderr() == "agregada":
-                # Só na transição: tick repetido com a linha já do
-                # vigia não apaga/redesenha a demora 2x/s (flicker).
-                _liberar_dono_stderr("agregada")
-                _limpar_linha_transitoria()
-                _tick_vigia_demora()
-            return
-        from deezer_dl.downloads.transferencia import formatar_progresso
-
-        # Manchete é a faixa mais travada quando há stall/retry
-        # (>= 5 s sem byte ou aguardando): linha agregada congelada
-        # no percentual velho escondia a demora. O tick do plano
-        # redesenha 2x/s mesmo sem byte novo.
-        def _sem_dados(item: tuple[int, tuple[str, ProgressoTransferencia, float]]) -> float:
-            return agora - item[1][2]
-
-        travadas = [item for item in ativos if item[1][1].estado == "aguardando" or _sem_dados(item) >= 5]
-        indice0, (nome0, prog0, ultimo_byte0) = max(travadas, key=_sem_dados) if travadas else ativos[0]
-        extras = f" · {len(ativos)} faixas" if len(ativos) > 1 else ""
-        if prog0.estado == "aguardando":
-            motivo = prog0.motivo or "aguardando a rede"
-            tentativa = (
-                f" · tentativa {prog0.tentativa}/{prog0.total_tentativas}" if prog0.tentativa > 1 else ""
-            )
-            rotulo = f"[{indice0 + 1:02d}/{total:02d}] Aguardando: "
-            texto = f"{rotulo}{nome0} · {motivo}{tentativa}{extras}"
-        elif agora - ultimo_byte0 >= 5:
-            rotulo = f"[{indice0 + 1:02d}/{total:02d}] Baixando: "
-            texto = (
-                f"{rotulo}{nome0} · {formatar_progresso(prog0)}"
-                f" · sem dados há {int(agora - ultimo_byte0)}s{extras}"
-            )
-        else:
-            rotulo = f"[{indice0 + 1:02d}/{total:02d}] Baixando: "
-            texto = f"{rotulo}{nome0} · {formatar_progresso(prog0)}{extras}"
-        escape = ap.terminal.accent.escape
-        if escape:
-            texto = f"{escape}{rotulo}\033[0m" + texto[len(rotulo) :]
-        # Dona exclusiva enquanto há ativo: vigia não flickera por
-        # cima; ao esvaziar, devolve a linha (acima).
-        _definir_dono_stderr("agregada")
-        _escrever_linha_transitoria(f"[*] {texto}")
 
     def progresso_download(indice: int, faixa: Faixa, prog: ProgressoTransferencia) -> None:
         if settings.progress_json and not atalho:
@@ -2589,30 +2771,8 @@ def _executar_plano(
             )
             return
         if not atalho:
-            if quiet or not settings.progress_bar:
-                return
             if usar_barra:
-                # Sequencial: barra tqdm igual qobuz, não a linha
-                # agregada do paralelo.
                 barra_sequencial.atualizar(indice, prog)
-                return
-            if sequencial:
-                # Sequencial sem barra (pipe/log): sem linha humana
-                # transitória; demora permanente do vigia cobre.
-                return
-            with _progresso_trava:
-                if prog.estado == "concluido":
-                    _progresso_ativos.pop(indice, None)
-                else:
-                    # Aguardando continua ativo: stall/retry aparece
-                    # na própria linha agregada (dona do stderr), sem
-                    # disputar com a linha viva da demora.
-                    anterior = _progresso_ativos.get(indice)
-                    ultimo_byte = anterior[2] if anterior else time.monotonic()
-                    if anterior is None or prog.baixados > anterior[1].baixados:
-                        ultimo_byte = time.monotonic()
-                    _progresso_ativos[indice] = (faixa.titulo or faixa.id, prog, ultimo_byte)
-            _desenhar_progresso(force=prog.estado != "baixando")
             return
         nome = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
         if prog.estado == "aguardando":
@@ -2631,24 +2791,10 @@ def _executar_plano(
 
     def tick_progresso() -> None:
         # Tick periódico do laço do plano: stall sequencial ganha
-        # postfix e a linha agregada do paralelo não congela.
+        # postfix na barra sem esperar byte novo. A linha viva da
+        # demora ticka no próprio laço do plano (baixar_plano).
         if usar_barra:
             barra_sequencial.vigiar_sem_dados()
-        elif not sequencial:
-            _desenhar_progresso(force=True)
-        # Letra demorando sem download ativo: transitória única com
-        # provedor real e tempo (some na etapa final, que limpa).
-        if humano and mostrar_progresso and not usar_barra and not _progresso_ativos:
-            with _progresso_trava:
-                ativas = sorted(_letra_ativa.items())
-            for indice_letra, (titulo_letra, provedor_letra, inicio_letra) in ativas:
-                decorrido_letra = int(time.monotonic() - inicio_letra)
-                if decorrido_letra >= 5:
-                    _escrever_linha_transitoria(
-                        f"[*] [{indice_letra:02d}/{total:02d}] Buscando letra: "
-                        f"{titulo_letra} · {provedor_letra} · {decorrido_letra}s"
-                    )
-                    break
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -2662,6 +2808,7 @@ def _executar_plano(
                 capa=capa,
                 dry_run=dry_run,
                 progresso=progresso,
+                concluido=concluido,
                 etapa=etapa,
                 buscar_capas=buscar_capas,
                 inicio=inicio,
@@ -2671,13 +2818,11 @@ def _executar_plano(
         )
     except BaseException:
         barra_sequencial.fechar()
-        _liberar_dono_stderr("agregada")
         _limpar_linha_transitoria()
         if plano_atalho >= 0:
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
     barra_sequencial.fechar()
-    _liberar_dono_stderr("agregada")
     _limpar_linha_transitoria()
     if plano.aviso_capa:
         # Abandono de capa nunca silencioso, uma vez, na superfície
@@ -2745,14 +2890,22 @@ def _executar_plano(
     if atalho:
         atalho_mod.registrar(resultados)
     else:
-        _emitir_arvore(
-            ap,
-            settings,
-            plano,
-            ordem_conclusao or resultados,
-            dry_run=dry_run,
-        )
-        _resumo_lote(ap, titulo, subtitulo, plano.pasta, resultados, dry_run=dry_run)
+        # A árvore já saiu faixa a faixa, na ordem de conclusão
+        # (``concluido``); aqui só fecha quem um caminho compatível
+        # não avisou, nunca duplicando o bloco.
+        for resultado in resultados:
+            if resultado.posicao_lote not in _fechadas:
+                concluido(resultado)
+        if not settings.progress_json and not quiet:
+            _resumo_lote(
+                ap,
+                titulo,
+                subtitulo,
+                plano.pasta,
+                resultados,
+                dry_run=dry_run,
+                decorrido=time.monotonic() - comecou,
+            )
     if not dry_run and not atalho:
         _apos_download(args, settings, plano.pasta)
     # Incompleto/corrompido sem erro de transferência também não é
@@ -3213,12 +3366,67 @@ def _pares_conteudo(
             juntar("Gravadora", item.gravadora)
             juntar("ISRC", item.isrc)
         else:  # playlist
-            juntar("Título", item.titulo)
+            juntar("Nome", item.titulo)
             juntar("Criador", item.curador)
             juntar("Faixas", item.total_faixas or len(item.faixas) or "")
             juntar("Duração", _duracao_texto(sum(f.duracao_segundos or 0 for f in item.faixas)))
         return Referencia(tipo=tipo, id=ref.id, track_id=ref.track_id), pares
     raise DeezerUltraError(f"ID {ref.id} não encontrado no catálogo") from ultimo
+
+
+def _emitir_painel_conteudo(
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    cliente: ClienteDeezer,
+    ref: Referencia,
+) -> Referencia:
+    """Painel inicial do download, idêntico ao header do qobuz.
+
+    Caixa do núcleo com o tipo na borda (``ÁLBUM``/``FAIXA``/
+    ``PLAYLIST``/``ARTISTA``), pares reais do conteúdo, qualidade
+    pedida, modo e destino -- em toda rota (direto, fila, busca,
+    artista álbum a álbum), nunca no Atalho/JSON/quiet. Falha de
+    busca não emite painel enganoso; o download reporta o erro.
+    Devolve a referência com o tipo resolvido (ID pelado).
+    """
+    if _eh_atalho(args) or settings.progress_json or _quiet(args) or quiet_ativo():
+        return ref
+    try:
+        ref, pares = _pares_conteudo(args, cliente, ref)
+    except Exception:
+        return ref
+    if not pares:
+        return ref
+    total_conteudo: int | None = 1 if ref.tipo == "track" else None
+    for rotulo_par, valor_par in pares:
+        if rotulo_par == "Faixas":
+            achado_total = re.match(r"\s*(\d+)", valor_par)
+            total_conteudo = int(achado_total.group(1)) if achado_total else None
+    pares += [
+        (
+            "Qualidade pedida",
+            f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+        ),
+        ("Modo", _rotulo_modo(settings, total_conteudo)),
+        ("Destino", destino_curto(settings.directory)),
+    ]
+    aviso = verificar_espaco(settings)
+    if aviso:
+        pares.append(("Espaço livre", aviso))
+    ap = _apresentacao(settings)
+    with _TRAVA_TERMINAL:
+        _respiro()
+        ap.terminal.header(
+            {
+                "album": "ÁLBUM",
+                "track": "FAIXA",
+                "playlist": "PLAYLIST",
+                "artist": "ARTISTA",
+            }.get(ref.tipo, "DEEZER"),
+            pares,
+            lead=False,
+        )
+    return ref
 
 
 def _baixar_ref(
@@ -3229,6 +3437,8 @@ def _baixar_ref(
 ) -> int:
     if settings.albums_only and ref.tipo == "track":
         raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
+    if not getattr(args, "tag_only", False):
+        ref = _emitir_painel_conteudo(args, settings, cliente, ref)
     if ref.tipo == "artist":
         return _baixar_artista(args, settings, cliente, ref)
     if ref.tipo == "playlist":
@@ -3617,65 +3827,6 @@ def _cmd_dl(
                     _aviso(exc, erro=True)
                 codigos_bruto.append(1)
                 continue
-            if not atalho:
-                aviso = verificar_espaco(settings)
-                if settings.lyrics:
-                    provedores = settings.lyrics_providers or "provedores do núcleo"
-                    sincronia = "sincronizada" if settings.synced_lyrics else "sem exigência de sincronia"
-                    if settings.only_synced_lyrics:
-                        sincronia = "só sincronizada"
-                    letra = (
-                        f"{provedores} · {sincronia} · {settings.lyrics_format}/{settings.lyrics_location}"
-                    )
-                else:
-                    letra = "desligada"
-                if settings.embed_art or settings.save_cover_file:
-                    from deezer_dl.downloads.capa import ordem_fontes
-
-                    rotulos = {"apple": "Apple HQ com prova", "deezer": "Deezer"}
-                    capa = " → ".join(rotulos[f] for f in ordem_fontes(settings)) + " · uma vez por álbum"
-                else:
-                    capa = "desligada"
-                # Conteúdo antes do painel, igual qobuz/tidal:
-                # título/artista/ano/faixas/duração reais, nunca só
-                # o ID. Falha de busca não emite painel enganoso;
-                # o download tenta de novo e reporta o erro normal.
-                try:
-                    ref, pares = _pares_conteudo(args, cliente, ref)
-                except Exception:
-                    pares = []
-                if pares:
-                    # Modo com o total real do conteúdo: faixa única
-                    # sequencial, adaptativo pelo tamanho do lote.
-                    total_conteudo: int | None = 1 if ref.tipo == "track" else None
-                    for rotulo_par, valor_par in pares:
-                        if rotulo_par == "Faixas":
-                            achado_total = re.match(r"\s*(\d+)", valor_par)
-                            total_conteudo = int(achado_total.group(1)) if achado_total else None
-                    modo = _rotulo_modo(settings, total_conteudo)
-                    pares += [
-                        (
-                            "Qualidade pedida",
-                            f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                        ),
-                        ("Destino", destino_curto(settings.directory)),
-                        ("Modo", modo),
-                        ("Capa", capa),
-                        ("Letra", letra),
-                    ]
-                    if aviso:
-                        pares.append(("Espaço livre", aviso))
-                    _emitir_linhas(
-                        ap.painel(
-                            {
-                                "album": "ÁLBUM",
-                                "track": "FAIXA",
-                                "playlist": "PLAYLIST",
-                                "artist": "ARTISTA",
-                            }.get(ref.tipo, "DEEZER"),
-                            pares=pares,
-                        )
-                    )
             if dry_run and not atalho:
                 _emitir_linhas(
                     ap.texto(f"Simulação: {ref.tipo or 'id'} {ref.id} -- nada será baixado nem gravado")
@@ -4335,6 +4486,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 subtitulo=subtitulo,
                 playlist=eh_playlist,
                 contexto=contexto,
+                painel_inicial=True,
                 capa_url="" if eh_playlist else (faixas[0].capa_url if faixas else ""),
             )
         )
@@ -12819,9 +12971,9 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             accent_demora = ""
 
         def _escrever_demora(texto: str) -> None:
-            # Barra/agregada dona do stderr: transitória da demora
-            # não disputa o "\r" (stall já está no postfix/linha
-            # agregada); permanente suspende e retoma a barra.
+            # Barra dona do stderr: transitória da demora não
+            # disputa o "\r" (stall sequencial já está no postfix);
+            # permanente suspende e retoma a barra.
             transitoria = texto.startswith("\r") and not texto.endswith("\n")
             with _TRAVA_TERMINAL:
                 dono = _DONO_STDERR["nome"]

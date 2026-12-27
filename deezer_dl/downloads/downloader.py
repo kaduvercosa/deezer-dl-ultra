@@ -2664,6 +2664,7 @@ async def baixar_plano(
     capa: bytes | None = None,
     dry_run: bool = False,
     progresso: Callable[[ResultadoItem], None] | None = None,
+    concluido: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[int, Faixa, str], None] | None = None,
     buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
@@ -2688,9 +2689,13 @@ async def baixar_plano(
     plano: playlist que repete o mesmo objeto não confunde o índice
     (nada de ``id(objeto)``). ``progresso_download(indice, faixa,
     progresso)`` recebe bytes/velocidade/ETA/tentativa;
-    ``tick_progresso`` é chamado 2x/s pelo laço principal (barra
-    sequencial/linha agregada redesenham o stall sem esperar byte
-    novo); ``cancelar`` aborta as transferências em andamento entre
+    ``tick_progresso`` é chamado 2x/s pelo laço principal (a barra
+    sequencial redesenha o stall sem esperar byte novo);
+    ``progresso(resultado)`` sai ao fim do worker de áudio e
+    ``concluido(resultado)`` uma vez por faixa, só depois da entrega
+    da letra do pipeline (ordem de conclusão real: é ele que fecha a
+    árvore da faixa no terminal, igual ao qobuz); ``cancelar`` aborta
+    as transferências em andamento entre
     blocos (Ctrl+C liga o evento interno antes de propagar, sem
     esperar timeout de leitura nem deixar parcial no destino). O
     tick da demora vive até o fim do plano, estágio de letra
@@ -2699,7 +2704,12 @@ async def baixar_plano(
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
     reservar_destinos(settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
-    pipeline = bool(settings.pipeline) and not dry_run
+    # Pipeline de entrega da letra só no paralelo: no sequencial a
+    # faixa fecha inteira (áudio -> letra -> Concluído) antes da
+    # próxima largada, igual ao qobuz -- senão a árvore intercala
+    # [02/03] Baixando no meio dos ramos da [01/03]. A pré-busca da
+    # cascata continua sobreposta ao áudio nos dois modos.
+    pipeline = bool(settings.pipeline) and not dry_run and trabalhadores > 1
 
     futuro_capas: concurrent.futures.Future[dict[str, tuple[bytes, str]]] | None = None
     prazo_capas = 0.0
@@ -2930,6 +2940,15 @@ async def baixar_plano(
 
         return _esperar
 
+    def _avisar_concluido(resultado: ResultadoItem) -> None:
+        # Fecha a faixa na superfície (árvore do terminal): uma vez
+        # só, na ordem de conclusão real, e nunca derruba o lote.
+        if concluido is not None and not evento_cancelar.is_set():
+            try:
+                concluido(resultado)
+            except Exception:
+                pass
+
     async def _entregar_letra(resultado: ResultadoItem) -> None:
         faixa = resultado.faixa
         indice = max(0, resultado.posicao_lote - 1)
@@ -2949,6 +2968,17 @@ async def baixar_plano(
                     break
                 await asyncio.sleep(0.05)
             captura = obter() if caixa is not None and caixa["pronta"].is_set() else None
+        try:
+            await _entregar_letra_inner(
+                resultado, indice, capa_faixa, origem_capa, apple_faixa, apple_album, captura
+            )
+        finally:
+            _avisar_concluido(resultado)
+
+    async def _entregar_letra_inner(
+        resultado, indice, capa_faixa, origem_capa, apple_faixa, apple_album, captura
+    ) -> None:
+        faixa = resultado.faixa
         async with semaforo_entrega:
             resultado.letra_origem = await asyncio.to_thread(
                 _completar_letra,
@@ -3032,10 +3062,15 @@ async def baixar_plano(
         ):
             # Entrega da letra sobreposta aos downloads seguintes,
             # fora do worker de áudio: o lote nunca serializa
-            # áudios -> letras (causa do travamento no iPad).
+            # áudios -> letras (causa do travamento no iPad). Quem
+            # fecha a faixa é a entrega (``concluido`` nela).
             tarefas_letra.append(asyncio.ensure_future(_entregar_letra(resultado)))
-        if progresso is not None:
-            progresso(resultado)
+            if progresso is not None:
+                progresso(resultado)
+        else:
+            if progresso is not None:
+                progresso(resultado)
+            _avisar_concluido(resultado)
         return resultado
 
     # Ctrl+C: liga o cancelamento cooperativo ANTES de propagar, p/
@@ -3063,7 +3098,7 @@ async def baixar_plano(
     # só, 2x/s, sem thread nova, viva até o fim do plano (letra do
     # pipeline inclusive: antes era cancelada antes desse estágio
     # e a busca lenta ficava muda). O mesmo tick redesenha a
-    # barra/linha agregada (stall sem byte novo não congela).
+    # barra sequencial (stall sem byte novo não congela).
     async def _tick_demora() -> None:
         while True:
             try:

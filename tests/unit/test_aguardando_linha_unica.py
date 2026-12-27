@@ -41,9 +41,10 @@ def test_linha_transitoria_unica_sobrescreve_sem_quebra(monkeypatch, capsys):
     assert saida.count("\r\033[K") == 5  # sempre a mesma linha, sobrescrita
 
 
-def test_arvore_ordenada_por_posicao_do_lote(capsys):
+def test_arvore_na_ordem_de_conclusao_do_paralelo(capsys):
+    """Bloco atômico por faixa, na ordem em que concluiu (qobuz)."""
     from deezer_dl.api.models import Faixa
-    from deezer_dl.cli import _emitir_arvore
+    from deezer_dl.cli import _emitir_fecho_faixa
     from deezer_dl.configuracao.settings import Settings
     from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
     from deezer_dl.ui.apresentacao import apresentacao
@@ -52,14 +53,22 @@ def test_arvore_ordenada_por_posicao_do_lote(capsys):
         Faixa(id=str(i), titulo=f"faixa{i}", artista="Artista", album="Disco", numero=i) for i in (1, 2, 3)
     ]
     plano = PlanoLote(faixas=faixas, pasta="/tmp")
-    resultados = [
-        ResultadoItem(faixa=faixas[i], caminho=f"/tmp/{i}.flac", posicao_lote=i + 1)
-        for i in (2, 0, 1)  # conclusão do paralelo fora de ordem
-    ]
-    _emitir_arvore(apresentacao(), Settings(), plano, resultados)
+    settings = Settings(lyrics=False)
+    terminal = apresentacao().terminal
+    for i in (2, 0, 1):  # conclusão do paralelo fora de ordem
+        resultado = ResultadoItem(
+            faixa=faixas[i],
+            caminho=f"/tmp/{i}.flac",
+            posicao_lote=i + 1,
+            qualidade_real="FLAC 16bit/44.1kHz",
+            tamanho_bytes=10_000_000,
+            tempo_download_s=2.0,
+        )
+        _emitir_fecho_faixa(terminal, settings, plano, resultado, total=3)
     saida = capsys.readouterr().out
-    posicoes = [saida.index(f"faixa{i}") for i in (1, 2, 3)]
+    posicoes = [saida.index(f"Concluído: faixa{i}") for i in (3, 1, 2)]
     assert posicoes == sorted(posicoes)
+    assert "Arquivo" in saida and "Qualidade" in saida and "Capa" not in saida
 
 
 def test_truncar_visivel_titulo_cjk_conta_celulas():

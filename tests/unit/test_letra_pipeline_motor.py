@@ -173,7 +173,9 @@ def test_ramo_arquivo_com_metricas_reais(tmp_path):
         tempo_download_s=8.0,
     )
     ramos = dict(_ramos_resultado(settings, plano, resultado))
-    assert ramos["Arquivo"] == "01. T1.flac · 24,1 MB · 8s · 3,0 MB/s"
+    # Ramo Arquivo idêntico ao qobuz: só métricas reais, sem nome do arquivo.
+    assert ramos["Arquivo"] == "23,0 MB · 8,0 s · 2,9 MB/s"
+    assert "Capa" not in ramos
     assert ramos["Qualidade"] == "FLAC 16/44,1"
 
 
