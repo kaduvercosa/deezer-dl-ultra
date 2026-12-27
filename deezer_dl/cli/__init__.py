@@ -3274,7 +3274,7 @@ def _baixar_ref(
             # Bloqueio total é decisão permanente (0); filtro de
             # data é temporário, a fila mantém o link (3).
             return 3 if (settings.since_date or settings.before_date) else 0
-        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
+        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id))
         return _executar_plano(
             args,
             settings,
@@ -3719,7 +3719,7 @@ def _retag_ref(
     if ref.tipo == "playlist":
         playlist = cliente.playlist(ref.id)
         faixas = playlist.faixas
-        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas)
+        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id))
     elif ref.tipo == "track" or ref.track_id:
         faixas = [cliente.faixa(ref.track_id or ref.id)]
         plano = planejar_album(settings, cliente, faixas, completo=False)
@@ -6772,7 +6772,8 @@ def _sync_colecao(
     for posicao, faixa in enumerate(colecao, 1):
         faixa.numero = posicao
         faixa.total_faixas = len(colecao)
-    plano_vazio = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao)
+    _pid = contexto.split(":", 2)[1] if contexto.startswith("playlist-id:") else ""
+    plano_vazio = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao, playlist_id=_pid)
     pasta = plano_vazio.pasta
     from deezer_dl.downloads.downloader import _reutilizavel
 
@@ -6928,7 +6929,10 @@ def _sync_colecao(
         args.yes = True  # --every não repergunta a cada rodada
     codigo = 0
     if selecionadas:
-        plano = planejar_playlist(settings, cliente, nome, selecionadas, colecao_completa=colecao)
+        plano = planejar_playlist(
+            settings, cliente, nome, selecionadas, colecao_completa=colecao, playlist_id=_pid
+        )
+        plano.pasta = pasta  # pasta resolvida uma vez na sync
         plano.caminhos_colecao = {
             faixa_id: os.path.relpath(caminho, pasta) for faixa_id, caminho in diff.reconhecidas.items()
         }

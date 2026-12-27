@@ -218,3 +218,15 @@ def test_devin_ep_id_sozinho_nao_desvia_playlist(tmp_path):
     plano = planejar_playlist(agrupador, None, "EP", [_faixa()])
     # ID identifica a faixa, não a coleção: destino canônico.
     assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
+
+
+def test_devin_ep_legada_com_associacao_playlist(tmp_path):
+    ep = tmp_path / "EP"
+    ep.mkdir()
+    (ep / "01. Um.mp3").write_bytes(MP3)
+    (ep / ".deezer-playlist-id").write_text("123\n", encoding="utf-8")
+    agrupador = Settings(directory=str(tmp_path), folder_format="{release_type}")
+    plano = planejar_playlist(agrupador, None, "EP", [_faixa()], playlist_id="123")
+    assert plano.pasta == str(ep)
+    outra = planejar_playlist(agrupador, None, "EP", [_faixa()], playlist_id="999")
+    assert outra.pasta == os.path.join(str(tmp_path), "Playlist", "EP")

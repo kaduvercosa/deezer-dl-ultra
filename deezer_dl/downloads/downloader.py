@@ -305,7 +305,9 @@ def pasta_playlist(settings: Settings, nome: str, *, formato: str = "") -> str:
     return os.path.join(settings.directory, _segmentos_pasta(pasta) or "Playlist")
 
 
-def _pasta_legada_existente(nova: str, legada: str, *, audio_direto_evidencia: bool = True) -> str:
+def _pasta_legada_existente(
+    nova: str, legada: str, *, audio_direto_evidencia: bool = True, evidencia_colecao: bool = False
+) -> str:
     """Layout antigo com arquivos vence pasta nova vazia (existente).
 
     Trocar o template padrão não pode duplicar a biblioteca de quem
@@ -321,14 +323,17 @@ def _pasta_legada_existente(nova: str, legada: str, *, audio_direto_evidencia: b
         # no próprio diretório (sentinela/m3u ou áudio direto, p/
         # playlist antiga baixada com --no-m3u), não áudio recursivo
         # de subpastas do agrupador.
-        evidencia = any(
-            os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u")
-        ) or (
-            audio_direto_evidencia
-            and os.path.isdir(legada)
-            and any(
-                nome.lower().endswith(_EXTENSOES_CONHECIDAS) and os.path.isfile(os.path.join(legada, nome))
-                for nome in os.listdir(legada)
+        evidencia = (
+            evidencia_colecao
+            or any(os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u"))
+            or (
+                audio_direto_evidencia
+                and os.path.isdir(legada)
+                and any(
+                    nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+                    and os.path.isfile(os.path.join(legada, nome))
+                    for nome in os.listdir(legada)
+                )
             )
         )
         if not evidencia:
@@ -546,6 +551,23 @@ def planejar_album(
     )
 
 
+def _playlist_associada(pasta: str, playlist_id: str) -> bool:
+    """Associação gravada playlist->pasta prova a coleção legada."""
+    if not playlist_id:
+        return False
+    try:
+        with open(os.path.join(pasta, ".deezer-playlist-id"), encoding="utf-8") as fh:
+            if fh.read().strip() == str(playlist_id):
+                return True
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            return any(linha.strip().startswith(f"#contexto:playlist-id:{playlist_id}:") for linha in fh)
+    except OSError:
+        return False
+
+
 def planejar_playlist(
     settings: Settings,
     cliente: Any,
@@ -553,6 +575,7 @@ def planejar_playlist(
     faixas: list[Faixa],
     *,
     colecao_completa: list[Faixa] | None = None,
+    playlist_id: str = "",
 ) -> PlanoLote:
     """Plano de playlist; ``colecao_completa`` separa o todo do lote.
 
@@ -571,10 +594,12 @@ def planejar_playlist(
         # folder_format={release_type} grava álbuns direto em EP/:
         # áudio direto lá não prova playlist legada homônima.
         agrupador_album = settings.folder_format.strip().strip("/\\") == "{release_type}"
+        legada = pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT)
         plano.pasta = _pasta_legada_existente(
             plano.pasta,
-            pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT),
+            legada,
             audio_direto_evidencia=not agrupador_album,
+            evidencia_colecao=_playlist_associada(legada, playlist_id),
         )
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
@@ -2299,6 +2324,17 @@ def gravar_capa_e_sentinela(
         except OSError:
             pass
     _gerar_booklet(settings, plano, resultados)
+    # Associação playlist->pasta sobrevive a --no-m3u/sentinela
+    # completa: é a prova p/ reconhecer pasta legada homônima.
+    contexto_marcador = contexto or plano.contexto
+    if contexto_marcador.startswith("playlist-id:"):
+        identidade = contexto_marcador.split(":", 2)[1]
+        try:
+            os.makedirs(plano.pasta, exist_ok=True)
+            with open(os.path.join(plano.pasta, ".deezer-playlist-id"), "w", encoding="utf-8") as fh:
+                fh.write(identidade + "\n")
+        except OSError:
+            pass
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
