@@ -160,7 +160,7 @@ def test_devin_watch_sem_force_sobe_plana_manual(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli, "_cliente", lambda args, s: ClienteFake())
     estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, str(caminho))
-    assert estado == "gravada" and fonte == "Deezer"
+    assert estado == "gravada" and fonte.startswith("Deezer · sincronizada")
     # .lrc faltante preenchido e embutida plana trocada pela
     # sincronizada válida (mesmo campo/config), sem --force.
     assert (tmp_path / "01. Um.lrc").is_file()
