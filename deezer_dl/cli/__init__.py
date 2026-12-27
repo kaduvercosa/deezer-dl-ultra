@@ -9315,39 +9315,46 @@ def _tags_catalogo_retroativas(
 
     trava_album = threading.Lock()
     albuns_cache: dict[str, object] = {}
-    pastas_playlist: dict[str, bool] = {}
+    # Cache por pasta: (marcador de coleção, nomes do M3U). A
+    # consulta ao M3U é por arquivo -- reusar a resposta da
+    # primeira faixa p/ pasta inteira protegia/expunha a errada
+    # conforme a ordem (devin PR #41).
+    pastas_playlist: dict[str, tuple[bool, frozenset[str]]] = {}
 
     def _pasta_e_playlist(pasta_arquivo: str, caminho_arquivo: str = "") -> bool:
         with trava_album:
-            if pasta_arquivo in pastas_playlist:
-                return pastas_playlist[pasta_arquivo]
-        resultado = os.path.isfile(os.path.join(pasta_arquivo, ".deezer-playlist-id"))
-        if not resultado:
-            try:
-                with open(
-                    os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace"
-                ) as fh:
-                    resultado = any(linha.startswith("#contexto:playlist") for linha in fh)
-            except OSError:
-                resultado = False
-        if not resultado and caminho_arquivo:
-            # Importação legada concluída: sem sentinela/marcador,
-            # o playlist.m3u listando este arquivo é a evidência
-            # de coleção (devin PR #41).
+            guardado = pastas_playlist.get(pasta_arquivo)
+        if guardado is None:
+            marcador = os.path.isfile(os.path.join(pasta_arquivo, ".deezer-playlist-id"))
+            if not marcador:
+                try:
+                    with open(
+                        os.path.join(pasta_arquivo, ".missing.txt"),
+                        encoding="utf-8",
+                        errors="replace",
+                    ) as fh:
+                        marcador = any(linha.startswith("#contexto:playlist") for linha in fh)
+                except OSError:
+                    marcador = False
             try:
                 with open(
                     os.path.join(pasta_arquivo, "playlist.m3u"), encoding="utf-8", errors="replace"
                 ) as fh:
-                    nomes_m3u = {linha.strip() for linha in fh if linha.strip()}
-                resultado = (
-                    os.path.basename(caminho_arquivo) in nomes_m3u
-                    or os.path.relpath(caminho_arquivo, pasta_arquivo) in nomes_m3u
-                )
+                    nomes = frozenset(linha.strip() for linha in fh if linha.strip())
             except OSError:
-                resultado = False
-        with trava_album:
-            pastas_playlist[pasta_arquivo] = resultado
-        return resultado
+                nomes = frozenset()
+            guardado = (marcador, nomes)
+            with trava_album:
+                pastas_playlist[pasta_arquivo] = guardado
+        marcador, nomes_m3u = guardado
+        if marcador:
+            return True
+        # Importação legada concluída: sem sentinela/marcador, o
+        # playlist.m3u listando este arquivo é a evidência.
+        return bool(caminho_arquivo) and (
+            os.path.basename(caminho_arquivo) in nomes_m3u
+            or os.path.relpath(caminho_arquivo, pasta_arquivo) in nomes_m3u
+        )
 
     capas_cache: dict[str, tuple[bytes | None, str]] = {}
     travas_capas_cache: dict = {}
