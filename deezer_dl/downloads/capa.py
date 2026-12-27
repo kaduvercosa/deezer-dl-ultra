@@ -40,13 +40,32 @@ from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
 
 
+def _identidade_capa_url(url: str) -> str:
+    """Identidade estável da imagem Deezer, sem tamanho/query.
+
+    ``.../cover/<hash>/1000x1000-....jpg`` -> ``<hash>``: mesma
+    arte em tamanhos diferentes é a mesma edição; hash diferente
+    é edição diferente, mesmo com artista/título iguais.
+    """
+    texto = str(url or "").split("?", 1)[0].strip()
+    if not texto:
+        return ""
+    partes = [p for p in texto.split("/") if p]
+    if "cover" in partes:
+        indice = partes.index("cover")
+        if indice + 1 < len(partes):
+            return partes[indice + 1].casefold()
+    return _RE_TAMANHO_URL.sub("", texto).casefold()
+
+
 def chave_capa(faixa: Faixa) -> str:
     """Identidade do álbum p/ agrupar a busca de capa uma vez só.
 
     ``album_id`` manda; sem ele (playlist/gateway), UPC; sem UPC,
-    artista do álbum + álbum normalizados -- faixas do mesmo álbum
-    na playlist não buscam a capa repetida. Faixa avulsa sem álbum
-    fica na própria identidade (busca só a dela).
+    artista do álbum + álbum normalizados + identidade da capa
+    Deezer quando há URL -- edições homônimas com artes distintas
+    não compartilham a primeira capa (devin PR #40). Faixa avulsa
+    sem álbum fica na própria identidade (busca só a dela).
     """
     if faixa.album_id:
         return f"album:{faixa.album_id}"
@@ -55,7 +74,8 @@ def chave_capa(faixa: Faixa) -> str:
     album = " ".join(str(faixa.album or "").casefold().split())
     artista = " ".join(str(faixa.artista_album or faixa.artista or "").casefold().split())
     if album:
-        return f"nome:{artista}|{album}"
+        identidade = _identidade_capa_url(getattr(faixa, "capa_url", ""))
+        return f"nome:{artista}|{album}|capa:{identidade}" if identidade else f"nome:{artista}|{album}"
     return f"faixa:{faixa.id}"
 
 
@@ -298,7 +318,9 @@ def buscar_capas_album(
         return None, None, ""
     if cancelar is not None and cancelar.is_set():
         return None, None, ""
-    faixa = faixas_album[0]
+    # Representante com arte quando houver: referência Apple e
+    # fallback Deezer não dependem da 1ª faixa vir sem URL.
+    faixa = next((f for f in faixas_album if f.capa_url), faixas_album[0])
     fontes = ordem_fontes(settings)
     # Só total comprovado do álbum: total_faixas pode ser o tamanho
     # da playlist (numeração), que vetava a capa correta (devin).
@@ -316,7 +338,11 @@ def buscar_capas_album(
                 _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
             )
         else:
-            url, origem = faixa.capa_url, "Deezer"
+            # Primeira URL não vazia do grupo: faixa inicial sem
+            # capa não descarta a arte que a seguinte fornece
+            # (devin PR #40), uma transferência só.
+            url = next((f.capa_url for f in faixas_album if f.capa_url), "")
+            origem = "Deezer"
             if motivo_apple:
                 origem = f"Deezer (Apple: {_motivo_curto(motivo_apple)})"
         if not url:
@@ -395,6 +421,17 @@ def capas_do_plano(
     por_album: dict[str, list[Faixa]] = {}
     for faixa in faixas:
         por_album.setdefault(chave_capa(faixa), []).append(faixa)
+    # Faixa sem URL de capa (chave só nome) junta no grupo com
+    # arte do mesmo nome quando ele é único: a busca é uma só e
+    # o resultado também vale p/ a chave dela (alias no retorno).
+    aliases: dict[str, str] = {}
+    for chave in list(por_album):
+        if "|capa:" in chave or not chave.startswith("nome:"):
+            continue
+        com_arte = [c for c in por_album if c.startswith(chave + "|capa:")]
+        if len(com_arte) == 1:
+            por_album[com_arte[0]].extend(por_album.pop(chave))
+            aliases[chave] = com_arte[0]
     if not por_album:
         return {}
     if cancelar is not None and cancelar.is_set():
@@ -441,10 +478,25 @@ def capas_do_plano(
             "Capa: busca abandonada "
             + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
         )
-    # Ordem de primeira aparição, como antes. Cópia sob trava: fio
-    # abandonado pode gravar resultado tardio sem disputar a leitura.
+    # Ordem da primeira faixa de cada grupo (alias resolvido):
+    # fusão sem-URL não empurra o álbum p/ trás do intermediário
+    # no cover.jpg da playlist (devin PR #42).
+    primeira_posicao: dict[str, int] = {}
+    for posicao, faixa in enumerate(faixas):
+        chave = chave_capa(faixa)
+        chave = aliases.get(chave, chave)
+        primeira_posicao.setdefault(chave, posicao)
     with trava:
-        ordenados = {aid: resultados[aid] for aid in por_album if aid in resultados}
+        ordenados = {
+            aid: resultados[aid]
+            for aid in sorted(resultados, key=lambda aid: primeira_posicao.get(aid, len(faixas)))
+        }
     if salvas is not None:
         salvas.update({aid: salva for aid, (_c, salva, _o) in ordenados.items() if salva})
-    return {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in ordenados.items() if conteudo}
+    retorno = {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in ordenados.items() if conteudo}
+    for alias, destino in aliases.items():
+        if destino in retorno:
+            retorno.setdefault(alias, retorno[destino])
+            if salvas is not None and destino in salvas:
+                salvas.setdefault(alias, salvas[destino])
+    return retorno

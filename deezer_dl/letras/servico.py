@@ -221,7 +221,8 @@ class MotorLetras(LyricsEngine):
     TRANSLATION_SEEKERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
         nome for nome in LyricsEngine.TRANSLATION_SEEKERS if nome != "_provider_qobuz"
     )
-    TRANSLATING_PROVIDERS: tuple[str, ...] = tuple(
+    # GraphQL do Deezer traz lineTranslated (humana): traduz.
+    TRANSLATING_PROVIDERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
         nome for nome in LyricsEngine.TRANSLATING_PROVIDERS if nome != "_provider_qobuz"
     )
 
@@ -311,20 +312,63 @@ class MotorLetras(LyricsEngine):
         cache = self.__dict__.setdefault("_cache_nativa", {})
         if faixa_id not in cache:
             try:
-                cache[faixa_id] = cliente.buscar_letra(faixa_id)
+                detalhada = getattr(cliente, "buscar_letra_detalhada", None)
+                if callable(detalhada):
+                    cache[faixa_id] = detalhada(faixa_id)
+                else:
+                    texto_cache, sinc_cache = cliente.buscar_letra(faixa_id)
+                    cache[faixa_id] = (texto_cache, sinc_cache, False)
             except Exception:
-                cache[faixa_id] = ("", False)
-        texto, sincronizada = cache[faixa_id]
+                cache[faixa_id] = ("", False, False)
+        texto, sincronizada, *resto = cache[faixa_id]
+        bilingue = bool(resto and resto[0])
+        pares = resto[1] if len(resto) > 1 else ()
         # Cascata é de sincronizada (igual irmãos); plana do Deezer
         # só entra na reserva pós-cascata com only_synced=false.
         if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
             return None
-        return LyricsCandidate(texto, "Deezer", True, language=idioma_real(texto))
+        # Estruturada com pares original/tradução: TTML marca a
+        # tradução como tradução, não como verso do original
+        # (devin PR #42). Idiomas detectados em separado.
+        estruturada = None
+        if pares:
+            try:
+                from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+                original = "\n".join(linha for _ms, linha, _tr in pares if linha)
+                traducao = "\n".join(tr for _ms, _linha, tr in pares if tr)
+                estruturada = LetraEstruturada(
+                    linhas=tuple(
+                        LinhaLetra(texto=linha, inicio_ms=ms, traducao=tr or None) for ms, linha, tr in pares
+                    ),
+                    idioma_original=idioma_real(original),
+                    # Sem chute: idioma alvo do Google não rotula
+                    # tradução humana da fonte (devin PR #42);
+                    # sem detecção forte fica "" e o núcleo não
+                    # grava tag de idioma errada.
+                    idioma_traducao=idioma_real(traducao) if bilingue else "",
+                    tipo_traducao="humana" if bilingue else "",
+                )
+            except Exception:
+                estruturada = None
+        # Tradução humana do GraphQL: bilíngue de provedor vence
+        # e o Google nem é chamado (só traduz vencedora sem ela).
+        return LyricsCandidate(
+            texto,
+            "Deezer",
+            True,
+            language=idioma_real(texto),
+            bilingual=bilingue,
+            translation_kind="humana" if bilingue else "",
+            estruturada=estruturada,
+        )
 
     def nativa_em_cache(self, faixa_id: str) -> tuple[str, bool] | None:
         cache = self.__dict__.get("_cache_nativa") or {}
         valor = cache.get(faixa_id)
-        return valor if isinstance(valor, tuple) else None
+        if isinstance(valor, tuple) and len(valor) >= 2:
+            return valor[0], valor[1]
+        return None
 
     def _captura_local(self) -> Any:
         local = self.__dict__.get("_prefetch_local")
@@ -332,6 +376,66 @@ class MotorLetras(LyricsEngine):
             local = threading.local()
             self.__dict__["_prefetch_local"] = local
         return local
+
+    def _preservar_traducao_ttml(self, candidate: Any, destino: Any) -> None:
+        """Tradução humana sem idioma detectado não some do TTML.
+
+        O renderizador do núcleo só escreve o bloco com idioma;
+        sem detecção forte, injeta o bloco sem ``xml:lang`` (sem
+        rotular idioma errado nem criar LYRICS-<LANG>), versos
+        vinculados por ``for="L<n>"`` (devin PR #42).
+        """
+        estruturada = getattr(candidate, "estruturada", None)
+        if estruturada is None or str(getattr(estruturada, "idioma_traducao", "") or ""):
+            return
+        linhas = list(getattr(estruturada, "linhas", ()) or ())
+        traduzidas = [(i, linha.traducao) for i, linha in enumerate(linhas, 1) if linha.traducao]
+        if not traduzidas:
+            return
+        try:
+            file_path, embed, _lrc, _dry, save_ttml, destinos = destino
+        except (TypeError, ValueError):
+            return
+        import html
+        import os
+
+        automatica = getattr(estruturada, "tipo_traducao", "") == "automatica"
+        bloco = (
+            # xml:lang="" cancela herança da raiz sem indicar idioma.
+            '<ttm:translation type="subtitle" xml:lang="" '
+            f'automaticallyCreated="{"true" if automatica else "false"}">\n'
+            + "\n".join(
+                f'<text for="L{indice}">{html.escape(str(traducao))}</text>'
+                for indice, traducao in traduzidas
+            )
+            + "\n</ttm:translation>\n"
+        )
+
+        def injetar(texto: str) -> str:
+            if not texto or "<ttm:translation" in texto or "</metadata>" not in texto:
+                return texto
+            return texto.replace("</metadata>", bloco + "</metadata>", 1)
+
+        try:
+            if save_ttml:
+                lado = os.path.splitext(str(file_path))[0] + ".ttml"
+                if os.path.isfile(lado):
+                    with open(lado, encoding="utf-8", errors="replace") as fh:
+                        atual = fh.read()
+                    novo = injetar(atual)
+                    if novo != atual:
+                        with open(lado, "w", encoding="utf-8") as fh:
+                            fh.write(novo)
+            formato = str(getattr(destinos, "formato", "") or "")
+            if embed and formato in ("ttml", "ambos") and os.path.isfile(str(file_path)):
+                from deezer_dl.biblioteca.local import _tags
+                from deezer_dl.tags.escrita import gravar_valores
+
+                valores = _tags(str(file_path)).get("lyrics_ttml") or []
+                if valores and injetar(valores[0]) != valores[0]:
+                    gravar_valores(str(file_path), {"LYRICS_TTML": [injetar(valores[0])]})
+        except Exception:
+            pass  # preservação é extra: entrega principal já gravou
 
     def _entregar_letra(self, candidate: Any, result: Any, _tw: Any, _ident: Any, track: Any, limitadas: Any, destino: Any) -> Any:  # fmt: skip
         captura = getattr(self._captura_local(), "atual", None)
@@ -346,7 +450,9 @@ class MotorLetras(LyricsEngine):
                 destino=destino,
             )
             return result
-        return super()._entregar_letra(candidate, result, _tw, _ident, track, limitadas, destino)
+        entregue = super()._entregar_letra(candidate, result, _tw, _ident, track, limitadas, destino)
+        self._preservar_traducao_ttml(candidate, destino)
+        return entregue
 
     def _avisar_sem_letra(self, result: Any, _tw: Any, _ident: Any, last_error: Any, limitadas: Any) -> Any:  # fmt: skip
         captura = getattr(self._captura_local(), "atual", None)
@@ -426,6 +532,9 @@ class MotorLetras(LyricsEngine):
             captura.get("track", ""),
             list(captura.get("limitadas") or []),
             (file_path, embed, save_lrc, False, save_ttml, destinos),
+        )
+        self._preservar_traducao_ttml(
+            captura["candidate"], (file_path, embed, save_lrc, False, save_ttml, destinos)
         )
         return entregue if isinstance(entregue, dict) else resultado
 
