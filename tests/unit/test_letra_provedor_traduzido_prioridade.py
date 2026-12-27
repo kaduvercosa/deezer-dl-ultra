@@ -481,3 +481,96 @@ def test_origem_cascata_e_fallback_em_saidas_diferentes(tmp_path, monkeypatch):
     assert "Deezer" in resultado["origem_mesclada"]
     assert "lrc/arquivo" in resultado["origem_mesclada"]
     assert "tradução humana" in resultado["origem_mesclada"]
+
+
+def test_rotulo_letra_identico_qobuz_e_legado_bilingue():
+    """Ramo/Agora: ``BILINGUAL · sincronizadas · via X`` (qobuz)."""
+    from deezer_dl import cli
+    from deezer_dl.ui.apresentacao import terminal
+
+    settings = Settings()
+    term = terminal(settings.accent_color)
+    assert cli._meta_letra(term, settings, "LrcRed", True, True) == ("BILINGUAL · sincronizadas · via LrcRed")
+    assert cli._meta_letra(term, settings, "LrcRed", True, False) == "sincronizadas · via LrcRed"
+    assert cli._meta_letra(term, settings, "Deezer", False, False) == ("sem sincronização · via Deezer")
+    # Origem atual e legada bilíngue viram o mesmo rótulo.
+    for origem in (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida",
+        "LrcRed · sincronizada · bilíngue EN+PT · lrc/embutida",
+        "LrcRed (sincronizada, bilíngue EN+PT, lrc/embutida)",
+        "LrcRed · sincronizadas · BILINGUAL · lrc/embutida",
+    ):
+        assert cli._meta_letra_origem(term, settings, origem) == ("BILINGUAL · sincronizadas · via LrcRed"), (
+            origem
+        )
+        assert cli._meta_letra_retroativa(settings, origem) == ("BILINGUAL · sincronizadas · via LrcRed"), (
+            origem
+        )
+    assert cli._meta_letra_retroativa(settings, "nenhuma encontrada") == ""
+    # Legado bilíngue também conta como humana na barreira de nível.
+    real = importlib.reload(servico)
+    assert real.nivel_origem_registrada(
+        "LrcRed (sincronizada, bilíngue EN+PT, lrc/embutida)", "lrc", "embutida"
+    ) == (1, "LrcRed", True)
+    assert real.nivel_origem_registrada(
+        "Deezer · sincronizada · bilíngue automática · lrc/embutida", "lrc", "embutida"
+    ) == (3, "Deezer", True)
+
+
+def test_provedor_lrcred_respeitado_e_force_sobrescreve(tmp_path):
+    """``--provedor lrcred``: só LrcRed; nativa não entra por fora."""
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="lrcred")
+    origem_deezer = (
+        "Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE, letra_origem=origem_deezer)
+    motor = _motor(
+        real,
+        settings,
+        {"lrcred": _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")},
+    )
+    # A nativa nem é consultada na cascata com a escolha restrita.
+    motor.definir_nativa(_ClienteNativo(DEEZER_BILINGUE, True), "42")
+    assert motor._provider_deezer(None) is None
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["alterada"] and resultado["source"] == "LrcRed"
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+    # Sem LrcRed válido, o fallback nativo não entrega por fora da
+    # escolha e a existente boa fica preservada (sem rebaixar).
+    caminho2 = _arquivo(tmp_path, letra=DEEZER_BILINGUE, letra_origem=origem_deezer)
+    motor2 = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho2,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor2,
+        force=True,
+    )
+    assert not resultado["alterada"]
+    assert letra_embutida(caminho2) == DEEZER_BILINGUE
+
+    # Arquivo sem letra + só LrcRed sem válida: nativa não grava.
+    caminho3 = _arquivo(tmp_path)
+    motor3 = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho3,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor3,
+        force=True,
+    )
+    assert not resultado.get("success")
+    assert letra_embutida(caminho3) == ""

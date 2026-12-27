@@ -10,8 +10,23 @@
   timestamp/campo LYRICS, COMMENT slot 07 com fonte/tradução,
   ISRC/UPC na identidade, só sincronizadas; `--force` sobrescreve
   com nível igual/melhor e nunca apaga/rebaixa a existente se o
-  provedor não achar válida. Vale direto/fila/retry/delegado/
+  provedor não achar válida. `--provedor lrcred` é só esse
+  provedor (nativa fora da cascata e do fallback, `--force`
+  incluso). Rótulo idêntico ao qobuz no ramo, no fecho e no
+  `lyrics` retroativo (`Agora`/`Atual`): `BILINGUAL ·
+  sincronizadas · via X` com tradução (legado bilíngue incluso),
+  `sincronizadas · via X` sem. Vale direto/fila/retry/delegado/
   Atalho/`lyrics`, painel de prioridade conciso.
+
+- Capa primeiro, antes do áudio (main, sem lançamento): as capas
+  do lote (uma por álbum, playlist agrupada, Apple prioridade)
+  resolvem antes da largada dos workers, com a etapa Capa
+  primeiro no Atalho/linha viva; prazo nomeado de 30 s -- vencido,
+  aviso único de abandono por demora e o áudio começa sem esperar,
+  com a busca seguindo até o teto de espera e a entrega nas tags.
+  Letra continua em paralelo; lote só com existente (sem áudio
+  novo) não paga a espera; árvore/resumo idênticos ao qobuz, sem
+  ramo Capa.
 
 - Capa por edição e letra GraphQL traduzida (main, sem
   lançamento): sem `album_id`/UPC, a identidade da arte Deezer

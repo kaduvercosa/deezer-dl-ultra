@@ -71,7 +71,11 @@ instalado conhece.
   sincronizado com tradução humana (ex.: LrcRed) > nativa Deezer
   sincronizada traduzida > sincronizada sem tradução > Google por
   último sem humana; `--force` sobrescreve nível igual/melhor e
-  nunca rebaixa existente sem provedor válido. Tradução automática
+  nunca rebaixa existente sem provedor válido. `--provedor lrcred`
+  é só esse provedor (nativa fora da cascata e do fallback).
+  Rótulo idêntico ao qobuz: `BILINGUAL · sincronizadas · via X`
+  com tradução (legado bilíngue incluso), `sincronizadas · via X`
+  sem, também no `Agora`/`Atual` do `lyrics` retroativo. Tradução automática
   **ligada por padrão neste programa**
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não

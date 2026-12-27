@@ -128,6 +128,14 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente,
   direto/fila/retry/delegado/Atalho/`lyrics`, painel conciso
   `provedor traduzido > Deezer traduzido > sincronizada > Google`.
+  `--provedor lrcred` é só esse provedor: nativa fora da cascata
+  (`_provider_deezer`) e do fallback (`tem_nativa`), `--force`
+  incluso. Rótulo idêntico ao qobuz (`_meta_letra`/
+  `_meta_letra_origem`/`_meta_letra_retroativa`): `BILINGUAL ·
+  sincronizadas · via X` com tradução (origem legada bilíngue
+  reconhecida), `sincronizadas · via X` sem; fecho sem origem
+  preserva a tradução da etapa e o `lyrics` retroativo mostra
+  esse rótulo em `Agora`/`Atual`, não só o nome do provedor.
 - Linhas concisas/ajuda/`lyrics` (2026-12-27, sem publicar):
   demora/Estado/Letras/Qualidade/capa curtos sem repetir
   título/provedor/detalhe do COMMENT; toda flag do parser na
@@ -280,8 +288,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - 2026-12-26: design de download idêntico ao qobuz (ver desenho
   acima), testes em `tests/unit/test_download_identico_qobuz.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
+
 - 2026-12-27: prioridade provedor traduzido > nativa Deezer
-  traduzida > sincronizada sem tradução > Google (ver desenho
-  acima), testes em
+  traduzida > sincronizada sem tradução > Google, `--provedor`
+  respeitado e rótulo `BILINGUAL · sincronizadas · via X`
+  idêntico ao qobuz (ver desenho acima), testes em
   `tests/unit/test_letra_provedor_traduzido_prioridade.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
+
+- Capa primeiro (2026-12-27, sem publicar): capa do álbum (uma vez; playlist agrupa por álbum, avulsa só a dela) resolve e a informação dela sai antes do primeiro byte de áudio, com prazo nomeado de 30 s -- vencido, aviso único conciso e o áudio começa sem esperar (busca segue, entrega nas tags); letra em paralelo sem serializar, existente completo não paga a espera, sem ramo Capa na árvore (origem no COMMENT), painel/resumo idênticos ao qobuz.

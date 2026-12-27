@@ -643,7 +643,7 @@ def test_watch_observa_pasta_para_letras(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("deezer_dl.letras.servico.buscar_e_gravar", letra_fake)
     assert cli.main(["watch", str(raiz), "--uma-vez"]) == 0
     saida = capsys.readouterr().out
-    assert "gravada (teste)" in saida and "[01/01]" in saida
+    assert "gravada (sem sincronização · via teste)" in saida and "[01/01]" in saida
     from deezer_dl.biblioteca.local import letra_embutida
 
     assert "Um" in letra_embutida(str(caminho))

@@ -2719,10 +2719,15 @@ def _meta_letra(
     sincronizada: bool,
     traducao: bool = False,
 ) -> str:
-    """Meta do ramo Letras: ``bilíngue · sincronizada · via X``."""
+    """Meta do ramo Letras, idêntica ao qobuz.
+
+    ``BILINGUAL · sincronizadas · via X`` com tradução;
+    ``sincronizadas · via X`` sem. Sem sincronia continua
+    ``sem sincronização`` (não é entrega no padrão só-sync).
+    """
     return terminal.join_meta(
-        "bilíngue" if traducao else "",
-        "sincronizada" if sincronizada else "sem sincronização",
+        "BILINGUAL" if traducao else "",
+        "sincronizadas" if sincronizada else "sem sincronização",
         _destino_letra_texto(settings),
         f"via {provedor}" if provedor else "",
     )
@@ -2734,15 +2739,40 @@ def _origem_sem_sincronia(origem: str) -> bool:
 
 
 def _meta_letra_origem(terminal: Any, settings: settings_mod.Settings, origem: str) -> str:
-    """Meta do ramo a partir da origem gravada (``LRCLIB · sincronizada · lrc/embutida``)."""
+    """Meta do ramo a partir da origem gravada, idêntica ao qobuz.
+
+    Aceita o COMMENT atual (``LrcRed · sincronizada · tradução
+    humana ...``) e o legado (``LrcRed (sincronizada, bilíngue
+    EN+PT, ...)``/``bilíngue``/``BILINGUAL``): tradução legada
+    também vira ``BILINGUAL · sincronizadas · via LrcRed``.
+    """
     primeira = origem.split("; ", 1)[0]
-    partes = [parte.strip() for parte in primeira.split("·") if parte.strip()]
+    normalizada = primeira.replace("(", "·").replace(")", "·").replace(",", "·")
+    partes = [parte.strip() for parte in normalizada.split("·") if parte.strip()]
     if not partes:
         return ""
     provedor = partes[0]
-    sincronizada = any(parte == "sincronizada" for parte in partes)
-    traducao = any(parte.startswith("tradução") for parte in partes)
+    sincronizada = any(parte in ("sincronizada", "sincronizadas") for parte in partes)
+    traducao = any(
+        parte.lower().startswith(("tradução", "traducao", "bilíngue", "bilingue", "bilingual"))
+        for parte in partes
+    )
     return _meta_letra(terminal, settings, provedor, sincronizada, traducao)
+
+
+def _meta_letra_retroativa(settings: settings_mod.Settings, fonte: str) -> str:
+    """``Agora``/``Atual`` do ``lyrics`` igual ao ramo do download.
+
+    Origem gravada vira ``BILINGUAL · sincronizadas · via X`` (ou
+    ``sincronizadas · via X``); texto sem origem (motivo/estado)
+    devolve ``""`` p/ quem chama manter o texto original.
+    """
+    texto = str(fonte or "").strip()
+    if "·" not in texto and "(" not in texto:
+        return ""
+    from deezer_dl.ui.apresentacao import terminal as _terminal
+
+    return _meta_letra_origem(_terminal(settings.accent_color), settings, texto)
 
 
 def _ramos_resultado(
@@ -3277,8 +3307,13 @@ def _executar_plano(
         # Etapa final da letra sem origem gravada (dublê/compatível):
         # o provedor/sincronia reais entram no bloco mesmo assim.
         if not resultado.letra_origem and posicao in _letra_etapa:
-            provedor, sincronizada, _traducao = _letra_etapa[posicao]
-            resultado.letra_origem = f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
+            provedor, sincronizada, traducao = _letra_etapa[posicao]
+            # Tradução da etapa não some no fecho: sem ela o ramo
+            # perdia o ``BILINGUAL`` idêntico ao qobuz.
+            resultado.letra_origem = (
+                f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
+                + (" · tradução" if traducao else "")
+            )
         if quiet and not (resultado.pulada or resultado.erro):
             return
         if settings.progress_json:
@@ -8177,11 +8212,18 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                     proxima_tentativa[caminho] = time.monotonic() + espera
                     vistos[caminho] = atuais[caminho]
                 if not quer_json_watch:
+                    # Gravada/existente: mesmo rótulo do qobuz
+                    # (``BILINGUAL · sincronizadas · via X``), não a
+                    # origem longa do COMMENT nem só o provedor.
+                    detalhe = (
+                        _meta_letra_retroativa(settings, fonte) or fonte
+                        if estado in ("gravada", "existente")
+                        else fonte
+                    )
                     _linha(
                         f"[{posicoes_watch.get(caminho, 1):0{largura_watch}d}/"
                         f"{len(todos_watch):0{largura_watch}d}] "
-                        f"{_nome_musica_artista(caminho)} — {estado}"
-                        + (f" ({fonte})" if fonte and estado != "gravada" else f" ({fonte})" if fonte else "")
+                        f"{_nome_musica_artista(caminho)} — {estado}" + (f" ({detalhe})" if detalhe else "")
                     )
             if any(estado not in ("gravada", "existente", "dry-run") for _c, estado, _f in resultados):
                 codigo_watch = 1
@@ -9118,7 +9160,10 @@ def _processar_letra_arquivo(
                     _atualizar_origem_letra(caminho, origem)
                 except Exception:
                     pass
-            return "gravada", str(resultado_letra.get("source") or "provedor")
+            # Origem completa (provedor/sincronia/tradução), não só
+            # o nome: o bloco ``Agora`` mostra o rótulo do qobuz
+            # (``BILINGUAL · sincronizadas · via LrcRed``).
+            return "gravada", origem or str(resultado_letra.get("source") or "provedor")
         auditoria = auditar_letra(settings, caminho)
         estado_letra = auditoria.estado
         origem_registrada = auditoria.origem
@@ -12865,7 +12910,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 return (
                     _nome_musica_artista(caminho),
                     "alterado",
-                    [("Resultado", "Alterada -- letra inserida"), ("Agora", fonte or "-")],
+                    [
+                        ("Resultado", "Alterada -- letra inserida"),
+                        ("Agora", _meta_letra_retroativa(settings, fonte) or "-"),
+                    ],
                 )
             if estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada"):
                 return (
@@ -12889,7 +12937,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 return (
                     _nome_musica_artista(caminho),
                     "inalterado",
-                    [("Resultado", "Sem alterações"), ("Atual", fonte or "já completa")],
+                    [
+                        ("Resultado", "Sem alterações"),
+                        ("Atual", _meta_letra_retroativa(settings, fonte) or fonte or "já completa"),
+                    ],
                 )
             if estado == "dry-run":
                 return (
@@ -12981,7 +13032,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         provedores_usados: dict[str, int] = {}
         for _c, estado, fonte in resultados_letra:
             if estado == "gravada" and fonte:
-                provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
+                # Fonte é a origem completa; contagem é por provedor.
+                nome_fonte = fonte.split("·")[0].split("(")[0].strip() or fonte
+                provedores_usados[nome_fonte] = provedores_usados.get(nome_fonte, 0) + 1
         if not dry:
             progresso_letra.terminar()
         undo_letra = 0

@@ -74,6 +74,10 @@ __all__ = [
 # que ainda podia chegar e deixava a thread segurando a saída.
 PRAZO_TRANSFERENCIA_CAPA_S = 150.0
 PRAZO_ESPERA_CAPA_S = 180.0
+# Capa primeiro: o áudio só larga depois de a capa resolver, mas
+# capa demorada não trava o lote -- vencido este prazo nomeado, o
+# áudio começa e a busca segue em paralelo até o teto de espera.
+PRAZO_CAPA_ANTES_AUDIO_S = 30.0
 
 _STATUS_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 _STATUS_RENOVAR_URL = frozenset({401, 403, 410})

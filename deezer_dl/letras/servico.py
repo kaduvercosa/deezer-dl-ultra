@@ -117,6 +117,18 @@ def normalizar_provedores_deezer(valor: Any) -> tuple[str, ...]:
     return tuple(n for n in PROVEDORES_DEEZER if n in escolhidos)
 
 
+def _provedores_escolhidos(valor: Any) -> tuple[str, ...]:
+    """Escolha explícita (``--provedor``/config); vazio = todos.
+
+    Inválido já é erro de uso na CLI; aqui, sem travar a letra,
+    vale como todos (a validação nomeada acontece antes do lote).
+    """
+    try:
+        return normalizar_provedores_deezer(valor)
+    except Exception:
+        return ()
+
+
 def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None) -> None:
     """Espera o fio em fatias, tickando o vigia de demora.
 
@@ -345,6 +357,11 @@ class MotorLetras(LyricsEngine):
         return resultado
 
     def _provider_deezer(self, query: Any) -> Any:
+        # ``--provedor lrcred`` é só esse provedor: a nativa não
+        # entra na cascata nem como reserva por fora da escolha.
+        escolhidos = _provedores_escolhidos(getattr(getattr(self, "settings", None), "lyrics_providers", ""))
+        if escolhidos and "deezer" not in escolhidos:
+            return None
         local = self._captura_local()
         cliente = getattr(local, "cliente_nativo", None)
         faixa_id = getattr(local, "faixa_nativa", "")
@@ -1466,7 +1483,9 @@ def origem_letra(resultado: dict[str, Any]) -> str:
 
 def _combo_da_origem(parte: str) -> tuple[str, str]:
     """(formato, local) registrados numa parte da origem."""
-    sufixo = parte.rsplit(" · ", 1)[-1].strip().lower()
+    # Legado com vírgulas/parênteses separa igual ao atual com ``·``.
+    normalizada = parte.replace("(", "·").replace(")", "·").replace(",", "·")
+    sufixo = normalizada.rsplit("·", 1)[-1].strip().lower()
     if "/" in sufixo:
         formato, _, local = sufixo.partition("/")
         return formato, local
@@ -1517,12 +1536,21 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
             pedidos = _combos_expandidos(formato or "ambos", local or "ambos")
             if not (combos & pedidos):
                 continue
-        fonte = texto.split("·")[0].strip()
-        bilingue = "tradução" in texto.lower()
+        fonte = texto.split("·")[0].split("(")[0].strip()
+        texto_baixo = texto.lower()
+        bilingue = any(
+            marca in texto_baixo for marca in ("tradução", "traducao", "bilíngue", "bilingue", "bilingual")
+        )
         # Tipo gravado pode vir sem acento ("automatica", grafia do
-        # núcleo): extrai a palavra após "tradução" e nivel_letra
-        # normaliza -- automática nunca vira humana na releitura.
-        tipo = texto.lower().partition("tradução ")[2].split(" ", 1)[0] if bilingue else ""
+        # núcleo) ou legado ("bilíngue EN+PT"): extrai a palavra
+        # após a marca e nivel_letra normaliza -- automática nunca
+        # vira humana na releitura; legado sem tipo é humana.
+        tipo = ""
+        if bilingue:
+            for marca in ("tradução ", "traducao ", "bilíngue ", "bilingue ", "bilingual "):
+                if marca in texto_baixo:
+                    tipo = texto_baixo.partition(marca)[2].split(" ", 1)[0].strip("·,()")
+                    break
         nivel = nivel_letra(fonte, bilingue, tipo)
         if melhor is None or nivel < melhor[0]:
             melhor = (nivel, fonte, bilingue)
@@ -1940,10 +1968,15 @@ def completar_letra(
         )
     )
     prazo = time.monotonic() + (RESERVA_NATIVA_S if expirada else TEMPO_MAXIMO_LETRA_S)
+    _escolhidos = _provedores_escolhidos(settings.lyrics_providers)
     tem_nativa = (
         cliente is not None
         and hasattr(cliente, "buscar_letra")
         and bool(getattr(cliente, "pode_buscar_letra", True))
+        # ``--provedor lrcred`` respeitado também no fallback:
+        # sem o Deezer na escolha, a nativa não entrega por fora
+        # (nem com ``--force``); existente boa fica preservada.
+        and (not _escolhidos or "deezer" in _escolhidos)
     )
     # Nativa já é a 1ª fonte da cascata (igual qobuz/tidal): sem
     # reserva separada cortando a cascata. Orçamento deezer

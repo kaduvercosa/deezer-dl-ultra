@@ -282,7 +282,7 @@ def test_upgrade_plana_manual_e_provedor_por_sincronizada(tmp_path, monkeypatch)
     # Manual plana, sem --force: substitui no mesmo campo.
     caminho = _arquivo(tmp_path, letra=LETRA_SEM_SYNC)
     estado, fonte = cli._processar_letra_arquivo(_ap.Namespace(), Settings(), caminho, force=False)
-    assert (estado, fonte) == ("gravada", "LrcRed")
+    assert estado == "gravada" and fonte.startswith("LrcRed · sincronizada")
     assert letra_embutida(caminho) == LETRA_SYNC
     comentario = escrita.ler_comentario(caminho)
     assert "LrcRed" in comentario and "sincronizada" in comentario
@@ -306,7 +306,7 @@ def test_upgrade_plana_manual_e_provedor_por_sincronizada(tmp_path, monkeypatch)
         letra_origem="Deezer · sem sincronização · lrc/embutida",
     )
     estado, fonte = cli._processar_letra_arquivo(_ap.Namespace(), Settings(), caminho2, force=True)
-    assert (estado, fonte) == ("gravada", "LrcRed")
+    assert estado == "gravada" and fonte.startswith("LrcRed · sincronizada")
     assert letra_embutida(caminho2) == LETRA_SYNC
     comentario2 = escrita.ler_comentario(caminho2)
     assert "LrcRed" in comentario2 and "sem sincronização" not in comentario2

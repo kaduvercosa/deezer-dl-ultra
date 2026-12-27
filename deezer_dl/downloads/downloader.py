@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import inspect
 import math
 import os
@@ -57,6 +58,7 @@ from deezer_dl.downloads.qualidade import (
     posto_qualidade,
 )
 from deezer_dl.downloads.transferencia import (
+    PRAZO_CAPA_ANTES_AUDIO_S,
     PRAZO_ESPERA_CAPA_S,
     ProgressoTransferencia,
     TransferenciaCancelada,
@@ -2742,8 +2744,12 @@ async def baixar_plano(
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
 
-    ``buscar_capas`` roda em fio daemon sobreposto aos downloads;
-    cada worker só espera a capa do seu álbum ao gravar as tags, até
+    ``buscar_capas`` roda em fio daemon e resolve ANTES do áudio:
+    a largada dos workers espera a capa até
+    ``PRAZO_CAPA_ANTES_AUDIO_S`` (informação da capa primeiro);
+    vencido o prazo, o áudio começa sem esperar e a busca segue em
+    paralelo -- cada worker só espera a capa do seu álbum ao gravar
+    as tags, até
     um prazo absoluto único (``prazo_capa_s`` desde a largada da
     busca, não um teto novo por faixa): vencido, abandona com aviso
     conciso em ``plano.aviso_capa`` e o fio daemon nunca segura a
@@ -2810,7 +2816,8 @@ async def baixar_plano(
         nonlocal capa_abandonada
         if not capa_abandonada:
             capa_abandonada = True
-            plano.aviso_capa = "Capa: busca abandonada por demora"
+            if not plano.aviso_capa:
+                plano.aviso_capa = "Capa: busca abandonada por demora"
 
     def capa_do_album(faixa: Faixa) -> tuple[bytes | None, str]:
         nonlocal capa_necessaria
@@ -3186,6 +3193,63 @@ async def baixar_plano(
                     "consulta": threading.Event(),
                 }
             _liberar_prefetch(0)
+
+        # Existente completo/incompleto sem áudio novo não espera a
+        # capa aqui (quem completa espera na tags, como antes); só
+        # lote com download de verdade põe a capa na frente dele.
+        def _precisa_audio(indice: int) -> bool:
+            if evento_cancelar.is_set():
+                return False  # Ctrl+C: varredura sai entre faixas
+            destino = plano.destinos.get(indice, "")
+            if not os.path.isfile(destino):
+                return True
+            # Existente truncado/corrompido é reparado com áudio
+            # novo: também espera a capa primeiro (devin PR #44).
+            try:
+                from deezer_dl.downloads.existente import auditar_audio
+
+                return bool(auditar_audio(settings, plano.faixas[indice], destino).rebaixar)
+            except Exception:
+                return False
+
+        # Auditoria só quando há capa pendente p/ esperar (nunca em
+        # dry-run/sem busca) e fora do laço de eventos: ffprobe/
+        # decodificação em série não trava o tick (devin PR #44).
+        _vai_baixar_audio = False
+        if futuro_capas is not None and not futuro_capas.done() and not dry_run:
+            try:
+                _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await asyncio.to_thread(
+                    lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
+                )
+            except asyncio.CancelledError:
+                evento_cancelar.set()
+                raise
+        if futuro_capas is not None and not futuro_capas.done() and _vai_baixar_audio:
+            # Capa primeiro, informação primeiro: etapa Capa do
+            # primeiro item (Atalho/linha viva, sem poluir) e espera
+            # nomeada com prazo -- falha/demora da capa não trava o
+            # lote: vencido o prazo o áudio larga e a busca segue.
+            if etapa is not None and plano.faixas:
+                with contextlib.suppress(Exception):
+                    etapa(0, plano.faixas[0], "capa")
+            espera_inicial = min(PRAZO_CAPA_ANTES_AUDIO_S, max(0.0, float(prazo_capa_s)))
+            try:
+                capas_prontas = await asyncio.wait_for(
+                    asyncio.shield(asyncio.wrap_future(futuro_capas)),
+                    timeout=espera_inicial,
+                )
+                if capas_prontas and not plano.capas:
+                    plano.capas = capas_prontas
+            except asyncio.TimeoutError:
+                if not plano.aviso_capa:
+                    plano.aviso_capa = (
+                        f"Capa: busca abandonada por demora ({espera_inicial:g}s); áudio começou sem esperar"
+                    )
+            except asyncio.CancelledError:
+                evento_cancelar.set()
+                raise
+            except Exception:
+                pass  # capa é extra: falha vira aviso único de quem busca
         try:
             resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
