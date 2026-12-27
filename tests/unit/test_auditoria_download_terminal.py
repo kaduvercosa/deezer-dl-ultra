@@ -483,3 +483,64 @@ def test_indice_plano_objeto_repetido_e_sem_baixar_lote(tmp_path):
     )
     assert [r.posicao_lote for r in resultados] == [1, 2]
     assert sorted(indice for indice, texto in etapas if texto == "download") == [0, 1]
+
+
+def test_capa_primeiro_antes_do_audio_e_timeout_nao_trava(tmp_path):
+    ordem = []
+
+    class ClientePreview:
+        tem_arl = False
+
+        def baixar_preview(self, faixa):
+            ordem.append("audio")
+            return MP3
+
+    def buscar_capas(cancelar=None):
+        time.sleep(0.05)
+        ordem.append("capa")
+        return {"9": (b"capa", "Apple")}
+
+    settings = Settings(
+        directory=str(tmp_path), preview=True, max_workers=2, lyrics=False, check_storage=False
+    )
+    plano = _plano_fake(settings, tmp_path, total=3)
+    resultados = asyncio.run(baixar_plano(settings, ClientePreview(), plano, buscar_capas=buscar_capas))
+    assert not any(r.erro for r in resultados)
+    # Capa resolvida (uma vez, álbum) antes do primeiro byte de áudio.
+    assert ordem[0] == "capa" and ordem.count("capa") == 1
+
+    # Capa demorada: prazo nomeado vence, áudio começa sem esperar.
+    ordem.clear()
+
+    def buscar_capas_lento(cancelar=None):
+        time.sleep(2)
+        ordem.append("capa")
+        return {"9": (b"capa", "Apple")}
+
+    plano2 = _plano_fake(settings, tmp_path / "lento", total=1)
+    (tmp_path / "lento").mkdir()
+    inicio = time.monotonic()
+    resultados = asyncio.run(
+        baixar_plano(
+            settings,
+            ClientePreview(),
+            plano2,
+            buscar_capas=buscar_capas_lento,
+            prazo_capa_s=0.2,
+        )
+    )
+    assert time.monotonic() - inicio < 1.5
+    assert not resultados[0].erro
+    assert ordem and ordem[0] == "audio"
+    assert "abandonada por demora" in plano2.aviso_capa
+
+    # Falha da capa não derruba o áudio.
+    def buscar_capas_falha(cancelar=None):
+        raise RuntimeError("sem capa")
+
+    plano3 = _plano_fake(settings, tmp_path / "falha", total=1)
+    (tmp_path / "falha").mkdir()
+    resultados = asyncio.run(
+        baixar_plano(settings, ClientePreview(), plano3, buscar_capas=buscar_capas_falha)
+    )
+    assert not resultados[0].erro

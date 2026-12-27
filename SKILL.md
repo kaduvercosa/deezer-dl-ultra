@@ -269,3 +269,5 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - 2026-12-26: design de download idêntico ao qobuz (ver desenho
   acima), testes em `tests/unit/test_download_identico_qobuz.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
+
+- Capa primeiro (2026-12-27, sem publicar): capa do álbum (uma vez; playlist agrupa por álbum, avulsa só a dela) resolve e a informação dela sai antes do primeiro byte de áudio, com prazo nomeado de 30 s -- vencido, aviso único conciso e o áudio começa sem esperar (busca segue, entrega nas tags); letra em paralelo sem serializar, existente completo não paga a espera, sem ramo Capa na árvore (origem no COMMENT), painel/resumo idênticos ao qobuz.
