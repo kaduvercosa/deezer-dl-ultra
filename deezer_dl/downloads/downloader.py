@@ -155,6 +155,8 @@ class PlanoLote:
     # o tipo -- álbum completo e playlist a ligam, retry de playlist
     # não, e usar um pelo outro quebrava os dois lados.
     tipo_destino: str = "album"
+    # Tracklist criado antes do áudio (qualidade corrigida no fecho).
+    booklet: str = ""
     # O plano representa o álbum inteiro? Faixa avulsa (``False``)
     # nunca desmembra álbum já etiquetado: a etiqueta recalculada só
     # das faixas do pedido moveria a faixa p/ outra pasta e deixaria
@@ -2322,7 +2324,59 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     return dados
 
 
-def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
+def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
+    """Grava ``cover.jpg`` e o Tracklist antes do áudio (ordem do qobuz).
+
+    Devolve ``(origem da capa salva, nome do booklet criado)``; vazio no
+    que não se aplica. Só álbum com áudio a baixar. A qualidade do
+    booklet nasce como a pedida e é corrigida no fecho.
+    """
+    if plano.tipo_destino != "album" or all(os.path.isfile(d) for d in plano.destinos.values()):
+        return "", ""
+    origem = ""
+    capa, origem_capa = next(iter(plano.capas.values()), (None, ""))
+    capa = next(iter(plano.capas_salvas.values()), None) or capa
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    if capa and settings.save_cover_file and not os.path.isfile(destino):
+        try:
+            os.makedirs(plano.pasta, exist_ok=True)
+            with open(destino, "wb") as fh:
+                fh.write(capa)
+            origem = origem_capa or "Deezer"
+        except OSError:
+            pass
+    provisorios = [
+        ResultadoItem(
+            faixa=plano.faixas[0],
+            caminho=plano.destinos.get(0, ""),
+            qualidade_real=_qualidade_provisoria(settings),
+        )
+    ]
+    criado = _gerar_booklet(settings, plano, provisorios)
+    plano.booklet = criado
+    return origem, os.path.basename(criado)
+
+
+def _qualidade_provisoria(settings: Settings) -> str:
+    return f"pedida {QUALITY_NAMES[settings.quality]}"
+
+
+def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
+    """Troca a qualidade pedida do booklet antecipado pela real."""
+    real = next((r.qualidade_real for r in resultados if not r.erro and r.qualidade_real), "")
+    if not plano.booklet or not real:
+        return
+    try:
+        with open(plano.booklet, encoding="utf-8") as fh:
+            texto = fh.read()
+        texto = re.sub(r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto, count=1)
+        with open(plano.booklet, "w", encoding="utf-8") as fh:
+            fh.write(texto)
+    except OSError:
+        pass
+
+
+def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> str:
     """Tracklist.txt de créditos por álbum (``no_credits`` desliga).
 
     Mesmo gerador do núcleo que o qobuz usa; só álbum (playlist
@@ -2331,10 +2385,10 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
     existe. Extra: falha aqui não muda o resultado do download.
     """
     if getattr(settings, "no_credits", False) or plano.tipo_destino != "album":
-        return
+        return ""
     prontas = [r for r in resultados if not r.erro and r.caminho]
     if not prontas or not plano.faixas:
-        return
+        return ""
     try:
         from ultra_core.auxiliares import tracklist as _tracklist
 
@@ -2365,9 +2419,9 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
             ],
         }
         os.makedirs(plano.pasta, exist_ok=True)
-        _tracklist.gerar_tracklist(plano.pasta, album)
+        return _tracklist.gerar_tracklist(plano.pasta, album) or ""
     except Exception:
-        pass
+        return ""
 
 
 def gravar_capa_e_sentinela(
@@ -2393,6 +2447,7 @@ def gravar_capa_e_sentinela(
         except OSError:
             pass
     _gerar_booklet(settings, plano, resultados)
+    _corrigir_qualidade_booklet(plano, resultados)
     # Associação playlist->pasta sobrevive a --no-m3u/sentinela
     # completa: é a prova p/ reconhecer pasta legada homônima.
     contexto_marcador = contexto or plano.contexto
@@ -2736,6 +2791,7 @@ async def baixar_plano(
     concluido: Callable[[ResultadoItem], None] | None = None,
     etapa: Callable[[int, Faixa, str], None] | None = None,
     buscar_capas: Callable[..., dict[str, tuple[bytes, str]]] | None = None,
+    antes_do_audio: Callable[[], None] | None = None,
     inicio: Callable[[int, Faixa], None] | None = None,
     progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
     tick_progresso: Callable[[], None] | None = None,
@@ -3255,6 +3311,13 @@ async def baixar_plano(
                 raise
             except Exception:
                 pass  # capa é extra: falha vira aviso único de quem busca
+        # Preparação visível (capa salva, booklet) antes da primeira
+        # largada, na ordem do qobuz.
+        if antes_do_audio is not None and not dry_run and not evento_cancelar.is_set():
+            try:
+                antes_do_audio()
+            except Exception:
+                pass  # preparação é extra: nunca derruba o download
         try:
             resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:

@@ -1090,7 +1090,7 @@ class _LinhaVivaEtapas:
     _visivel: bool = False
     _ultimo_texto: str = ""
 
-    LIMIAR_S = 0.0  # começa com a etapa; sem limiar de silêncio
+    LIMIAR_S = 30.0  # só aparece quando a demora já parece travamento
     TIMEOUT_VISIVEL_S = 3.0
     SEM_RESPOSTA_S = 18.0
 
@@ -1199,6 +1199,8 @@ class _LinhaVivaEtapas:
         devidos = []
         for item in self._itens.values():
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
+                continue
+            if agora - item.inicio_etapa < self.LIMIAR_S:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -4044,6 +4046,21 @@ def _executar_plano(
         if relogio_viva is not None:
             relogio_viva.join(timeout=2)
 
+    def antes_do_audio() -> None:
+        from deezer_dl.downloads.downloader import preparar_album
+
+        origem, booklet = preparar_album(settings, plano)
+        if not humano or not (origem or booklet):
+            return
+        linha_viva.apagar()
+        with _TRAVA_TERMINAL:
+            _respiro()
+            if origem:
+                ap.terminal.ok(f"Capa salva   cover.jpg · {origem}")
+            if booklet:
+                ap.terminal.step("Gerando booklet...")
+                ap.terminal.ok(f"└─ Concluído: {booklet}")
+
     if atalho and total:
         primeira = plano.faixas[0]
         atalho_mod.EMISSOR.tela(1, total, f"{primeira.artista} — {primeira.titulo}".strip(" —"), "baixando")
@@ -4061,6 +4078,7 @@ def _executar_plano(
                 concluido=concluido,
                 etapa=etapa,
                 buscar_capas=buscar_capas,
+                antes_do_audio=antes_do_audio,
                 inicio=inicio,
                 progresso_download=progresso_download,
                 tick_progresso=tick_progresso,
@@ -14563,6 +14581,10 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             # depois); permanente/fechamento nunca. Quiet e pipe
             # mantêm os limiares do núcleo.
             limiar_permanente=float("inf") if viva and not quiet else 30.0,
+            # Nada de espera curta na tela: a viva do núcleo só quando
+            # a demora já parece travamento.
+            limiar_viva=30.0,
+            limiar_conhecida=30.0,
             cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
         )
     except Exception:

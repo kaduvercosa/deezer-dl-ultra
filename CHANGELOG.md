@@ -2,6 +2,11 @@
 
 ## Em desenvolvimento
 
+- Terminal na organização do qobuz (sem lançamento): ``Capa
+  salva`` e o booklet saem antes das faixas (qualidade do
+  Tracklist corrigida no fecho) e nenhuma espera aparece na
+  tela antes de 30 s.
+
 - Linha viva Apple sem congelar (sem lançamento): spinner/tempo
   da capa Apple andam mesmo com o laço do plano ocupado -- a
   viva ganhou relógio próprio fora do laço (antes dependia só
