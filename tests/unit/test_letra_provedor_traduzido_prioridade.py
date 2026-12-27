@@ -113,6 +113,9 @@ def test_matriz_acao_da_candidata():
     # Sem tradução querida nem automática: config manda, nativa entrega.
     motor.settings = real.opcoes(Settings(lyrics_translation_lang="", lyrics_auto_translation=False))
     assert motor._acao_da_candidata(deezer_humana, "_provider_deezer", False, False) == "entregar"
+    # Candidata vazia/ausente nunca entrega nem vira reserva.
+    assert motor._acao_da_candidata(None, "_provider_lrcred", True, False) == "seguir"
+    assert motor._acao_da_candidata(_candidata("", "LrcRed"), "_provider_lrcred", True, False) == "seguir"
 
 
 def test_niveis_e_origem_registrada():
@@ -132,6 +135,8 @@ def test_niveis_e_origem_registrada():
     assert (
         real.nivel_origem_registrada("Deezer · sem sincronização · lrc/embutida", "lrc", "embutida") is None
     )
+    assert real.nivel_origem_registrada("", "lrc", "embutida") is None
+    assert real.nivel_origem_registrada("manual", "lrc", "embutida") is None
 
 
 def test_lrcred_traduzido_vence_deezer_traduzido_sem_google(tmp_path, monkeypatch):
