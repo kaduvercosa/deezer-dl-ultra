@@ -563,3 +563,18 @@ def test_capa_do_lote_respeita_janela():
     inicio = time.monotonic()
     assert _capa_do_lote(_ClienteLento(), "https://x/c.jpg", Settings(), prazo_s=0.3) is None
     assert time.monotonic() - inicio < 2
+
+
+def test_capa_do_lote_prazo_esgotado_nem_chama():
+    # Devin PR #47: janela zero é prazo vencido, não espera livre.
+    from deezer_dl.cli import _capa_do_lote
+
+    chamadas = []
+
+    class _Cliente:
+        def baixar_capa(self, url):
+            chamadas.append(url)
+            return b"capa"
+
+    assert _capa_do_lote(_Cliente(), "https://x/c.jpg", Settings(), prazo_s=0.0) is None
+    assert chamadas == []

@@ -3311,7 +3311,7 @@ def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -
 
 
 def _capa_do_lote(
-    cliente: ClienteDeezer, url: str, settings: settings_mod.Settings, prazo_s: float = 0.0
+    cliente: ClienteDeezer, url: str, settings: settings_mod.Settings, *, prazo_s: float
 ) -> bytes | None:
     """Imagem de reserva do lote (playlist), dentro da janela dela.
 
@@ -3320,6 +3320,8 @@ def _capa_do_lote(
     """
     if not url or not (settings.embed_art or settings.save_cover_file):
         return None
+    if prazo_s <= 0:
+        return None  # janela esgotada: nem inicia a transferência
     resultado: dict[str, bytes | None] = {}
 
     def _rodar() -> None:
@@ -3330,7 +3332,7 @@ def _capa_do_lote(
 
     fio = threading.Thread(target=_rodar, name="dzdl-capa-lote", daemon=True)
     fio.start()
-    fio.join(max(0.0, float(prazo_s)) if prazo_s else None)
+    fio.join(max(0.0, float(prazo_s)))
     if fio.is_alive():
         return None
     return resultado.get("conteudo")
@@ -3411,7 +3413,10 @@ def _executar_plano(
                 cancelar=cancelar,
                 avisos=avisos_capa,
                 ao_trocar_fonte=_fonte_capa,
-                reserva_externa=bool(capa_url),
+                # Só playlist: capa_url de faixa/álbum é a própria
+                # URL Deezer das faixas, não reserva externa --
+                # não cortar a Apple HQ por ela (devin PR #47).
+                reserva_externa=playlist and bool(capa_url),
             )
             if avisos_capa and not plano.aviso_capa:
                 plano.aviso_capa = avisos_capa[0]
