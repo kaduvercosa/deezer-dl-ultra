@@ -952,7 +952,13 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear
     # pasta pela etiqueta real segue só Hi-Res.
     elegivel = (
-        not settings.preview and plano.tipo_destino == "album" and "{quality_tag}" in settings.folder_format
+        not settings.preview
+        and plano.tipo_destino == "album"
+        and "{quality_tag}" in settings.folder_format
+        # Álbum inteiro fora do Hi-Res não consolida variante:
+        # reaproveitar 1 faixa etiquetada dividia o álbum entre
+        # pastas (devin PR #41). Avulsa e Hi-Res seguem.
+        and (_elegivel_etiqueta_real(settings, plano) or not plano.album_completo)
     )
 
     def reutilizavel(caminho: str) -> bool:

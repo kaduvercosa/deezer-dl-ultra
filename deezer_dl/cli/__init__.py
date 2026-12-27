@@ -8505,6 +8505,10 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         ids_vistos.add(buscada.id)
         buscada.numero = match.posicao
         buscada.total_faixas = len(matches)
+        # Origem de coleção gravada na tag: importação concluída
+        # sem sentinela não perde a numeração no retag (devin #41).
+        buscada.playlist_id = f"import:{nome}"
+        buscada.playlist_titulo = nome
         faixas.append(buscada)
     if not faixas:
         return 1
@@ -9313,19 +9317,34 @@ def _tags_catalogo_retroativas(
     albuns_cache: dict[str, object] = {}
     pastas_playlist: dict[str, bool] = {}
 
-    def _pasta_e_playlist(pasta_arquivo: str) -> bool:
+    def _pasta_e_playlist(pasta_arquivo: str, caminho_arquivo: str = "") -> bool:
         with trava_album:
             if pasta_arquivo in pastas_playlist:
                 return pastas_playlist[pasta_arquivo]
-        resultado = False
-        try:
-            with open(os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
-                for linha in fh:
-                    if linha.startswith("#contexto:playlist"):
-                        resultado = True
-                        break
-        except OSError:
-            resultado = False
+        resultado = os.path.isfile(os.path.join(pasta_arquivo, ".deezer-playlist-id"))
+        if not resultado:
+            try:
+                with open(
+                    os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace"
+                ) as fh:
+                    resultado = any(linha.startswith("#contexto:playlist") for linha in fh)
+            except OSError:
+                resultado = False
+        if not resultado and caminho_arquivo:
+            # Importação legada concluída: sem sentinela/marcador,
+            # o playlist.m3u listando este arquivo é a evidência
+            # de coleção (devin PR #41).
+            try:
+                with open(
+                    os.path.join(pasta_arquivo, "playlist.m3u"), encoding="utf-8", errors="replace"
+                ) as fh:
+                    nomes_m3u = {linha.strip() for linha in fh if linha.strip()}
+                resultado = (
+                    os.path.basename(caminho_arquivo) in nomes_m3u
+                    or os.path.relpath(caminho_arquivo, pasta_arquivo) in nomes_m3u
+                )
+            except OSError:
+                resultado = False
         with trava_album:
             pastas_playlist[pasta_arquivo] = resultado
         return resultado
@@ -9421,7 +9440,7 @@ def _tags_catalogo_retroativas(
         # maior que o do álbum -- total desatualizado (edição
         # trocada) também é maior e impedia a correção (devin
         # PR #14); playlist legada 8/9 de álbum de 10 sobrescrevia.
-        if _pasta_e_playlist(os.path.dirname(caminho)):
+        if _pasta_e_playlist(os.path.dirname(caminho), caminho):
             faixa.numero = None
             faixa.total_faixas = None
         playlist_id_local = _primeira(tags_locais, "deezer_playlist_id")

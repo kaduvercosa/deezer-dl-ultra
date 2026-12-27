@@ -1703,11 +1703,10 @@ def retag_agrupado(
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos and "no_genre_tag" not in omitir else []
 
-        # Posição estimada no álbum: quem já está contínuo (total
-        # = tamanho do grupo) usa o número global; quem está local
-        # usa offset do disco + número. Ordenar por (disco, número)
-        # misturava as escalas após --limit parcial e a repetição
-        # renumerava a faixa já contínua (devin PR #7).
+        # Ordem do álbum p/ contínua: disco primário + número
+        # relativo ao disco. Ordenar só por (disco, número)
+        # misturava escala local/global após --limit parcial e a
+        # repetição renumerava a faixa já contínua (devin #7/#41).
         por_disco: Counter[int] = Counter()
         for caminho_disco in caminhos:
             disco_txt = _primeira(tags_por_arquivo[caminho_disco], "discnumber").split("/")[0].strip()
@@ -1720,21 +1719,24 @@ def retag_agrupado(
 
         def _ordem(
             caminho: str,
-            _caminhos: list[str] = caminhos,
             _por_disco: Counter[int] = por_disco,
             _offsets: dict[int, int] = offsets,
-        ) -> tuple[int, str]:
+        ) -> tuple[int, int, str]:
+            # Disco é a chave primária (lacuna no disco 1 não
+            # intercala com disco 2). Total maior que as faixas
+            # presentes no disco denuncia número já global
+            # (contínuo parcial): volta p/ relativo tirando o
+            # offset, mesmo quando o global cabe no disco
+            # (discos 2+5, global 3/7). Total igual = local.
             tags = tags_por_arquivo[caminho]
             disco = _primeira(tags, "discnumber").split("/")[0].strip()
+            disco_num = int(disco) if disco.isdecimal() else 1
             numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
             numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
             total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            if total_local == len(_caminhos) and numero > _por_disco.get(
-                int(disco) if disco.isdecimal() else 1, 0
-            ):
-                return (numero, caminho)  # já contínuo: número global
-            disco_num = int(disco) if disco.isdecimal() else 1
-            return (_offsets.get(disco_num, 0) + numero, caminho)
+            if total_local > _por_disco.get(disco_num, 0):
+                numero -= _offsets.get(disco_num, 0)
+            return (disco_num, numero, caminho)
 
         ordenados = sorted(caminhos, key=_ordem)
         for posicao, caminho in enumerate(ordenados, 1):

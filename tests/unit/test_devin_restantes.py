@@ -139,3 +139,72 @@ def test_duplicates_mantido_fora_de_duplicatas(tmp_path, monkeypatch, capsys):
     dados = json.loads(capsys.readouterr().out)
     mantidos = list(dados["mantidos"].values())
     assert mantidos and all("_duplicatas" not in m.split(os.sep) for m in mantidos)
+
+
+def _forcar_numero(caminho, numero, disco):
+    from mutagen.id3 import TPOS, TRCK
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    audio.tags.add(TRCK(encoding=3, text=numero))
+    audio.tags.add(TPOS(encoding=3, text=disco))
+    audio.save()
+
+
+def test_continua_discos_desiguais_e_lacunas(tmp_path):
+    # devin #41: discos 2+5, global 3/7 cabe no disco 2; lacuna
+    # no disco 1 não intercala com disco 2.
+    casos = [
+        ("1", "1/7", "1/2"),
+        ("2", "2/7", "1/2"),
+        ("3", "3/7", "2/2"),
+        ("4", "2/5", "2/2"),
+        ("5", "3/5", "2/2"),
+        ("6", "4/5", "2/2"),
+        ("7", "5/5", "2/2"),
+    ]
+    caminhos = []
+    for fid, numero, disco in casos:
+        caminho = _mp3(tmp_path / f"{fid}.mp3", _faixa(fid, f"T{fid}", 1))
+        _forcar_numero(caminho, numero, disco)
+        caminhos.append(caminho)
+    _a, erros, _g = retag_agrupado(str(tmp_path), continuo=True)
+    assert not erros
+    assert [_tags(c)["tracknumber"] for c in caminhos] == [[f"{i}/7"] for i in range(1, 8)]
+
+    lacuna = tmp_path / "lacuna"
+    casos2 = [("1", "1/4", "1/2"), ("2", "4/4", "1/2"), ("3", "1/1", "2/2")]
+    caminhos2 = []
+    for fid, numero, disco in casos2:
+        caminho = _mp3(lacuna / f"{fid}.mp3", _faixa(fid, f"T{fid}", 1))
+        _forcar_numero(caminho, numero, disco)
+        caminhos2.append(caminho)
+    _a, erros, _g = retag_agrupado(str(lacuna), continuo=True)
+    assert not erros
+    assert [_tags(c)["tracknumber"] for c in caminhos2] == [["1/3"], ["2/3"], ["3/3"]]
+
+
+def test_montar_tags_grava_origem_playlist():
+    faixa = _faixa(playlist_id="import:Mix", playlist_titulo="Mix")
+    tags = escrita.montar_tags(faixa)
+    assert tags["DEEZER_PLAYLIST_ID"] == ["import:Mix"]
+    assert tags["DEEZER_PLAYLIST_TITLE"] == ["Mix"]
+
+
+def test_album_completo_quality2_nao_divide_pasta_etiquetada(tmp_path):
+    # devin #41: álbum inteiro q2 não reaproveita 1 faixa da
+    # variante etiquetada; avulsa q2 reconhece.
+    settings = Settings(directory=str(tmp_path), quality=2)
+    faixa = _faixa("1", "Um", 1, total_faixas=2)
+    outra = _faixa("2", "Dois", 2, total_faixas=2)
+    from deezer_dl.downloads.downloader import pasta_album
+
+    base = pasta_album(settings, faixa)
+    variante = pasta_album(settings, faixa, quality_tag="FLAC 24/192")
+    _mp3(__import__("pathlib").Path(variante) / "01. Um.mp3", faixa)
+    plano = PlanoLote(faixas=[faixa, outra], pasta=base, album_completo=True)
+    destinos = downloader.reservar_destinos(settings, plano)
+    assert all(d.startswith(base + os.sep) for d in destinos.values())
+    plano_avulsa = PlanoLote(faixas=[faixa], pasta=base, album_completo=False)
+    destino_avulsa = downloader.reservar_destinos(settings, plano_avulsa)[0]
+    assert destino_avulsa.startswith(variante + os.sep)
