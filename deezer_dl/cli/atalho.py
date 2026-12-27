@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -53,6 +54,163 @@ _ETAPAS = {
     "ja_existia": "Já existia",
 }
 _TERMINAIS = {"Pronta ✓", "Falha", "Já existia"}
+
+
+def _capa_curta(origem: str) -> str:
+    """Fonte da capa em uma palavra (``Apple``/``Deezer``), sem HQ/tamanho."""
+    texto = str(origem or "").strip()
+    if not texto:
+        return ""
+    if texto.lower().startswith("apple"):
+        return "Apple"
+    if texto.lower().startswith("deezer"):
+        return "Deezer"
+    return texto.split(" · ")[0].split(" (")[0].strip()
+
+
+def _letra_curta(origem: str) -> str:
+    """Letra curta: ``LrcRed sincronizada``/``Deezer sem sincronização``.
+
+    Provedor + sincronia (+ bilíngue) bastam na linha do terminal e
+    do Atalho; idioma, campo, formato/local e tipo de tradução ficam
+    no COMMENT/tags/inspect, onde o detalhe completo já mora.
+    """
+    primeira = str(origem or "").split("; ", 1)[0]
+    # Formato do COMMENT: ``LrcRed · sincronizada · tradução ...``;
+    # legado da foto: ``LrcRed (sincronizada, bilíngue EN+PT, ...)``.
+    normalizada = re.sub(r"[(),]", "·", primeira)
+    partes = [parte.strip() for parte in normalizada.split("·") if parte.strip()]
+    if not partes:
+        return ""
+    provedor = partes[0]
+    sincronia = ""
+    if any(parte == "sincronizada" for parte in partes):
+        sincronia = "sincronizada"
+    elif any(parte == "sem sincronização" for parte in partes):
+        sincronia = "sem sincronização"
+    bilingue = "bilíngue" if any(parte.startswith(("tradução", "bilíngue")) for parte in partes) else ""
+    return " ".join(parte for parte in (provedor, sincronia, bilingue) if parte)
+
+
+def _trecho_curto(trecho: str) -> str:
+    """Um item do detalhe do existente, sem explicação redundante."""
+    texto = " ".join(str(trecho or "").split()).strip(" ;,")
+    # Origem longa da letra/capa vira provedor/fonte + sincronia.
+    texto = re.sub(
+        r"\bletra ([^;,()]+?)(?: · [^;,()]+)+",
+        lambda m: "letra " + _letra_curta(m.group(0)[len("letra ") :]),
+        texto,
+    )
+    texto = re.sub(
+        r"\bcapa (Apple|Deezer)\b[^;,()]*?→\s*(Apple|Deezer)\b[^;,()]*",
+        r"capa \1 → \2",
+        texto,
+    )
+    texto = re.sub(
+        r"\bcapa (?:Apple|Deezer)\b[^;,()]*?(?=(?:,|;|\)|$))",
+        lambda m: "capa " + _capa_curta(m.group(0)[5:]),
+        texto,
+    )
+    substituicoes = (
+        (r"áudio íntegro \([^)]*\)", "áudio íntegro"),
+        (r"áudio incerto \([^)]*\); ação: rebaixar com --force", "áudio incerto · ação: dl --force"),
+        (r"capa sem origem registrada mantida \(pode ser personalizada\)", "capa sem origem mantida"),
+        (
+            r"letra sem sincronia sem origem registrada mantida \(pode ser manual\)",
+            "letra sem sincronia mantida",
+        ),
+        (r"capa Apple sem prova \([^)]*\)", "capa sem prova Apple"),
+        (r"capa Deezer mantida \([^)]*\)", "capa Deezer mantida"),
+        (r"capa mantida sem prova Apple \([^)]*\)", "capa sem prova Apple"),
+        (r"capa não encontrada nesta execução", "sem capa encontrada"),
+        (r"capa não embutiu \([^)]*\)", "capa não embutiu"),
+        (r"letra não completou \([^)]*\)", "letra não completou"),
+        (r"tags não completaram \([^)]*\)", "tags não completaram"),
+        (r"letra sem sincronia mantida \(nenhum provedor sincronizado\)", "letra sem sincronia"),
+        (r"sem letra sincronizada \(só havia sem sincronia; descartada\)", "sem letra sincronizada"),
+        (r"sem letra nos provedores \(pode ser instrumental\)", "sem letra nos provedores"),
+        (r"sem letra sincronizada nos provedores \(sem sincronia é descartada\)", "sem letra sincronizada"),
+        (r"letra sem sincronia \(nenhum provedor sincronizado\)", "letra sem sincronia"),
+        (r"COMMENT deduplicado \(notas 08 mantidas\)", "COMMENT deduplicado"),
+        (r"tags/COMMENT pela config atual", "tags/COMMENT"),
+        (r"letra (?:sincronizada|anterior) mantida \(([^;()]+)(?:;[^)]*)?\)", r"letra \1 mantida"),
+        (r"\b\d+×\d+\b", ""),
+        (r"\bHQ\b", ""),
+        (r"\(Apple/iTunes\)", ""),
+        (r"\(Apple: ([^)]*)\)", r"· Apple: \1"),
+    )
+    for padrao, troca in substituicoes:
+        texto = re.sub(padrao, troca, texto)
+    texto = re.sub(r"\s+", " ", texto).strip(" ;,·")
+    texto = texto.replace(" ; ação:", " · ação:").replace("; ação:", " · ação:")
+    # Ação alternativa longa: a primeira já resolve; a outra fica no
+    # detalhe completo (COMMENT/inspect/JSON), não na linha curta.
+    texto = re.sub(r"(ação: [^·;]+?) ou (?:dl|tags|lyrics) --[a-z-]+", r"\1", texto)
+    texto = re.sub(r"ação: conferir edição ou --force", "ação: dl --force", texto)
+    return texto.strip(" ;,·")
+
+
+def detalhe_estado_curto(
+    detalhe: str = "",
+    *,
+    estado: str = "",
+    capa_origem: str = "",
+    letra_origem: str = "",
+) -> str:
+    """Estado do existente em linha curta p/ terminal e Atalho.
+
+    ``completo · capa Apple · letra LrcRed sincronizada`` em vez da
+    prova inteira (ffprobe, HQ, campo da tradução); completado/
+    preservado/incompleto mantêm o que mudou/faltou e a ação, sem
+    repetir ``faltava`` nem a explicação entre parênteses. O detalhe
+    completo continua em ``detalhe_estado`` (JSON/eventos/catálogo)
+    e no COMMENT/tags/inspect.
+    """
+    rotulo = str(estado or "").removeprefix("existente ").strip()
+    if rotulo == "completo":
+        partes = ["completo"]
+        capa = _capa_curta(capa_origem)
+        letra = _letra_curta(letra_origem)
+        if capa:
+            partes.append(f"capa {capa}")
+        if letra:
+            partes.append(f"letra {letra}")
+        return " · ".join(partes)
+    texto = " ".join(str(detalhe or "").split()).strip()
+    if not texto:
+        return rotulo
+    # Só o desfecho interessa na linha: completado/preservado/
+    # restante (e o motivo de rebaixar); ``faltava ...`` é o passado
+    # que o próprio desfecho já conta.
+    segmentos: list[str] = []
+    for parte in texto.split("; "):
+        parte = parte.strip()
+        if parte.startswith("faltava "):
+            continue
+        for prefixo in ("completado ", "preservado ", "restante "):
+            if parte.startswith(prefixo):
+                parte = parte[len(prefixo) :]
+                break
+        if parte:
+            segmentos.append(parte)
+    itens: list[str] = []
+    for segmento in segmentos:
+        # Ação colada no segmento anterior continua com ele.
+        if segmento.startswith("ação:") and itens:
+            itens[-1] = f"{itens[-1]} · {segmento}"
+            continue
+        # Motivo de rebaixar: só a categoria, sem a medição inteira;
+        # ``--force`` sozinho o ``áudio rebaixado`` já conta.
+        segmento = re.sub(r"^existente (prévia/truncado|corrompido|incerto):.*$", r"\1", segmento)
+        if segmento == "--force":
+            continue
+        for item in segmento.split(", "):
+            curto = _trecho_curto(item)
+            if curto and curto not in itens:
+                itens.append(curto)
+    if rotulo:
+        itens.insert(0, rotulo)
+    return " · ".join(itens)
 
 
 def _base_anel() -> tuple[int, int]:
@@ -643,7 +801,10 @@ def resumo_texto() -> str:
         if item["estado"] == "falha":
             linhas.append(f"Falha: {nome} — {item['erro']}" if item["erro"] else f"Falha: {nome}")
         elif item["estado"] in rotulos:
-            detalhe = item.get("detalhe_estado") or item.get("qualidade_real") or ""
+            # Linha curta: o detalhe completo fica no JSON interno.
+            detalhe = detalhe_estado_curto(item.get("detalhe_estado") or "", estado=item["estado"])
+            detalhe = detalhe.removeprefix(rotulos[item["estado"]].lower()).strip(" ·")
+            detalhe = detalhe or item.get("qualidade_real") or ""
             linhas.append(
                 f"{rotulos[item['estado']]}: {nome} — {detalhe}"
                 if detalhe
@@ -658,7 +819,9 @@ def resumo_texto() -> str:
             detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
             linhas.append(f"Baixada: {nome}{detalhe}")
         if item.get("aviso") and item["estado"] not in ("falha", "aviso"):
-            linhas.append(f"Aviso: {nome} — {item['aviso']}")
+            from deezer_dl.downloads.qualidade import aviso_curto
+
+            linhas.append(f"Aviso: {nome} — {aviso_curto(item['aviso'], item.get('qualidade_real') or '')}")
     return "\n".join(linhas)
 
 

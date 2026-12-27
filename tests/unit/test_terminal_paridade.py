@@ -163,7 +163,7 @@ def test_render_album_playlist_sequencial_paralelo(
     assert "~/Documents/Deezer" in saida
     assert "UUID-1234" not in saida
     # Letra com provedor/sincronia na árvore.
-    assert "LRCLIB" in saida and "sincronizadas" in saida
+    assert "LRCLIB" in saida and "sincronizada" in saida
     # Qualidade real: 24bit entregue aparece; 16bit com aviso de
     # fallback do teto Hi-Res, nunca prometido como Hi-Res.
     assert "FLAC 24bit/96kHz" in saida
@@ -172,7 +172,7 @@ def test_render_album_playlist_sequencial_paralelo(
     if workers == 1:
         # Sequencial: ramos ao vivo e um só └─ por faixa.
         assert "├─ Áudio transferido" in saida
-        assert "├─ Procurando letras:" in saida
+        assert "├─ Procurando letras" in saida
         assert "├─ Letras:" in saida and "├─ Qualidade" in saida
         assert saida.count("└─ Concluído:") == 2
     elif largura >= 60:

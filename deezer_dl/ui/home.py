@@ -260,16 +260,21 @@ GRUPOS: list[tuple[str, list[tuple[str, str]]]] = [
 COMANDOS: list[tuple[str, str]] = [(c[0], c[2]) for c in COMANDOS_HOME]
 
 FLAGS_GLOBAIS: list[tuple[str, str]] = [
-    ("--perfil NOME", "perfil de configuração separado"),
+    ("-h, --help", "esta ajuda (ou a do comando)"),
+    ("--perfil/--profile NOME", "perfil de configuração separado"),
     ("-r, --reset", "assistente de primeira configuração"),
     ("-v, --verbose", "log detalhado"),
     ("--quiet", "só avisos e erros"),
     ("--no-color", "sem cor (equivale a NO_COLOR)"),
     ("--ui MODO", "densidade visual: auto, compact ou comfortable"),
-    ("--layout MODO", "layout do seletor: auto, cartao, compacto ou tabela"),
-    ("--purge", "apaga o índice local de downloads (catalogo-local.json)"),
+    ("--layout/--interactive-layout MODO", "layout do seletor: auto, cartao, compacto ou tabela"),
+    ("-p, --purge", "apaga o índice local de downloads do perfil"),
     ("--proxy URL", "proxy http(s):// ou socks5://"),
     ("--log-level NÍVEL", "DEBUG/INFO/WARNING/ERROR/CRITICAL"),
+    ("--sync-db [PASTA]", "atalho de: sync-db [PASTA]"),
+    ("--find-duplicates [PASTA]", "atalho de: duplicates [PASTA]"),
+    ("--watch [PASTA]", "atalho de: watch [PASTA]"),
+    ("-sc, --show-config", "atalho de: config show"),
     ("--version", "versão instalada"),
 ]
 

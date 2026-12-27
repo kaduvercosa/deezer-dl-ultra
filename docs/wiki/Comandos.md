@@ -71,10 +71,11 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
   `--offline`, `--suggest-names`, `--continuous-track-numbers`,
   `--covers-only`/`--both`/`--force-covers`, `--calcular-replaygain`,
   `--resume`/`--incremental`, `--max-workers`, `--limit`)
-- `lyrics [pasta]` — letras retroativas (`--formato`/`--local`/
-  `--word-sync`/`--traducao-automatica`, `--resume`/
-  `--incremental`; tradução automática ligada por padrão, ver
-  [[Letras]])
+- `lyrics [pasta]` — letras retroativas igual ao qobuz
+  (`--lyrics-format`/`--lyrics-location`/`--lyrics-word-sync`/
+  `--lyrics-auto-translation`, `--watch`, `--no-undo`/`--undo-list`/
+  `--undo-force`, `--resume`/`--incremental`; tradução automática
+  ligada por padrão, ver [[Letras]])
 - `duplicates` (`dups`, `--por-isrc`, `--mover`/`--desfazer`),
   `cleanup` (`clean`, simula; `--apagar` remove), `organize`
   (`rename`, relacionados, `--undo`), `library` (`lib`:

@@ -64,7 +64,10 @@ instalado conhece.
   Deezer só como última opção, com motivo conciso quando a Apple recusa e
   prova pelo total real do álbum. Painel mostra a fonte real da capa.
 - **Letras**: só sincronizada por padrão (`only_synced_lyrics=true`;
-  `false` explícito aceita sem sincronia) e tradução automática
+  `false` explícito aceita sem sincronia); existente sem sincronia
+  sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
+  fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz
+  (toda flag com descrição curta). Tradução automática
   **ligada por padrão neste programa**
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não

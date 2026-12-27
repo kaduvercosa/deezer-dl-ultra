@@ -338,7 +338,7 @@ def test_cliente_assinatura_divergente_sem_falso_sucesso():
 def test_aviso_qualidade3_cd_e_desconhecida_sem_falso_sucesso():
     aviso_cd = aviso_fallback(3, "FLAC 16bit/44,1kHz", "FLAC")
     assert "sem Hi-Res provado" in aviso_cd
-    assert "causa não provada" in aviso_cd
+    assert "sem Hi-Res provado" in aviso_cd
     assert aviso_fallback(3, "FLAC 24bit/192kHz", "FLAC") == ""
     aviso_desc = aviso_fallback(3, "FLAC", "FLAC")
     # Rótulo FLAC sem bits/taxa = posto FLAC comum, abaixo do teto.

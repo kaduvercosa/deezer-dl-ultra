@@ -401,9 +401,8 @@ def capas_do_plano(
             fio.join(timeout=min(0.5, restante))
     if abandonou and avisos is not None and len(resultados) < len(por_album):
         avisos.append(
-            "capa: busca abandonada "
+            "Capa: busca abandonada "
             + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
-            + "; seguindo com as capas já encontradas"
         )
     # Ordem de primeira aparição, como antes. Cópia sob trava: fio
     # abandonado pode gravar resultado tardio sem disputar a leitura.

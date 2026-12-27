@@ -211,7 +211,7 @@ def test_download_sem_sincronia_descartada_e_resumo_verdadeiro(tmp_path, monkeyp
     plano = PlanoLote(faixas=[_faixa()], pasta=str(tmp_path))
     item = ResultadoItem(faixa=_faixa(), caminho=caminho, letra_origem="")
     ramos = dict(cli._ramos_resultado(Settings(), plano, item))
-    assert ramos["Letras"] == "nenhuma letra sincronizada encontrada"
+    assert ramos["Letras"] == "sem sincronizada"
 
 
 def test_download_sincronizada_aceita_cascata_e_nativa(tmp_path, monkeypatch):
@@ -255,10 +255,11 @@ def test_existente_sem_sincronia_preservada_sem_force_e_com_force(tmp_path, monk
     from deezer_dl.biblioteca.local import letra_embutida
 
     _provedor_fake(monkeypatch, sincronizada=False)
-    # Manual (sem origem registrada): sem --force nem tenta trocar.
+    # Manual (sem origem registrada): tenta upgrade sincronizado;
+    # sem achar, mantém a existente sem apagar/rebaixar.
     caminho = _arquivo(tmp_path, letra=LETRA_SEM_SYNC)
     estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho, force=False)
-    assert estado == "existente"
+    assert estado == "sem-sincronia"
     assert "mantida" in motivo
     assert letra_embutida(caminho) == LETRA_SEM_SYNC
     # --force relê a config atual (padrão só sincronizada), busca

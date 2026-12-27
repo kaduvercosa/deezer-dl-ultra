@@ -171,11 +171,14 @@ o fallback compatível, sem depender de API nova.
   R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
-- `lyrics [pasta]` — letras retroativas (LRC/TTML, --formato/--local/--word-sync,
-  --traducao-automatica/--sem-traducao-automatica,
+- `lyrics [pasta]` — letras retroativas igual ao qobuz (painel/bloco/resumo;
+  LRC/TTML, --lyrics-format/--lyrics-location/--lyrics-word-sync,
+  --lyrics-auto-translation/--no-lyrics-auto-translation
+  (aliases --formato/--local/--word-sync/--traducao-automatica),
   --only-synced-lyrics/--no-only-synced-lyrics, --no-lyrics,
   --provedor, --refazer-pausas (só mantém mudança de pausa),
-  --max-workers, --resume/--incremental; `--limit` avança depois
+  --max-workers/--concurrency, --watch, --no-undo/--undo-list/
+  --undo-force, --resume/--incremental; `--limit` avança depois
   do filtro e sem-letra não bloqueia a fila; provedor inválido é
   erro de uso); `watch [pasta]` retenta falha com backoff, isola
   exceção por arquivo e aceita `--json` (uma varredura), `--limit`
@@ -185,8 +188,10 @@ o fallback compatível, sem depender de API nova.
   desligue no config); só sincronizada por
   padrão (`only_synced_lyrics = true`; sem sincronia é descartada
   mesmo em saída ausente, `false` explícito aceita); sem `--force`
-  completa faltante e sobe provedor sem sincronia p/ sincronizada
-  (manual sem origem fica), com `--force` rebusca tudo pela config
+  completa faltante e sobe letra sem sincronia (plana/metadata/
+  manual) p/ sincronizada válida no mesmo campo, COMMENT trocando
+  provedor/sincronia; sem sincronizada, existente fica intacta.
+  Com `--force` rebusca tudo pela config
   atual sem prompt e sem regredir sincronizada; motivo conciso por
   item quando não dá. Índice exibido é posição/total do lote/fila
   (`[01/01]` em link único), faixa do álbum separada

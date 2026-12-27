@@ -47,11 +47,14 @@ Flags nos modos de download: `--lyrics-format`,
 
 ## Retroativo
 
-`dzdl lyrics [pasta]`: sem `--force`, as saídas que faltam
-(local × formato) são gravadas e letra de provedor sem
-sincronização sobe p/ sincronizada quando existe; letra sem
-origem registrada (pode ser manual) fica, com ação
-`lyrics --force` no resumo. Com `--force`, rebusca tudo pela
+`dzdl lyrics [pasta]` (flags/painel/bloco/resumo iguais ao qobuz;
+`--lyrics-format`/`--lyrics-location`/`--lyrics-auto-translation`/
+`--concurrency`/`--watch`/`--no-undo`/`--undo-list`/`--undo-force`,
+aliases em português mantidos): sem `--force`, as saídas que
+faltam (local × formato) são gravadas e letra existente sem
+sincronia (plana/metadata/manual) sobe p/ sincronizada válida no
+mesmo campo, com o COMMENT trocando provedor/sincronia; sem
+sincronizada, a existente fica intacta. Com `--force`, rebusca tudo pela
 config atual, sem prompt e ignorando resume/incremental, mas
 sincronizada nunca regride p/ sem sincronia. Valor existente
 nunca é apagado com vazio; motivo conciso por item quando não dá.

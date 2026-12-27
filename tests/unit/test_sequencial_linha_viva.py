@@ -252,7 +252,7 @@ def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
     linha.registrar(1, "Um", "Capa", agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
-    assert "\033[35m[*] Capa:\033[0m aguardando · 6s · [01/02] Um" in err
+    assert "\033[35m[*] Capa:\033[0m 6s · [01/02] Um" in err
     linha.desenhar(agora=6.0)  # mesmo texto: não redesenha
     assert capsys.readouterr().err == ""
     linha.limpar(1)

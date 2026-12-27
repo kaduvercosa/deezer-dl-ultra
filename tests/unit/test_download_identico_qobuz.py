@@ -127,14 +127,14 @@ def test_sequencial_ramos_ao_vivo_e_um_so_fecho(tmp_path, monkeypatch, capsys):
     assert "reutilizada nas faixas" not in saida
     for ramo in (
         "[01/03] ├─ Áudio transferido",
-        "[01/03] ├─ Procurando letras: Faixa Um",
-        "[01/03] ├─ Letras: Faixa Um",
+        "[01/03] ├─ Procurando letras",
+        "[01/03] ├─ Letras:",
         "[01/03] ├─ Qualidade",
         "[01/03] └─ Concluído: Faixa Um",
     ):
         assert ramo in saida, ramo
     assert saida.count("└─ Concluído: Faixa Um") == 1
-    assert "sincronizadas · só no metadata · via LRCLIB" in saida
+    assert "sincronizada · via LRCLIB" in saida and "só no metadata" not in saida
     assert "Buscando letra" not in saida and "├─ Capa" not in saida
     # Existente e falha no desenho do qobuz.
     assert "[02/03] Pulando: 02. Faixa Dois.flac (Já existe · FLAC 16bit/44.1kHz)" in saida
