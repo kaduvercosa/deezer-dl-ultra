@@ -1126,13 +1126,29 @@ class ClienteDeezer:
         return bool(self._arl)
 
     def buscar_letra(self, faixa_id: str) -> tuple[str, bool]:
-        """Obtém letra pelo gateway autenticado (ARL), ou ``("", False)``."""
+        texto, sincronizada, _bilingue = self.buscar_letra_detalhada(faixa_id)
+        return texto, sincronizada
+
+    def buscar_letra_detalhada(self, faixa_id: str) -> tuple[str, bool, bool]:
+        """Letra Deezer: GraphQL sincronizada traduzida, gw fallback.
+
+        Identidade exata pelo ID da faixa (ISRC/UPC da cascata
+        identificam as demais fontes). Sem ARL/sem resultado:
+        ``("", False, False)``; segredo nunca sai daqui.
+        """
         if not self._arl or not faixa_id:
-            return "", False
+            return "", False, False
         try:
-            return self.gateway.get_lyrics(faixa_id)
+            texto, sincronizada, bilingue = self.gateway.get_lyrics_graphql(faixa_id)
+            if texto:
+                return texto, sincronizada, bilingue
+        except Exception:
+            pass  # GraphQL é extra: gw-light segue como antes
+        try:
+            texto, sincronizada = self.gateway.get_lyrics(faixa_id)
+            return texto, sincronizada, False
         except DeezerUltraError:
-            return "", False
+            return "", False, False
 
     # -- binários públicos e stream completo -------------------------------
     def baixar_bytes(

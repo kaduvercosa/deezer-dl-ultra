@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Capa por edição e letra GraphQL traduzida (main, sem
+  lançamento): sem `album_id`/UPC, a identidade da arte Deezer
+  separa edições homônimas (mesma arte em outro tamanho agrupa);
+  playlist com 1ª faixa sem URL usa a capa da seguinte, uma busca
+  só (devin PR #40). Letra do Deezer pelo GraphQL do player
+  (`pipe.deezer.com`, JWT curto do ARL só em memória): sincronizada
+  com `lineTranslated` humana no mesmo timestamp, provedor
+  primeiro e Google só na vencedora sem humana; identidade exata
+  pelo ID, ISRC/UPC seguem na cascata; fallback gw-light
+  `song.getLyrics` quando o GraphQL não entrega. Sem guardar/
+  expor ARL/JWT/URL assinada, sem contorno de DRM.
+
 - Devin restantes (main, sem lançamento): `ULTRA_CORE_DEMORA=off`
   cala linha viva/vigia sem tirar a barra; total `8/²` e demais
   números Unicode não derrubam retag/entrada (`isdecimal`);

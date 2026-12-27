@@ -467,9 +467,10 @@ def test_orcamento_e_ranks_iguais_irmaos():
     assert ranks["_provider_musixmatch"] == 4
     for nome in ("lrclib", "kugou", "megalobiz"):
         assert ranks[f"_provider_{nome}"] == 5, nome
-    # Nativa busca tradução (reserva), mas não traduz (igual tidal).
+    # Nativa busca tradução (reserva) e traduz: GraphQL traz
+    # lineTranslated humana (provedor primeiro, Google último).
     assert "_provider_deezer" in motor.TRANSLATION_SEEKERS
-    assert "_provider_deezer" not in motor.TRANSLATING_PROVIDERS
+    assert "_provider_deezer" in motor.TRANSLATING_PROVIDERS
     assert Settings().only_synced_lyrics is True
 
 

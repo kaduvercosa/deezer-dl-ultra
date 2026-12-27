@@ -34,6 +34,15 @@ GW_URL = "https://www.deezer.com/ajax/gw-light.php"
 _TIMEOUT_GATEWAY = httpx.Timeout(20.0, connect=10.0, read=20.0, write=10.0, pool=10.0)
 _STATUS_MEDIA_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 MEDIA_URL = "https://media.deezer.com/v1/get_url"
+# Player web oficial: letra sincronizada + tradução humana da
+# conta via GraphQL pipe (JWT curto derivado do ARL, só memória).
+PIPE_URL = "https://pipe.deezer.com/api"
+AUTH_ARL_URL = "https://auth.deezer.com/login/arl?i=c&jo=p&rto=n"
+_QUERY_LETRA = (
+    "query GetLyrics($trackId: String!) { track(trackId: $trackId) { "
+    "lyrics { text synchronizedLines { line lineTranslated "
+    "lrcTimestamp milliseconds duration } } } }"
+)
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -430,6 +439,9 @@ class ClienteGateway:
         self._media_cooldown_ate = 0.0
         self._media_cooldown_trava = threading.Lock()
         self._cookies: dict[str, str] = {"arl": valor}
+        self._jwt_pipe = ""
+        self._jwt_pipe_expira = 0.0
+        self._jwt_trava = threading.Lock()
 
     def __repr__(self) -> str:
         logado = self._usuario is not None
@@ -692,6 +704,107 @@ class ClienteGateway:
             if inicio >= total:
                 break
         return albuns
+
+    def _jwt_do_arl(self, *, forcar: bool = False) -> str:
+        """JWT curto do pipe derivado do ARL; só memória, nunca log/disco."""
+        with self._jwt_trava:
+            if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
+                return self._jwt_pipe
+            try:
+                with make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_TIMEOUT_GATEWAY,
+                    follow_redirects=True,
+                    cookies=self._cookies,
+                ) as cliente:
+                    resposta = cliente.post(
+                        AUTH_ARL_URL,
+                        headers={"User-Agent": _USER_AGENT},
+                    )
+                dados = resposta.json() if resposta.status_code < 400 else {}
+            except (httpx.HTTPError, ValueError):
+                dados = {}
+            jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
+            self._jwt_pipe = jwt
+            # Curto por desenho; 401 renova uma vez na consulta.
+            self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
+            return jwt
+
+    def get_lyrics_graphql(self, sng_id: str) -> tuple[str, bool, bool]:
+        """(LRC intercalado, sincronizada, bilíngue) do pipe GraphQL.
+
+        ``lineTranslated`` é a tradução humana da conta: entra no
+        mesmo timestamp da linha original (formato bilíngue dos
+        irmãos), provedor primeiro -- Google só traduz vencedora
+        sem humana, no motor. Falha/401 renovado sem sucesso
+        devolve vazio p/ o fallback gw-light, sem ecoar segredo.
+        """
+        for tentativa in (1, 2):
+            jwt = self._jwt_do_arl(forcar=tentativa == 2)
+            if not jwt:
+                return "", False, False
+            try:
+                with make_sync_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_TIMEOUT_GATEWAY,
+                    follow_redirects=True,
+                ) as cliente:
+                    resposta = cliente.post(
+                        PIPE_URL,
+                        headers={
+                            "User-Agent": _USER_AGENT,
+                            "Content-Type": "application/json",
+                            "Accept": "application/json",
+                            "Authorization": f"Bearer {jwt}",
+                        },
+                        json={"query": _QUERY_LETRA, "variables": {"trackId": str(sng_id)}},
+                    )
+            except httpx.HTTPError:
+                return "", False, False
+            if resposta.status_code == 401 and tentativa == 1:
+                continue
+            if resposta.status_code >= 400:
+                return "", False, False
+            try:
+                dados = resposta.json()
+            except ValueError:
+                return "", False, False
+            break
+        else:
+            return "", False, False
+        track = ((dados.get("data") or {}).get("track") or {}) if isinstance(dados, dict) else {}
+        letra = track.get("lyrics") if isinstance(track, dict) else None
+        if not isinstance(letra, dict):
+            return "", False, False
+        linhas: list[str] = []
+        bilingue = False
+        sincronizadas = letra.get("synchronizedLines")
+        if isinstance(sincronizadas, list):
+            for item in sincronizadas:
+                if not isinstance(item, dict):
+                    continue
+                ts = _texto(item.get("lrcTimestamp"))
+                if not ts:
+                    ms = item.get("milliseconds")
+                    if isinstance(ms, (int, float)) and ms >= 0:
+                        total_s = int(ms) // 1000
+                        ts = f"[{total_s // 60:02d}:{total_s % 60:02d}.{int(ms) % 1000 // 10:02d}]"
+                if not ts:
+                    continue
+                if not ts.startswith("["):
+                    ts = f"[{ts}]"
+                linha = _texto(item.get("line"))
+                traduzida = _texto(item.get("lineTranslated"))
+                linhas.append(f"{ts}{linha}")
+                if traduzida and traduzida != linha:
+                    linhas.append(f"{ts}{traduzida}")
+                    bilingue = True
+        if linhas:
+            return "\n".join(linhas), True, bilingue
+        texto = _texto(letra.get("text"))
+        return (texto, False, False) if texto else ("", False, False)
 
     def get_lyrics(self, sng_id: str) -> tuple[str, bool]:
         """Retorna ``(texto_letra, eh_sincronizada)`` do gateway, ou ``("", False)``."""

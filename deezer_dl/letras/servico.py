@@ -221,7 +221,8 @@ class MotorLetras(LyricsEngine):
     TRANSLATION_SEEKERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
         nome for nome in LyricsEngine.TRANSLATION_SEEKERS if nome != "_provider_qobuz"
     )
-    TRANSLATING_PROVIDERS: tuple[str, ...] = tuple(
+    # GraphQL do Deezer traz lineTranslated (humana): traduz.
+    TRANSLATING_PROVIDERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
         nome for nome in LyricsEngine.TRANSLATING_PROVIDERS if nome != "_provider_qobuz"
     )
 
@@ -311,20 +312,37 @@ class MotorLetras(LyricsEngine):
         cache = self.__dict__.setdefault("_cache_nativa", {})
         if faixa_id not in cache:
             try:
-                cache[faixa_id] = cliente.buscar_letra(faixa_id)
+                detalhada = getattr(cliente, "buscar_letra_detalhada", None)
+                if callable(detalhada):
+                    cache[faixa_id] = detalhada(faixa_id)
+                else:
+                    texto_cache, sinc_cache = cliente.buscar_letra(faixa_id)
+                    cache[faixa_id] = (texto_cache, sinc_cache, False)
             except Exception:
-                cache[faixa_id] = ("", False)
-        texto, sincronizada = cache[faixa_id]
+                cache[faixa_id] = ("", False, False)
+        texto, sincronizada, *resto = cache[faixa_id]
+        bilingue = bool(resto and resto[0])
         # Cascata é de sincronizada (igual irmãos); plana do Deezer
         # só entra na reserva pós-cascata com only_synced=false.
         if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
             return None
-        return LyricsCandidate(texto, "Deezer", True, language=idioma_real(texto))
+        # Tradução humana do GraphQL: bilíngue de provedor vence
+        # e o Google nem é chamado (só traduz vencedora sem ela).
+        return LyricsCandidate(
+            texto,
+            "Deezer",
+            True,
+            language=idioma_real(texto),
+            bilingual=bilingue,
+            translation_kind="humana" if bilingue else "",
+        )
 
     def nativa_em_cache(self, faixa_id: str) -> tuple[str, bool] | None:
         cache = self.__dict__.get("_cache_nativa") or {}
         valor = cache.get(faixa_id)
-        return valor if isinstance(valor, tuple) else None
+        if isinstance(valor, tuple) and len(valor) >= 2:
+            return valor[0], valor[1]
+        return None
 
     def _captura_local(self) -> Any:
         local = self.__dict__.get("_prefetch_local")
