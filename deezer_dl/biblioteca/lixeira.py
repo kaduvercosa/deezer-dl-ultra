@@ -127,6 +127,7 @@ class _Entrada:
     mtime: float
     tamanho: int
     ctime: float = 0.0
+    inode: int = 0
 
 
 def _eh_ios(env: Mapping[str, str], sistema: str | None, casa: str) -> bool:
@@ -237,17 +238,34 @@ def _entradas(pastas: list[str], erros: list[str]) -> list[_Entrada]:
             except OSError as erro:
                 erros.append(f"{filho.path}: {erro}")
                 continue
-            entradas.append(_Entrada(filho.path, info.st_mtime, _tamanho(filho.path), info.st_ctime))
+            entradas.append(
+                _Entrada(filho.path, info.st_mtime, _tamanho(filho.path), info.st_ctime, info.st_ino)
+            )
     entradas.sort(key=lambda entrada: entrada.mtime)
     return entradas
 
 
-def _apagar(entrada: _Entrada) -> None:
-    """Apaga uma entrada de primeiro nível sem seguir symlink."""
+def _apagar(entrada: _Entrada, agora: float | None = None) -> bool:
+    """Apaga uma entrada de primeiro nível sem seguir symlink.
+
+    Revalida na hora de apagar: arquivo recém-descartado que ocupou
+    o mesmo caminho durante a varredura (inode/ctime novos, graça
+    de 1h) não sai -- devolve ``False`` e fica p/ a próxima.
+    """
+    try:
+        info = os.lstat(entrada.caminho)
+    except OSError:
+        return False
+    instante = time.time() if agora is None else agora
+    if entrada.inode and info.st_ino != entrada.inode:
+        return False
+    if info.st_ctime != entrada.ctime or instante - info.st_ctime < GRACA_SEGUNDOS:
+        return False
     if os.path.islink(entrada.caminho) or not os.path.isdir(entrada.caminho):
         os.unlink(entrada.caminho)
     else:
         shutil.rmtree(entrada.caminho)
+    return True
 
 
 def _marcador(casa: str) -> str:
@@ -347,6 +365,8 @@ def limpar_lixeira_automatica(
     max_size_mb: int = 1024,
     espaco_livre: int | None = None,
     aviso: Callable[[int, int], None] | None = None,
+    medir_restantes: bool = True,
+    limite_itens: int | None = None,
 ) -> ResultadoLimpezaLixeira:
     """Varre a lixeira do a-Shell/iOS conforme retenção e teto.
 
@@ -367,9 +387,10 @@ def limpar_lixeira_automatica(
         # Desligada: nem varre nem apaga (força explícita também não
         # atropela a escolha; quem quer limpar liga de novo).
         resultado.motivo = "limpeza automática desligada"
-        entradas = _entradas(pastas, resultado.erros)
-        resultado.itens_restantes = len(entradas)
-        resultado.bytes_restantes = sum(entrada.tamanho for entrada in entradas)
+        if medir_restantes:
+            entradas = _entradas(pastas, resultado.erros)
+            resultado.itens_restantes = len(entradas)
+            resultado.bytes_restantes = sum(entrada.tamanho for entrada in entradas)
         return resultado
     if not dry_run and not forcar:
         ultima = _ultima_varredura(lar)
@@ -377,9 +398,10 @@ def limpar_lixeira_automatica(
             livre = _espaco_livre(lar, espaco_livre)
             if livre is None or livre >= LIMITE_ESPACO_LIVRE:
                 resultado.motivo = "já varrida nas últimas 24h"
-                entradas = _entradas(pastas, resultado.erros)
-                resultado.itens_restantes = len(entradas)
-                resultado.bytes_restantes = sum(entrada.tamanho for entrada in entradas)
+                if medir_restantes:
+                    entradas = _entradas(pastas, resultado.erros)
+                    resultado.itens_restantes = len(entradas)
+                    resultado.bytes_restantes = sum(entrada.tamanho for entrada in entradas)
                 return resultado
             resultado.motivo = "espaço livre baixo"
     if forcar:
@@ -419,6 +441,10 @@ def limpar_lixeira_automatica(
                 ainda.append(entrada)
         restantes = ainda
 
+    if limite_itens is not None and len(sair) > max(0, limite_itens):
+        # Orçamento do cleanup --limit: excedente fica p/ depois.
+        restantes.extend(sair[max(0, limite_itens) :])
+        sair = sair[: max(0, limite_itens)]
     bytes_sair = sum(entrada.tamanho for entrada in sair)
     resultado.executou = True
     if dry_run:
@@ -437,13 +463,16 @@ def limpar_lixeira_automatica(
     liberados = 0
     for entrada in sair:
         try:
-            _apagar(entrada)
+            apagou = _apagar(entrada, instante)
         except OSError as erro:
             resultado.erros.append(f"{entrada.caminho}: {erro}")
             restantes.append(entrada)
         else:
-            removidos += 1
-            liberados += entrada.tamanho
+            if apagou:
+                removidos += 1
+                liberados += entrada.tamanho
+            else:
+                restantes.append(entrada)  # trocou na varredura: graça de novo
     resultado.itens_removidos = removidos
     resultado.bytes_liberados = liberados
     resultado.itens_restantes = len(restantes)
@@ -512,10 +541,29 @@ def _limpar(
     sistema: str | None = None,
     agora: float | None = None,
     espaco_livre: int | None = None,
+    medir_restantes: bool = True,
+    limite_itens: int | None = None,
 ) -> ResultadoLimpezaLixeira:
     habilitado, retencao, teto = _config(settings)
     motor = motor_do_nucleo()
     funcao = motor.limpar_lixeira_automatica if motor is not None else limpar_lixeira_automatica  # type: ignore[attr-defined]
+    if motor is None:
+        # Reserva local aceita medir/limite; núcleo novo ainda não.
+        return limpar_lixeira_automatica(
+            casa=casa,
+            env=env,
+            sistema=sistema,
+            agora=agora,
+            forcar=forcar,
+            dry_run=dry_run,
+            habilitado=habilitado,
+            retention_days=retencao,
+            max_size_mb=teto,
+            espaco_livre=espaco_livre,
+            aviso=aviso,
+            medir_restantes=medir_restantes,
+            limite_itens=limite_itens,
+        )
     resultado = funcao(
         casa=casa,
         env=env,
@@ -625,6 +673,8 @@ def executar(
     sistema: str | None = None,
     agora: float | None = None,
     espaco_livre: int | None = None,
+    medir_restantes: bool = True,
+    limite_itens: int | None = None,
 ) -> ResultadoLimpezaLixeira:
     """Gatilho síncrono: varre (com demora avisada) e mostra a linha.
 
@@ -647,6 +697,8 @@ def executar(
                 sistema=sistema,
                 agora=agora,
                 espaco_livre=espaco_livre,
+                medir_restantes=medir_restantes,
+                limite_itens=limite_itens,
             )
     except Exception as exc:  # gatilho nunca derruba o comando
         return ResultadoLimpezaLixeira(

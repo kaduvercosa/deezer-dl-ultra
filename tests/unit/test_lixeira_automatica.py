@@ -122,6 +122,7 @@ def test_desligada_e_env_vencem_forca(tmp_path):
     assert ligado.executou and not velho.exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink sem privilégio no Windows do CI")
 def test_symlink_candidato_e_interno(tmp_path):
     casa = _casa(tmp_path)
     alvo = tmp_path / "fora"
@@ -141,6 +142,7 @@ def test_symlink_candidato_e_interno(tmp_path):
     assert (alvo / "segredo.bin").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink sem privilégio no Windows do CI")
 def test_documents_symlink_recusa(tmp_path):
     casa = tmp_path / "casa"
     casa.mkdir()
@@ -153,6 +155,7 @@ def test_documents_symlink_recusa(tmp_path):
     assert resultado.pastas == [] and (real / ".Trash" / "velho.bin").exists()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlink sem privilégio no Windows do CI")
 def test_marcador_symlink_nao_segue(tmp_path):
     casa = _casa(tmp_path)
     _entrada(casa, "velho.bin", idade_dias=30)
@@ -172,11 +175,11 @@ def test_erro_por_entrada_nao_derruba(tmp_path, monkeypatch):
     apagar_real = lixeira._apagar
     chamadas = {"n": 0}
 
-    def apagar_falho(entrada):
+    def apagar_falho(entrada, agora=None):
         chamadas["n"] += 1
         if chamadas["n"] == 1:
             raise OSError("sem permissão")
-        return apagar_real(entrada)
+        return apagar_real(entrada, agora)
 
     monkeypatch.setattr(lixeira, "_apagar", apagar_falho)
     resultado = _limpar(casa)
@@ -330,7 +333,41 @@ def test_cleanup_json_trash_e_force_nao_apaga(tmp_path, monkeypatch, capsys):
     assert cli.main(["cleanup", str(tmp_path), "--force", "--json"]) == 0
     dados = json.loads(capsys.readouterr().out)
     assert dados["trash"]["bytes_liberados"] == 1024
-    assert capturado == {"forcar": False, "dry_run": True}  # --force sozinho simula
+    assert capturado == {"forcar": False, "dry_run": True, "limite_itens": None}  # --force simula
     assert cli.main(["cleanup", str(tmp_path), "--apagar", "--json"]) == 0
     capsys.readouterr()
-    assert capturado == {"forcar": True, "dry_run": False}
+    assert capturado == {"forcar": True, "dry_run": False, "limite_itens": None}
+
+
+def test_config_invalida_nao_reativa_limpeza(monkeypatch):
+    import argparse
+
+    from deezer_dl import cli
+
+    def settings_quebrado(args):
+        raise ValueError("chave inválida")
+
+    monkeypatch.setattr(cli, "_settings", settings_quebrado)
+    resultado = cli._gatilho_lixeira(argparse.Namespace(dry_run=False, simular=False))
+    assert not resultado.executou and "configuração inválida" in resultado.motivo
+
+
+def test_limite_itens_e_troca_na_varredura(tmp_path):
+    casa = _casa(tmp_path)
+    _entrada(casa, "a.bin", idade_dias=30)
+    _entrada(casa, "b.bin", idade_dias=29)
+    resultado = _limpar(casa, limite_itens=1)
+    assert resultado.itens_removidos == 1 and resultado.itens_restantes == 1
+    # Arquivo trocado depois da seleção: graça de novo, não apaga.
+    caminho = casa / "Documents" / ".Trash" / "b.bin"
+    entrada = lixeira._Entrada(str(caminho), AGORA - 29 * DIA, 10, ctime=AGORA - 29 * DIA, inode=999999)
+    assert lixeira._apagar(entrada, AGORA) is False and caminho.exists()
+
+
+def test_throttle_sem_medir_nao_varre(tmp_path, monkeypatch):
+    casa = _casa(tmp_path)
+    _entrada(casa, "velho.bin", idade_dias=30)
+    assert _limpar(casa).itens_removidos == 1
+    monkeypatch.setattr(lixeira, "_entradas", lambda *a: (_ for _ in ()).throw(AssertionError("varreu")))
+    resultado = _limpar(casa, agora=AGORA + 3600, medir_restantes=False)
+    assert resultado.motivo == "já varrida nas últimas 24h"

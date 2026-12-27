@@ -1950,14 +1950,20 @@ def _pasta_perfil(args: argparse.Namespace) -> str | None:
 def _settings(args: argparse.Namespace) -> settings_mod.Settings:
     # --dry-run não grava nada: nem a autocorreção de container
     # iOS antigo regrava o config (vale só em memória).
-    somente_leitura = bool(getattr(args, "dry_run", False))
+    somente_leitura = bool(getattr(args, "dry_run", False) or getattr(args, "simular", False))
     settings = settings_mod.carregar(_pasta_perfil(args), persistir=not somente_leitura)
     if getattr(args, "proxy", None):
         settings.proxy = args.proxy
     return settings
 
 
-def _gatilho_lixeira(args: argparse.Namespace, *, forcar: bool = False, dry_run: bool | None = None):
+def _gatilho_lixeira(
+    args: argparse.Namespace,
+    *,
+    forcar: bool = False,
+    dry_run: bool | None = None,
+    limite_itens: int | None = None,
+):
     """Limpeza automática da lixeira do iOS no início do comando.
 
     Gatilhos: dl/fila baixar/fila retry/retry (delegado entra por
@@ -1969,8 +1975,14 @@ def _gatilho_lixeira(args: argparse.Namespace, *, forcar: bool = False, dry_run:
 
     try:
         settings = _settings(args)
-    except Exception:
-        settings = settings_mod.Settings()
+    except Exception as exc:
+        # Config inválida nunca reativa a limpeza com padrões:
+        # trash_auto_clean=false pode estar no arquivo que falhou.
+        return lixeira.ResultadoLimpezaLixeira(
+            motivo="configuração inválida; lixeira não varrida",
+            erros=[str(exc)],
+            simulado=bool(dry_run),
+        )
     simular = (
         bool(getattr(args, "dry_run", False) or getattr(args, "simular", False))
         if dry_run is None
@@ -1991,6 +2003,10 @@ def _gatilho_lixeira(args: argparse.Namespace, *, forcar: bool = False, dry_run:
         dry_run=simular,
         mostrar_linha=not silencioso,
         emitir=_linha,
+        # Download não espera varredura recursiva dentro do throttle;
+        # doctor/cleanup (força/simulação) medem p/ detalhar.
+        medir_restantes=forcar or simular,
+        limite_itens=limite_itens,
     )
 
 
@@ -12001,7 +12017,9 @@ def _cmd_local(args: argparse.Namespace) -> int:
         apagar = bool(getattr(args, "apagar", False)) and not dry
         from deezer_dl.biblioteca import lixeira as lixeira_mod
 
-        resultado_lixeira = _gatilho_lixeira(args, forcar=apagar, dry_run=not apagar)
+        resultado_lixeira = _gatilho_lixeira(
+            args, forcar=apagar, dry_run=not apagar, limite_itens=limite_local
+        )
         resultado = limpeza(
             pasta, apagar=apagar, idade_horas=getattr(args, "idade", None), limite=limite_local
         )
