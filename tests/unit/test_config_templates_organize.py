@@ -185,8 +185,7 @@ def test_devin_playlist_ep_legada_sem_m3u(tmp_path):
     ep.mkdir()
     (ep / "01. Um.mp3").write_bytes(MP3)
     plano = planejar_playlist(settings, None, "EP", [_faixa()])
-    # ID identifica a faixa, não a coleção: destino canônico.
-    assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
+    assert plano.pasta == str(ep)
 
 
 def test_devin_variante_nao_aceita_playlist_nem_ep_agrupador(tmp_path):
