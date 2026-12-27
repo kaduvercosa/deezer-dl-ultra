@@ -40,6 +40,43 @@ from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
 
 
+def chave_capa(faixa: Faixa) -> str:
+    """Identidade do álbum p/ agrupar a busca de capa uma vez só.
+
+    ``album_id`` manda; sem ele (playlist/gateway), UPC; sem UPC,
+    artista do álbum + álbum normalizados -- faixas do mesmo álbum
+    na playlist não buscam a capa repetida. Faixa avulsa sem álbum
+    fica na própria identidade (busca só a dela).
+    """
+    if faixa.album_id:
+        return f"album:{faixa.album_id}"
+    if faixa.upc:
+        return f"upc:{faixa.upc}"
+    album = " ".join(str(faixa.album or "").casefold().split())
+    artista = " ".join(str(faixa.artista_album or faixa.artista or "").casefold().split())
+    if album:
+        return f"nome:{artista}|{album}"
+    return f"faixa:{faixa.id}"
+
+
+def buscar_uma_vez(cache: dict, travas: dict, trava_global: threading.Lock, chave: str, buscar):
+    """Single-flight por chave: paralelo não repete a mesma busca.
+
+    Retroativos (tags/capas) consultavam o cache, soltavam a trava
+    e buscavam fora dela: duas faixas do mesmo álbum em paralelo
+    buscavam a capa duas vezes. Aqui quem chega depois espera a
+    busca em andamento e reaproveita o resultado (inclusive vazio).
+    """
+    with trava_global:
+        trava = travas.setdefault(chave, threading.Lock())
+    with trava:
+        if chave in cache:
+            return cache[chave]
+        resultado = buscar()
+        cache[chave] = resultado
+        return resultado
+
+
 def ordem_fontes(settings: Settings) -> tuple[str, ...]:
     """Fontes de capa na ordem tentada, já com ``og_cover`` aplicado."""
     fontes = tuple(
@@ -357,7 +394,7 @@ def capas_do_plano(
     """
     por_album: dict[str, list[Faixa]] = {}
     for faixa in faixas:
-        por_album.setdefault(faixa.album_id or faixa.id, []).append(faixa)
+        por_album.setdefault(chave_capa(faixa), []).append(faixa)
     if not por_album:
         return {}
     if cancelar is not None and cancelar.is_set():

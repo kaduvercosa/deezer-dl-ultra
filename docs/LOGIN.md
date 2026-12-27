@@ -15,8 +15,8 @@ e recursos de conta (favoritos, playlists privadas, letras), use uma sessão ARL
 ### 1. Navegador controlado (Playwright) — captura automática
 
 Desktop, a partir do clone (o programa ainda não está no PyPI;
-no iPhone/a-Shell este caminho não existe -- use a colagem oculta
-ou a página local abaixo):
+no iPhone/a-Shell este caminho não existe -- use `dzdl login`,
+que abre o login via `openurl` e cola o ARL oculto):
 
 ```sh
 pip install -e ".[browser]"
@@ -40,7 +40,7 @@ dzdl login --from-browser           # detecta automaticamente
 dzdl login --from-browser firefox   # ou chrome, edge, brave, opera, vivaldi, safari
 ```
 
-### 3. Página local guiada (sem Playwright, porta `11113`)
+### 3. Página local guiada (desktop, sem Playwright, porta `11113`)
 
 ```sh
 dzdl login --web
@@ -49,7 +49,9 @@ dzdl login --web
 Sobe `http://127.0.0.1:11113/` (ao lado de Qobuz `11111` e Tidal `11112`), com botão para
 abrir `deezer.com/login`, passo a passo curto e campo mascarado (`type="password"` + nonce
 CSRF). Valida o ARL antes de gravar. Use `--no-browser` para só imprimir a URL local ou
-`--port <num>` para trocar a porta.
+`--port <num>` para trocar a porta. No iOS/a-Shell não é caminho:
+localhost/F12 são inviáveis no iPhone e o comando recusa com a
+alternativa viável.
 
 ### 4. Colagem oculta no terminal (compatível com iPhone/a-Shell)
 
@@ -59,7 +61,12 @@ dzdl login
 dzdl login --arl
 ```
 
-Lê o ARL em modo cru sem eco no terminal e salva em `credentials.json` (`0600`).
+No iOS/a-Shell, abre `https://www.deezer.com/login` pelo
+`openurl` do a-Shell (navegador padrão do iOS, sem servidor local),
+mostra instruções curtas e lê o ARL colado em modo cru sem eco --
+só no programa, nunca em chat/log. Valida antes de gravar em
+`credentials.json` (`0600`). No desktop, cola direto sem abrir
+nada.
 
 ## Segurança
 

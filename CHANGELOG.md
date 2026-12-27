@@ -13,6 +13,19 @@
   no fallback pelo cache do motor mesmo com o prazo vencido, sem
   nova rede, quando `only_synced_lyrics=false` (devin PR #33).
 
+- Login viável no iOS/a-Shell e capa uma vez por álbum (main, sem
+  lançamento): `dzdl login` no a-Shell abre
+  `https://www.deezer.com/login` via `openurl` (sem localhost),
+  instruções curtas e ARL colado só oculto, validado antes de
+  gravar `0600`; `--browser`/`--from-browser`/`--web` são desktop
+  (Playwright/cookie/página local com F12 não existem no iPhone) e
+  recusam no iOS com a alternativa viável, sem prometer o
+  impossível (ajuda, assistente, auth e doctor por plataforma).
+  Capa: playlist agrupa por álbum mesmo sem `album_id` (UPC ou
+  artista+álbum), faixa avulsa busca só a dela, retroativos
+  tags/capas com single-flight por álbum em paralelo; Apple
+  prioridade e Deezer fallback único, com buscas contadas em teste.
+
 - Linhas concisas, ajuda completa e `lyrics` igual ao qobuz (main,
   sem lançamento; 0.1.0 segue não publicado): demora vira
   `Aguardando: MusicBrainz · 17s`, Estado/Letras/Qualidade/capa sem

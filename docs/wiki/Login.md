@@ -25,13 +25,15 @@ navegador além da colagem oculta no terminal.
    `pip install -e ".[cookies]"` (do clone) e
    `dzdl login --from-browser` (detecta, ou `firefox`, `chrome`,
    `edge`, `brave`, `opera`, `vivaldi`, `safari`).
-3. **Página local guiada** — `dzdl login --web` sobe
+3. **Página local guiada (desktop)** — `dzdl login --web` sobe
    `http://127.0.0.1:11113/` (ao lado de Qobuz `11111` e Tidal
    `11112`), com passo a passo e campo mascarado; valida antes de
    gravar. `--no-browser` só imprime a URL; `--port <num>` troca a
-   porta.
-4. **Colagem oculta no terminal** — `dzdl login` ou `dzdl login
-   --arl`, sem eco, compatível com iPhone/a-Shell.
+   porta. No iOS/a-Shell não é caminho (localhost/F12 inviáveis).
+4. **Colagem oculta no terminal (iPhone/a-Shell)** — `dzdl login`
+   abre `https://www.deezer.com/login` via `openurl` do a-Shell
+   (sem servidor local), instruções curtas e ARL colado sem eco,
+   só no programa; valida antes de gravar (`0600`).
 
 ## Segurança
 

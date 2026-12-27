@@ -301,13 +301,69 @@ def oculto_padrao(prompt: str) -> str:
             ) from exc
 
 
-def instrucoes_oauth() -> list[str]:
+URL_LOGIN_DEEZER = "https://www.deezer.com/login"
+
+# Rotas que não existem no iOS/a-Shell: Playwright e cookie de
+# navegador instalado são desktop; página local com F12 também
+# não é caminho no iPhone. Prometer o impossível só trava o login.
+_METODOS_DESKTOP = {
+    "browser": "--browser (Playwright)",
+    "from-browser": "--from-browser (cookie do navegador)",
+    "web": "--web (página local/F12)",
+}
+
+
+def eh_ios_ashell() -> bool:
+    """iPhone/iPad no a-Shell (sem Playwright, sem cookie local)."""
+    if sys.platform == "ios":
+        return True
+    try:
+        from deezer_dl.configuracao.paths import eh_ios
+
+        return bool(eh_ios())
+    except Exception:
+        return False
+
+
+def abrir_login_deezer() -> bool:
+    """Abre deezer.com/login: ``openurl`` no a-Shell, navegador fora.
+
+    No a-Shell, ``openurl <url>`` abre o navegador padrão do iOS
+    (docs holzschu/a-shell); sem servidor local/localhost. Falha
+    devolve False e quem chama mostra a URL p/ abrir à mão.
+    """
+    import subprocess
+
+    try:
+        if eh_ios_ashell():
+            resultado = subprocess.run(
+                ["openurl", URL_LOGIN_DEEZER], check=False, capture_output=True, timeout=15
+            )
+            return resultado.returncode == 0
+        import webbrowser
+
+        return bool(webbrowser.open(URL_LOGIN_DEEZER))
+    except Exception:
+        return False
+
+
+def instrucoes_oauth(ashell: bool = False) -> list[str]:
+    if ashell:
+        return [
+            "1. Entre na conta na página do Deezer que vai abrir.",
+            "2. Copie o valor do cookie arl do navegador logado.",
+            "3. Volte aqui e cole: entrada oculta, nunca exibida.",
+            "",
+            "ARL validado antes de gravar (credentials.json, 0600).",
+            "Nunca cole o ARL em chat ou log.",
+            "Sem login: catálogo público e prévias (--preview).",
+        ]
     return [
         "Formas de entrar no Deezer:",
-        "• dzdl login --browser       abre o navegador (Playwright) e pega o ARL",
-        "• dzdl login --from-browser  lê o ARL de um navegador já logado",
-        "• dzdl login --web           página local em 127.0.0.1:11113",
-        "• dzdl login --arl           cola o ARL oculto no terminal (a-Shell)",
+        "• dzdl login --browser       desktop: navegador (Playwright) pega o ARL",
+        "• dzdl login --from-browser  desktop: lê o ARL de navegador já logado",
+        "• dzdl login --web           desktop: página local em 127.0.0.1:11113",
+        "• dzdl login                 cola o ARL oculto (iOS/a-Shell: abre o login)",
         "• dzdl login --oauth         OAuth oficial (developers.deezer.com)",
         "",
         "O ARL é uma credencial sensível: nunca é exibido, vai só para",
@@ -386,6 +442,7 @@ def executar_login(
     abrir_navegador: bool = True,
     perguntar: Perguntar | None = None,
     oculto: Oculto | None = None,
+    abrir_url: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """Fluxo guiado; devolve (guardou, app_id usado)."""
     perguntar_padrao = perguntar is None
@@ -423,15 +480,21 @@ def executar_login(
         )
         if resposta not in ("trocar", "t", "sim", "s"):
             return False, auth.ler_sessao(pasta).app_id or app_id_atual
+    ashell = eh_ios_ashell()
+    if ashell and metodo in _METODOS_DESKTOP:
+        raise AuthError(
+            f"Login: {_METODOS_DESKTOP[metodo]} não existe no iOS/a-Shell. "
+            "Use dzdl login: abre deezer.com/login e cola o ARL oculto."
+        )
     titulos = {
-        "arl": "Login Deezer (ARL, sem app_id)",
+        "arl": "Login Deezer (a-Shell)" if ashell else "Login Deezer (ARL, sem app_id)",
         "browser": "Login Deezer (navegador via Playwright)",
         "from-browser": "Login Deezer (cookie do navegador instalado)",
         "web": f"Login Deezer (página local 127.0.0.1:{porta})",
         "token": "Login Deezer (access_token)",
         "oauth": "Login Deezer (OAuth oficial)",
     }
-    print("\n".join(ap.painel(titulos.get(metodo, "Login Deezer"), linhas=instrucoes_oauth())))
+    print("\n".join(ap.painel(titulos.get(metodo, "Login Deezer"), linhas=instrucoes_oauth(ashell))))
     if permitir_pular:
         resposta = perguntar(prompt("Entrar agora? [S/n]", accent_color=accent)).strip().lower()
         if resposta in ("n", "nao", "não", "no"):
@@ -490,9 +553,16 @@ def executar_login(
         )
         return True, ""
     if metodo == "arl":
+        if ashell and abrir_navegador:
+            abrir = abrir_url or abrir_login_deezer
+            if not abrir():
+                emitir_linha(f"Login: abra {URL_LOGIN_DEEZER} e entre na conta.", accent, funcional=True)
         arl_valor = oculto(prompt("Cole sua credencial ARL (entrada oculta)", accent_color=accent)).strip()
         if not arl_valor:
             raise AuthError("nenhuma credencial ARL informada; nada foi guardado")
+        if any(ch.isspace() for ch in arl_valor):
+            # Sem ecoar o valor: colagem com espaço é outro texto.
+            raise AuthError("ARL com espaços: cole só o valor do cookie arl; nada foi guardado")
         sessao = _validar_e_guardar_arl(arl_valor, pasta, metodo="arl")
         emitir_linha(
             f"Login: validado para {sessao.nome or sessao.usuario_id} ({_resumo_plano(sessao)})", accent
