@@ -431,3 +431,53 @@ def test_fallback_ttml_traducao_nao_vira_verso_original(tmp_path):
     with open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8") as fh:
         ttml = fh.read()
     assert "translat" in ttml.lower() and "Olá mundo" in ttml
+
+
+def test_fallback_ttml_sem_idioma_detectado_preserva_traducao(tmp_path):
+    """Tradução curta sem evidência de idioma não some do TTML."""
+    import os
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_format="ttml", lyrics_location="arquivo")
+    pares = ((1000, "Hello", "Olá"), (3000, "World", "Mundo"))
+    texto = "[00:01.00]Hello\n[00:01.00]Olá\n[00:03.00]World\n[00:03.00]Mundo"
+    caminho = _arquivo(tmp_path)
+    resultado = real.gravar_letra_nativa(settings, _faixa(), caminho, texto, True, bilingue=True, pares=pares)
+    assert resultado["success"] and resultado["bilingual"]
+    with open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8") as fh:
+        ttml = fh.read()
+    assert "<ttm:translation" in ttml and "Olá" in ttml and "Mundo" in ttml
+
+
+def test_origem_cascata_e_fallback_em_saidas_diferentes(tmp_path, monkeypatch):
+    """Cascata embutida + fallback arquivo: COMMENT guarda as duas."""
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_location="ambos")
+
+    def cascata_fake(settings_, faixa, caminho, **kwargs):
+        escrita.gravar_valores(caminho, {"LYRICS": [LRCRED_BILINGUE]})
+        return {
+            "success": True,
+            "source": "LrcRed",
+            "synchronized": True,
+            "bilingual": True,
+            "translation_kind": "humana",
+            "language": "en+pt",
+            "lyrics_format": "lrc",
+            "lyrics_location": "embutida",
+        }
+
+    monkeypatch.setattr(real, "buscar_e_gravar", cascata_fake)
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+    )
+    assert resultado["success"]
+    assert "LrcRed" in resultado["origem_mesclada"]
+    assert "lrc/embutida" in resultado["origem_mesclada"]
+    assert "Deezer" in resultado["origem_mesclada"]
+    assert "lrc/arquivo" in resultado["origem_mesclada"]
+    assert "tradução humana" in resultado["origem_mesclada"]

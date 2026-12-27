@@ -1742,6 +1742,24 @@ def gravar_letra_nativa(
                 # PT sai pt-BR na raiz; unknown omite xml:lang.
                 estruturada = letra_de_lrcs(texto, idioma_original=_xml_lang(idioma_real(texto)))
             ttml = renderizar_ttml(estruturada) if estruturada is not None else ""
+            if bilingue and pares and ttml and "<ttm:translation" not in ttml and "</metadata>" in ttml:
+                # Sem idioma detectado o renderizador omite a
+                # tradução: injeta bloco sem xml:lang (devin #43),
+                # igual à entrega da cascata.
+                import html
+
+                traduzidas = [(i, tr) for i, (_ms, _linha, tr) in enumerate(pares, 1) if tr]
+                if traduzidas:
+                    bloco = (
+                        '<ttm:translation type="subtitle" xml:lang="" '
+                        'automaticallyCreated="false">\n'
+                        + "\n".join(
+                            f'<text for="L{indice}">{html.escape(str(traducao))}</text>'
+                            for indice, traducao in traduzidas
+                        )
+                        + "\n</ttm:translation>\n"
+                    )
+                    ttml = ttml.replace("</metadata>", bloco + "</metadata>", 1)
         except Exception:
             ttml = ""
     gravou = False
@@ -1988,6 +2006,8 @@ def completar_letra(
                 cancelar=cancelar,
                 cliente=cliente,
             )
+            if resultado.get("success"):
+                origem_acumulada = mesclar_origem_letra(origem_acumulada, origem_letra(resultado))
         else:
             # Só as combinações alvo recebem gravação: passar a matriz
             # completa sobrescrevia saída existente (ex.: letra embutida
@@ -2156,6 +2176,11 @@ def completar_letra(
                     )
                     if parcial_nativo.get("success"):
                         nativo = parcial_nativo
+                        # Cascata + fallback em saídas diferentes:
+                        # origem das duas fica no COMMENT (devin #43).
+                        origem_acumulada = mesclar_origem_letra(
+                            origem_acumulada, origem_letra(parcial_nativo)
+                        )
                     elif parcial_nativo.get("descartada_duracao_divergente") and not nativo.get("success"):
                         nativo = parcial_nativo
                 if nativo.get("success"):
