@@ -61,7 +61,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header
   próprio; sync/import mantêm painéis próprios); largada
   `[01/03] Baixando: Título` sem nota de reuso da capa no tail;
-  sequencial = barra tqdm + ramos ao vivo
+  sequencial = barra tqdm desde a largada (etapa demorada no
+  postfix, ex. `Letra Musixmatch 6s de 15s`) + ramos ao vivo
   (`Áudio transferido`/`Procurando letras`/`Letras`/`Qualidade`,
   um só `└─ Concluído: Título`) e faixa fecha inteira antes da
   próxima (pipeline de entrega só no paralelo; pré-busca sempre
@@ -98,8 +99,13 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (sem duplicar local/comum). Índice exibido é posição/total do
   lote/fila, faixa do álbum separada (`[01/01]` + `faixa 08 do
   álbum`, nunca `[08/01]`); letra com teto total por faixa
-  (cascata reserva fatia p/ nativa), etapa visível e demora
-  transitória com motivo.
+  (cascata reserva fatia p/ nativa), etapa visível e demora só em
+  linha viva transitória única (etapa/provedor/tempo, timeout
+  nomeado, some ao terminar; paralelo agrega o lote, sequencial
+  usa o postfix da barra; Atalho/JSON/quiet sem linha solta).
+  Provedor nomeado pelo wrapper do `MotorLetras`
+  (`definir_etapa`/`_consultar_fonte`), sem depender de
+  `on_provider` do núcleo novo nem duplicar com ele.
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),

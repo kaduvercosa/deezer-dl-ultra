@@ -290,7 +290,7 @@ def test_letra_servico_motor_falso(tmp_path):
         Settings(), _faixa(), str(tmp_path / "x.mp3"), engine=Motor(), etapa=etapas.append
     )
     # Provedor + sincronia real na etapa (tela única do Atalho).
-    assert resultado["success"] and etapas == ["letra: LRCLIB|sincronizada"]
+    assert resultado["success"] and etapas == ["letra:fim-busca", "letra: LRCLIB|sincronizada"]
 
 
 def test_devin_genero_lista_e_outras_notas(tmp_path):

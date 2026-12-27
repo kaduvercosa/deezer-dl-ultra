@@ -83,7 +83,8 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
 
 
 def test_total_budget_e_on_provider_so_se_nucleo_aceita(tmp_path):
-    """Núcleo novo: prazo total + evento de provedor; antigo: sem erro."""
+    """Núcleo novo: prazo total; provedor nomeado pelo wrapper do
+    motor (definir_etapa), sem on_provider duplicado; antigo: sem erro."""
     import importlib
 
     real = importlib.reload(servico)
@@ -98,13 +99,16 @@ def test_total_budget_e_on_provider_so_se_nucleo_aceita(tmp_path):
     etapas: list[str] = []
 
     class MotorNovo:
+        def definir_etapa(self, etapa):
+            self._etapa = etapa
+
         def fetch_and_inject(
             self, caminho_motor, artista, titulo, album, *, total_budget=None, on_provider=None, **kw
         ):
             recebido["total_budget"] = total_budget
             recebido["network_budget"] = kw.get("network_budget")
-            if on_provider is not None:
-                on_provider("LRCLIB")
+            assert on_provider is None  # wrapper nomeia, sem duplicar
+            self._etapa("letra:buscando:LRCLIB:15")
             escrita.gravar_valores(caminho_motor, {"LYRICS": ["[00:01.00]verso"]})
             return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
 
@@ -320,22 +324,22 @@ def test_kwargs_prazo_e_motor_do_lote(monkeypatch):
     import importlib
 
     real = importlib.reload(servico)
-    etapas = []
 
     class MotorNovo:
         def fetch_and_inject(self, total_budget=None, on_provider=None):
             return {}
 
-    extras = real._kwargs_prazo(MotorNovo(), 35.0, etapas.append, time.monotonic())
-    assert extras["total_budget"] == 35.0
-    extras["on_provider"]("LRCLIB")
-    assert etapas and etapas[0].startswith("letra:buscando:LRCLIB:")
+    # Provedor é nomeado pelo wrapper do MotorLetras (núcleo novo e
+    # publicado): _kwargs_prazo só repassa o teto total, sem duplicar
+    # o evento via on_provider.
+    extras = real._kwargs_prazo(MotorNovo(), 35.0)
+    assert extras == {"total_budget": 35.0}
 
     class MotorAntigo:
         def fetch_and_inject(self, network_budget=None):
             return {}
 
-    assert real._kwargs_prazo(MotorAntigo(), 35.0, etapas.append, time.monotonic()) == {}
+    assert real._kwargs_prazo(MotorAntigo(), 35.0) == {}
     motor, sessao = real.criar_motor(Settings())
     real.fechar_motor(motor, sessao)
     real.fechar_motor(None, None)

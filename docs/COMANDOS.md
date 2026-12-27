@@ -45,12 +45,14 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    largam junto do áudio, sem serializar o lote.
 3. **Download** — desenho idêntico ao qobuz: painel inicial do
    conteúdo, `[01/03] Baixando: Título`; sequencial 1 worker com
-   barra tqdm e ramos ao vivo na árvore (`Áudio transferido`,
-   `Procurando letras`, `Letras`, `Qualidade`, um só
-   `└─ Concluído: Título`); paralelo com bloco atômico na ordem de
-   conclusão (Arquivo com métricas/Origem/Letras/Qualidade, sem
-   ramo Capa nem linha agregada), linha viva transitória na demora
-   com provedor/motivo reais, que some depois.
+   barra tqdm desde a largada e ramos ao vivo na árvore
+   (`Áudio transferido`, `Procurando letras`, `Letras`,
+   `Qualidade`, um só `└─ Concluído: Título`), etapa demorada no
+   postfix da barra (`Letra Musixmatch 6s de 15s`); paralelo com
+   bloco atômico na ordem de conclusão (Arquivo com
+   métricas/Origem/Letras/Qualidade, sem ramo Capa) e a mesma
+   etapa numa linha viva transitória única do lote, só em demora
+   real, com timeout de fonte nomeado, que some ao terminar.
 4. **Entrega** — no paralelo, capa/letra fora do worker, sobreposta
    aos downloads seguintes; no sequencial a faixa fecha inteira
    antes da próxima (pré-busca segue sobreposta ao áudio); reserva
