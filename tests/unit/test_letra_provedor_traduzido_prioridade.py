@@ -332,3 +332,102 @@ def test_force_fallback_nativo_sem_traducao_nao_rebaixa(tmp_path):
     )
     assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
     assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+
+def test_lrc_apagado_recria_sem_barreira_da_origem(tmp_path):
+    """Origem registrada de .lrc apagado não bloqueia recriar."""
+    import os
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred", lyrics_location="arquivo")
+    origem_lrcred = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/arquivo"
+    )
+    caminho = _arquivo(tmp_path, letra_origem=origem_lrcred)
+    assert not os.path.exists(os.path.splitext(caminho)[0] + ".lrc")
+    motor = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["success"] and resultado["source"] == "Deezer"
+    with open(os.path.splitext(caminho)[0] + ".lrc", encoding="utf-8") as fh:
+        assert "Hello deezer" in fh.read()
+
+
+def test_force_ambos_locais_melhor_nao_bloqueia_outra_saida(tmp_path):
+    """Embutida LrcRed humana preservada; .lrc sem tradução sobe."""
+    import os
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred", lyrics_location="ambos")
+    origem = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida; "
+        "Deezer · sincronizada · EN · lrc/arquivo"
+    )
+    caminho = _arquivo(tmp_path, letra=LRCRED_BILINGUE, letra_origem=origem)
+    with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write(SYNC_SEM)
+    motor = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["success"] and resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE  # melhor preservada
+    with open(os.path.splitext(caminho)[0] + ".lrc", encoding="utf-8") as fh:
+        assert "Hello deezer" in fh.read()  # outra saída melhorou
+    assert "LrcRed" in resultado["origem_mesclada"]
+    assert "Deezer" in resultado["origem_mesclada"]
+
+
+def test_fallback_ttml_traducao_nao_vira_verso_original(tmp_path):
+    """Prazo vencido: pares em cache marcam tradução no TTML."""
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred", lyrics_format="ttml", lyrics_location="arquivo")
+    pares = tuple(
+        (1000 + i * 2000, f"Hello world again {i}", f"Olá mundo outra vez eu e você {i}") for i in range(8)
+    )
+    texto = "\n".join(
+        f"[00:{1 + i * 2:02d}.00]{original}\n[00:{1 + i * 2:02d}.00]{traducao}"
+        for i, (_ms, original, traducao) in enumerate(pares)
+    )
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra_detalhada(self, faixa_id):
+            return texto, True, True, pares
+
+        def buscar_letra(self, faixa_id):
+            return texto, True
+
+    motor = _motor(real, settings, {"lrcred": None})
+    motor.definir_nativa(Cliente(), "42")
+    assert motor._provider_deezer(None) is not None  # popula o cache
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=Cliente(),
+        engine=motor,
+        prefetch={"tipo": "expirada"},
+    )
+    assert resultado["success"] and resultado["bilingual"]
+    assert resultado["translation_kind"] == "humana"
+    import os
+
+    with open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8") as fh:
+        ttml = fh.read()
+    assert "translat" in ttml.lower() and "Olá mundo" in ttml
