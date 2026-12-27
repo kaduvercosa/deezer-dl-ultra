@@ -1433,7 +1433,9 @@ def origem_letra(resultado: dict[str, Any]) -> str:
     if idioma and idioma != "unknown":
         partes.append(idioma.upper())
     if resultado.get("bilingual"):
-        tipo = resultado.get("translation_kind") or "humana"
+        tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
+        if tipo in ("automatica", "automatic"):
+            tipo = "automática"  # grafia do núcleo ganha acento no COMMENT
         partes.append(f"tradução {tipo} no mesmo campo LYRICS, timestamps iguais")
     formato = str(resultado.get("lyrics_format") or "")
     local = str(resultado.get("lyrics_location") or "")
@@ -1497,7 +1499,10 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
                 continue
         fonte = texto.split("·")[0].strip()
         bilingue = "tradução" in texto.lower()
-        tipo = "automatica" if "tradução automática" in texto.lower() else "humana" if bilingue else ""
+        # Tipo gravado pode vir sem acento ("automatica", grafia do
+        # núcleo): extrai a palavra após "tradução" e nivel_letra
+        # normaliza -- automática nunca vira humana na releitura.
+        tipo = texto.lower().partition("tradução ")[2].split(" ", 1)[0] if bilingue else ""
         nivel = nivel_letra(fonte, bilingue, tipo)
         if melhor is None or nivel < melhor[0]:
             melhor = (nivel, fonte, bilingue)

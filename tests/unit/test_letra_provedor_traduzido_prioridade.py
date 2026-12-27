@@ -137,6 +137,26 @@ def test_niveis_e_origem_registrada():
     )
     assert real.nivel_origem_registrada("", "lrc", "embutida") is None
     assert real.nivel_origem_registrada("manual", "lrc", "embutida") is None
+    # Ida e volta da automática: núcleo devolve "automatica" sem
+    # acento; COMMENT grava "automática" e a releitura é nível 3
+    # nas duas grafias (automática nunca bloqueia humana Deezer).
+    origem_auto = real.origem_letra(
+        {
+            "success": True,
+            "source": "LrcRed",
+            "synchronized": True,
+            "language": "en+pt",
+            "bilingual": True,
+            "translation_kind": "automatica",
+            "lyrics_format": "lrc",
+            "lyrics_location": "embutida",
+        }
+    )
+    assert "tradução automática" in origem_auto
+    assert real.nivel_origem_registrada(origem_auto, "lrc", "embutida") == (3, "LrcRed", True)
+    assert real.nivel_origem_registrada(
+        origem_auto.replace("automática", "automatica"), "lrc", "embutida"
+    ) == (3, "LrcRed", True)
 
 
 def test_lrcred_traduzido_vence_deezer_traduzido_sem_google(tmp_path, monkeypatch):
