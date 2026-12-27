@@ -56,6 +56,14 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   regravar; falha ao gravar nunca bloqueia comando.
 - Ponte local de `accent_color` nomeado mantém aviso/doctor; o
   núcleo 0.10.6 já aceita nome de cor.
+- Lixeira do iOS (`biblioteca/lixeira.py`, contrato ultra-core/
+  qobuz/tidal): só iOS/a-Shell, candidatos fechados validados sem
+  symlink, `trash_auto_clean=true`/7d/1024MB, graça 1h, throttle
+  24h (bypass espaço<2GiB/força sem atropelar desligada/env),
+  `ULTRA_TRASH_AUTO_CLEAN=0/1`; gatilhos dl/fila baixar/fila
+  retry/retry/delegado, doctor item `Lixeira`+JSON `trash`,
+  cleanup painel/JSON; dry-run nunca apaga, quiet/JSON/Atalho sem
+  linha solta. Motor do núcleo usado quando instalado o traz.
 - Design de download idêntico ao qobuz (2026-12-26, sem publicar):
   painel inicial é o header do núcleo (caixa de 48) em toda rota
   (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header

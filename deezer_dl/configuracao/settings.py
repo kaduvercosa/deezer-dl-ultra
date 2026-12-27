@@ -202,6 +202,30 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
         "",
         descricao="nomes de artista com vírgula protegidos, separados por ; (ex.: Earth, Wind & Fire)",
     ),
+    # Limpeza automática da lixeira do iOS/a-Shell (só lá; fora é
+    # no-op): mesmos padrões dos irmãos/núcleo. ULTRA_TRASH_AUTO_CLEAN
+    # 0/1 sobrescreve a automática sem editar o config.
+    ChaveConfig(
+        "trash_auto_clean",
+        "bool",
+        "true",
+        descricao="limpar a lixeira do iOS automaticamente (só iOS/a-Shell)",
+    ),
+    ChaveConfig(
+        "trash_retention_days",
+        "int",
+        "7",
+        minimo=0,
+        maximo=365,
+        descricao="dias p/ item da lixeira do iOS sair na limpeza automática",
+    ),
+    ChaveConfig(
+        "trash_max_size_mb",
+        "int",
+        "1024",
+        minimo=0,
+        descricao="teto da lixeira do iOS em MB (0 = sem teto)",
+    ),
     ChaveConfig("assistente_incompleto", "int", "0", minimo=0, maximo=6, completavel=False),
 )
 
@@ -473,6 +497,9 @@ class Settings:
     multiple_disc_one_dir: bool = False
     continuous_track_numbers: bool = False
     artists_with_comma: str = ""
+    trash_auto_clean: bool = True
+    trash_retention_days: int = 7
+    trash_max_size_mb: int = 1024
     assistente_incompleto: int = 0
 
     @property
@@ -542,6 +569,8 @@ class Settings:
             ("requests_per_minute", 1, None),
             ("hook_timeout", 1, None),
             ("hook_http_timeout", 1, None),
+            ("trash_retention_days", 0, 365),
+            ("trash_max_size_mb", 0, None),
             ("assistente_incompleto", 0, 6),
         ):
             valor_num = getattr(self, campo)

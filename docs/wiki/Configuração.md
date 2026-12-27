@@ -28,7 +28,11 @@ repositório. Chaves principais:
   `continuous_track_numbers`, `artists_with_comma`.
 - **Desempenho**: `max_workers`, `adaptive_workers`, `pipeline`,
   `check_storage`, `retries`, `delay`, `requests_per_minute`,
-  `limit_rate`. `segment_workers`/`download_parts` foram removidos
+  `limit_rate`.
+- **Lixeira do iOS** (só iOS/a-Shell): `trash_auto_clean` (padrão
+  `true`), `trash_retention_days` (7), `trash_max_size_mb` (1024;
+  0 = sem teto); `ULTRA_TRASH_AUTO_CLEAN=0/1` sobrescreve a
+  automática. `segment_workers`/`download_parts` foram removidos
   (chave antiga é ignorada).
 - **Letras e capas**: `lyrics`, `synced_lyrics`, `save_lrc`,
   `lyrics_format` (lrc/ttml/ambos), `lyrics_location`
