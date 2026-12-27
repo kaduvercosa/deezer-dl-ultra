@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- `lyrics` sem linha prévia (main, sem lançamento): sai a lista
+  `[01/17] nome — existente/sem-sincronia` sem cor que repetia o
+  bloco; painel (com Sincronia e Tradução automática), legenda das
+  cores específica, contagem, bloco de cada faixa ao concluir na
+  ordem da leva e resumo iguais ao qobuz, só rótulos em accent.
+  TTML manual sincronizado com aspas simples (`begin='...'`) não é
+  mais tratado como sem sincronia nem sobrescrito sem `--force`
+  (devin PR #38); nativa sem sincronia já obtida pela cascata entra
+  no fallback pelo cache do motor mesmo com o prazo vencido, sem
+  nova rede, quando `only_synced_lyrics=false` (devin PR #33).
+
 - Linhas concisas, ajuda completa e `lyrics` igual ao qobuz (main,
   sem lançamento; 0.1.0 segue não publicado): demora vira
   `Aguardando: MusicBrainz · 17s`, Estado/Letras/Qualidade/capa sem

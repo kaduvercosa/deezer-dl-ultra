@@ -1161,7 +1161,9 @@ def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:
     import re
 
     ultimo = 0.0
-    for achado in re.finditer(r'begin="(?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)"', texto):
+    # Aspas simples também são XML válido: TTML manual sincronizado
+    # com begin='...' não é letra sem sincronia (devin PR #38).
+    for achado in re.finditer(r"""begin\s*=\s*["'](?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)["']""", texto):
         horas = int(achado.group(1) or 0)
         ultimo = max(ultimo, horas * 3600 + int(achado.group(2)) * 60 + float(achado.group(3)))
     return ultimo <= duracao + 5
@@ -1326,7 +1328,10 @@ def texto_sincronizado(texto: str, formato: str = "lrc") -> bool:
     if not (texto or "").strip():
         return False
     if formato == "ttml":
-        return bool(re.search(r'\bbegin="[^"]+"', texto))
+        # Aspas simples ou duplas (XML válido dos dois jeitos):
+        # exigir só duplas tratava TTML manual sincronizado como
+        # sem sincronia e o sobrescrevia sem --force (devin #38).
+        return bool(re.search(r"\bbegin\s*=\s*[\"'][^\"']+[\"']", texto))
     return bool(re.search(r"(?m)^\[\d+:\d{2}(?:\.\d+)?\]", texto))
 
 
@@ -1610,6 +1615,20 @@ def completar_letra(
     # retida além dele. RESERVA_NATIVA_S só p/ plana em cache
     # após cascata expirada.
     prazo_cascata = prazo
+    # Motor próprio quando quem chama não passa um (retroativo):
+    # a cascata guarda a nativa sem sincronia no cache dele e o
+    # fallback precisa enxergar esse cache -- motor criado e
+    # fechado dentro de buscar_e_gravar o escondia (devin PR #33).
+    motor_proprio = None
+    sessao_propria = None
+    engine_efetivo = engine
+    if engine is None and not expirada:
+        try:
+            motor_proprio, sessao_propria = criar_motor(settings, cliente)
+            engine_efetivo = motor_proprio
+        except Exception:
+            motor_proprio = sessao_propria = None
+            engine_efetivo = None
     resultado: dict[str, Any] = {"success": False, "source": None}
     if expirada:
         resultado = {
@@ -1629,7 +1648,7 @@ def completar_letra(
             etapa=_etapa_unica if etapa is not None else None,
             tempo_maximo=max(0.0, prazo_cascata - time.monotonic()),
             exigir_sincronizada=exigir_uniforme.pop(),
-            engine=engine,
+            engine=engine_efetivo,
             prefetch=prefetch,
             cancelar=cancelar,
             cliente=cliente,
@@ -1650,7 +1669,7 @@ def completar_letra(
                 etapa=_etapa_unica if etapa is not None else None,
                 tempo_maximo=restante,
                 exigir_sincronizada=exigir,
-                engine=engine,
+                engine=engine_efetivo,
                 prefetch=prefetch,
                 cancelar=cancelar,
                 cliente=cliente,
@@ -1678,8 +1697,8 @@ def completar_letra(
         def _buscar_nativa() -> None:
             try:
                 em_cache = (
-                    engine.nativa_em_cache(faixa.id)
-                    if engine is not None and hasattr(engine, "nativa_em_cache")
+                    engine_efetivo.nativa_em_cache(faixa.id)
+                    if engine_efetivo is not None and hasattr(engine_efetivo, "nativa_em_cache")
                     else None
                 )
                 if em_cache is not None:
@@ -1694,7 +1713,18 @@ def completar_letra(
 
         restante_nativa = prazo - time.monotonic()
         texto, sincronizada = "", False
-        if restante_nativa <= 0 and not resultado.get("success"):
+        if restante_nativa <= 0:
+            # Prazo vencido não apaga o que a cascata já obteve:
+            # nativa em cache entra sem nova rede (devin PR #33);
+            # sem cache, nada de requisição nova depois do teto.
+            em_cache = (
+                engine_efetivo.nativa_em_cache(faixa.id)
+                if engine_efetivo is not None and hasattr(engine_efetivo, "nativa_em_cache")
+                else None
+            )
+            if em_cache is not None:
+                texto, sincronizada = em_cache
+        if restante_nativa <= 0 and not texto and not resultado.get("success"):
             resultado = {
                 **resultado,
                 "letra_tempo_esgotado": True,
@@ -1784,4 +1814,6 @@ def completar_letra(
             etapa("letra:sem-sync")
         else:
             etapa(f"letra: {fonte}|{sincronia}{traducao}")
+    if motor_proprio is not None:
+        fechar_motor(motor_proprio, sessao_propria)
     return resultado
