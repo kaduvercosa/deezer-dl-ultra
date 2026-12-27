@@ -152,10 +152,11 @@ def test_render_album_playlist_sequencial_paralelo(
     # Respiro: painel -> largadas e árvore -> resumo nunca colados.
     assert "\n\n[01/02] Baixando:" in saida or "\n\n[02/02] Baixando:" in saida
     assert "\n\n╭─ RESUMO DO ÁLBUM" in saida
-    # Reuso da capa avisa uma vez só, no tail da primeira largada;
+    # Sem nota de reuso da capa na largada (idêntico ao qobuz);
     # sem ramo Capa na árvore e sem linha agregada/"Buscando letra".
     junto = " ".join(saida.split())
-    assert junto.count("capa uma vez por álbum, reutilizada nas faixas") == 1
+    assert "capa uma vez por álbum" not in junto
+    assert "reutilizada nas faixas" not in junto
     assert "├─ Capa" not in saida and "└─ Capa" not in saida
     assert "Buscando letra" not in saida and "Aguardando:" not in saida
     # Destino curto, sem UUID do container.

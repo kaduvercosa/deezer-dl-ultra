@@ -2446,9 +2446,6 @@ def _executar_plano(
     _fechadas: set[int] = set()
     _letra_etapa: dict[int, tuple[str, bool, bool]] = {}
     _tags_erro: set[int] = set()
-    _nota_capa_pendente = bool(
-        len(plano.faixas) > 1 and not dry_run and (settings.embed_art or settings.save_cover_file)
-    )
 
     def _estado_arvore(posicao: int) -> dict[str, Any]:
         return _arvore.setdefault(posicao, {"audio": False, "aberto": False, "pendentes": []})
@@ -2485,12 +2482,12 @@ def _executar_plano(
 
     def inicio(indice: int, faixa: Faixa) -> None:
         # Largada igual ao qobuz: [01/03] Baixando: título (accent),
-        # com a nota de reuso da capa uma vez só, na primeira faixa.
-        # O índice é a posição no lote/fila, nunca o número da faixa
-        # no álbum contra o total do lote ([08/01] em link único);
-        # na avulsa a posição no álbum vai no sufixo. No paralelo as
-        # largadas saem conforme o worker pega a faixa.
-        nonlocal iniciou, _nota_capa_pendente
+        # sem nota de reuso da capa no tail. O índice é a posição no
+        # lote/fila, nunca o número da faixa no álbum contra o total
+        # do lote ([08/01] em link único); na avulsa a posição no
+        # álbum vai no sufixo. No paralelo as largadas saem conforme
+        # o worker pega a faixa.
+        nonlocal iniciou
         if not intermediario:
             return
         with _TRAVA_TERMINAL:
@@ -2503,16 +2500,7 @@ def _executar_plano(
             token = terminal.set_track_index(_indice_faixa(posicao, total).strip("[]"))
             try:
                 titulo = _titulo_faixa(faixa) + _sufixo_faixa_album(faixa, posicao, total)
-                nota = ""
-                if _nota_capa_pendente:
-                    _nota_capa_pendente = False
-                    nota = "capa uma vez por álbum, reutilizada nas faixas"
-                terminal.progress(
-                    terminal.tail(
-                        f"{'Simulando' if dry_run else 'Baixando'}: {titulo}",
-                        nota,
-                    )
-                )
+                terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {titulo}")
             finally:
                 terminal.reset_track_index(token)
 

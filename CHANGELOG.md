@@ -5,8 +5,8 @@
 - Design de download idêntico ao qobuz-dl-ultra (main, sem
   lançamento; 0.1.0 segue não publicado): painel inicial no header
   do núcleo em toda rota (direto/fila/busca/artista/retry), largada
-  `[01/03] Baixando: Título` em accent com nota única de reuso da
-  capa; sequencial com barra tqdm e ramos ao vivo dentro da árvore
+  `[01/03] Baixando: Título` em accent, sem nota de reuso da capa;
+  sequencial com barra tqdm e ramos ao vivo dentro da árvore
   (`Áudio transferido`, `Procurando letras`, `Letras`, `Qualidade`,
   um só `└─ Concluído: Título`); paralelo com bloco atômico na ordem
   de conclusão (Arquivo com métricas reais/Origem/Letras/Qualidade,
