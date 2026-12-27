@@ -37,7 +37,16 @@ from ultra_core.demora import vigiar, vigiar_async
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
-from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
+from deezer_dl.downloads.transferencia import PRAZO_BUSCA_CAPA_APPLE_S, PRAZO_ESPERA_CAPA_S
+
+# Enriquecer total/UPC na API pública é só prova p/ a Apple: se a
+# consulta demorar, a busca segue sem ela em vez de segurar a capa
+# (e o áudio) atrás de um pedido que nem é a capa.
+PRAZO_ENRIQUECER_CAPA_S = 5.0
+# Reserva p/ baixar a capa Deezer depois de a Apple vencer o teto:
+# sem ela, o timeout da Apple comia o prazo inteiro e o fallback
+# nunca chegava a tentar.
+RESERVA_FALLBACK_CAPA_S = 5.0
 
 
 def _identidade_capa_url(url: str) -> str:
@@ -231,6 +240,8 @@ def _motivo_curto(motivo: str) -> str:
         return "arte diferente da referência"
     if "sem prova" in baixo or "identidade" in baixo:
         return "sem prova de identidade"
+    if "sem resposta" in baixo:
+        return limpo[:80]  # já é curto e nomeia o teto vencido
     return limpo[:80]
 
 
@@ -241,8 +252,17 @@ async def _capa_apple(
     total_album: int | None,
     upc: str,
     record_type: str = "",
+    *,
+    prazo_s: float = PRAZO_BUSCA_CAPA_APPLE_S,
 ) -> tuple[str, str, str]:
-    """(url, origem, motivo) da capa Apple HQ; motivo explica a perda."""
+    """(url, origem, motivo) da capa Apple HQ; motivo explica a perda.
+
+    Teto total ``prazo_s`` sobre a busca inteira: cada consulta do
+    núcleo leva até 8 s e a cascata (UPC/ISRC/busca/países/prova)
+    soma várias -- sem teto, a tela ficava minutos em
+    ``Capa: Apple`` sem fallback. Vencido, motivo nomeia o teto e
+    quem chama cai para a capa Deezer.
+    """
     if not settings.og_cover:
         return "", "", "Apple desligada (og_cover=false)"
     unicas = {f.id for f in faixas_album if f.id}
@@ -251,7 +271,9 @@ async def _capa_apple(
     # aceitaria edição que a lista vetou (devin PR #9).
     modos = [grupo_completo]
     motivo: str | None = ""
-    try:
+
+    async def _buscar() -> tuple[str, str, str]:
+        nonlocal motivo
         from ultra_core.apple.capa import get_apple_hq_cover
 
         async with vigiar_async("buscando capa na Apple", servico="Apple Music", item=faixa.album):
@@ -281,9 +303,14 @@ async def _capa_apple(
                 )
                 if url:
                     return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
+        return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
+
+    try:
+        return await asyncio.wait_for(_buscar(), timeout=max(0.0, float(prazo_s)))
+    except (asyncio.TimeoutError, TimeoutError):
+        return "", "", f"Apple sem resposta em {max(0.0, float(prazo_s)):g}s"
     except Exception as exc:
         return "", "", f"erro na busca Apple ({type(exc).__name__})"
-    return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
 
 def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> bytes:
@@ -297,12 +324,141 @@ def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> by
     return funcao(url)
 
 
-def buscar_capas_album(
+def _baixar_capa_com_prazo(cliente: Any, url: str, cancelar: threading.Event | None, prazo_s: float) -> bytes:
+    """Bytes da capa com teto de parede, abandonável em fio daemon.
+
+    O evento de prazo só interrompe entre blocos: leitura HTTP
+    bloqueada (ou cliente sem ``cancelar``) segurava o chamador
+    além do teto e comia a reserva do fallback. Vencido o prazo,
+    quem chama segue (próxima fonte) e o resultado tardio é
+    descartado; fio daemon não prende a saída do processo.
+    """
+    resultado: dict[str, Any] = {}
+
+    def _rodar() -> None:
+        try:
+            resultado["conteudo"] = _baixar_capa(cliente, url, cancelar)
+        except BaseException as exc:  # repassado a quem chama
+            resultado["erro"] = exc
+
+    fio = threading.Thread(target=_rodar, name="dzdl-capa-bytes", daemon=True)
+    fio.start()
+    fio.join(max(0.0, float(prazo_s)))
+    if fio.is_alive():
+        # Sinaliza antes de abandonar: leitura que voltar a
+        # responder para no próximo ponto de cancelamento, sem
+        # continuar gastando rede/retentativas (devin PR #47).
+        if cancelar is not None:
+            cancelar.set()
+        raise TimeoutError("transferência da capa sem resposta no prazo")
+    if "erro" in resultado:
+        raise resultado["erro"]
+    return resultado.get("conteudo") or b""
+
+
+def _capa_apple_com_prazo(
+    settings: Settings,
+    faixa: Faixa,
+    faixas_album: list[Faixa],
+    total_album: int | None,
+    upc: str,
+    record_type: str,
+    prazo_s: float,
+) -> tuple[str, str, str]:
+    """Busca Apple com teto total, abandonável em fio daemon.
+
+    O ``wait_for`` de ``_capa_apple`` cancela a espera, mas a busca
+    do núcleo é blindada (``shield``/dedup) e pode seguir por
+    dentro; rodar em fio daemon com ``join`` no prazo garante que
+    o fallback Deezer começa no teto mesmo se o cancelamento
+    demorar a fazer efeito -- e nunca segura a saída do processo.
+    """
+    if prazo_s <= 0:
+        return "", "", f"Apple sem resposta em {max(0.0, float(prazo_s)):g}s"
+    resultado: list[tuple[str, str, str]] = []
+
+    def _rodar() -> None:
+        try:
+            parametros: dict[str, inspect.Parameter] = dict(inspect.signature(_capa_apple).parameters)
+        except (TypeError, ValueError):
+            parametros = {}
+        coro = (
+            _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type, prazo_s=prazo_s)
+            if "prazo_s" in parametros
+            else _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
+        )
+        try:
+            resultado.append(asyncio.run(coro))
+        except Exception as exc:  # capa é extra: motivo, nunca exceção
+            resultado.append(("", "", f"erro na busca Apple ({type(exc).__name__})"))
+
+    fio = threading.Thread(target=_rodar, name="dzdl-capa-apple", daemon=True)
+    fio.start()
+    fio.join(timeout=prazo_s)
+    if fio.is_alive() or not resultado:
+        return "", "", f"Apple sem resposta em {prazo_s:g}s"
+    return resultado[0]
+
+
+def _enriquecer_com_prazo(
+    cliente: Any,
+    faixas_album: list[Faixa],
+    total_album: int | None,
+    upc: str,
+    prazo_s: float,
+) -> tuple[int | None, str, str]:
+    """Enriquecimento com teto: lento demais, segue sem ele."""
+    if prazo_s <= 0 or (upc and total_album and total_album >= 4):
+        return total_album, upc, ""
+    resultado: list[tuple[int | None, str, str]] = []
+
+    def _rodar() -> None:
+        try:
+            resultado.append(_enriquecer_album(cliente, faixas_album, total_album, upc))
+        except Exception:
+            resultado.append((total_album, upc, ""))
+
+    fio = threading.Thread(target=_rodar, name="dzdl-capa-dados", daemon=True)
+    fio.start()
+    fio.join(timeout=prazo_s)
+    if fio.is_alive() or not resultado:
+        return total_album, upc, ""
+    return resultado[0]
+
+
+def _evento_prazo(
+    cancelar: threading.Event | None, restante_s: float
+) -> tuple[threading.Event, threading.Event]:
+    """Evento que liga no prazo ou no cancelamento do chamador.
+
+    Devolve ``(evento, parar)``: quem chama liga ``parar`` ao fim
+    p/ o fio vigia sair. É o que faz o download dos bytes da capa
+    respeitar o prazo total do álbum, não só o da transferência.
+    """
+    evento = threading.Event()
+    parar = threading.Event()
+    fim = time.monotonic() + max(0.0, float(restante_s))
+
+    def _vigiar() -> None:
+        while not parar.is_set():
+            if (cancelar is not None and cancelar.is_set()) or time.monotonic() >= fim:
+                evento.set()
+                return
+            parar.wait(0.05)
+
+    threading.Thread(target=_vigiar, name="dzdl-capa-prazo", daemon=True).start()
+    return evento, parar
+
+
+def _buscar_capas_album_interno(
     settings: Settings,
     cliente: Any,
     faixas_album: list[Faixa],
     *,
     cancelar: threading.Event | None = None,
+    prazo_s: float = PRAZO_ESPERA_CAPA_S,
+    ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> tuple[bytes | None, bytes | None, str]:
     """Capas de um álbum (embutida, salva, origem), buscadas uma vez.
 
@@ -313,11 +469,30 @@ def buscar_capas_album(
     Origem diz a fonte real; se a Apple foi tentada antes e perdeu,
     o motivo curto vai junto (``Deezer (Apple: ...)``) em vez de
     sumir -- era assim que o veto por contagem ficou invisível.
+
+    Prazo total ``prazo_s`` do álbum inteiro (enriquecer + busca
+    Apple com teto próprio + download dos bytes), com reserva p/
+    o fallback Deezer: capa é extra e nunca segura o lote nem
+    parece travamento. ``ao_trocar_fonte(fonte, teto_s)`` avisa a
+    linha viva a cada fonte (Apple vencida vira ``Capa: Deezer``
+    na tela, não fica ``Apple`` até o fim).
     """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
         return None, None, ""
     if cancelar is not None and cancelar.is_set():
         return None, None, ""
+    prazo_final = time.monotonic() + max(0.0, float(prazo_s))
+
+    def _restante() -> float:
+        return max(0.0, prazo_final - time.monotonic())
+
+    def _avisar_fonte(fonte: str, teto_s: float) -> None:
+        if ao_trocar_fonte is not None:
+            try:
+                ao_trocar_fonte(fonte, teto_s)
+            except Exception:
+                pass  # tela nunca derruba a busca
+
     # Representante com arte quando houver: referência Apple e
     # fallback Deezer não dependem da 1ª faixa vir sem URL.
     faixa = next((f for f in faixas_album if f.capa_url), faixas_album[0])
@@ -327,17 +502,54 @@ def buscar_capas_album(
     total_album = next((f.total_faixas_album for f in faixas_album if f.total_faixas_album), None)
     upc = next((f.upc for f in faixas_album if f.upc), "")
     record_type = ""
-    if "apple" in fontes:
-        total_album, upc, record_type = _enriquecer_album(cliente, faixas_album, total_album, upc)
+    if "apple" in fontes and not (upc and total_album and total_album >= 4):
+        prazo_enriquecer = min(
+            PRAZO_ENRIQUECER_CAPA_S,
+            max(0.0, _restante() - PRAZO_BUSCA_CAPA_APPLE_S - RESERVA_FALLBACK_CAPA_S),
+        )
+        if prazo_enriquecer > 0:
+            _avisar_fonte("Deezer", prazo_enriquecer)
+            total_album, upc, record_type = _enriquecer_com_prazo(
+                cliente, faixas_album, total_album, upc, prazo_enriquecer
+            )
     motivo_apple = ""
-    for fonte in fontes:
+    for posicao, fonte in enumerate(fontes):
         if cancelar is not None and cancelar.is_set():
             return None, None, ""
+        if _restante() <= 0:
+            break
+        # Reserva do fallback vale p/ a fonte inteira (busca +
+        # transferência + retentativas), não só p/ achar a URL:
+        # capa Apple encontrada mas pendurada no download não pode
+        # comer o tempo do Deezer (devin PR #47). Proporcional:
+        # prazo curto de teste/chamador também deixa a primeira
+        # fonte tentar e a seguinte baixar.
+        # Sem URL Deezer no álbum, o nome na lista não é fallback
+        # de verdade: não reduzir a Apple por alternativa que não
+        # existe (devin PR #47).
+        # ``reserva_externa``: imagem da playlist fora das faixas,
+        # tentada pelo chamador depois -- também merece janela
+        # dentro do prazo do lote (devin PR #47).
+        posteriores_viaveis = reserva_externa or any(
+            posterior == "apple" or any(f.capa_url for f in faixas_album)
+            for posterior in fontes[posicao + 1 :]
+        )
+        reserva = min(RESERVA_FALLBACK_CAPA_S, _restante() / 4) if posteriores_viaveis else 0.0
+        limite_fonte = prazo_final - reserva
+        inicio_fonte = time.monotonic()
         if fonte == "apple":
-            url, origem, motivo_apple = asyncio.run(
-                _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
+            prazo_apple = min(PRAZO_BUSCA_CAPA_APPLE_S, max(0.0, limite_fonte - inicio_fonte))
+            if posteriores_viaveis:
+                # Operação Apple inteira (busca + transferência)
+                # cabe na espera antes do áudio: teto da busca +
+                # reserva; vencida, o Deezer assume com o resto.
+                limite_fonte = min(limite_fonte, inicio_fonte + prazo_apple + reserva)
+            _avisar_fonte("Apple", prazo_apple)
+            url, origem, motivo_apple = _capa_apple_com_prazo(
+                settings, faixa, faixas_album, total_album, upc, record_type, prazo_apple
             )
         else:
+            _avisar_fonte("Deezer", max(0.0, limite_fonte - inicio_fonte))
             # Primeira URL não vazia do grupo: faixa inicial sem
             # capa não descarta a arte que a seguinte fornece
             # (devin PR #40), uma transferência só.
@@ -347,23 +559,126 @@ def buscar_capas_album(
                 origem = f"Deezer (Apple: {_motivo_curto(motivo_apple)})"
         if not url:
             continue
+        restante_fonte = limite_fonte - time.monotonic()
+        if restante_fonte <= 0:
+            if fonte == "apple" and not motivo_apple:
+                motivo_apple = "download da capa Apple demorou"
+            continue  # reserva intacta p/ próxima fonte
+        # Viva: mesma fonte, teto estendido da busca p/ busca +
+        # transferência (o relógio da fonte não reinicia).
+        _avisar_fonte(
+            "Apple" if fonte == "apple" else "Deezer",
+            (time.monotonic() - inicio_fonte) + restante_fonte,
+        )
         tamanho_embutida = getattr(settings, "embedded_art_size", "org")
         tamanho_salva = getattr(settings, "saved_art_size", "org")
+        evento, parar = _evento_prazo(cancelar, restante_fonte)
         try:
             with vigiar("baixando capa", servico=origem, item=faixa.album):
-                conteudo = _baixar_capa(cliente, url_capa_tamanho(url, tamanho_embutida), cancelar)
+                conteudo = _baixar_capa_com_prazo(
+                    cliente,
+                    url_capa_tamanho(url, tamanho_embutida),
+                    evento,
+                    max(0.0, limite_fonte - time.monotonic()),
+                )
                 salva = conteudo
-                if settings.save_cover_file and str(tamanho_salva).lower() != str(tamanho_embutida).lower():
-                    salva = _baixar_capa(cliente, url_capa_tamanho(url, tamanho_salva), cancelar) or conteudo
-        except Exception:
+                if (
+                    conteudo
+                    and settings.save_cover_file
+                    and str(tamanho_salva).lower() != str(tamanho_embutida).lower()
+                    and limite_fonte - time.monotonic() > 0
+                    and not evento.is_set()
+                ):
+                    # Variante do cover.jpg é extra: vencida/falha,
+                    # os bytes já baixados p/ as tags ficam (devin
+                    # PR #47) -- mesma política de quando ela nem
+                    # começa por falta de tempo.
+                    try:
+                        salva = (
+                            _baixar_capa_com_prazo(
+                                cliente,
+                                url_capa_tamanho(url, tamanho_salva),
+                                evento,
+                                max(0.0, limite_fonte - time.monotonic()),
+                            )
+                            or conteudo
+                        )
+                    except Exception:
+                        salva = conteudo
+        except Exception as exc:
             if fonte == "apple" and not motivo_apple:
-                motivo_apple = "download da capa Apple falhou"
+                motivo_apple = (
+                    "download da capa Apple demorou"
+                    if isinstance(exc, TimeoutError)
+                    or evento.is_set()
+                    and not (cancelar is not None and cancelar.is_set())
+                    else "download da capa Apple falhou"
+                )
             continue  # próxima fonte da prioridade (Deezer por último)
+        finally:
+            parar.set()
         if conteudo:
             return conteudo, salva, origem
         if fonte == "apple" and not motivo_apple:
             motivo_apple = "download da capa Apple veio vazio"
     return None, None, ""
+
+
+def buscar_capas_album(
+    settings: Settings,
+    cliente: Any,
+    faixas_album: list[Faixa],
+    *,
+    cancelar: threading.Event | None = None,
+    prazo_s: float = PRAZO_ESPERA_CAPA_S,
+    ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
+) -> tuple[bytes | None, bytes | None, str]:
+    """Capas de um álbum com teto de parede p/ quem chama.
+
+    Roda a busca em fio daemon e devolve o controle no prazo
+    absoluto (``prazo_s`` + folga curta de escalonamento), mesmo
+    com leitura HTTP bloqueada: o retroativo ``tags --covers-only``
+    esperava além dos 45 s porque o evento de prazo não interrompe
+    chamada síncrona (devin PR #47). Resultado tardio é descartado;
+    fio daemon não prende a saída do processo.
+    """
+    if not faixas_album or not (settings.embed_art or settings.save_cover_file):
+        return None, None, ""
+    if cancelar is not None and cancelar.is_set():
+        return None, None, ""
+    abandono = threading.Event()
+    resultado: dict[str, Any] = {}
+
+    def _rodar() -> None:
+        try:
+            resultado["capas"] = _buscar_capas_album_interno(
+                settings,
+                cliente,
+                faixas_album,
+                cancelar=abandono,
+                prazo_s=prazo_s,
+                ao_trocar_fonte=ao_trocar_fonte,
+                reserva_externa=reserva_externa,
+            )
+        except BaseException as exc:  # repassado a quem chama
+            resultado["erro"] = exc
+
+    fio = threading.Thread(target=_rodar, name="dzdl-capa-album", daemon=True)
+    fio.start()
+    fim = time.monotonic() + max(0.0, float(prazo_s)) + 0.2
+    while fio.is_alive():
+        if cancelar is not None and cancelar.is_set():
+            abandono.set()
+            return None, None, ""
+        restante = fim - time.monotonic()
+        if restante <= 0:
+            abandono.set()
+            return None, None, ""
+        fio.join(min(0.05, restante))
+    if "erro" in resultado:
+        raise resultado["erro"]
+    return resultado.get("capas") or (None, None, "")
 
 
 def buscar_capa_album(
@@ -381,14 +696,24 @@ def _buscar_capas_album(
     cliente: Any,
     grupo: list[Faixa],
     cancelar: threading.Event | None,
+    prazo_s: float = PRAZO_ESPERA_CAPA_S,
+    ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> tuple[bytes | None, bytes | None, str]:
     try:
         parametros: dict[str, inspect.Parameter] = dict(inspect.signature(buscar_capas_album).parameters)
     except (TypeError, ValueError):
         parametros = {}
+    kwargs: dict[str, Any] = {}
     if "cancelar" in parametros:
-        return buscar_capas_album(settings, cliente, grupo, cancelar=cancelar)
-    return buscar_capas_album(settings, cliente, grupo)
+        kwargs["cancelar"] = cancelar
+    if "prazo_s" in parametros:
+        kwargs["prazo_s"] = prazo_s
+    if "ao_trocar_fonte" in parametros:
+        kwargs["ao_trocar_fonte"] = ao_trocar_fonte
+    if "reserva_externa" in parametros:
+        kwargs["reserva_externa"] = reserva_externa
+    return buscar_capas_album(settings, cliente, grupo, **kwargs)
 
 
 def capas_do_plano(
@@ -401,6 +726,8 @@ def capas_do_plano(
     cancelar: threading.Event | None = None,
     prazo_s: float = PRAZO_ESPERA_CAPA_S,
     avisos: list[str] | None = None,
+    ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> dict[str, tuple[bytes, str]]:
     """Uma capa por álbum presente no lote (playlist agrupada).
 
@@ -453,7 +780,15 @@ def capas_do_plano(
             if time.monotonic() >= prazo:
                 return  # prazo vencido: não inicia busca nova
             try:
-                achada = _buscar_capas_album(settings, cliente, grupo, cancelar)
+                achada = _buscar_capas_album(
+                    settings,
+                    cliente,
+                    grupo,
+                    cancelar,
+                    prazo_s=max(0.0, prazo - time.monotonic()),
+                    ao_trocar_fonte=ao_trocar_fonte,
+                    reserva_externa=reserva_externa,
+                )
             except Exception:
                 achada = (None, None, "")  # capa é extra
             with trava:
@@ -473,11 +808,6 @@ def capas_do_plano(
             break
         for fio in fios:
             fio.join(timeout=min(0.5, restante))
-    if abandonou and avisos is not None and len(resultados) < len(por_album):
-        avisos.append(
-            "Capa: busca abandonada "
-            + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
-        )
     # Ordem da primeira faixa de cada grupo (alias resolvido):
     # fusão sem-URL não empurra o álbum p/ trás do intermediário
     # no cover.jpg da playlist (devin PR #42).
@@ -499,4 +829,12 @@ def capas_do_plano(
             retorno.setdefault(alias, retorno[destino])
             if salvas is not None and destino in salvas:
                 salvas.setdefault(alias, salvas[destino])
+    # Busca que consome o prazo inteiro e volta vazia também é
+    # abandono por demora, mesmo se o fio termina no teto antes
+    # do vigia declarar (corrida vista no CI): aviso uma vez.
+    if avisos is not None and (abandonou or time.monotonic() >= prazo) and len(retorno) < len(por_album):
+        avisos.append(
+            "Capa: busca abandonada "
+            + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
+        )
     return retorno

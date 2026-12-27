@@ -3241,10 +3241,12 @@ async def baixar_plano(
                 if capas_prontas and not plano.capas:
                     plano.capas = capas_prontas
             except asyncio.TimeoutError:
-                if not plano.aviso_capa:
-                    plano.aviso_capa = (
-                        f"Capa: busca abandonada por demora ({espera_inicial:g}s); áudio começou sem esperar"
-                    )
+                # Não é abandono nem aviso final: a busca segue até
+                # o teto de espera e entrega nas tags. Quem avisa é
+                # o fecho, com a fonte real (ex.: ``Capa: Deezer ·
+                # Apple: sem resposta em 15s``) -- presetar
+                # ``aviso_capa`` aqui escondia esse motivo.
+                pass
             except asyncio.CancelledError:
                 evento_cancelar.set()
                 raise

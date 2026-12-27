@@ -149,7 +149,8 @@ def test_letra_orcamento_por_fonte_e_teto_total(tmp_path):
     # Orçamento por fonte limitado ao teto restante da faixa e
     # motor injetado/compartilhado nunca fecha no timeout (fechar
     # derrubaria a busca das outras faixas do lote).
-    assert 0 < vistos["network_budget"] <= 0.2
+    # Epsilon de relógio (Windows): orçamento é o teto, não acima dele.
+    assert 0 < vistos["network_budget"] <= 0.2 + 1e-6
     assert MotorLento.fechado is False
 
 

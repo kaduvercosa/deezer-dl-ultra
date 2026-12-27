@@ -404,8 +404,11 @@ def test_viva_audio_travado_sem_resposta_e_spinner():
 
 def test_viva_capa_apple_e_letra_google_tradutor_nomeados():
     linha = _LinhaVivaEtapas(total=3)
-    linha.registrar(1, "Um", "Capa", provedor="Apple", agora=0.0)
-    assert linha.texto(agora=0.0) == "[|] Capa: Apple · 0s"
+    linha.registrar(1, "Um", "Capa", provedor="Apple", teto=15, agora=0.0)
+    # Teto visível desde a largada: 12s na Apple sem prazo era o
+    # "travou" da foto; agora lê ``12s de 15s`` e o fallback vem.
+    assert linha.texto(agora=0.0) == "[|] Capa: Apple · 0s de 15s"
+    assert linha.texto(agora=12.0) == "[|] Capa: Apple · 12s de 15s"
     assert "sem resposta" in linha.texto(agora=18.0)
     linha.encerrar_etapa(1, "Capa")
     linha.provedor(1, "Um", "Google Tradutor", 15, agora=20.0)
