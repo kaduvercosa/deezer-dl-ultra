@@ -30,6 +30,9 @@
   `.report.json`/`report.html` na pasta e `collection_index.jsonl`
   na raiz (formato do núcleo; `no_database` desliga só o índice).
 
+- Pipeline único documentado (plano -> capa+letra paralelas ao
+  áudio -> download -> entrega -> tags/COMMENT -> organizar ->
+  resumo/Atalho), mesmo em direto/fila/retry/delegado.
 - Letra em pipeline igual qobuz/tidal (sem publicar): cascata de
   provedores em pré-busca junto do download do áudio (sequencial e
   paralelo), motor de letras único por lote (cache/token entre

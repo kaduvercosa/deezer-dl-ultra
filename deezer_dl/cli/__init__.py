@@ -6977,7 +6977,7 @@ def _sync_colecao(
         # M3U/sentinela reconciliam com a coleção final (órfã fora,
         # reconhecida dentro), mesmo sem lote novo.
         _reconciliar_colecao_sync(
-            args, settings, cliente, nome, colecao, contexto, reconhecidas=diff.reconhecidas
+            args, settings, cliente, nome, colecao, contexto, reconhecidas=diff.reconhecidas, pasta=pasta
         )
     if codigo == 0:
         _gravar_estado_sync(args, chave_estado, [f.id for f in colecao], pasta)
@@ -7018,6 +7018,7 @@ def _reconciliar_colecao_sync(
     colecao: list[Faixa],
     contexto: str,
     reconhecidas: dict[str, str] | None = None,
+    pasta: str = "",
 ) -> None:
     """Sync sem lote: M3U/sentinela ainda reconciliam com a coleção.
 
@@ -7026,7 +7027,10 @@ def _reconciliar_colecao_sync(
     """
     if getattr(args, "dry_run", False):
         return
-    plano = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao)
+    _pid = contexto.split(":", 2)[1] if contexto.startswith("playlist-id:") else ""
+    plano = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao, playlist_id=_pid)
+    if pasta:
+        plano.pasta = pasta  # mesma pasta resolvida na sync
     plano.caminhos_colecao = {
         faixa_id: os.path.relpath(caminho, plano.pasta) for faixa_id, caminho in (reconhecidas or {}).items()
     }

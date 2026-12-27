@@ -31,6 +31,35 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
 - `perfil [nome]` / `perfis` (`profiles`) — perfis de configuração
   (`--json`; `perfil --force` recria com backup, `--dry-run` prévia)
 
+## Pipeline de download (único, igual qobuz/tidal)
+
+Direto, fila, retry e delegado pelo ultra-core passam pelos mesmos
+estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
+
+1. **Plano** — catálogo, pasta/templates, existente íntegro auditado
+   (sem rebaixar) e incompleto/corrompido marcado p/ completar.
+2. **Pré-busca paralela** — capa (por álbum, Apple primeiro/Deezer
+   última) e letra (cascata Deezer, LrcRed, BetterLyrics, BiniLyrics,
+   Musixmatch, Unison, LyricsPlus, SimpMusic, LRCLIB, KuGou,
+   Megalobiz; motor único do lote, 15s/fonte em 45s total/faixa)
+   largam junto do áudio, sem serializar o lote.
+3. **Download** — sequencial 1 worker com barra tqdm; paralelo com
+   árvore ordenada pela posição do plano (Arquivo/Capa/Letras/
+   Qualidade), linha transitória única na demora com provedor real.
+4. **Entrega** — capa/letra fora do worker, sobreposta aos downloads
+   seguintes; reserva sincronizada entregue no prazo, nunca
+   descartada; `--no-pipeline` volta a entrega ao worker.
+5. **Tags/COMMENT** — qualidade real entregue, COMMENT canônico sem
+   duplicar, letra bilíngue no mesmo campo/timestamps iguais.
+6. **Organizar** — pasta final pela qualidade real, relacionados e
+   sentinela/M3U/relatórios reconciliados.
+7. **Resumo/Atalho** — resumo explicado sem `[+]`; Atalho só texto
+   puro com nome e resumo total, sem barra/heartbeat/JSON.
+
+Primitivas do ultra-core são reusadas quando a versão instalada
+aceita (inspeção de assinatura); com ultra-core 0.10.6 do PyPI vale
+o fallback compatível, sem depender de API nova.
+
 ## Baixar e buscar
 - `dl <url|id>` — faixa/álbum/playlist/artista (link curto
   `link.deezer.com`/`deezer.page.link`/`dzr.page.link` resolvido);
