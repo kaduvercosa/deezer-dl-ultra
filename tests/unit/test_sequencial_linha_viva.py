@@ -242,3 +242,74 @@ def test_executar_plano_paralelo_linha_unica_e_some(tmp_path, monkeypatch, capsy
     # Linha viva some: última escrita transitória é o apagar.
     assert captura.err.rstrip().endswith("\r\033[K") or "\r\033[K" in captura.err
     assert "Qualidade" in captura.out and "─ Capa" not in captura.out
+
+
+def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m")
+    linha.registrar(1, "Um", "Capa", agora=0.0)
+    linha.desenhar(agora=6.0)
+    err = capsys.readouterr().err
+    assert "\033[35m[*] Capa:\033[0m aguardando · 6s · [01/02] Um" in err
+    linha.desenhar(agora=6.0)  # mesmo texto: não redesenha
+    assert capsys.readouterr().err == ""
+    linha.limpar(1)
+    linha.desenhar(agora=7.0)  # terminou: linha some
+    assert capsys.readouterr().err == "\r\033[K"
+    linha.apagar()  # já apagada: nada
+    assert capsys.readouterr().err == ""
+
+
+def test_etapa_motor_atualiza_vigia_com_provedor_e_timeout():
+    from deezer_dl.api.models import Faixa
+
+    faixa = Faixa(id="1", titulo="Um", artista="Artista")
+    atualizacoes = []
+
+    class Espera:
+        def atualizar(self, **kw):
+            atualizacoes.append(kw)
+
+    etapas: list[str] = []
+    emitir = servico._etapa_motor(etapas.append, faixa, [Espera()])
+    emitir("letra:buscando:Musixmatch:15")
+    emitir("letra:timeout:Musixmatch:15")
+    assert etapas == ["letra:buscando:Musixmatch:15", "letra:timeout:Musixmatch:15"]
+    assert atualizacoes[0] == {"operacao": "Letra", "servico": "Musixmatch", "item": "Um · de 15s"}
+    assert atualizacoes[1]["operacao"] == "Letra (tempo esgotado)"
+    # Retroativo sem etapa do plano: vigia nomeado mesmo assim.
+    servico._etapa_motor(None, faixa, [Espera()])("letra:buscando:LRCLIB:15")
+    assert atualizacoes[-1]["servico"] == "LRCLIB"
+
+
+def test_motor_traducao_google_nomeada_e_excecao_timeout(monkeypatch):
+    from types import SimpleNamespace
+
+    from ultra_core.letras.engine import LyricsEngine
+
+    motor = object.__new__(servico.MotorLetras)
+    motor.settings = SimpleNamespace(lyrics_auto_translation=True)
+    etapas: list[str] = []
+    motor.definir_etapa(etapas.append)
+    candidata = SimpleNamespace(bilingual=False)
+    monkeypatch.setattr(
+        LyricsEngine, "_com_traducao_automatica", lambda self, c, b=None: SimpleNamespace(bilingual=False)
+    )
+    motor._com_traducao_automatica(candidata, 0.01)
+    assert etapas == ["letra:buscando:Google (tradução):0.01", "letra:timeout:Google (tradução):0.01"]
+    # Tradução desligada: sem evento (nada está esperando).
+    motor.settings = SimpleNamespace(lyrics_auto_translation=False)
+    motor._com_traducao_automatica(candidata, 0.01)
+    assert len(etapas) == 2
+
+    def explode(self, nome, q, b):
+        raise TimeoutError("fonte estourou")
+
+    monkeypatch.setattr(LyricsEngine, "_consultar_fonte", explode)
+    try:
+        motor._consultar_fonte("_provider_musixmatch", None, 0.01)
+    except TimeoutError:
+        pass
+    assert etapas[-1] == "letra:timeout:Musixmatch:0.01"
