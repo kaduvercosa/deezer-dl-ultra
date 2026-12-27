@@ -401,7 +401,8 @@ class MotorLetras(LyricsEngine):
 
         automatica = getattr(estruturada, "tipo_traducao", "") == "automatica"
         bloco = (
-            '<ttm:translation type="subtitle" '
+            # xml:lang="" cancela herança da raiz sem indicar idioma.
+            '<ttm:translation type="subtitle" xml:lang="" '
             f'automaticallyCreated="{"true" if automatica else "false"}">\n'
             + "\n".join(
                 f'<text for="L{indice}">{html.escape(str(traducao))}</text>'

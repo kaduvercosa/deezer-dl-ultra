@@ -216,3 +216,4 @@ def test_ttml_traducao_sem_idioma_preservada_sem_rotulo(tmp_path):
     ttml = lado.read_text(encoding="utf-8")
     assert '<text for="L1">Olá mundo outra vez</text>' in ttml
     assert 'xml:lang="pt"' not in ttml  # sem idioma chutado
+    assert '<ttm:translation type="subtitle" xml:lang=""' in ttml  # cancela herança en
