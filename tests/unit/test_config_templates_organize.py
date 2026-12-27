@@ -204,3 +204,16 @@ def test_devin_variante_nao_aceita_playlist_nem_ep_agrupador(tmp_path):
     agrupador = Settings(directory=str(tmp_path), folder_format="{release_type}")
     plano = planejar_playlist(agrupador, None, "EP", [_faixa()])
     assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
+
+
+def test_devin_ep_legada_com_id_reutilizada(tmp_path):
+    from deezer_dl.tags import escrita
+
+    ep = tmp_path / "EP"
+    ep.mkdir()
+    arquivo = ep / "03. Um.mp3"
+    arquivo.write_bytes(MP3)
+    escrita.gravar(str(arquivo), _faixa())
+    agrupador = Settings(directory=str(tmp_path), folder_format="{release_type}")
+    plano = planejar_playlist(agrupador, None, "EP", [_faixa()])
+    assert plano.pasta == str(ep)

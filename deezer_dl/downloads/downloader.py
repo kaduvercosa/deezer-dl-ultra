@@ -576,6 +576,14 @@ def planejar_playlist(
             pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT),
             audio_direto_evidencia=not agrupador_album,
         )
+        if agrupador_album and plano.pasta == pasta_playlist(settings, nome):
+            # Ambiguidade EP agrupador x playlist legada sem M3U:
+            # DEEZER_ID das faixas pedidas dentro de EP/ prova que
+            # é a playlist; sem ID coincidente, fica Playlist/EP.
+            legada = pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT)
+            ids_pedidos = {f.id for f in faixas}
+            if ids_pedidos & set(_existentes_por_id(legada)):
+                plano.pasta = legada
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
     plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
