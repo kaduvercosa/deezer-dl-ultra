@@ -2331,8 +2331,8 @@ def gravar_capa_e_sentinela(
         identidade = contexto_marcador.split(":", 2)[1]
         try:
             os.makedirs(plano.pasta, exist_ok=True)
-            with open(os.path.join(plano.pasta, ".deezer-playlist-id"), "w", encoding="utf-8") as fh:
-                fh.write(identidade + "\n")
+            with open(os.path.join(plano.pasta, ".deezer-playlist-id"), "w", encoding="utf-8") as marcador:
+                marcador.write(identidade + "\n")
         except OSError:
             pass
     if sentinela and settings.write_sentinel:
