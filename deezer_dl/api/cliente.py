@@ -1126,10 +1126,12 @@ class ClienteDeezer:
         return bool(self._arl)
 
     def buscar_letra(self, faixa_id: str) -> tuple[str, bool]:
-        texto, sincronizada, _bilingue = self.buscar_letra_detalhada(faixa_id)
+        texto, sincronizada, _bilingue, _pares = self.buscar_letra_detalhada(faixa_id)
         return texto, sincronizada
 
-    def buscar_letra_detalhada(self, faixa_id: str) -> tuple[str, bool, bool]:
+    def buscar_letra_detalhada(
+        self, faixa_id: str
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
         """Letra Deezer: GraphQL sincronizada traduzida, gw fallback.
 
         Identidade exata pelo ID da faixa (ISRC/UPC da cascata
@@ -1137,18 +1139,30 @@ class ClienteDeezer:
         ``("", False, False)``; segredo nunca sai daqui.
         """
         if not self._arl or not faixa_id:
-            return "", False, False
+            return "", False, False, ()
+        reserva_plana: tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]] = (
+            "",
+            False,
+            False,
+            (),
+        )
         try:
-            texto, sincronizada, bilingue = self.gateway.get_lyrics_graphql(faixa_id)
-            if texto:
-                return texto, sincronizada, bilingue
+            resultado = self.gateway.get_lyrics_graphql(faixa_id)
+            if resultado[0] and resultado[1]:
+                return resultado
+            if resultado[0]:
+                # Plana do GraphQL não bloqueia sincronizada do
+                # gateway (devin PR #42): reserva e consulta.
+                reserva_plana = resultado
         except Exception:
             pass  # GraphQL é extra: gw-light segue como antes
         try:
             texto, sincronizada = self.gateway.get_lyrics(faixa_id)
-            return texto, sincronizada, False
+            if texto and (sincronizada or not reserva_plana[0]):
+                return texto, sincronizada, False, ()
         except DeezerUltraError:
-            return "", False, False
+            pass
+        return reserva_plana
 
     # -- binários públicos e stream completo -------------------------------
     def baixar_bytes(

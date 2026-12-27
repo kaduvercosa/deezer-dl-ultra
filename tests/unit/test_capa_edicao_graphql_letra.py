@@ -78,10 +78,82 @@ def test_graphql_sincronizada_traduzida_sem_expor_segredo():
         )
 
     gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
-    texto, sincronizada, bilingue = gw.get_lyrics_graphql("123")
+    texto, sincronizada, bilingue, pares = gw.get_lyrics_graphql("123")
     assert sincronizada and bilingue
     assert texto == "[00:01.00]Hello\n[00:01.00]Olá\n[00:03.00]World"
+    assert pares[0] == (1000, "Hello", "Olá")
     # JWT só no Authorization do pipe; ARL só no cookie do auth.
     pipe = [h for u, h in pedidos if "pipe.deezer.com" in u][0]
     assert pipe["authorization"] == "Bearer jwt-falso"
     assert "arl-falso" not in str(pipe)
+
+
+def test_graphql_plana_nao_bloqueia_gateway_sincronizada(monkeypatch):
+    from deezer_dl.api.cliente import ClienteDeezer
+
+    cliente = object.__new__(ClienteDeezer)
+    cliente._arl = "arl-falso"
+
+    class Gateway:
+        def get_lyrics_graphql(self, faixa_id):
+            return "Verso plano", False, False, ()
+
+        def get_lyrics(self, faixa_id):
+            return "[00:12.00]Verso", True
+
+    cliente._gateway = Gateway()
+    assert cliente.buscar_letra_detalhada("1") == ("[00:12.00]Verso", True, False, ())
+
+
+def test_capas_ordem_primeira_faixa_com_alias():
+    buscadas = []
+
+    class Cliente:
+        def baixar_capa(self, url):
+            buscadas.append(url)
+            return url.encode()
+
+    def faixa(fid, album, capa):
+        return Faixa(id=fid, titulo=f"T{fid}", artista="Artista", album=album, capa_url=capa)
+
+    faixas = [
+        faixa("1", "A", ""),
+        faixa("2", "B", "https://e-cdns-images.dzcdn.net/images/cover/bbb/1000x1000.jpg"),
+        faixa("3", "A", "https://e-cdns-images.dzcdn.net/images/cover/aaa/1000x1000.jpg"),
+    ]
+    salvas = {}
+    capas = capas_do_plano(Settings(cover_priority="deezer"), Cliente(), faixas, salvas=salvas)
+    assert len(buscadas) == 2
+    primeira = next(iter(salvas.values()))
+    assert b"aaa" in primeira  # cover.jpg é do álbum A (1ª faixa)
+    assert capas[chave_capa(faixas[0])][0] == primeira
+
+
+def test_provedor_deezer_estruturada_ttml_traducao():
+    from deezer_dl.letras.servico import MotorLetras
+
+    motor = object.__new__(MotorLetras)
+    motor.__dict__["_cache_nativa"] = {}
+    motor.settings = Settings(lyrics_translation_lang="pt")
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra_detalhada(self, faixa_id):
+            return (
+                "[00:12.00]Hello world again\n[00:12.00]Olá mundo outra vez",
+                True,
+                True,
+                ((12000, "Hello world again", "Olá mundo outra vez"),),
+            )
+
+    motor.definir_nativa(Cliente(), "1")
+    candidata = motor._provider_deezer(None)
+    assert candidata.bilingual and candidata.translation_kind == "humana"
+    assert candidata.estruturada is not None
+    linha = candidata.estruturada.linhas[0]
+    assert linha.texto == "Hello world again" and linha.traducao == "Olá mundo outra vez"
+    from ultra_core.letras.ttml import renderizar_ttml
+
+    ttml = renderizar_ttml(candidata.estruturada)
+    assert "Olá mundo outra vez" in ttml and "translat" in ttml.lower()

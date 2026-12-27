@@ -478,10 +478,19 @@ def capas_do_plano(
             "Capa: busca abandonada "
             + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
         )
-    # Ordem de primeira aparição, como antes. Cópia sob trava: fio
-    # abandonado pode gravar resultado tardio sem disputar a leitura.
+    # Ordem da primeira faixa de cada grupo (alias resolvido):
+    # fusão sem-URL não empurra o álbum p/ trás do intermediário
+    # no cover.jpg da playlist (devin PR #42).
+    primeira_posicao: dict[str, int] = {}
+    for posicao, faixa in enumerate(faixas):
+        chave = chave_capa(faixa)
+        chave = aliases.get(chave, chave)
+        primeira_posicao.setdefault(chave, posicao)
     with trava:
-        ordenados = {aid: resultados[aid] for aid in por_album if aid in resultados}
+        ordenados = {
+            aid: resultados[aid]
+            for aid in sorted(resultados, key=lambda aid: primeira_posicao.get(aid, len(faixas)))
+        }
     if salvas is not None:
         salvas.update({aid: salva for aid, (_c, salva, _o) in ordenados.items() if salva})
     retorno = {aid: (conteudo, origem) for aid, (conteudo, _salva, origem) in ordenados.items() if conteudo}

@@ -731,8 +731,13 @@ class ClienteGateway:
             self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
             return jwt
 
-    def get_lyrics_graphql(self, sng_id: str) -> tuple[str, bool, bool]:
-        """(LRC intercalado, sincronizada, bilíngue) do pipe GraphQL.
+    def get_lyrics_graphql(
+        self, sng_id: str
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        """(LRC intercalado, sincronizada, bilíngue, pares) do pipe.
+
+        Pares ``(inicio_ms, original, tradução)`` preservam a
+        separação p/ TTML/campo de tradução (devin PR #42).
 
         ``lineTranslated`` é a tradução humana da conta: entra no
         mesmo timestamp da linha original (formato bilíngue dos
@@ -743,7 +748,7 @@ class ClienteGateway:
         for tentativa in (1, 2):
             jwt = self._jwt_do_arl(forcar=tentativa == 2)
             if not jwt:
-                return "", False, False
+                return "", False, False, ()
             try:
                 with make_sync_client(
                     transport=self._transporte,
@@ -762,23 +767,24 @@ class ClienteGateway:
                         json={"query": _QUERY_LETRA, "variables": {"trackId": str(sng_id)}},
                     )
             except httpx.HTTPError:
-                return "", False, False
+                return "", False, False, ()
             if resposta.status_code == 401 and tentativa == 1:
                 continue
             if resposta.status_code >= 400:
-                return "", False, False
+                return "", False, False, ()
             try:
                 dados = resposta.json()
             except ValueError:
-                return "", False, False
+                return "", False, False, ()
             break
         else:
-            return "", False, False
+            return "", False, False, ()
         track = ((dados.get("data") or {}).get("track") or {}) if isinstance(dados, dict) else {}
         letra = track.get("lyrics") if isinstance(track, dict) else None
         if not isinstance(letra, dict):
-            return "", False, False
+            return "", False, False, ()
         linhas: list[str] = []
+        pares: list[tuple[int | None, str, str]] = []
         bilingue = False
         sincronizadas = letra.get("synchronizedLines")
         if isinstance(sincronizadas, list):
@@ -797,14 +803,22 @@ class ClienteGateway:
                     ts = f"[{ts}]"
                 linha = _texto(item.get("line"))
                 traduzida = _texto(item.get("lineTranslated"))
+                ms_item = item.get("milliseconds")
+                pares.append(
+                    (
+                        int(ms_item) if isinstance(ms_item, (int, float)) and ms_item >= 0 else None,
+                        linha,
+                        traduzida if traduzida != linha else "",
+                    )
+                )
                 linhas.append(f"{ts}{linha}")
                 if traduzida and traduzida != linha:
                     linhas.append(f"{ts}{traduzida}")
                     bilingue = True
         if linhas:
-            return "\n".join(linhas), True, bilingue
+            return "\n".join(linhas), True, bilingue, tuple(pares)
         texto = _texto(letra.get("text"))
-        return (texto, False, False) if texto else ("", False, False)
+        return (texto, False, False, ()) if texto else ("", False, False, ())
 
     def get_lyrics(self, sng_id: str) -> tuple[str, bool]:
         """Retorna ``(texto_letra, eh_sincronizada)`` do gateway, ou ``("", False)``."""

@@ -322,10 +322,40 @@ class MotorLetras(LyricsEngine):
                 cache[faixa_id] = ("", False, False)
         texto, sincronizada, *resto = cache[faixa_id]
         bilingue = bool(resto and resto[0])
+        pares = resto[1] if len(resto) > 1 else ()
         # Cascata é de sincronizada (igual irmãos); plana do Deezer
         # só entra na reserva pós-cascata com only_synced=false.
         if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
             return None
+        # Estruturada com pares original/tradução: TTML marca a
+        # tradução como tradução, não como verso do original
+        # (devin PR #42). Idiomas detectados em separado.
+        estruturada = None
+        if pares:
+            try:
+                from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+                original = "\n".join(linha for _ms, linha, _tr in pares if linha)
+                traducao = "\n".join(tr for _ms, _linha, tr in pares if tr)
+                estruturada = LetraEstruturada(
+                    linhas=tuple(
+                        LinhaLetra(texto=linha, inicio_ms=ms, traducao=tr or None) for ms, linha, tr in pares
+                    ),
+                    idioma_original=idioma_real(original),
+                    idioma_traducao=(
+                        idioma_real(
+                            traducao,
+                            getattr(self.settings, "lyrics_translation_lang", "")
+                            if hasattr(self, "settings")
+                            else "",
+                        )
+                        if bilingue
+                        else ""
+                    ),
+                    tipo_traducao="humana" if bilingue else "",
+                )
+            except Exception:
+                estruturada = None
         # Tradução humana do GraphQL: bilíngue de provedor vence
         # e o Google nem é chamado (só traduz vencedora sem ela).
         return LyricsCandidate(
@@ -335,6 +365,7 @@ class MotorLetras(LyricsEngine):
             language=idioma_real(texto),
             bilingual=bilingue,
             translation_kind="humana" if bilingue else "",
+            estruturada=estruturada,
         )
 
     def nativa_em_cache(self, faixa_id: str) -> tuple[str, bool] | None:
