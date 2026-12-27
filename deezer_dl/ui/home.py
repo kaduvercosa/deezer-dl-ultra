@@ -408,7 +408,7 @@ def _versao_maior(candidata: str, atual: str) -> bool:
     def partes(v: str) -> tuple[int, ...]:
         numeros = []
         for pedaco in v.replace("-", ".").split("."):
-            digitos = "".join(c for c in pedaco if c.isdigit())
+            digitos = "".join(c for c in pedaco if c.isdecimal())
             numeros.append(int(digitos) if digitos else 0)
         return tuple(numeros)
 

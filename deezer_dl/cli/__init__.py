@@ -257,7 +257,7 @@ def _quiet(args: argparse.Namespace | None = None) -> bool:
     return (os.environ.get("ULTRA_CORE_DEMORA") or "").strip().lower() == "quiet"
 
 
-def _terminal_vivo() -> bool:
+def _terminal_vivo(*, demora: bool = True) -> bool:
     """Terminal de verdade p/ linha transitória (nunca Atalho/JSON/pipe).
 
     A linha vai p/ stderr: stderr redirecionado p/ arquivo/pipe
@@ -268,17 +268,13 @@ def _terminal_vivo() -> bool:
     argv = sys.argv[1:]
     if any(a in argv for a in ("--atalho", "--atalho-json", "--json", "--progress-json", "--quiet")):
         return False
-    # ULTRA_CORE_DEMORA manda também na linha de etapas: off desliga
-    # o vigia e a linha viva; json/quiet não ganham texto humano.
-    if (os.environ.get("ULTRA_CORE_DEMORA") or "").strip().lower() in {
-        "off",
-        "0",
-        "nao",
-        "não",
-        "false",
-        "json",
-        "quiet",
-    }:
+    # ULTRA_CORE_DEMORA manda na linha de etapas: off desliga o
+    # vigia e a linha viva, mas NÃO a barra de download (devin
+    # PR #36); json/quiet não ganham texto humano nem barra.
+    ambiente = (os.environ.get("ULTRA_CORE_DEMORA") or "").strip().lower()
+    if ambiente in {"json", "quiet"}:
+        return False
+    if demora and ambiente in {"off", "0", "nao", "não", "false"}:
         return False
     try:
         import stat as _stat
@@ -2355,6 +2351,22 @@ def _escolher_modo_tags(args: argparse.Namespace) -> None:
         _aviso(f"Opção '{resposta}' não reconhecida: usando tags e capas.")
 
 
+def _citar_arg(argumento: str) -> str:
+    """Argumento pronto p/ colar no shell da plataforma.
+
+    POSIX: aspas simples do shlex. Windows/cmd.exe: aspas duplas
+    do list2cmdline -- aspas simples lá não delimitam e o caminho
+    com espaços quebrava ao colar (devin PR #15).
+    """
+    if os.name == "nt":
+        import subprocess
+
+        return subprocess.list2cmdline([argumento])
+    import shlex
+
+    return shlex.quote(argumento)
+
+
 def _comando_sem_dry_run() -> str:
     """Comando sugerido = argv original sem --dry-run (devin PR #15).
 
@@ -3104,7 +3116,7 @@ def _executar_plano(
         and not dry_run
         and mostrar_progresso
         and not settings.progress_json
-        and _terminal_vivo()
+        and _terminal_vivo(demora=False)
     )
     # Linhas humanas de largada/ramos: nunca misturadas ao JSONL nem
     # no quiet (só avisos/erros e o fecho de existente/falha).
@@ -4011,7 +4023,7 @@ def _ano_texto(ano: int | None, data: str = "") -> str:
     if ano:
         return str(ano)
     trecho = (data or "")[:4]
-    return trecho if trecho.isdigit() else ""
+    return trecho if trecho.isdecimal() else ""
 
 
 def _rotulo_modo(settings: settings_mod.Settings, total: int | None) -> str:
@@ -4725,7 +4737,7 @@ def _menu_texto(titulo: str, opcoes: list[str]) -> int | None:
             return None
         if resposta == "0":
             return None
-        if resposta.isdigit() and 1 <= int(resposta) <= len(opcoes):
+        if resposta.isdecimal() and 1 <= int(resposta) <= len(opcoes):
             return int(resposta) - 1
         print(f"[!] escolha entre 0 e {len(opcoes)}", file=sys.stderr)
 
@@ -5187,9 +5199,9 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 codigos_retry.append(3)  # filtrado: continua pendente
                 continue
             numero, total, nome = por_id.get(fid, ("", "", ""))
-            if numero.isdigit():
+            if numero.isdecimal():
                 faixa.numero = int(numero)
-            if total.isdigit():
+            if total.isdecimal():
                 # Total original do lote; sem ele, o da API (pode ser
                 # desconhecido) -- nunca o tamanho do subconjunto.
                 faixa.total_faixas = int(total)
@@ -6682,7 +6694,7 @@ def _gravar_item_deezer(
     maior = 0
     for entrada in os.listdir(diretorio):
         prefixo = entrada.split("-", 1)[0]
-        if prefixo.isdigit():
+        if prefixo.isdecimal():
             maior = max(maior, int(prefixo))
     base = f"{max(_time.time_ns(), maior + 1):020d}-{uuid.uuid4().hex}"
     caminho = os.path.join(diretorio, base + ".link")
@@ -7980,7 +7992,10 @@ def _reconciliar_colecao_sync(
         None,
         sentinela=not getattr(args, "no_sentinel", False),
         contexto=contexto,
-        preview=settings.preview,
+        # Sem lote novo, o modo das pendências é o da sentinela:
+        # preview=False da rodada trocava prévia por completo no
+        # retry (devin PR #7).
+        preview=None,
     )
     if not getattr(args, "no_m3u", False) and not settings.no_m3u:
         _gravar_m3u(plano, [], settings)
@@ -8490,6 +8505,10 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         ids_vistos.add(buscada.id)
         buscada.numero = match.posicao
         buscada.total_faixas = len(matches)
+        # Origem de coleção gravada na tag: importação concluída
+        # sem sentinela não perde a numeração no retag (devin #41).
+        buscada.playlist_id = f"import:{nome}"
+        buscada.playlist_titulo = nome
         faixas.append(buscada)
     if not faixas:
         return 1
@@ -9296,24 +9315,46 @@ def _tags_catalogo_retroativas(
 
     trava_album = threading.Lock()
     albuns_cache: dict[str, object] = {}
-    pastas_playlist: dict[str, bool] = {}
+    # Cache por pasta: (marcador de coleção, nomes do M3U). A
+    # consulta ao M3U é por arquivo -- reusar a resposta da
+    # primeira faixa p/ pasta inteira protegia/expunha a errada
+    # conforme a ordem (devin PR #41).
+    pastas_playlist: dict[str, tuple[bool, frozenset[str]]] = {}
 
-    def _pasta_e_playlist(pasta_arquivo: str) -> bool:
+    def _pasta_e_playlist(pasta_arquivo: str, caminho_arquivo: str = "") -> bool:
         with trava_album:
-            if pasta_arquivo in pastas_playlist:
-                return pastas_playlist[pasta_arquivo]
-        resultado = False
-        try:
-            with open(os.path.join(pasta_arquivo, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
-                for linha in fh:
-                    if linha.startswith("#contexto:playlist"):
-                        resultado = True
-                        break
-        except OSError:
-            resultado = False
-        with trava_album:
-            pastas_playlist[pasta_arquivo] = resultado
-        return resultado
+            guardado = pastas_playlist.get(pasta_arquivo)
+        if guardado is None:
+            marcador = os.path.isfile(os.path.join(pasta_arquivo, ".deezer-playlist-id"))
+            if not marcador:
+                try:
+                    with open(
+                        os.path.join(pasta_arquivo, ".missing.txt"),
+                        encoding="utf-8",
+                        errors="replace",
+                    ) as fh:
+                        marcador = any(linha.startswith("#contexto:playlist") for linha in fh)
+                except OSError:
+                    marcador = False
+            try:
+                with open(
+                    os.path.join(pasta_arquivo, "playlist.m3u"), encoding="utf-8", errors="replace"
+                ) as fh:
+                    nomes = frozenset(linha.strip() for linha in fh if linha.strip())
+            except OSError:
+                nomes = frozenset()
+            guardado = (marcador, nomes)
+            with trava_album:
+                pastas_playlist[pasta_arquivo] = guardado
+        marcador, nomes_m3u = guardado
+        if marcador:
+            return True
+        # Importação legada concluída: sem sentinela/marcador, o
+        # playlist.m3u listando este arquivo é a evidência.
+        return bool(caminho_arquivo) and (
+            os.path.basename(caminho_arquivo) in nomes_m3u
+            or os.path.relpath(caminho_arquivo, pasta_arquivo) in nomes_m3u
+        )
 
     capas_cache: dict[str, tuple[bytes | None, str]] = {}
     travas_capas_cache: dict = {}
@@ -9401,12 +9442,12 @@ def _tags_catalogo_retroativas(
             faixa.numero = None
             faixa.total_faixas = None
         tags_locais = _tags(caminho)
-        # Legado sem DEEZER_PLAYLIST_ID: total local maior que o
-        # do álbum denuncia numeração de coleção (playlist).
-        numero_local = _primeira(tags_locais, "tracknumber")
-        _num_loc, _, _tot_loc = numero_local.partition("/")
-        total_album_catalogo = faixa.total_faixas_album or faixa.total_faixas or 0
-        if _tot_loc.strip().isdigit() and total_album_catalogo and int(_tot_loc) > total_album_catalogo:
+        # Legado sem DEEZER_PLAYLIST_ID: a evidência é a sentinela
+        # da pasta com contexto de playlist, nunca o total local
+        # maior que o do álbum -- total desatualizado (edição
+        # trocada) também é maior e impedia a correção (devin
+        # PR #14); playlist legada 8/9 de álbum de 10 sobrescrevia.
+        if _pasta_e_playlist(os.path.dirname(caminho), caminho):
             faixa.numero = None
             faixa.total_faixas = None
         playlist_id_local = _primeira(tags_locais, "deezer_playlist_id")
@@ -9833,14 +9874,12 @@ def _desfazer_retroativo(args: argparse.Namespace, pasta: str, modo: str, settin
 
 def _comando_undo(args: argparse.Namespace, pasta: str, modo: str) -> str:
     """Comando de undo completo: perfil, pasta e diário usados."""
-    import shlex
-
     partes = ["dzdl"]
     if getattr(args, "perfil", ""):
-        partes.extend(["--perfil", shlex.quote(str(args.perfil))])
-    partes.extend([modo, shlex.quote(pasta), "--undo"])
+        partes.extend(["--perfil", _citar_arg(str(args.perfil))])
+    partes.extend([modo, _citar_arg(pasta), "--undo"])
     if getattr(args, "journal", ""):
-        partes.extend(["--journal", shlex.quote(str(args.journal))])
+        partes.extend(["--journal", _citar_arg(str(args.journal))])
     return " ".join(partes)
 
 
@@ -10345,12 +10384,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     status_conclusao="atencao" if lista_sem else "inalterado",
                     comando=(
                         "dzdl "
-                        + (
-                            f"--perfil {__import__('shlex').quote(args.perfil)} "
-                            if getattr(args, "perfil", "")
-                            else ""
-                        )
-                        + f"{'lyrics' if acao == 'sem-letra' else 'tags'} {__import__('shlex').quote(pasta)}"
+                        + (f"--perfil {_citar_arg(args.perfil)} " if getattr(args, "perfil", "") else "")
+                        + f"{'lyrics' if acao == 'sem-letra' else 'tags'} {_citar_arg(pasta)}"
                     )
                     if lista_sem
                     else "",
@@ -10558,11 +10593,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         ],
                         conclusao="Scan: sem catálogo local p/ comparar",
                         status_conclusao="atencao",
-                        comando=(
-                            f"dzdl scan {__import__('shlex').quote(pasta)} --gravar"
-                            if not gravado_scan
-                            else ""
-                        ),
+                        comando=(f"dzdl scan {_citar_arg(pasta)} --gravar" if not gravado_scan else ""),
                         rotulo_comando="Para criar",
                     )
                 )
@@ -10682,10 +10713,14 @@ def _cmd_local(args: argparse.Namespace) -> int:
             # Só --mover move; --force sozinho é leitura sem prompt.
             movidos_dup = _mover_duplicatas(pasta, dups, diario_dup, dry_run=dry, detalhes=detalhes_dup)
         erros_dup = [str(e) for e in cast(Any, detalhes_dup.get("erros", []))]
-        mantidos_dup = {
-            chave: max(caminhos, key=_pontuacao_mantido) if caminhos else ""
-            for chave, caminhos in dups.items()
-        }
+        # Mantido é a cópia fora de _duplicatas (mesma escolha do
+        # --mover): cópia já movida nunca é a mantida e a da
+        # biblioteca nunca vira sobra no relatório (devin PR #15).
+        mantidos_dup = {}
+        for chave, caminhos in dups.items():
+            fora_dup = [c for c in caminhos if "_duplicatas" not in c.split(os.sep)]
+            mantidos_dup[chave] = max(fora_dup, key=_pontuacao_mantido) if fora_dup else ""
+
         if quer_json:
             print(
                 json.dumps(
@@ -10803,12 +10838,8 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     conclusao=f"Duplicatas: {len(dups)} grupo(s) encontrado(s)",
                     comando=(
                         "dzdl "
-                        + (
-                            f"--perfil {__import__('shlex').quote(args.perfil)} "
-                            if getattr(args, "perfil", "")
-                            else ""
-                        )
-                        + f"duplicates {__import__('shlex').quote(pasta)} --desfazer"
+                        + (f"--perfil {_citar_arg(args.perfil)} " if getattr(args, "perfil", "") else "")
+                        + f"duplicates {_citar_arg(pasta)} --desfazer"
                     )
                     if movidos_dup and not dry
                     else "",
@@ -12435,12 +12466,10 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 )
             comando_limpeza = ""
             if not apagar and (total or resultado_lixeira.bytes_liberados):
-                import shlex
-
                 comando_limpeza = "dzdl "
                 if getattr(args, "perfil", ""):
-                    comando_limpeza += f"--perfil {shlex.quote(args.perfil)} "
-                comando_limpeza += f"cleanup {shlex.quote(pasta)} --apagar"
+                    comando_limpeza += f"--perfil {_citar_arg(args.perfil)} "
+                comando_limpeza += f"cleanup {_citar_arg(pasta)} --apagar"
                 if limite_local is not None:
                     comando_limpeza += f" --limit {limite_local}"
                 if getattr(args, "idade", None) is not None:

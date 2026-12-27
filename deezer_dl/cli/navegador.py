@@ -136,7 +136,7 @@ class EstadoNavegador:
             self.cursor = 0
         elif nome == "G":
             self.cursor = max(0, len(self.entradas) - 1)
-        elif nome.isdigit() and nome != "0":
+        elif nome.isdecimal() and nome != "0":
             indice = int(nome) - 1
             if indice < len(self.entradas):
                 self.cursor = indice

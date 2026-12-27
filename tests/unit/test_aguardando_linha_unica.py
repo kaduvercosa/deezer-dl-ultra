@@ -32,7 +32,7 @@ def test_truncar_visivel_preserva_ansi_e_texto_curto():
 
 
 def test_linha_transitoria_unica_sobrescreve_sem_quebra(monkeypatch, capsys):
-    monkeypatch.setattr("deezer_dl.cli._terminal_vivo", lambda: True)
+    monkeypatch.setattr("deezer_dl.cli._terminal_vivo", lambda **kw: True)
     monkeypatch.setattr("deezer_dl.cli._largura_terminal", lambda: 80)
     for pct in (15, 20, 38, 51, 91):
         _escrever_linha_transitoria(f"[*] [03/20] Baixando: slide · 2,6 MiB/17,6 MiB · {pct}% · 646 KiB/s")

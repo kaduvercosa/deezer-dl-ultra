@@ -297,6 +297,8 @@ def montar_tags(
     por("DEEZER_ID", faixa.id)
     por("DEEZER_ALBUM_ID", faixa.album_id)
     por("DEEZER_ARTIST_ID", faixa.artista_id)
+    por("DEEZER_PLAYLIST_ID", faixa.playlist_id)
+    por("DEEZER_PLAYLIST_TITLE", faixa.playlist_titulo)
     por("DEEZER_TRACK_URL", faixa.link)
     por("DEEZER_ALBUM_URL", faixa.album_link)
     por("DEEZER_ARTIST_URL", faixa.artista_link)
@@ -604,7 +606,7 @@ def tags_faltantes(
             continue
         if chave == "DATE" and atuais:
             atual, esperado = atuais[0], valores[0]
-            if len(atual) == 4 and atual.isdigit() and esperado.startswith(atual) and len(esperado) > 4:
+            if len(atual) == 4 and atual.isdecimal() and esperado.startswith(atual) and len(esperado) > 4:
                 faltantes[chave] = valores
             continue
         if chave == "GENRE" and atuais:

@@ -705,8 +705,8 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
             if "/" in numero and total in ("", "0"):
                 numero, total = numero.split("/", 1)
             par = (
-                int(numero) if numero.strip().isdigit() else 0,
-                int(total) if total.strip().isdigit() else 0,
+                int(numero) if numero.strip().isdecimal() else 0,
+                int(total) if total.strip().isdecimal() else 0,
             )
             return [par] if par != (0, 0) else []
 

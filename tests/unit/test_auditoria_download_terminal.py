@@ -100,7 +100,7 @@ def test_barra_restart_do_zero_reseta_e_renova_ultimo_byte():
 def test_barra_dona_do_stderr_e_devolve_ao_vigia(monkeypatch, capsys):
     ticks = []
     monkeypatch.setattr(cli, "_tick_vigia_demora", lambda: ticks.append(1))
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     criadas = []
     barra = cli._BarraSequencial(fabrica=lambda **kw: criadas.append(_BarraFalsa(**kw)) or criadas[-1])
     barra.atualizar(0, _prog(10))
@@ -158,7 +158,7 @@ def _executar_fake(tmp_path, monkeypatch, settings, *, args_extra=None, total=1,
 
 
 def test_json_config_sem_barra_nem_linha_humana(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     settings = Settings(directory=str(tmp_path), max_workers=1, progress_json=True, check_storage=False)
     assert _executar_fake(tmp_path, monkeypatch, settings) == 0
     captura = capsys.readouterr()
@@ -170,14 +170,14 @@ def test_json_config_sem_barra_nem_linha_humana(tmp_path, monkeypatch, capsys):
 
 
 def test_quiet_e_pipe_sem_barra(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     settings = Settings(directory=str(tmp_path), max_workers=1, check_storage=False)
     assert _executar_fake(tmp_path, monkeypatch, settings, args_extra={"quiet": True}) == 0
     captura = capsys.readouterr()
     assert "⬇️" not in captura.err
     assert "Baixando:" not in captura.out and "Buscando letra" not in captura.out
 
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: False)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: False)
     assert _executar_fake(tmp_path, monkeypatch, settings) == 0
     captura = capsys.readouterr()
     assert "⬇️" not in captura.err and "%|" not in captura.err
@@ -190,7 +190,7 @@ def test_paralelo_sem_linha_agregada_stall_e_do_vigia(tmp_path, monkeypatch, cap
     avisa é a linha viva transitória do vigia de demora; na tela
     ficam largadas e o bloco atômico de cada faixa.
     """
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     settings = Settings(directory=str(tmp_path), max_workers=3, check_storage=False)
     donos: list[str] = []
     assert _executar_fake(tmp_path, monkeypatch, settings, total=3, donos=donos) == 0

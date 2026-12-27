@@ -410,7 +410,7 @@ def _entrada_de_item(item: Any) -> EntradaImport | None:
         deezer_id = achado.group(1) if achado else ""
     if (
         not deezer_id
-        and _texto(item.get("id")).isdigit()
+        and _texto(item.get("id")).isdecimal()
         and ("titulo" in item or "artista" in item or item.get("service") == "deezer")
     ):
         # Manifesto antigo do deezer: id é do Deezer. ID de outra
@@ -440,7 +440,7 @@ def _entrada_de_linha(linha: str) -> EntradaImport | None:
     texto = (linha or "").strip()
     if not texto or texto.startswith("#"):
         return None
-    if texto.isdigit():
+    if texto.isdecimal():
         return EntradaImport(deezer_id=texto, bruto=texto)
     if "deezer." in texto:
         achado = re.search(r"/track/(\d+)", texto)
@@ -569,7 +569,7 @@ def _parse_csv(caminho: str, nome_padrao: str) -> ResultadoImport:
                 artista=artista,
                 album=celula("album"),
                 isrc=celula("isrc").upper(),
-                deezer_id=celula("id") if celula("id").isdigit() else "",
+                deezer_id=celula("id") if celula("id").isdecimal() else "",
                 bruto=celula("url"),
             )
             if entrada.bruto and "deezer." in entrada.bruto and not entrada.deezer_id:

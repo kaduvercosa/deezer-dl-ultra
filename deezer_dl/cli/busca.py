@@ -303,14 +303,14 @@ def interpretar_selecao(texto: str, total: int) -> list[int]:
             continue
         if "-" in parte:
             inicio_txt, fim_txt = parte.split("-", 1)
-            if inicio_txt.strip().isdigit() and fim_txt.strip().isdigit():
+            if inicio_txt.strip().isdecimal() and fim_txt.strip().isdecimal():
                 inicio, fim = int(inicio_txt), int(fim_txt)
                 passo = 1 if fim >= inicio else -1
                 for numero in range(inicio, fim + passo, passo):
                     if 1 <= numero <= total and numero - 1 not in saida:
                         saida.append(numero - 1)
             continue
-        if parte.isdigit():
+        if parte.isdecimal():
             numero = int(parte)
             if 1 <= numero <= total and numero - 1 not in saida:
                 saida.append(numero - 1)
@@ -330,12 +330,12 @@ def _selecao_exata(texto: str, total: int) -> bool:
     for parte in partes:
         if "-" in parte:
             inicio_txt, _, fim_txt = parte.partition("-")
-            if not (inicio_txt.strip().isdigit() and fim_txt.strip().isdigit()):
+            if not (inicio_txt.strip().isdecimal() and fim_txt.strip().isdecimal()):
                 return False
             inicio, fim = int(inicio_txt), int(fim_txt)
             if not (1 <= inicio <= total and 1 <= fim <= total):
                 return False
-        elif not parte.isdigit() or not 1 <= int(parte) <= total:
+        elif not parte.isdecimal() or not 1 <= int(parte) <= total:
             return False
     return True
 

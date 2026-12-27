@@ -2,6 +2,25 @@
 
 ## Em desenvolvimento
 
+- Devin restantes (main, sem lançamento): `ULTRA_CORE_DEMORA=off`
+  cala linha viva/vigia sem tirar a barra; total `8/²` e demais
+  números Unicode não derrubam retag/entrada (`isdecimal`);
+  playlist legada preserva numeração pela sentinela da pasta, sem
+  heurística de total (total desatualizado corrige); contínua
+  parcial com `--limit` não renumera ao repetir; M3U mantém faixa
+  repetida em cada posição e completa vence prévia vizinha
+  (M3U/tag-only); avulsa qualidade 2 reconhece FLAC em pasta
+  etiquetada; sync sem lote preserva `#preview` da sentinela;
+  scan da raiz do volume aponta sumidos; `duplicates` marca
+  mantido fora de `_duplicatas`; comando sugerido cita caminho
+  p/ cmd.exe no Windows e POSIX fora dele. Pedido FLAC ao CDN
+  igual ao player web oficial: `Range: bytes=0-` inicial (retomada
+  validada por `Content-Range`), mesmo User-Agent do gateway,
+  `Accept: */*` e `Accept-Encoding: identity`, sem cookie/
+  credencial na URL assinada; qualidade segue formato FULL
+  `BF_CBC_STRIPE` FLAC com fallback registrado e qualidade real
+  sondada do conteúdo.
+
 - `lyrics` sem linha prévia (main, sem lançamento): sai a lista
   `[01/17] nome — existente/sem-sincronia` sem cor que repetia o
   bloco; painel (com Sincronia e Tradução automática), legenda das

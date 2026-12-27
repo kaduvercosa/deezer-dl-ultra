@@ -232,6 +232,8 @@ def baixar_url_controlado(
     limite_taxa_bytes: int = 0,
     renovar_url: Callable[[int, str], tuple[str, str] | None] | None = None,
     chave_conteudo_inicial: str = "",
+    headers_extra: dict[str, str] | None = None,
+    range_inicial: bool = False,
     ao_responder: Callable[[dict[str, str]], None] | None = None,
     relogio: Callable[[], float] = time.monotonic,
     dormir: Callable[[float], None] = time.sleep,
@@ -395,6 +397,8 @@ def baixar_url_controlado(
                 inicio=inicio,
                 relogio=relogio,
                 limite_taxa_bytes=limite_taxa_bytes,
+                headers_extra=headers_extra,
+                range_inicial=range_inicial,
                 ao_responder=ao_responder,
                 emitir=_emissor(tentativa),
                 conferir=_conferidor(tentativa),
@@ -465,6 +469,8 @@ def _tentativa(
     inicio: float,
     relogio: Callable[[], float],
     limite_taxa_bytes: int,
+    headers_extra: dict[str, str] | None,
+    range_inicial: bool,
     ao_responder: Callable[[dict[str, str]], None] | None,
     emitir: Callable[..., None],
     conferir: Callable[[], None],
@@ -473,7 +479,9 @@ def _tentativa(
 ) -> None:
     """Uma tentativa: GET (com Range se há parcial) até completar."""
     # Identity: Range/total valem sobre os bytes que guardamos.
-    headers: dict[str, str] = {"Accept-Encoding": "identity"}
+    # headers_extra: identidade do pedido (UA/Accept do app web
+    # no CDN); nunca credencial/URL assinada.
+    headers: dict[str, str] = {"Accept-Encoding": "identity", **(headers_extra or {})}
     _ultimo_status = [0]
     if codificado and buffer:
         # Resposta anterior veio codificada apesar do pedido: o
@@ -488,6 +496,10 @@ def _tentativa(
         headers["Range"] = f"bytes={len(buffer)}-"
         if etag:
             headers["If-Range"] = etag
+    elif range_inicial:
+        # Mesmo pedido do player oficial: Range desde o início
+        # (206 com Content-Range prova total; 200 também vale).
+        headers["Range"] = "bytes=0-"
     try:
         with cliente.stream("GET", url, headers=headers, timeout=pol.timeout_httpx()) as resposta:
             status = resposta.status_code

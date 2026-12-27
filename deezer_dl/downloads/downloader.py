@@ -174,7 +174,7 @@ def _ano_faixa(faixa: Faixa) -> str:
     if faixa.ano:
         return str(faixa.ano)
     trecho = (faixa.data or "")[:4]
-    return trecho if trecho.isdigit() else ""
+    return trecho if trecho.isdecimal() else ""
 
 
 def _colapsar_vazios(texto: str) -> str:
@@ -632,8 +632,17 @@ def _existentes_por_id(pasta: str) -> dict[str, str]:
                 continue
             caminho = os.path.join(raiz, nome)
             faixa_id = id_da_tag(caminho)
-            if faixa_id and faixa_id not in achados:
-                achados[faixa_id] = os.path.relpath(caminho, pasta)
+            if not faixa_id:
+                continue
+            relativo = os.path.relpath(caminho, pasta)
+            anterior = achados.get(faixa_id)
+            # Completa vence prévia do mesmo ID: a prévia .mp3
+            # ordena antes do .flac e entrava no M3U/retag no
+            # lugar da completa (devin PR #8).
+            if anterior is None or (
+                _arquivo_preview(os.path.join(pasta, anterior)) and not _arquivo_preview(caminho)
+            ):
+                achados[faixa_id] = relativo
     return achados
 
 
@@ -649,31 +658,51 @@ def nomes_m3u_colecao(
     colecao = _colecao_do_plano(plano)
     if not colecao:
         return []
-    por_id_resultado = {
-        r.faixa.id: os.path.relpath(r.caminho, plano.pasta) for r in resultados if r.caminho and not r.erro
-    }
-    faltam = [f for f in colecao if f.id not in por_id_resultado]
-    esperados: dict[str, str] = {}
+    # Fila por ID na ordem dos resultados: faixa repetida na
+    # playlist entra em cada posição, com o arquivo daquela
+    # ocorrência (devin PR #7); dict por ID + dedup omitia.
+    from collections import deque
+
+    fila_resultado: dict[str, deque[str]] = {}
+    for r in sorted(resultados, key=lambda item: item.posicao_lote or 0):
+        if r.caminho and not r.erro:
+            fila_resultado.setdefault(r.faixa.id, deque()).append(os.path.relpath(r.caminho, plano.pasta))
+    faltam = [f for f in colecao if f.id not in fila_resultado]
+    # Esperado por posição: repetida tem nome próprio (número da
+    # playlist); dict por ID fazia a 1ª ocorrência apontar p/ o
+    # arquivo da última.
+    esperados: dict[int, str] = {}
     if settings is not None:
-        for faixa in faltam:
+        for posicao, faixa in enumerate(colecao):
+            if faixa.id in fila_resultado:
+                continue
             nome_base = nome_arquivo(settings, faixa)
-            esperado = _existente(plano.pasta, nome_base, faixa.id) or _existente(
-                plano.pasta, f"{nome_base} [{faixa.id}]", faixa.id
+            # Pedido completo nunca resolve p/ prévia vizinha
+            # (devin PR #8): .mp3 prévia ordena antes do .flac.
+            reutilizavel = None if settings.preview else lambda caminho: not _arquivo_preview(caminho)
+            esperado = _existente(plano.pasta, nome_base, faixa.id, reutilizavel=reutilizavel) or _existente(
+                plano.pasta, f"{nome_base} [{faixa.id}]", faixa.id, reutilizavel=reutilizavel
             )
             if esperado:
-                esperados[faixa.id] = os.path.basename(esperado)
+                esperados[posicao] = os.path.basename(esperado)
     # Varredura por DEEZER_ID só p/ quem o nome esperado não resolveu
     # (arquivo renomeado/sufixado fora do padrão).
-    existentes = _existentes_por_id(plano.pasta) if any(f.id not in esperados for f in faltam) else {}
+    existentes = (
+        _existentes_por_id(plano.pasta)
+        if any(pos not in esperados for pos, f in enumerate(colecao) if f.id in {x.id for x in faltam})
+        else {}
+    )
     nomes: list[str] = []
-    for faixa in colecao:
+    for posicao, faixa in enumerate(colecao):
+        fila = fila_resultado.get(faixa.id)
         nome = (
-            por_id_resultado.get(faixa.id)
+            (fila.popleft() if fila else "")
             or plano.caminhos_colecao.get(faixa.id)
-            or esperados.get(faixa.id)
+            or esperados.get(posicao)
             or existentes.get(faixa.id, "")
         )
-        if nome and nome not in nomes and os.path.isfile(os.path.join(plano.pasta, nome)):
+        # Repetida entra repetida: é a ordem da playlist.
+        if nome and os.path.isfile(os.path.join(plano.pasta, nome)):
             nomes.append(nome)
     return nomes
 
@@ -918,7 +947,19 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     """
     usados: set[str] = set()
     ext = _extensao_padrao(settings)
-    elegivel = _elegivel_etiqueta_real(settings, plano)
+    # Reconhecer entrega etiquetada não exige pedido Hi-Res:
+    # avulsa em qualidade 2 com FLAC já na pasta [FLAC ...]
+    # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear
+    # pasta pela etiqueta real segue só Hi-Res.
+    elegivel = (
+        not settings.preview
+        and plano.tipo_destino == "album"
+        and "{quality_tag}" in settings.folder_format
+        # Álbum inteiro fora do Hi-Res não consolida variante:
+        # reaproveitar 1 faixa etiquetada dividia o álbum entre
+        # pastas (devin PR #41). Avulsa e Hi-Res seguem.
+        and (_elegivel_etiqueta_real(settings, plano) or not plano.album_completo)
+    )
 
     def reutilizavel(caminho: str) -> bool:
         # --force: existente da mesma faixa é o alvo a sobrescrever
@@ -1100,10 +1141,23 @@ def localizar_arquivos_existentes(
             prefixo = settings.multiple_disc_prefix.format(disc_number=faixa.disco or 1)
             subpasta_disco = _limpar_nome(prefixo)
         nome = nome_arquivo(settings, faixa)
+        # Prévia na pasta do plano não esconde a completa
+        # etiquetada: guarda a prévia e segue procurando
+        # completa (devin PR #8); sem completa, prévia vale.
+        previa_guardada: tuple[str, str] | None = None
         for raiz in pastas:
             pasta = os.path.join(raiz, subpasta_disco) if subpasta_disco else raiz
             for candidato_nome in (nome, f"{nome} [{faixa.id}]"):
-                achado = _existente(pasta, candidato_nome, faixa.id)
+                achado = _existente(
+                    pasta,
+                    candidato_nome,
+                    faixa.id,
+                    reutilizavel=lambda caminho: not _arquivo_preview(caminho),
+                )
+                if not achado and previa_guardada is None:
+                    previa = _existente(pasta, candidato_nome, faixa.id)
+                    if previa and (raiz == plano.pasta or id_da_tag(previa) == faixa.id):
+                        previa_guardada = (previa, raiz)
                 if not achado:
                     continue
                 if raiz != plano.pasta and id_da_tag(achado) != faixa.id:
@@ -1113,6 +1167,8 @@ def localizar_arquivos_existentes(
                 break
             if faixa.id in achados:
                 break
+        if faixa.id not in achados and previa_guardada is not None:
+            achados[faixa.id], raizes[faixa.id] = previa_guardada
         if faixa.id in achados:
             continue
         for raiz in pastas:
@@ -2111,13 +2167,13 @@ def baixar_faixa(
                 antigo_par = (tags_antigas.get(chave_par) or [""])[0]
                 numero_antigo, _, total_antigo = antigo_par.partition("/")
                 if (
-                    numero_antigo.strip().isdigit()
+                    numero_antigo.strip().isdecimal()
                     and chave_numero not in fornecidas
                     and chave_numero not in omitidas
                 ):
                     preservar[chave_numero] = [numero_antigo.strip()]
                 if (
-                    total_antigo.strip().isdigit()
+                    total_antigo.strip().isdecimal()
                     and chave_total not in fornecidas
                     and chave_total not in omitidas
                 ):

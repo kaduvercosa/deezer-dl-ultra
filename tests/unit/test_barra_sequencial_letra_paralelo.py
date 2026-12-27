@@ -155,7 +155,7 @@ def test_executar_plano_sequencial_barra_e_fim_da_letra(tmp_path, monkeypatch, c
         return resultados
 
     # Terminal vivo simulado: em pipe/log a barra não escreve.
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
     monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)

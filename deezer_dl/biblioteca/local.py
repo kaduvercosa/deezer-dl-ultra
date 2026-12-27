@@ -735,7 +735,7 @@ def organizar(
             erros.append(f"{caminho}: tags insuficientes (artista/álbum/título)")
             continue
         numero = _primeira(tags, "tracknumber").split("/")[0].strip()
-        numero_fmt = f"{int(numero):02d}" if numero.isdigit() else numero
+        numero_fmt = f"{int(numero):02d}" if numero.isdecimal() else numero
         ano = _primeira(tags, "date", "year")[:4]
         from deezer_dl.downloads.qualidade import etiqueta_pasta_de_rotulo, posto_qualidade
         from deezer_dl.tags.escrita import qualidade_do_comentario
@@ -1703,15 +1703,40 @@ def retag_agrupado(
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos and "no_genre_tag" not in omitir else []
 
-        def _ordem(caminho: str) -> tuple[int, int, str]:
+        # Ordem do álbum p/ contínua: disco primário + número
+        # relativo ao disco. Ordenar só por (disco, número)
+        # misturava escala local/global após --limit parcial e a
+        # repetição renumerava a faixa já contínua (devin #7/#41).
+        por_disco: Counter[int] = Counter()
+        for caminho_disco in caminhos:
+            disco_txt = _primeira(tags_por_arquivo[caminho_disco], "discnumber").split("/")[0].strip()
+            por_disco[int(disco_txt) if disco_txt.isdecimal() else 1] += 1
+        offsets: dict[int, int] = {}
+        acumulado = 0
+        for disco_ordenado in sorted(por_disco):
+            offsets[disco_ordenado] = acumulado
+            acumulado += por_disco[disco_ordenado]
+
+        def _ordem(
+            caminho: str,
+            _por_disco: Counter[int] = por_disco,
+            _offsets: dict[int, int] = offsets,
+        ) -> tuple[int, int, str]:
+            # Disco é a chave primária (lacuna no disco 1 não
+            # intercala com disco 2). Total maior que as faixas
+            # presentes no disco denuncia número já global
+            # (contínuo parcial): volta p/ relativo tirando o
+            # offset, mesmo quando o global cabe no disco
+            # (discos 2+5, global 3/7). Total igual = local.
             tags = tags_por_arquivo[caminho]
             disco = _primeira(tags, "discnumber").split("/")[0].strip()
-            numero = _primeira(tags, "tracknumber").split("/")[0].strip()
-            return (
-                int(disco) if disco.isdigit() else 1,
-                int(numero) if numero.isdigit() else 0,
-                caminho,
-            )
+            disco_num = int(disco) if disco.isdecimal() else 1
+            numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
+            numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+            total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+            if total_local > _por_disco.get(disco_num, 0):
+                numero -= _offsets.get(disco_num, 0)
+            return (disco_num, numero, caminho)
 
         ordenados = sorted(caminhos, key=_ordem)
         for posicao, caminho in enumerate(ordenados, 1):
@@ -1791,7 +1816,7 @@ def nomes_sugeridos(raiz: str, *, limite: int | None = None, workers: int = 1) -
         if not titulo:
             return None
         numero = _primeira(tags, "tracknumber").split("/")[0].strip()
-        prefixo = f"{int(numero):02d}. " if numero.isdigit() else ""
+        prefixo = f"{int(numero):02d}. " if numero.isdecimal() else ""
         sugerido = prefixo + titulo + os.path.splitext(caminho)[1].lower()
         return (caminho, sugerido) if sugerido != os.path.basename(caminho) else None
 
@@ -1923,10 +1948,13 @@ def comparar_catalogo(
     catalogo_normal = {_normal(c) for c in caminhos_catalogo}
     novos = sorted(c for c in caminhos_disco if _normal(c) not in catalogo_normal)
     raiz_normal = _normal(raiz if os.path.isdir(raiz) else os.path.dirname(raiz) or ".")
+    # Raiz do volume já termina em separador: "/"+sep="//" nunca
+    # casa e sumido sob "/" sumia do relatório (devin PR #7).
+    prefixo_raiz = raiz_normal if raiz_normal.endswith(os.sep) else raiz_normal + os.sep
     sumidos = sorted(
         c
         for c in caminhos_catalogo
-        if (_normal(c) == raiz_normal or _normal(c).startswith(raiz_normal + os.sep))
+        if (_normal(c) == raiz_normal or _normal(c).startswith(prefixo_raiz))
         and not os.path.isfile(os.path.expanduser(c))
     )
     formatos: Counter[str] = Counter(os.path.splitext(c)[1].lower().lstrip(".") for c in caminhos_disco)
@@ -1975,7 +2003,7 @@ def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None)
         nomes_artistas.append(artista or "(sem artista)")
         formatos[os.path.splitext(caminho)[1].upper().lstrip(".") or "?"] += 1
         ano = _primeira(tags, "date", "year")[:4]
-        if ano.isdigit():
+        if ano.isdecimal():
             anos[ano] += 1
         for genero in tags.get("genre", []):
             for parte in str(genero).split(";"):
