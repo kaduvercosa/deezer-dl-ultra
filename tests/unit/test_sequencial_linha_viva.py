@@ -129,7 +129,7 @@ def test_linha_viva_estreita_preserva_provedor_e_tempo():
     linha = _LinhaVivaEtapas(total=20)
     linha.provedor(3, "um título bem longo que não cabe na tela do celular", "Musixmatch", 15, agora=0.0)
     cortada = _truncar_visivel(linha.texto(agora=6.0), 37)
-    assert len(cortada) <= 37
+    assert len(cortada.replace("\033[0m", "")) <= 37
     assert "Musixmatch" in cortada and "6s de 15s" in cortada
 
 
@@ -313,3 +313,74 @@ def test_motor_traducao_google_nomeada_e_excecao_timeout(monkeypatch):
     except TimeoutError:
         pass
     assert etapas[-1] == "letra:timeout:Musixmatch:0.01"
+
+
+def test_truncar_estreito_preserva_etapa_provedor_tempo_contagem():
+    from deezer_dl.cli import _celulas
+
+    titulo = "Um Título Extremamente Longo Que Não Cabe No iPhone De Jeito Nenhum"
+    for largura in (79, 60, 48, 40, 37):
+        linha = _LinhaVivaEtapas(total=20)
+        linha.provedor(3, titulo, "Musixmatch", 15, agora=0.0)
+        linha.provedor(4, titulo, "LRCLIB", 15, agora=0.0)
+        cortada = _truncar_visivel(linha.texto(agora=6.0), largura - 1)
+        visivel = cortada.replace("\033[0m", "")
+        assert sum(_celulas(c) for c in visivel) <= largura - 1  # nunca última coluna
+        assert "Letra:" in cortada and "Musixmatch" in cortada
+        assert "6s de 15s" in cortada
+        if largura >= 48:  # em 32 etapa+tempo já ocupam a linha
+            assert "2 esperas" in cortada
+        assert "\n" not in cortada
+    # CJK conta 2 células; combinante/ZWJ não contam.
+    assert _celulas("歌") == 2 and _celulas("́") == 0 and _celulas("‍") == 0
+    cortada = _truncar_visivel("[*] Letra: Musixmatch · 6s de 15s · [01/03] " + "歌" * 40, 39)
+    assert sum(_celulas(c) for c in cortada) <= 39 and "Musixmatch" in cortada
+    # Com accent: cabeça intacta, provedor não cede p/ título.
+    linha = _LinhaVivaEtapas(total=3, accent_escape="\033[35m")
+    linha.provedor(1, titulo, "Musixmatch", 15, agora=0.0)
+    cortada = _truncar_visivel(linha.texto(agora=6.0), 39)
+    assert cortada.startswith("\033[35m[*] Letra:\033[0m")
+    assert "Musixmatch" in cortada and "6s de 15s" in cortada
+
+
+def test_fim_busca_encerra_espera_mas_mantem_timeout():
+    linha = _LinhaVivaEtapas(total=3)
+    linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
+    linha.encerrar_fonte(1)  # pré-busca terminou antes do áudio
+    assert linha.texto(agora=30.0) == ""  # sem espera fantasma
+    assert linha.postfix(1, agora=30.0) == ""
+    linha.timeout(1, "Um", "Musixmatch", 15, agora=30.0)
+    linha.encerrar_fonte(1)
+    assert "tempo esgotado (15s)" in linha.texto(agora=31.0)
+    assert linha.texto(agora=34.0) == ""  # timeout expira, nada volta
+
+
+def test_modo_demora_off_json_quiet_desliga_linha_viva(monkeypatch):
+    import io
+    import sys
+
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli.paths_mod, "eh_ios", lambda: True)
+    monkeypatch.setattr(sys, "stderr", io.StringIO())
+    for modo in ("off", "json", "quiet", "0"):
+        monkeypatch.setenv("ULTRA_CORE_DEMORA", modo)
+        assert cli._terminal_vivo() is False
+    monkeypatch.delenv("ULTRA_CORE_DEMORA")
+    assert cli._terminal_vivo() is True
+
+
+def test_linha_viva_flush_imediato_e_sem_spam(capsys, monkeypatch):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    linha = _LinhaVivaEtapas(total=2)
+    linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
+    linha.desenhar(agora=6.0)
+    err = capsys.readouterr().err
+    assert err.startswith("\r\033[K[*] Letra: Musixmatch")
+    assert "\n" not in err  # transitória, sem linha permanente
+    linha.desenhar(agora=6.0)
+    assert capsys.readouterr().err == ""  # mesmo texto: sem spam
+    linha.desenhar(agora=7.0)
+    assert "7s de 15s" in capsys.readouterr().err

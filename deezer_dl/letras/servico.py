@@ -538,6 +538,13 @@ def prebuscar_letra(
         # (sem renovar prazo de rede) p/ não descartar a reserva.
         folga = 2.0 if "total_budget" in extras_prazo else 0.0
         _aguardar_fio(fio, teto + folga, abandonar)
+    if etapa is not None:
+        # Pré-busca parou de esperar: provedor não fica fantasma na
+        # barra/linha até a entrega (timeout nomeado continua).
+        try:
+            etapa("letra:fim-busca")
+        except Exception:
+            pass
     if abandonar is not None and abandonar.is_set():
         return {"tipo": "abandonada"}
     if fio.is_alive():
@@ -686,6 +693,11 @@ def _buscar_e_gravar_uma_vez(
             # descartar a reserva por um fio ainda gravando.
             folga = 10.0 if "total_budget" in _kwargs_prazo(motor, teto) else 0.0
             _aguardar_fio(fio, teto + folga)
+        if etapa is not None and not fio.is_alive():
+            try:
+                etapa("letra:fim-busca")
+            except Exception:
+                pass
         if fio.is_alive():
             # Cancela o que está em voo; o fio daemon só escreve na
             # cópia temporária, nunca no caminho real nem no fallback.
@@ -1555,7 +1567,9 @@ def completar_letra(
         # transitório do provedor atual (letra:buscando:...) passa
         # na hora, p/ demora longa dizer onde está.
         if etapa is not None and (
-            not texto.startswith("letra:") or texto.startswith(("letra:buscando:", "letra:timeout:"))
+            not texto.startswith("letra:")
+            or texto.startswith(("letra:buscando:", "letra:timeout:"))
+            or texto == "letra:fim-busca"
         ):
             etapa(texto)
 

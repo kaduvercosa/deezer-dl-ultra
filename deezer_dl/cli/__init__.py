@@ -268,6 +268,18 @@ def _terminal_vivo() -> bool:
     argv = sys.argv[1:]
     if any(a in argv for a in ("--atalho", "--atalho-json", "--json", "--progress-json", "--quiet")):
         return False
+    # ULTRA_CORE_DEMORA manda também na linha de etapas: off desliga
+    # o vigia e a linha viva; json/quiet não ganham texto humano.
+    if (os.environ.get("ULTRA_CORE_DEMORA") or "").strip().lower() in {
+        "off",
+        "0",
+        "nao",
+        "não",
+        "false",
+        "json",
+        "quiet",
+    }:
+        return False
     try:
         import stat as _stat
 
@@ -293,8 +305,8 @@ def _largura_terminal() -> int:
 def _celulas(caractere: str) -> int:
     import unicodedata
 
-    if unicodedata.combining(caractere):
-        return 0
+    if unicodedata.combining(caractere) or unicodedata.category(caractere) in {"Mn", "Me", "Cf"}:
+        return 0  # combinante, variation selector, ZWJ: sem célula própria
     return 2 if unicodedata.east_asian_width(caractere) in {"W", "F"} else 1
 
 
@@ -332,8 +344,8 @@ def _truncar_visivel(texto: str, limite: int) -> str:
             return 7  # etapa/provedor/tempo da linha viva: nunca cede
         if seg.startswith("aguardando"):
             return 6
-        if seg.endswith(("faixas", "faixa", "esperas", "espera")):
-            return 5
+        if re.search(r"\d+ (?:faixas?|esperas?)$", seg.strip()):
+            return 5  # contagem; "baixando faixa" não é contagem
         if seg.endswith("%"):
             return 4
         if "/s" in seg:
@@ -342,29 +354,78 @@ def _truncar_visivel(texto: str, limite: int) -> str:
             return 2
         return 1
 
-    # Título cede primeiro; %/velocidade/ETA/contagem ficam inteiros.
-    # Sem espaço nem assim, campo inteiro cai por prioridade (bytes e
-    # serviço primeiro) -- número nunca é fatiado (646 não vira 646 K…).
-    titulo, essenciais = segmentos[0], segmentos[1:]
-    while essenciais and _largura(" · ".join([titulo, *essenciais])) > orcamento:
-        cauda = " · ".join(essenciais)
-        cabe_titulo = orcamento - _largura(cauda) - 4
-        if cabe_titulo >= 1:
-            corte = []
-            largura = 0
-            for caractere in titulo:
-                if largura + _celulas(caractere) > cabe_titulo:
-                    break
-                corte.append(caractere)
-                largura += _celulas(caractere)
-            titulo = "".join(corte).rstrip() + "…"
+    # Segmentos inteiros, nunca número fatiado: o título da faixa
+    # (``[01/03] ...``) cede primeiro; etapa/provedor (primeiro
+    # segmento da linha viva), tempo, contagem de esperas e % são
+    # protegidos e só caem se nem eles couberem sozinhos.
+    def _protegido(indice_seg: int, seg: str) -> bool:
+        if indice_seg == 0 and _eh_etapa(seg):
+            return True  # [*] Letra: Musixmatch
+        return _prioridade(seg) >= 4
+
+    def _eh_etapa(seg: str) -> bool:
+        # Linha viva: "[*] Letra: Musixmatch" (ou só o provedor após
+        # o accent "[*] Letra:"). "[*] Baixando [10/20]: título" e
+        # "[*] Aguardando: 2 esperas" são do vigia, não etapa.
+        texto_seg = seg.strip()
+        if re.search(r"\[\*\] (?:Letra|Capa|Tags):", cabeca):
+            return indice_seg_atual[0] == 0
+        return bool(re.match(r"^\[\*\] (?:Letra|Capa|Tags): ", texto_seg))
+
+    indice_seg_atual = [0]
+
+    def _eh_titulo(seg: str) -> bool:
+        texto_seg = seg.strip()
+        if _prioridade(texto_seg) >= 4:
+            return False  # contagem/%/tempo nunca é título
+        return bool(
+            re.match(r"^\[\d+/\d+\] ", texto_seg)
+            or re.match(r"^\[\*\] (?:\[\d+/\d+\] )?Baixando[^:]*: ", texto_seg)
+            or re.match(r"^\[\*\] \[\d+/\d+\] Baixando: ", texto_seg)
+        )
+
+    removidos = 0
+    while segmentos and _largura(" · ".join(segmentos)) > orcamento:
+        titulos = [i for i, seg in enumerate(segmentos) if _eh_titulo(seg)]
+        if titulos:
+            i = titulos[0]
+            outros = _largura(" · ".join(s for j, s in enumerate(segmentos) if j != i))
+            cabe = orcamento - outros - (3 if len(segmentos) > 1 else 0)
+            if cabe >= 4:
+                corte, largura = [], 0
+                for caractere in segmentos[i]:
+                    if largura + _celulas(caractere) > cabe - 1:
+                        break
+                    corte.append(caractere)
+                    largura += _celulas(caractere)
+                segmentos[i] = "".join(corte).rstrip() + "…"
+                break
+            comuns = []
+            for j, seg in enumerate(segmentos):
+                indice_seg_atual[0] = j
+                if j != i and not _protegido(j, seg):
+                    comuns.append(j)
+            if comuns:
+                pior = min(comuns, key=lambda j: _prioridade(segmentos[j]))
+                segmentos.pop(pior)
+                removidos += 1
+            else:
+                segmentos.pop(i)  # título inteiro cai antes do provedor
+                removidos += 1
+            continue
+        candidatos = []
+        for i, seg in enumerate(segmentos):
+            indice_seg_atual[0] = i
+            if not _protegido(i, seg):
+                candidatos.append(i)
+        if not candidatos:
             break
-        if len(essenciais) == 1 and _largura(essenciais[0]) <= orcamento:
-            titulo = ""
-            break
-        pior = min(range(len(essenciais)), key=lambda i: _prioridade(essenciais[i]))
-        essenciais.pop(pior)
-    resto = " · ".join([seg for seg in [titulo, *essenciais] if seg])
+        pior = min(candidatos, key=lambda i: _prioridade(segmentos[i]))
+        segmentos.pop(pior)
+        removidos += 1
+    resto = " · ".join(segmentos)
+    if removidos and "…" not in resto and _largura(resto) + 2 <= orcamento:
+        resto += " …"  # segmento omitido fica sinalizado
     if _largura(resto) > orcamento:
         corte = []
         largura = 0
@@ -669,6 +730,7 @@ class _EtapaViva:
     timeout_provedor: str = ""
     timeout_teto: float = 0.0
     timeout_ate: float = 0.0
+    encerrada: bool = False  # busca terminou: só timeout nomeado fica
 
 
 @dataclass
@@ -712,6 +774,8 @@ class _LinhaVivaEtapas:
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             item = self._item(indice, titulo, momento)
+            if item.encerrada and etapa != "Letra":
+                item.encerrada = False
             if item.etapa != etapa and not item.provedor:
                 item.etapa = etapa
                 item.inicio_etapa = momento
@@ -728,6 +792,7 @@ class _LinhaVivaEtapas:
                 item.inicio_fonte = momento
             item.etapa = "Letra"
             item.provedor = provedor
+            item.encerrada = False
             item.teto_fonte = max(0.0, float(teto or 0.0))
 
     def timeout(
@@ -744,6 +809,20 @@ class _LinhaVivaEtapas:
             if item.provedor == provedor:
                 item.provedor = ""
 
+    def encerrar_fonte(self, indice: int) -> None:
+        """Busca terminou (pré-busca/entrega): espera some na hora.
+
+        Sem isto o último provedor ficava registrado até a entrega
+        e a barra/linha anunciava espera que já tinha acabado.
+        Timeout nomeado ainda no prazo continua visível.
+        """
+        with _TRAVA_TERMINAL:
+            item = self._itens.get(indice)
+            if item is None or item.etapa != "Letra":
+                return
+            item.provedor = ""
+            item.encerrada = True
+
     def limpar(self, indice: int) -> None:
         with _TRAVA_TERMINAL:
             self._itens.pop(indice, None)
@@ -759,6 +838,8 @@ class _LinhaVivaEtapas:
                 continue
             if agora < item.timeout_ate:
                 devidos.append(item)
+            elif item.encerrada:
+                continue
             elif agora - (item.inicio_fonte or item.inicio_etapa) >= self.LIMIAR_S:
                 devidos.append(item)
         devidos.sort(key=lambda i: (i.inicio_etapa, i.indice))
@@ -2896,6 +2977,14 @@ def _executar_plano(
         if indice < 1 or indice > total:
             return
         nome = _nome_faixa(faixa)
+        if texto == "letra:fim-busca":
+            if not atalho and mostrar_linha_viva:
+                linha_viva.encerrar_fonte(indice)
+                if usar_barra and barra_sequencial.indice == indice - 1:
+                    barra_sequencial.definir_etapa(linha_viva.postfix(indice))
+                else:
+                    _desenhar_linha_viva()
+            return
         if texto.startswith(("letra:buscando:", "letra:timeout:")):
             # Transitório do provedor: terminal vira linha viva
             # (etapa/provedor/tempo) ou postfix da barra; Atalho já
