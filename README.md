@@ -83,7 +83,8 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   barra em linha própria e a viva logo abaixo, paralelo com
   viva agregada única no fim (pronta acima, viva embaixo);
   `sem resposta` aos ~18s, timeout `trocando de provedor`, tela
-  estreita descendo pela guia vertical sem cortar nada.
+  estreita descendo pela guia vertical sem cortar nada e sem
+  repetir índice/título da largada (só etapa/provedor/tempo).
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
   álbum e cascata de letras (motor único do lote) em paralelo
   sobrepostas ao download do áudio, entrega da letra fora do worker

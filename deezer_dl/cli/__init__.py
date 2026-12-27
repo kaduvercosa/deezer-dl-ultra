@@ -688,7 +688,7 @@ def _quebrar_viva(texto: str, largura: int) -> list[str]:
     return linhas or [bruto]
 
 
-def _apagar_bloco_transitorio() -> None:
+def _apagar_bloco_transitorio() -> bool:
     """Apaga TODAS as linhas físicas do bloco transitório.
 
     O cursor fica no fim da última linha escrita: apaga ela,
@@ -699,7 +699,7 @@ def _apagar_bloco_transitorio() -> None:
     with _TRAVA_TERMINAL:
         quantidade, _TRANSITORIA_LINHAS = _TRANSITORIA_LINHAS, 0
         if quantidade <= 0:
-            return
+            return False
         try:
             partes = ["\r\033[K"]
             for _ in range(quantidade - 1):
@@ -708,6 +708,7 @@ def _apagar_bloco_transitorio() -> None:
             sys.stderr.flush()
         except Exception:
             pass
+        return True
 
 
 def _escrever_bloco_transitorio(texto: str) -> None:
@@ -715,11 +716,14 @@ def _escrever_bloco_transitorio(texto: str) -> None:
     global _TRANSITORIA_LINHAS
     linhas = _quebrar_viva(texto, _largura_terminal())
     with _TRAVA_TERMINAL:
-        _apagar_bloco_transitorio()
+        apagou = _apagar_bloco_transitorio()
         if not linhas:
             return
         try:
-            sys.stderr.write("\r\033[K" + "\r\n".join(linhas))
+            # Apagar já deixou a 1ª linha limpa no col. 0; sem
+            # bloco anterior, o prefixo limpa a linha corrente.
+            prefixo = "" if apagou else "\r\033[K"
+            sys.stderr.write(prefixo + "\r\n".join(linhas))
             sys.stderr.flush()
             _TRANSITORIA_LINHAS = len(linhas)
         except Exception:
@@ -1047,7 +1051,10 @@ class _LinhaVivaEtapas:
     barra do áudio. Pré-busca de faixa futura não rouba a tela
     da faixa corrente no sequencial (``indice_atual``). Em tela
     estreita desce pela guia vertical sem cortar nada
+    Em tela estreita desce pela guia vertical sem cortar nada
     (``_quebrar_viva``) e a substituição apaga todas as linhas.
+    Sem índice/título duplicados: a largada/bloco já identificaram
+    a faixa; no paralelo só ``N esperas`` marca a ambiguidade.
     """
 
     total: int
@@ -1238,9 +1245,11 @@ class _LinhaVivaEtapas:
             rotulo = f"[{_spinner(momento)}] {item.etapa}:"
             if self.accent_escape:
                 rotulo = f"{self.accent_escape}{rotulo}\033[0m"
+            # Sem índice/título: a largada/bloco já identificaram
+            # (``[01/14] Baixando: Título``); a viva é só
+            # etapa/provedor/tempo/sem resposta. No paralelo, o
+            # mínimo p/ ambiguidade é a contagem de esperas.
             partes = [f"{rotulo} {self._trecho(item, momento)}"]
-            if item.titulo:
-                partes.append(f"[{item.indice:02d}/{self.total:02d}] {item.titulo}")
             faixas_esperando = len({i.indice for i in devidos})
             if faixas_esperando > 1:
                 partes.append(f"{faixas_esperando} esperas")

@@ -132,7 +132,8 @@ no fim (mais antiga/travada, pronta acima/viva embaixo, `N
 esperas`). `sem resposta` ~18s, timeout `trocando de provedor`
 (15s/fonte, 45s/faixa, Google Tradutor nomeado), quebra pela
 guia vertical sem cortar (79/60/48/40/37, CJK/combinantes,
-nunca última coluna, substituição apaga todas as físicas).
+nunca última coluna, substituição apaga todas as físicas), sem
+repetir índice/título da largada/bloco (paralelo só `N esperas`).
 Atalho/JSON/quiet sem viva; compatível ultra-core 0.10.6.
 
 ## Ao entregar

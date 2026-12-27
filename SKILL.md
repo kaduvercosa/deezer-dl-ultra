@@ -120,7 +120,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   paralelo agregada mais antiga/travada pronta acima/viva
   embaixo; quebra pela guia vertical sem cortar em
   79/60/48/40/37 CJK/combinantes, nunca última coluna,
-  substituição apaga todas as físicas; Atalho/JSON/quiet sem
+  substituição apaga todas as físicas, sem repetir índice/
+  título da largada/bloco (paralelo só `N esperas`);
+  Atalho/JSON/quiet sem
   viva; ultra-core 0.10.6 fallback).
   Provedor nomeado pelo wrapper do `MotorLetras`
   (`definir_etapa`/`_consultar_fonte`), sem depender de

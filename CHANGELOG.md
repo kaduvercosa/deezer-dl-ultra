@@ -17,7 +17,9 @@
   Árvore/viva em 40 colunas descem alinhadas pela guia vertical
   sem cortar nome/etapa/provedor/tempo/qualidade (testado
   79/60/48/40/37, CJK/combinantes, nunca última coluna;
-  substituição apaga todas as linhas físicas). Rótulo com
+  substituição apaga todas as linhas físicas), sem repetir
+  índice/título já na largada/bloco (só etapa/provedor/tempo/
+  sem resposta; paralelo só `N esperas`). Rótulo com
   accent só até o ``:``, Qualidade sem ramo Capa, Atalho/JSON/
   quiet limpos, compatível com ultra-core 0.10.6 do PyPI.
 

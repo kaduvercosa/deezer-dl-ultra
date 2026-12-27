@@ -60,7 +60,8 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    se a etapa continua; `sem resposta` aos ~18s, timeout
    `trocando de provedor` (15s/fonte, 45s/faixa, Google
    Tradutor nomeado), quebra pela guia vertical sem cortar
-   nome/etapa/provedor/tempo/qualidade. Atalho/JSON/quiet sem
+   etapa/provedor/tempo/qualidade e sem repetir índice/título
+   da largada/bloco (paralelo só `N esperas`). Atalho/JSON/quiet sem
    viva.
 4. **Entrega** — no paralelo, capa/letra fora do worker, sobreposta
    aos downloads seguintes; no sequencial a faixa fecha inteira
