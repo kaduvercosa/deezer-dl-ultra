@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- Letra: provedor traduzido vence a nativa (sem lançamento):
+  sincronizada com tradução humana de provedor externo (ex.:
+  LrcRed) tem prioridade sobre a nativa Deezer sincronizada
+  traduzida, que vence sincronizada sem tradução; Google só por
+  último, sem tradução humana. Original+tradução no mesmo
+  timestamp/campo LYRICS, COMMENT slot 07 com fonte/tradução,
+  ISRC/UPC na identidade, só sincronizadas; `--force` sobrescreve
+  com nível igual/melhor e nunca apaga/rebaixa a existente se o
+  provedor não achar válida. Vale direto/fila/retry/delegado/
+  Atalho/`lyrics`, painel de prioridade conciso.
+
 - Capa por edição e letra GraphQL traduzida (main, sem
   lançamento): sem `album_id`/UPC, a identidade da arte Deezer
   separa edições homônimas (mesma arte em outro tamanho agrupa);

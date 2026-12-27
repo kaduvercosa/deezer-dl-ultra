@@ -1,0 +1,309 @@
+"""Prioridade da letra traduzida (decisão Eduardo 2026-12-27).
+
+Sincronizada com tradução humana de provedor externo (ex.: LrcRed
+forçado) vence a nativa Deezer sincronizada traduzida, que vence
+sincronizada sem tradução; Google só por último, sem humana.
+Original+tradução no mesmo timestamp/campo LYRICS, COMMENT slot
+07 com fonte/tradução, ISRC/UPC na identidade, só sincronizadas,
+``--force`` sobrescreve com nível igual/melhor e nunca rebaixa a
+existente se o provedor não achar válida. Offline, sem rede.
+"""
+
+from __future__ import annotations
+
+import importlib
+
+import httpx
+from ultra_core.letras.engine import LyricsCandidate, LyricsEngine
+
+from deezer_dl.api.models import Faixa
+from deezer_dl.biblioteca.local import letra_embutida
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.letras import servico
+from deezer_dl.tags import escrita
+from tests.unit.test_modos import MP3
+
+DEEZER_BILINGUE = (
+    "[00:01.00]Hello deezer\n[00:01.00]Olá deezer\n[00:03.00]World deezer\n[00:03.00]Mundo deezer"
+)
+LRCRED_BILINGUE = (
+    "[00:01.00]Hello lrcred\n[00:01.00]Olá lrcred\n[00:03.00]World lrcred\n[00:03.00]Mundo lrcred"
+)
+SYNC_SEM = "[00:01.00]Hello sem traducao\n[00:03.00]World sem traducao"
+
+
+def _faixa() -> Faixa:
+    return Faixa(
+        id="42",
+        titulo="Música",
+        artista="Artista",
+        album="Álbum",
+        album_id="9",
+        numero=3,
+        duracao_segundos=200,
+        isrc="BRXXX2600001",
+        upc="123456789012",
+    )
+
+
+def _arquivo(tmp_path, *, letra: str = "", letra_origem: str = "") -> str:
+    caminho = str(tmp_path / "03. Música.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(
+        caminho,
+        _faixa(),
+        qualidade_real="MP3 128kbps",
+        letra=letra,
+        letra_origem=letra_origem,
+    )
+    return caminho
+
+
+def _candidata(texto: str, fonte: str, *, bilingue: bool = False, tipo: str = ""):
+    return LyricsCandidate(
+        texto,
+        fonte,
+        True,
+        language="en+pt" if bilingue else "en",
+        bilingual=bilingue,
+        translation_kind=tipo,
+    )
+
+
+class _ClienteNativo:
+    pode_buscar_letra = True
+
+    def __init__(self, texto: str, bilingue: bool):
+        self.texto = texto
+        self.bilingue = bilingue
+
+    def buscar_letra_detalhada(self, faixa_id):
+        return self.texto, True, self.bilingue, ()
+
+    def buscar_letra(self, faixa_id):
+        return self.texto, True
+
+
+def _motor(real, settings, provedores: dict):
+    motor = real.MotorLetras(settings=real.opcoes(settings), session=httpx.Client())
+    for nome, candidata in provedores.items():
+        setattr(motor, f"_provider_{nome}", lambda query, c=candidata: c)
+    return motor
+
+
+def test_matriz_acao_da_candidata():
+    real = importlib.reload(servico)
+    motor = object.__new__(real.MotorLetras)
+    motor.settings = real.opcoes(Settings())
+    deezer_humana = _candidata(DEEZER_BILINGUE, "Deezer", bilingue=True, tipo="humana")
+    lrcred_humana = _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")
+    sem = _candidata(SYNC_SEM, "LrcRed")
+    automatica = _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="automatica")
+    # Nativa traduzida: reserva (provedor humano ainda pode vencer).
+    assert motor._acao_da_candidata(deezer_humana, "_provider_deezer", True, False) == "reserva"
+    # Provedor humano vence qualquer reserva (nativa ou sem tradução).
+    assert motor._acao_da_candidata(lrcred_humana, "_provider_lrcred", True, True) == "entregar"
+    assert motor._acao_da_candidata(lrcred_humana, "_provider_lrcred", True, False) == "entregar"
+    # Sem tradução/automática não derruba reserva traduzida.
+    assert motor._acao_da_candidata(sem, "_provider_lrcred", True, True) == "seguir"
+    assert motor._acao_da_candidata(automatica, "_provider_lrcred", True, True) == "seguir"
+    # Sincronizada sem tradução de quem traduz: reserva p/ humana.
+    assert motor._acao_da_candidata(sem, "_provider_lrcred", True, False) == "reserva"
+    # Sem tradução querida nem automática: config manda, nativa entrega.
+    motor.settings = real.opcoes(Settings(lyrics_translation_lang="", lyrics_auto_translation=False))
+    assert motor._acao_da_candidata(deezer_humana, "_provider_deezer", False, False) == "entregar"
+
+
+def test_niveis_e_origem_registrada():
+    real = importlib.reload(servico)
+    assert real.nivel_letra("LrcRed", True, "humana") == 1
+    assert real.nivel_letra("Deezer", True, "humana") == 2
+    assert real.nivel_letra("LrcRed", True, "automatica") == 3
+    assert real.nivel_letra("Deezer", False, "") == 4
+    origem = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (1, "LrcRed", True)
+    # Outra combinação não cria barreira p/ esta saída.
+    assert real.nivel_origem_registrada(origem, "ttml", "arquivo") is None
+    # Sem sincronia não cria barreira contra sincronizada nova.
+    assert (
+        real.nivel_origem_registrada("Deezer · sem sincronização · lrc/embutida", "lrc", "embutida") is None
+    )
+
+
+def test_lrcred_traduzido_vence_deezer_traduzido_sem_google(tmp_path, monkeypatch):
+    real = importlib.reload(servico)
+    chamadas_google = []
+    monkeypatch.setattr(
+        LyricsEngine,
+        "_com_traducao_automatica",
+        lambda self, c, b=None: chamadas_google.append(c) or c,
+    )
+    settings = Settings(lyrics_providers="deezer,lrcred,betterlyrics")
+    consultas = []
+
+    def lrcred(query):
+        consultas.append((query.isrc, query.upc))
+        return _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")
+
+    motor = real.MotorLetras(settings=real.opcoes(settings), session=httpx.Client())
+    motor._provider_lrcred = lrcred
+    motor._provider_betterlyrics = lambda query: None
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["success"] and resultado["source"] == "LrcRed"
+    assert resultado["bilingual"] and resultado["translation_kind"] == "humana"
+    assert letra_embutida(caminho) == LRCRED_BILINGUE  # mesmo timestamp/campo
+    assert consultas == [("BRXXX2600001", "123456789012")]  # ISRC/UPC identidade
+    assert chamadas_google == []  # humana vence: Google nem entra
+    # Slot 07: fonte + tradução humana no mesmo campo.
+    assert resultado["origem_mesclada"].startswith("LrcRed · sincronizada")
+    assert "tradução humana no mesmo campo LYRICS, timestamps iguais" in resultado["origem_mesclada"]
+
+
+def test_deezer_traduzido_vence_sync_sem_e_google(tmp_path, monkeypatch):
+    real = importlib.reload(servico)
+    chamadas_google = []
+    monkeypatch.setattr(
+        LyricsEngine,
+        "_com_traducao_automatica",
+        lambda self, c, b=None: chamadas_google.append(c) or c,
+    )
+    settings = Settings(lyrics_providers="deezer,lrcred,betterlyrics")
+    motor = _motor(
+        real,
+        settings,
+        {
+            "lrcred": _candidata(SYNC_SEM, "LrcRed"),
+            "betterlyrics": _candidata(SYNC_SEM, "BetterLyrics"),
+        },
+    )
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    # Sem provedor humano válido, a reserva nativa traduzida entrega.
+    assert resultado["success"] and resultado["source"] == "Deezer"
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+    assert chamadas_google == []
+
+
+def test_google_so_ultimo_sem_humana(tmp_path, monkeypatch):
+    real = importlib.reload(servico)
+    chamadas_google = []
+
+    def google_fake(self, candidata, budget=None):
+        chamadas_google.append(candidata.source)
+        return _candidata(
+            "[00:01.00]Hello deezer\n[00:01.00]Olá google",
+            candidata.source,
+            bilingue=True,
+            tipo="automatica",
+        )
+
+    monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", google_fake)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    # Nenhuma humana: Google traduz a vencedora sincronizada, 1 vez.
+    assert chamadas_google == ["Deezer"]
+    assert resultado["success"] and resultado["translation_kind"] == "automatica"
+
+
+def test_force_sobrescreve_deezer_e_preserva_lrcred_sem_valida(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    origem_deezer = (
+        "Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE, letra_origem=origem_deezer)
+    motor = _motor(
+        real,
+        settings,
+        {"lrcred": _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")},
+    )
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["alterada"] and resultado["source"] == "LrcRed"
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+    # Idempotente sem --force: completa não rebusca nem rebaixa.
+    class MotorExplode:
+        def fetch_and_inject(self, *a, **k):  # pragma: no cover
+            raise AssertionError("não devia buscar")
+
+    resultado = real.completar_letra(settings, _faixa(), caminho, engine=MotorExplode())
+    assert resultado["ja_completa"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+    # --force sem provedor humano válido: LrcRed existente fica.
+    origem_lrcred = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho2 = _arquivo(tmp_path, letra=LRCRED_BILINGUE, letra_origem=origem_lrcred)
+    motor2 = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho2,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor2,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and resultado["ja_completa"]
+    assert not resultado["alterada"] and resultado["source"] == "LrcRed"
+    assert letra_embutida(caminho2) == LRCRED_BILINGUE
+    assert resultado["origem_mesclada"] == origem_lrcred
+
+
+def test_force_fallback_nativo_sem_traducao_nao_rebaixa(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    origem_lrcred = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=LRCRED_BILINGUE, letra_origem=origem_lrcred)
+    motor = _motor(real, settings, {"lrcred": None})
+    # Cascata só acha nativa sem tradução e o fallback idem: preserva.
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE

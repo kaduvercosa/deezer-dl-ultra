@@ -117,6 +117,17 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Provedor nomeado pelo wrapper do `MotorLetras`
   (`definir_etapa`/`_consultar_fonte`), sem depender de
   `on_provider` do núcleo novo nem duplicar com ele.
+- Prioridade da letra traduzida (2026-12-27, sem publicar):
+  sincronizada com tradução humana de provedor externo (ex.:
+  LrcRed) vence nativa Deezer sincronizada traduzida > sincronizada
+  sem tradução > Google por último sem humana; nativa traduzida
+  fica de reserva na cascata (`_acao_da_candidata`), mesmo
+  timestamp/campo LYRICS, COMMENT slot 07 fonte/tradução,
+  ISRC/UPC, só sincronizadas, `--force` sobrescreve nível
+  igual/melhor e nunca apaga/rebaixa existente sem provedor
+  válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente,
+  direto/fila/retry/delegado/Atalho/`lyrics`, painel conciso
+  `provedor traduzido > Deezer traduzido > sincronizada > Google`.
 - Linhas concisas/ajuda/`lyrics` (2026-12-27, sem publicar):
   demora/Estado/Letras/Qualidade/capa curtos sem repetir
   título/provedor/detalhe do COMMENT; toda flag do parser na
@@ -268,4 +279,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   aparelho/conta real.
 - 2026-12-26: design de download idêntico ao qobuz (ver desenho
   acima), testes em `tests/unit/test_download_identico_qobuz.py`.
+  Sem publicar/tag/wiki; aparelho/conta real pendentes.
+- 2026-12-27: prioridade provedor traduzido > nativa Deezer
+  traduzida > sincronizada sem tradução > Google (ver desenho
+  acima), testes em
+  `tests/unit/test_letra_provedor_traduzido_prioridade.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.

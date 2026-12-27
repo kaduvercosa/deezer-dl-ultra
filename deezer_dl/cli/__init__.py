@@ -12810,12 +12810,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Prioridade",
-                        "Deezer sincronizada > LrcRed > BetterLyrics > BiniLyrics > "
-                        "Musixmatch > Unison > LyricsPlus > SimpMusic > LRCLIB > "
-                        "KuGou > Megalobiz"
-                        if settings.only_synced_lyrics
-                        else "Deezer > LrcRed > BetterLyrics > BiniLyrics > Musixmatch > "
-                        "Unison > LyricsPlus > SimpMusic > LRCLIB > KuGou > Megalobiz",
+                        "provedor traduzido > Deezer traduzido > sincronizada > Google",
                     )
                 )
             _pares_letra.append(

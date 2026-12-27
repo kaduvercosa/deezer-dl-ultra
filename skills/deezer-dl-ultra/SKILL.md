@@ -67,7 +67,11 @@ instalado conhece.
   `false` explícito aceita sem sincronia); existente sem sincronia
   sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
   fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz
-  (toda flag com descrição curta). Tradução automática
+  (toda flag com descrição curta). Prioridade: provedor externo
+  sincronizado com tradução humana (ex.: LrcRed) > nativa Deezer
+  sincronizada traduzida > sincronizada sem tradução > Google por
+  último sem humana; `--force` sobrescreve nível igual/melhor e
+  nunca rebaixa existente sem provedor válido. Tradução automática
   **ligada por padrão neste programa**
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não
