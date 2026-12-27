@@ -3210,9 +3210,14 @@ async def baixar_plano(
             except Exception:
                 return False
 
-        _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or any(
-            _precisa_audio(i) for i in range(len(plano.faixas))
-        )
+        # Auditoria só quando há capa pendente p/ esperar (nunca em
+        # dry-run/sem busca) e fora do laço de eventos: ffprobe/
+        # decodificação em série não trava o tick (devin PR #44).
+        _vai_baixar_audio = False
+        if futuro_capas is not None and not futuro_capas.done() and not dry_run:
+            _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await asyncio.to_thread(
+                lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
+            )
         if futuro_capas is not None and not futuro_capas.done() and _vai_baixar_audio:
             # Capa primeiro, informação primeiro: etapa Capa do
             # primeiro item (Atalho/linha viva, sem poluir) e espera
