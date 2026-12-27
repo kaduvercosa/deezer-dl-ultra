@@ -8,9 +8,9 @@ Sem comando, abre a home; `dzdl <comando> --help` detalha cada um.
 
 - Catálogo: com ARL, gateway primeiro e API pública como fallback
   (`catalog_provider`); sem login, API pública.
-- Conta com login ARL (`dzdl login` com colagem oculta no
-  terminal -- caminho do a-Shell --, `--web` na porta 11113, ou
-  no desktop `--browser`/`--from-browser`) ou OAuth
+- Conta com login ARL (`dzdl login`: no a-Shell abre
+  deezer.com/login via `openurl` e cola o ARL oculto; no desktop
+  `--browser`/`--from-browser`/`--web`) ou OAuth
   oficial de desenvolvedor (`--oauth`, aplicativo próprio, só
   leitura): favoritos e playlists privadas. Ver [[Login]].
 - Com ARL, download completo conforme o plano da conta

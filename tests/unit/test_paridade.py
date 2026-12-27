@@ -251,7 +251,7 @@ def test_capa_playlist_agrupa_por_album(monkeypatch):
         _faixa(id="3", album_id="b"),
     ]
     capas = capa_mod.capas_do_plano(Settings(), object(), faixas)
-    assert sorted(chamadas) == ["a", "b"] and set(capas) == {"a", "b"}
+    assert sorted(chamadas) == ["a", "b"] and set(capas) == {"album:a", "album:b"}
 
 
 def test_capa_fallback_deezer(monkeypatch):

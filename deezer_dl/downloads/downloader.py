@@ -46,6 +46,7 @@ from ultra_core.qualidade import sondar_qualidade
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.constants import QUALITY_NAMES
 from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.capa import chave_capa
 from deezer_dl.downloads.qualidade import (
     QUALIDADE_HIRES,
     assinatura_audio,
@@ -2755,7 +2756,7 @@ async def baixar_plano(
             capa_abandonada = True
             plano.aviso_capa = "Capa: busca abandonada por demora"
 
-    def capa_do_album(album_id: str) -> tuple[bytes | None, str]:
+    def capa_do_album(faixa: Faixa) -> tuple[bytes | None, str]:
         nonlocal capa_necessaria
         capa_necessaria = True
         if futuro_capas is not None:
@@ -2780,13 +2781,13 @@ async def baixar_plano(
                 return capa, plano.capa_origem
             if capas:
                 plano.capas = capas
-            achada = capas.get(album_id)
+            achada = capas.get(chave_capa(faixa))
             if achada:
                 return achada
             if capas:
                 return next(iter(capas.values()))
             return capa, plano.capa_origem
-        return plano.capas.get(album_id, (capa, plano.capa_origem))
+        return plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
 
     def _etapa_da_faixa(indice: int, faixa: Faixa) -> Callable[[str], None] | None:
         if etapa is None:
@@ -2960,7 +2961,7 @@ async def baixar_plano(
     async def _entregar_letra(resultado: ResultadoItem) -> None:
         faixa = resultado.faixa
         indice = max(0, resultado.posicao_lote - 1)
-        capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+        capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
         if capa_faixa and settings.embed_art and not resultado.capa_origem:
             resultado.capa_origem = origem_capa
         apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
@@ -3029,7 +3030,7 @@ async def baixar_plano(
                 await _esperar_delay(indice, faixa)
                 if inicio is not None:
                     inicio(indice, faixa)
-                capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+                capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await asyncio.to_thread(
                     baixar_faixa,
@@ -3045,9 +3046,7 @@ async def baixar_plano(
                     etapa=_etapa_da_faixa(indice, faixa),
                     letra_no_worker=not pipeline,
                     forcar=plano.forcar,
-                    capa_pendente=(
-                        (lambda: capa_do_album(faixa.album_id)) if futuro_capas is not None else None
-                    ),
+                    capa_pendente=((lambda: capa_do_album(faixa)) if futuro_capas is not None else None),
                     progresso_download=_progresso_da_faixa(indice, faixa),
                     cancelar=evento_cancelar,
                     motor_letra=motor_letra,

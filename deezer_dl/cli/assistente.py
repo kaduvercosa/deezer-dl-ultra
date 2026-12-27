@@ -131,10 +131,17 @@ def executar(
             marcar(2)
             _etapa(2, "Login", settings.accent_color)
             if interativo_real:
-                emitir_linha("Métodos: browser (Playwright), from-browser (cookie instalado),", recuo=2)
-                emitir_linha("web (página local), arl (colar oculto), token, oauth, pular", recuo=2)
+                if login_mod.eh_ios_ashell():
+                    # iOS/a-Shell: sem Playwright/cookie/página local.
+                    emitir_linha("Métodos: arl (abre deezer.com/login, cola oculto),", recuo=2)
+                    emitir_linha("token, oauth, pular", recuo=2)
+                    metodos: tuple[str, ...] = ("arl", "token", "oauth", "pular")
+                else:
+                    emitir_linha("Métodos: browser (Playwright), from-browser (cookie instalado),", recuo=2)
+                    emitir_linha("web (página local), arl (colar oculto), token, oauth, pular", recuo=2)
+                    metodos = ("browser", "from-browser", "web", "arl", "token", "oauth", "pular")
                 metodo = perguntar("Método de login", "arl").strip().lower() or "arl"
-                if metodo not in ("browser", "from-browser", "web", "arl", "token", "oauth", "pular"):
+                if metodo not in metodos:
                     emitir_aviso(f"Método '{metodo}' não reconhecido: usando arl")
                     metodo = "arl"
                 if metodo != "pular":

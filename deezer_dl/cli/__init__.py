@@ -2051,10 +2051,10 @@ def _parser() -> argparse.ArgumentParser:
         help="entrar com ARL (navegador, cookie local ou colagem) ou OAuth oficial",
         epilog=(
             "Formas de entrar:\n"
-            "  dzdl login --browser            abre o navegador (Playwright) e captura o ARL\n"
-            "  dzdl login --from-browser       lê o ARL de um navegador já logado (browser-cookie3)\n"
-            "  dzdl login --web                página local em 127.0.0.1:11113 com campo mascarado\n"
-            "  dzdl login                      cola o ARL oculto no terminal (compatível com a-Shell)\n"
+            "  dzdl login --browser            desktop: navegador (Playwright) captura o ARL\n"
+            "  dzdl login --from-browser       desktop: lê o ARL de navegador já logado\n"
+            "  dzdl login --web                desktop: página local 127.0.0.1:11113 mascarada\n"
+            "  dzdl login                      cola o ARL oculto (a-Shell abre deezer.com/login)\n"
             "  dzdl login --oauth              OAuth oficial de desenvolvedor\n"
             "Detalhes: docs/LOGIN.md"
         ),
@@ -2067,7 +2067,7 @@ def _parser() -> argparse.ArgumentParser:
         const="chromium",
         default="",
         choices=["chromium", "firefox", "webkit"],
-        help="abre o navegador e captura o ARL (Playwright)",
+        help="desktop: abre o navegador e captura o ARL (Playwright)",
     )
     login.add_argument(
         "--from-browser",
@@ -2076,12 +2076,12 @@ def _parser() -> argparse.ArgumentParser:
         const="auto",
         default="",
         choices=["auto", "chrome", "chromium", "firefox", "edge", "brave", "opera", "vivaldi", "safari"],
-        help="lê o cookie ARL de navegador já logado",
+        help="desktop: lê o cookie ARL de navegador já logado",
     )
     login.add_argument(
         "--web",
         action="store_true",
-        help="subir página local guiada em 127.0.0.1:11113 para validar e salvar o ARL",
+        help="desktop: página local guiada em 127.0.0.1:11113 p/ colar o ARL",
     )
     login.add_argument(
         "--no-browser",
@@ -3072,7 +3072,9 @@ def _executar_plano(
             if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
                 conteudo = _capa_do_lote(cliente, capa_url, settings)
                 if conteudo:
-                    capas = {(plano.faixas[0].album_id or plano.faixas[0].id): (conteudo, "Deezer")}
+                    from deezer_dl.downloads.capa import chave_capa as _chave_capa_lote
+
+                    capas = {_chave_capa_lote(plano.faixas[0]): (conteudo, "Deezer")}
             if not capas and not plano.aviso_capa and not (cancelar is not None and cancelar.is_set()):
                 plano.aviso_capa = "Capa: nenhuma encontrada"
             return capas
@@ -5374,9 +5376,11 @@ def _cmd_auth(args: argparse.Namespace) -> int:
                 [("Sessão", "ausente", "login necessário p/ faixas completas")],
                 conclusao="Conta Deezer: sem login",
                 status_conclusao="atencao",
-                comando="dzdl login --browser",
+                comando="dzdl login" if login_mod.eh_ios_ashell() else "dzdl login --browser",
                 rotulo_comando="Para entrar",
-                sufixo_comando="(ou --from-browser, --web, --arl)",
+                sufixo_comando="(abre deezer.com/login; ARL oculto)"
+                if login_mod.eh_ios_ashell()
+                else "(ou --from-browser, --web, --arl)",
             ),
         )
         return 1
@@ -5886,14 +5890,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             else 'sem backend Blowfish -- instale: pip install "deezer-dl-ultra[crypto]"',
         ),
         (
-            "ok" if (tem_pw or tem_bc3) else "aviso",
+            "ok" if (login_mod.eh_ios_ashell() or tem_pw or tem_bc3) else "aviso",
             "Login navegador",
-            ", ".join(
+            "a-Shell: dzdl login abre deezer.com/login (openurl) e cola o ARL oculto"
+            if login_mod.eh_ios_ashell()
+            else ", ".join(
                 parte
                 for parte in (
                     "Playwright (--browser)" if tem_pw else "",
                     "browser-cookie3 (--from-browser)" if tem_bc3 else "",
-                    "página local (--web)",
+                    "página local (--web, desktop)",
                 )
                 if parte
             ),
@@ -9168,6 +9174,7 @@ def _capas_retroativas(
         return 0, []
     cliente = _cliente(args, settings)
     capas_por_album: dict[str, tuple[bytes | None, str]] = {}
+    travas_capas: dict = {}
     import threading
 
     trava_capas = threading.Lock()
@@ -9176,22 +9183,19 @@ def _capas_retroativas(
         caminho, faixa_id = candidato
         try:
             faixa = cliente.faixa(faixa_id)
-            chave = faixa.album_id or faixa.id
-            with trava_capas:
-                capa, origem = capas_por_album.get(chave, (None, ""))
-                conhecida = chave in capas_por_album
-            if not conhecida:
-                # Mesma prioridade do download: Apple HQ primeiro,
-                # capa do Deezer só como última opção.
-                import dataclasses
+            import dataclasses
 
-                from deezer_dl.downloads.capa import buscar_capa_album
+            from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
 
-                capa, origem = buscar_capa_album(
-                    dataclasses.replace(settings, embed_art=True), cliente, [faixa]
-                )
-                with trava_capas:
-                    capas_por_album[chave] = (capa, origem)
+            # Álbum busca uma vez e reaproveita em todas as faixas,
+            # mesmo em paralelo (single-flight por álbum).
+            capa, origem = buscar_uma_vez(
+                capas_por_album,
+                travas_capas,
+                trava_capas,
+                chave_capa(faixa),
+                lambda: buscar_capa_album(dataclasses.replace(settings, embed_art=True), cliente, [faixa]),
+            )
             if not capa:
                 return (
                     caminho,
@@ -9312,6 +9316,7 @@ def _tags_catalogo_retroativas(
         return resultado
 
     capas_cache: dict[str, tuple[bytes | None, str]] = {}
+    travas_capas_cache: dict = {}
 
     def _album_info(album_id: str) -> tuple[object, str]:
         """``(info, erro)``: falha de consulta ≠ álbum sem metadados.
@@ -9335,27 +9340,28 @@ def _tags_catalogo_retroativas(
         return info, erro
 
     def _capa_album(faixa: object) -> tuple[bytes | None, str]:
-        chave = str(getattr(faixa, "album_id", "") or getattr(faixa, "id", ""))
-        with trava_album:
-            if chave in capas_cache:
-                return capas_cache[chave]
-        capa: bytes | None = None
-        origem = ""
-        try:
-            import dataclasses
+        import dataclasses
 
-            from deezer_dl.downloads.capa import buscar_capa_album
+        from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
 
-            capa, origem = buscar_capa_album(
-                dataclasses.replace(settings, embed_art=True),
-                cliente_real,
-                [faixa],  # type: ignore[list-item]
-            )
-        except Exception:
-            capa, origem = None, ""
-        with trava_album:
-            capas_cache[chave] = (capa, origem)
-        return capa, origem
+        def _buscar() -> tuple[bytes | None, str]:
+            try:
+                return buscar_capa_album(
+                    dataclasses.replace(settings, embed_art=True),
+                    cliente_real,
+                    [faixa],  # type: ignore[list-item]
+                )
+            except Exception:
+                return None, ""
+
+        # Uma busca por álbum mesmo em paralelo (single-flight).
+        return buscar_uma_vez(
+            capas_cache,
+            travas_capas_cache,
+            trava_album,
+            chave_capa(faixa),  # type: ignore[arg-type]
+            _buscar,
+        )
 
     def buscar(candidato: tuple[str, str]) -> tuple[str, object, str, str, str]:
         caminho, faixa_id = candidato

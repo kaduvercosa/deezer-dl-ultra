@@ -181,7 +181,7 @@ reflete; só reinstale se o `pyproject.toml` mudar).
 ## Uso rápido
 
 ```sh
-dzdl login          # cola o ARL oculto (a-Shell idem); desktop: --browser/--web
+dzdl login          # a-Shell: abre deezer.com/login, cola ARL oculto; desktop: --browser/--web
 dzdl auth
 dzdl search "daft punk"
 dzdl dl https://www.deezer.com/br/album/302127

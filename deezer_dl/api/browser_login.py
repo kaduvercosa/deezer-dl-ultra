@@ -20,8 +20,10 @@ isso há três caminhos claros:
 3. **``executar_login_web``** (``dzdl login --web``): sobe uma página local
    em ``http://127.0.0.1:11113/`` com botão para abrir o login do Deezer,
    passo a passo curto e campo mascarado (``type="password"`` + nonce CSRF)
-   que valida e grava a sessão localmente — funciona sem Playwright, inclusive
-   no a-Shell/iPhone com colagem manual.
+   que valida e grava a sessão localmente — desktop, sem Playwright.
+   No iOS/a-Shell não é caminho (localhost/F12 inviáveis): lá o
+   ``dzdl login`` abre deezer.com/login via ``openurl`` e cola o
+   ARL oculto no terminal.
 
 Nenhum método automa/preenche senhas, contorna CAPTCHA ou ecoa o ARL.
 """
