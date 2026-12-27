@@ -675,3 +675,52 @@ def test_json_fonte_so_nome_e_agora_rotulo_qobuz(tmp_path, monkeypatch):
     estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho)
     assert (estado, fonte) == ("gravada", "LrcRed")
     assert cli._meta_letra_arquivo(Settings(), caminho, fonte) == ("BILINGUAL · sincronizadas · via LrcRed")
+
+
+def test_force_ambos_formatos_orcamento_dividido(tmp_path, monkeypatch):
+    """Devin #45: 1ª combinação não consome o prazo das outras."""
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_format="ambos")
+    tempos = []
+
+    def cascata_fake(settings_, faixa, caminho, **kwargs):
+        tempos.append(kwargs.get("tempo_maximo") or 0)
+        return {
+            "success": True,
+            "source": "Deezer",
+            "synchronized": True,
+            "bilingual": True,
+            "translation_kind": "humana",
+            "language": "en+pt",
+            "lyrics_format": settings_.lyrics_format,
+            "lyrics_location": settings_.lyrics_location,
+        }
+
+    monkeypatch.setattr(real, "buscar_e_gravar", cascata_fake)
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(settings, _faixa(), caminho, force=True)
+    assert resultado["success"]
+    assert len(tempos) == 2  # LRC e TTML, nenhuma pulada por prazo
+    assert tempos[0] <= real.TEMPO_MAXIMO_LETRA_S / 2 + 1
+    assert tempos[1] > 0
+
+
+def test_lyrics_parcial_quando_saida_pedida_falta(tmp_path, monkeypatch):
+    """Devin #45: gravada parcial não informa sucesso total."""
+    import argparse
+
+    from deezer_dl import cli
+
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM)
+    monkeypatch.setattr(
+        servico,
+        "completar_letra",
+        lambda *a, **k: {
+            "alterada": True,
+            "source": "Deezer",
+            "origem_mesclada": "Deezer · sincronizada · lrc/embutida",
+            "ausente_restante": True,
+        },
+    )
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho)
+    assert estado == "parcial" and "faltam saídas" in motivo

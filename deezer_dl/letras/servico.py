@@ -2046,8 +2046,12 @@ def completar_letra(
             # Só as combinações alvo recebem gravação: passar a matriz
             # completa sobrescrevia saída existente (ex.: letra embutida
             # editada à mão) ao completar só o .lrc (review devin PR #7).
-            for formato_alvo, local_alvo, exigir in alvos:
-                restante = prazo_cascata - time.monotonic()
+            for indice_alvo, (formato_alvo, local_alvo, exigir) in enumerate(alvos):
+                # Orçamento dividido entre combinações restantes: a
+                # primeira não consome o prazo inteiro e a reserva
+                # entregue no limite ainda grava as outras saídas
+                # (devin PR #45, LRC+TTML com --force).
+                restante = (prazo_cascata - time.monotonic()) / (len(alvos) - indice_alvo)
                 if restante <= 0:
                     break
                 parcial = dataclasses.replace(

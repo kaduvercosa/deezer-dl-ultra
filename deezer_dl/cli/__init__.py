@@ -9186,7 +9186,12 @@ def _processar_letra_arquivo(
             # Só o nome do provedor: JSON ``fonte`` estável; o
             # bloco ``Agora`` lê a origem do COMMENT p/ o rótulo
             # do qobuz (``BILINGUAL · sincronizadas · via LrcRed``).
-            return "gravada", str(resultado_letra.get("source") or "provedor")
+            fonte_gravada = str(resultado_letra.get("source") or "provedor")
+            if resultado_letra.get("ausente_restante"):
+                # Sucesso parcial não vira sucesso total: saída
+                # pedida continua faltando (devin PR #45).
+                return "parcial", f"letra gravada ({fonte_gravada}), mas faltam saídas pedidas"
+            return "gravada", fonte_gravada
         auditoria = auditar_letra(settings, caminho)
         estado_letra = auditoria.estado
         origem_registrada = auditoria.origem
