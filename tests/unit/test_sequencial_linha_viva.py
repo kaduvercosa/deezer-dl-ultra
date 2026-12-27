@@ -562,3 +562,35 @@ def test_viva_apple_andando_com_laco_do_plano_bloqueado(tmp_path, monkeypatch, c
     assert tempos and max(tempos) >= 2, tempos  # contador andou, não congelou
     quadros = set(re.findall(r"\[([|/\\-])\] Capa: Apple", err))
     assert len(quadros) >= 3, quadros  # spinner girou
+
+
+def test_aviso_capa_agrega_fallback_e_reserva_playlist():
+    from deezer_dl import cli
+    from deezer_dl.cli.atalho import _letra_curta
+
+    # Playlist com vários álbuns: um aviso só, motivos e contagem
+    # -- antes só o primeiro fallback aparecia, o resto era mudo.
+    capas = {
+        "a": (b"x", "Deezer (Apple: sem resposta em 15s)"),
+        "b": (b"y", "Deezer (Apple: sem correspondência)"),
+        "c": (b"z", "Apple Music HQ"),
+    }
+    aviso = cli._aviso_capa_busca(capas, [])
+    assert aviso == "Capa: Deezer · Apple: sem resposta em 15s; sem correspondência (2 álbuns)"
+    # Reserva Deezer da playlist após Apple tentada também avisa.
+    assert (
+        cli._aviso_capa_busca({"a": (b"x", "Deezer")}, [], reserva_deezer=True, apple_tentada=True)
+        == "Capa: Deezer · Apple: sem capa utilizável"
+    )
+    # Deezer como fonte escolhida: reserva não é fallback, sem aviso.
+    assert cli._aviso_capa_busca({"a": (b"x", "Deezer")}, [], reserva_deezer=True) == ""
+    # Abandono soma ao fallback entregue, sem esconder o motivo.
+    assert cli._aviso_capa_busca(capas, ["Capa: busca abandonada por demora"]).endswith(
+        "; busca abandonada por demora"
+    )
+    assert cli._aviso_capa_busca({}, []) == "Capa: nenhuma encontrada"
+    # Letra Deezer bilíngue curta no Atalho/resumo, qualquer grafia.
+    assert _letra_curta("Deezer · sincronizada · tradução humana no mesmo campo LYRICS") == (
+        "Deezer sincronizada bilíngue"
+    )
+    assert _letra_curta("Deezer · sincronizadas · BILINGUAL") == "Deezer sincronizada bilíngue"

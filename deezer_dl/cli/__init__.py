@@ -3338,6 +3338,53 @@ def _capa_do_lote(
     return resultado.get("conteudo")
 
 
+def _aviso_capa_busca(
+    capas: dict[str, tuple[bytes, str]],
+    avisos: list[str],
+    *,
+    reserva_deezer: bool = False,
+    apple_tentada: bool = False,
+) -> str:
+    """Aviso único e conciso da capa: fallback nunca em silêncio.
+
+    Sem ramo Capa na árvore (qobuz): Apple vencida/recusada vira
+    ``Capa: Deezer · Apple: <motivo>`` uma vez só, agregando os
+    álbuns do lote (playlist com vários fallbacks não avisa só o
+    primeiro nem repete linha por álbum). Reserva da playlist
+    (imagem Deezer do lote) também é fallback quando a Apple foi
+    tentada e nenhuma capa de álbum veio -- antes ela entrava
+    muda. Abandono por demora/cancelamento soma ao motivo, sem
+    esconder o fallback já entregue.
+    """
+    motivos: list[str] = []
+    for _conteudo, origem in capas.values():
+        if origem.startswith("Deezer (Apple:"):
+            motivo = origem[len("Deezer (Apple:") :].rstrip(")").strip()
+            if motivo and motivo not in motivos:
+                motivos.append(motivo)
+    fallbacks = sum(1 for _c, origem in capas.values() if origem.startswith("Deezer (Apple:"))
+    partes: list[str] = []
+    if motivos:
+        detalhe = "; ".join(motivos[:2])
+        if len(motivos) > 2:
+            detalhe += f"; +{len(motivos) - 2} motivos"
+        if fallbacks > 1:
+            detalhe += f" ({fallbacks} álbuns)"
+        partes.append(f"Capa: Deezer · Apple: {detalhe}")
+    elif reserva_deezer and apple_tentada:
+        partes.append("Capa: Deezer · Apple: sem capa utilizável")
+    for aviso in avisos:
+        limpo = str(aviso or "").strip()
+        if limpo and limpo not in partes:
+            # ``Capa: busca abandonada...`` soma sem repetir rótulo.
+            partes.append(limpo if not partes else limpo.removeprefix("Capa: "))
+    if partes:
+        return "; ".join(partes)
+    if not capas:
+        return "Capa: nenhuma encontrada"
+    return ""
+
+
 def _executar_plano(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
@@ -3418,17 +3465,7 @@ def _executar_plano(
                 # não cortar a Apple HQ por ela (devin PR #47).
                 reserva_externa=playlist and bool(capa_url),
             )
-            if avisos_capa and not plano.aviso_capa:
-                plano.aviso_capa = avisos_capa[0]
-            if not plano.aviso_capa:
-                # Sem ramo Capa na árvore (qobuz): fallback da Apple
-                # para o Deezer e ausência de capa avisam uma vez só,
-                # com o motivo, nunca em silêncio.
-                for _conteudo, origem_capa in capas.values():
-                    if origem_capa.startswith("Deezer (Apple:"):
-                        motivo = origem_capa[len("Deezer (Apple:") :].rstrip(")").strip()
-                        plano.aviso_capa = f"Capa: Deezer · Apple: {motivo}"
-                        break
+            reserva_deezer = False
             if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
                 from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
 
@@ -3438,8 +3475,19 @@ def _executar_plano(
                     from deezer_dl.downloads.capa import chave_capa as _chave_capa_lote
 
                     capas = {_chave_capa_lote(plano.faixas[0]): (conteudo, "Deezer")}
-            if not capas and not plano.aviso_capa and not (cancelar is not None and cancelar.is_set()):
-                plano.aviso_capa = "Capa: nenhuma encontrada"
+                    reserva_deezer = True
+            if not plano.aviso_capa and not (cancelar is not None and cancelar.is_set()):
+                # Sem ramo Capa na árvore (qobuz): fallback da Apple
+                # p/ Deezer (álbum ou reserva da playlist), abandono
+                # e ausência de capa avisam uma vez só, com motivo.
+                from deezer_dl.downloads.capa import ordem_fontes
+
+                plano.aviso_capa = _aviso_capa_busca(
+                    capas,
+                    avisos_capa,
+                    reserva_deezer=reserva_deezer,
+                    apple_tentada="apple" in ordem_fontes(settings),
+                )
             # Busca da capa acabou: a viva Capa: Apple sai e a
             # próxima etapa (áudio/letra) assume o bloco.
             try:

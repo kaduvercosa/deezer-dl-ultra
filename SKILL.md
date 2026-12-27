@@ -320,3 +320,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   a-Shell) e tick da etapa antes do vigia de demora, teste em
   `tests/unit/test_sequencial_linha_viva.py`. Sem
   publicar/tag/wiki; validar no aparelho após Pull.
+
+- Aviso de capa único agregando fallbacks do lote (reserva da
+  playlist inclusa) e letra Deezer bilíngue curta
+  (``Deezer sincronizada bilíngue``) em qualquer grafia da
+  origem, testes em `tests/unit/test_sequencial_linha_viva.py`.
