@@ -14,6 +14,8 @@ import os
 import re
 import time
 
+import pytest
+
 from deezer_dl import cli
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.letras import servico
@@ -141,3 +143,56 @@ def test_fallback_nativa_em_cache_apos_prazo_vencido(tmp_path, monkeypatch):
     assert letra_embutida(caminho) == "verso plano do Deezer"
     # Cache usado: nenhuma nova requisição depois do prazo.
     assert chamadas == []
+
+
+def test_ttml_tempo_comentado_nao_e_sincronia():
+    comentado = (
+        "<tt><body><div><!-- <p begin='00:00:30.000'>x</p> --><p>verso sem tempos</p></div></body></tt>"
+    )
+    assert not servico.texto_sincronizado(comentado, "ttml")
+    # Duração também ignora o tempo comentado.
+    assert servico._letra_cabe_na_duracao(comentado, 10)
+    ativo = comentado.replace("<!-- ", "").replace(" -->", "")
+    assert servico.texto_sincronizado(ativo, "ttml")
+
+
+def test_motor_proprio_fecha_mesmo_com_falha_na_gravacao(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    fechados = []
+
+    class MotorFake:
+        def nativa_em_cache(self, faixa_id):
+            return "verso plano", False
+
+        def close(self):
+            fechados.append("motor")
+
+    monkeypatch.setattr(
+        servico,
+        "criar_motor",
+        lambda settings, cliente=None: (
+            MotorFake(),
+            type("S", (), {"close": lambda self: fechados.append("sessao")})(),
+        ),
+    )
+    monkeypatch.setattr(
+        servico,
+        "buscar_e_gravar",
+        lambda *a, **k: {"success": False, "source": None},
+    )
+
+    def gravar_falha(*a, **k):
+        raise OSError("pasta sem permissão de escrita")
+
+    monkeypatch.setattr(servico, "gravar_letra_nativa", gravar_falha)
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            return "verso plano", False
+
+    settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
+    with pytest.raises(OSError):
+        servico.completar_letra(settings, _faixa(), caminho, cliente=Cliente())
+    assert fechados == ["motor", "sessao"]
