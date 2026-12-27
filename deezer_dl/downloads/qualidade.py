@@ -166,7 +166,7 @@ _ROTULOS_PEDIDOS = {
     0: "MP3 128 kbps",
     1: "MP3 320 kbps",
     2: "FLAC",
-    3: "FLAC Hi-Res (teto 24bit/192kHz)",
+    3: "Hi-Res (teto 24/192)",
 }
 
 
@@ -222,14 +222,36 @@ def aviso_fallback(
     if posto >= qualidade_pedida:
         return ""
     if qualidade_pedida == QUALIDADE_HIRES and posto == 2:
-        texto = (
-            f"fallback: pedido {pedida}, entregue {qualidade_real} (sem Hi-Res provado; causa não provada)"
-        )
+        texto = f"fallback: pedido {pedida}, entregue {qualidade_real} · sem Hi-Res provado"
     else:
-        texto = f"fallback: pedido {pedida}, entregue {qualidade_real} (causa não provada)"
+        texto = f"fallback: pedido {pedida}, entregue {qualidade_real}"
     if motivo:
-        texto += f"; motivo: {motivo}"
+        texto += f" · motivo: {motivo}"
     return texto
+
+
+def aviso_curto(aviso: str, qualidade_real: str = "") -> str:
+    """Aviso p/ a linha do terminal/Atalho, sem repetir o já mostrado.
+
+    O ramo ``Qualidade`` e o resumo já dizem a qualidade real
+    entregue: o aviso curto fica só com pedido/motivo/faixa
+    substituta. O aviso completo continua em ``ResultadoItem.aviso``
+    (JSON/eventos/canário).
+    """
+    texto = " ".join(str(aviso or "").split()).strip()
+    if qualidade_real:
+        texto = texto.replace(f", entregue {qualidade_real}", "")
+    texto = texto.replace(" (sem Hi-Res provado; causa não provada)", " · sem Hi-Res provado")
+    texto = texto.replace(" (causa não provada)", "")
+    texto = texto.replace("; motivo:", " · motivo:")
+    texto = re.sub(
+        r"faixa substituta entregue pelo Deezer \(pedida ([^,]+), entregue ([^)]+)\); "
+        r"nome/tags/pasta são da faixa pedida -- confira se é a mesma gravação",
+        r"faixa substituta do Deezer (pedida \1, entregue \2) · confira a gravação",
+        texto,
+    )
+    texto = texto.replace("fallback de formato registrado:", "fallback de formato:")
+    return texto.strip(" ;·")
 
 
 def etiqueta_pasta(qualidades: Iterable[QualidadeReal | None]) -> str:

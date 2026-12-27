@@ -101,7 +101,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   doctor; cascata e nativa sem sincronia (e TTML sem tempos)
   descartadas mesmo em saída ausente em todo caminho
   (direto/fila/retry/delegado/Atalho/retroativo/force), existente
-  preservada, resumo/Atalho/COMMENT verdadeiros; `false` explícito
+  preservada, resumo/Atalho/COMMENT verdadeiros; existente sem
+  sincronia (plana/metadata/manual) sobe p/ sincronizada válida no
+  mesmo campo/config (incompleto/`lyrics`/`--force`), sem ela fica
+  intacta; `false` explícito
   é opt-out respeitado e completar nunca sobrescreve. Compatível
   com ultra-core antigo (sem chave comum/`OpcoesLetra` novo) e novo
   (sem duplicar local/comum). Índice exibido é posição/total do
@@ -114,6 +117,14 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Provedor nomeado pelo wrapper do `MotorLetras`
   (`definir_etapa`/`_consultar_fonte`), sem depender de
   `on_provider` do núcleo novo nem duplicar com ele.
+- Linhas concisas/ajuda/`lyrics` (2026-12-27, sem publicar):
+  demora/Estado/Letras/Qualidade/capa curtos sem repetir
+  título/provedor/detalhe do COMMENT; toda flag do parser na
+  home/`--help` com descrição curta (inventário em teste, larguras
+  79/60/48/40/37, accent só comando/flag/rótulo); `lyrics` igual
+  ao qobuz em flags/painel/bloco/resumo (aliases pt mantidos,
+  `--watch`/`--no-undo`/`--undo-list`/`--undo-force`), índice da
+  leva, artista-título com explícito, sem caminho/`[+]`.
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),

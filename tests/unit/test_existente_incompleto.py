@@ -126,7 +126,8 @@ def _letra_fake(monkeypatch, *, sincronizada: bool = True, fonte: str = "LRCLIB"
         texto = LETRA_SYNC if sincronizada else LETRA_SEM_SYNC
         local = getattr(settings, "lyrics_location", "embutida")
         if local in ("arquivo", "ambos"):
-            with open(caminho.rsplit(".", 1)[0] + ".lrc", "w", encoding="utf-8") as fh:
+            ext = ".ttml" if getattr(settings, "lyrics_format", "lrc") == "ttml" else ".lrc"
+            with open(caminho.rsplit(".", 1)[0] + ext, "w", encoding="utf-8") as fh:
                 fh.write(texto)
         if local in ("embutida", "ambos"):
             escrita.gravar_valores(caminho, {"LYRICS": [texto]})
@@ -294,7 +295,7 @@ def test_letra_sincronizada_nao_regride_nem_com_force(tmp_path, monkeypatch):
     assert "letra sincronizada mantida" in resultado.detalhe_estado
 
 
-def test_letra_manual_mantida_sem_force_e_lyrics_force_troca(tmp_path, monkeypatch):
+def test_letra_manual_sem_sincronia_sobe_por_sincronizada(tmp_path, monkeypatch):
     _letra_fake(monkeypatch, sincronizada=True)
     settings = _settings(tmp_path)
     faixa = _faixa()
@@ -308,11 +309,12 @@ def test_letra_manual_mantida_sem_force_e_lyrics_force_troca(tmp_path, monkeypat
         capa_origem="Apple HQ 3000×3000",
         destino_reservado=caminho,
     )
-    assert resultado.estado == "existente preservado"
-    assert "preservado letra sem sincronia" in resultado.detalhe_estado
-    assert "lyrics --force" in resultado.detalhe_estado
-    estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
-    assert estado == "gravada" and fonte == "LRCLIB"
+    # Plana manual + sincronizada na cascata: download existente
+    # incompleto completa trocando pela sincronizada, sem --force.
+    assert resultado.estado == "existente completado"
+    assert "letra LRCLIB" in resultado.detalhe_estado
+    estado, _fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
+    assert estado in ("gravada", "existente")
     from deezer_dl.biblioteca.local import letra_embutida
 
     assert LETRA_SYNC in letra_embutida(caminho)
@@ -450,7 +452,7 @@ def test_resumo_item_indice_nome_estado_sem_caminho(tmp_path, capsys, monkeypatc
     saida = capsys.readouterr().out
     plano_texto = " ".join(saida.replace("│", " ").split())
     assert "[03/16] Música - Artista [E]" in plano_texto
-    assert "existente incompleto" in plano_texto
+    assert "incompleto · capa Deezer" in plano_texto
     assert "sem prova" in plano_texto
     assert "[+]" not in saida
     assert str(tmp_path) not in plano_texto.split("Itens:")[-1]
@@ -574,7 +576,7 @@ def test_lyrics_force_sem_sincronizado_mantem_e_resume_motivo(tmp_path, monkeypa
     )
     estado2, motivo2 = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho2, force=False)
     assert estado2 == "sem-sincronia"
-    assert "nenhum provedor sincronizado" in motivo2
+    assert motivo2 == "sem sincronizada · mantida"
 
 
 @pytest.mark.parametrize("comando", ["tags", "lyrics"])
@@ -847,7 +849,7 @@ def test_devin_origem_ambos_sobe_nos_dois_locais(tmp_path, monkeypatch):
     assert LETRA_SYNC in open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
 
 
-def test_devin_ttml_manual_nao_sobrescreve_por_origem_lrc(tmp_path, monkeypatch):
+def test_devin_ttml_manual_sem_tempos_sobe_por_sincronizada(tmp_path, monkeypatch):
     _letra_fake(monkeypatch, sincronizada=True)
     faixa = _faixa()
     caminho = _existente(
@@ -860,10 +862,9 @@ def test_devin_ttml_manual_nao_sobrescreve_por_origem_lrc(tmp_path, monkeypatch)
     with open(ttml, "w", encoding="utf-8") as fh:
         fh.write("<tt>manual sem tempos</tt>")
     settings = _settings(tmp_path, lyrics_format="ttml", lyrics_location="arquivo", synced_lyrics=True)
-    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
-    assert estado == "existente"
-    assert "manual" in motivo or "sem origem" in motivo
-    assert open(ttml, encoding="utf-8").read() == "<tt>manual sem tempos</tt>"
+    estado, _motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "gravada"
+    assert "manual sem tempos" not in open(ttml, encoding="utf-8").read()
 
 
 def test_devin_lyrics_sem_exigir_sincronia_nao_falha(tmp_path, monkeypatch):
@@ -898,7 +899,7 @@ def test_devin_lyrics_force_sem_resultado_nao_conclui(tmp_path, monkeypatch):
     settings = _settings(tmp_path, synced_lyrics=False, only_synced_lyrics=False)
     estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=True)
     assert estado == "sem-sincronia"
-    assert "nenhum provedor sincronizado" in motivo
+    assert motivo == "sem sincronizada · mantida"
 
 
 def test_incompleto_sem_erro_retorna_codigo_1(tmp_path, monkeypatch):

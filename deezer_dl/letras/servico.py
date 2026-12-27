@@ -274,10 +274,20 @@ class MotorLetras(LyricsEngine):
         return candidata
 
     def _com_traducao_automatica(self, candidate: Any, network_budget: Any = None) -> Any:
-        """Tradução Google nomeada igual às fontes da cascata."""
-        traduz = bool(getattr(self.settings, "lyrics_auto_translation", False)) and not getattr(
-            candidate, "bilingual", False
-        )
+        """Google por último: só vencedora sincronizada sem humana.
+
+        Bilíngue de provedor (tradução humana) nunca chama o Google;
+        sem sincronia sob ``only_synced_lyrics`` também não (nem
+        grava). A cascata já buscou a humana sincronizada antes de
+        entregar a vencedora a este ponto.
+        """
+        if getattr(candidate, "bilingual", False):
+            return candidate
+        if getattr(self.settings, "only_synced_lyrics", False) and not getattr(
+            candidate, "synchronized", False
+        ):
+            return candidate
+        traduz = bool(getattr(self.settings, "lyrics_auto_translation", False))
         if not traduz:
             return super()._com_traducao_automatica(candidate, network_budget)
         try:
@@ -863,7 +873,10 @@ def _buscar_e_gravar_uma_vez(
         fonte = resultado.get("source") or "provedor"
         sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
         traducao = "|traducao" if resultado.get("bilingual") else ""
-        etapa(f"letra: {fonte}|{sincronia}{traducao}")
+        if settings.only_synced_lyrics and sincronia == "sem-sync":
+            etapa("letra:sem-sync")
+        else:
+            etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado
 
 
@@ -1507,13 +1520,14 @@ def completar_letra(
     prefetch: dict[str, Any] | None = None,
     cancelar: Any = None,
 ) -> dict[str, Any]:
-    """Completa faltantes e sobe letra de provedor sem sincronia.
+    """Completa faltantes e sobe letra sem sincronia p/ sincronizada.
 
-    Alvos: saída ausente sempre; saída presente sem sincronia só
-    quando a origem registrada no COMMENT prova que veio de
-    provedor (``... · sem sincronização``) ou com ``force`` -- letra
-    editada à mão/sem origem nunca é trocada sem ``force``.
-    Sincronizada vence sem sincronia: busca de upgrade exige
+    Alvos: saída ausente sempre; saída presente sem sincronia
+    (plana/metadata, de provedor ou manual) busca upgrade quando a
+    config quer sincronizada -- só substitui se achar sincronizada
+    válida no mesmo formato/local; sem ela, a existente fica
+    intacta (nunca apaga nem rebaixa). Sincronizada boa nunca
+    regride. Sincronizada vence sem sincronia: busca de upgrade exige
     resultado sincronizado (descarta sem publicar o resto) e
     ``only_synced_lyrics`` não grava sem sincronia nem em saída
     ausente. ``force`` rebusca tudo com a config atual, mas também
@@ -1538,11 +1552,10 @@ def completar_letra(
                 alvos.append((saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync)))
             elif not saida["existe"]:
                 alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics)))
-            elif (
-                quer_sync
-                and not saida["sincronizada"]
-                and provedor_sem_sync_saida(origem_registrada, saida["formato"], saida["local"])
-            ):
+            elif quer_sync and not saida["sincronizada"]:
+                # Plana/metadata/manual: upgrade só com sincronizada
+                # válida (exigir=True descarta o resto sem publicar);
+                # sem ela, a existente permanece como está.
                 alvos.append((saida["formato"], saida["local"], True))
         return alvos
 
@@ -1767,5 +1780,8 @@ def completar_letra(
         fonte = resultado.get("source") or "provedor"
         sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
         traducao = "|traducao" if resultado.get("bilingual") else ""
-        etapa(f"letra: {fonte}|{sincronia}{traducao}")
+        if settings.only_synced_lyrics and sincronia == "sem-sync":
+            etapa("letra:sem-sync")
+        else:
+            etapa(f"letra: {fonte}|{sincronia}{traducao}")
     return resultado

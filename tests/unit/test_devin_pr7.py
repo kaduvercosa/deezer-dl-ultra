@@ -138,7 +138,7 @@ def test_devin_sync_colecao_remove_quem_saiu_sem_perder_pendencia(tmp_path):
     ]
 
 
-# -- 2. watch/completar sem --force não sobrescreve letra embutida -----------
+# -- 2. watch/completar: plana manual sobe p/ sincronizada (2026-12-27) ---
 
 
 def _mp3_letra_editada(tmp_path):
@@ -148,7 +148,7 @@ def _mp3_letra_editada(tmp_path):
     return caminho
 
 
-def test_devin_watch_sem_force_preserva_letra_embutida(tmp_path, monkeypatch):
+def test_devin_watch_sem_force_sobe_plana_manual(tmp_path, monkeypatch):
     import deezer_dl.cli as cli
 
     caminho = _mp3_letra_editada(tmp_path)
@@ -161,16 +161,17 @@ def test_devin_watch_sem_force_preserva_letra_embutida(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_cliente", lambda args, s: ClienteFake())
     estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, str(caminho))
     assert estado == "gravada" and fonte == "Deezer"
-    # Só o .lrc faltante foi preenchido; a embutida editada fica.
+    # .lrc faltante preenchido e embutida plana trocada pela
+    # sincronizada válida (mesmo campo/config), sem --force.
     assert (tmp_path / "01. Um.lrc").is_file()
-    assert letra_embutida(str(caminho)) == "letra editada à mão"
+    assert "letra do Deezer" in letra_embutida(str(caminho))
     # Com --force, aí sim a nativa substitui os dois locais.
     estado, _fonte = cli._processar_letra_arquivo(argparse.Namespace(), settings, str(caminho), force=True)
     assert estado == "gravada"
     assert "letra do Deezer" in letra_embutida(str(caminho))
 
 
-def test_devin_completar_letra_sem_force_preserva_embutida(tmp_path):
+def test_devin_completar_letra_sem_force_sobe_plana_manual(tmp_path):
     from deezer_dl.letras import servico
 
     caminho = _mp3_letra_editada(tmp_path)
@@ -183,7 +184,7 @@ def test_devin_completar_letra_sem_force_preserva_embutida(tmp_path):
     resultado = servico.completar_letra(settings, _faixa("1", "Um", 1), str(caminho), cliente=ClienteFake())
     assert resultado["success"] is True
     assert (tmp_path / "01. Um.lrc").is_file()
-    assert letra_embutida(str(caminho)) == "letra editada à mão"
+    assert "letra do Deezer" in letra_embutida(str(caminho))
 
 
 # -- 3/4. numeração contínua: --limit e edições -------------------------------

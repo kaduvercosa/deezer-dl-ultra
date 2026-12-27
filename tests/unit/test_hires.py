@@ -124,7 +124,7 @@ def test_posto_fallback_e_etiqueta():
     assert posto_qualidade("FLAC 16bit/44,1kHz", "FLAC") == 2
     assert aviso_fallback(3, "FLAC 24bit/192kHz", "FLAC") == ""
     aviso = aviso_fallback(3, "FLAC 16bit/44,1kHz", "FLAC")
-    assert "teto 24bit/192kHz" in aviso
+    assert "teto 24/192" in aviso
     assert "entregue FLAC 16bit/44,1kHz" in aviso
     assert etiqueta_pasta_de_rotulo("FLAC 24bit/192kHz") == "FLAC 24/192"
     assert etiqueta_pasta_de_rotulo("qualidade desconhecida") == ""

@@ -727,6 +727,26 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
         audio_mp4.save()
 
 
+def ler_lote(diario: str, raiz: str) -> list[str]:
+    """Caminhos do último lote da raiz (``lyrics --undo-list``)."""
+    if not os.path.isfile(diario):
+        return []
+    raiz_chave = _chave_caminho(os.path.realpath(raiz))
+    alvo: dict[str, Any] | None = None
+    for lote in ler_journal(diario):
+        if isinstance(lote.get("arquivos"), list) and (
+            _chave_caminho(os.path.realpath(str(lote.get("raiz") or ""))) == raiz_chave
+        ):
+            alvo = lote
+    if alvo is None:
+        return []
+    return [
+        os.path.abspath(str(estado.get("caminho") or ""))
+        for estado in alvo["arquivos"]
+        if isinstance(estado, dict) and estado.get("caminho")
+    ]
+
+
 def desfazer(
     diario: str,
     raiz: str,

@@ -2,6 +2,28 @@
 
 ## Em desenvolvimento
 
+- Linhas concisas, ajuda completa e `lyrics` igual ao qobuz (main,
+  sem lançamento; 0.1.0 segue não publicado): demora vira
+  `Aguardando: MusicBrainz · 17s`, Estado/Letras/Qualidade/capa sem
+  repetir título/provedor/detalhe do COMMENT (`Estado: completo ·
+  capa Apple · letra LrcRed sincronizada`, `Letras: sem
+  sincronizada`); toda flag do parser aparece na home/`--help` com
+  descrição curta (teste inventário parser × ajuda, larguras
+  79/60/48/40/37); `lyrics` com flags/painel/bloco/resumo do qobuz
+  (`--lyrics-format`/`--lyrics-location`/`--lyrics-auto-translation`/
+  `--concurrency`/`--watch`/`--no-undo`/`--undo-list`/`--undo-force`,
+  aliases em português mantidos), índice `[03/16]` da leva,
+  artista-título com explícito, sem caminho nem `[+]`. Letra
+  existente sem sincronia (plana/metadata/manual) sobe p/
+  sincronizada válida no mesmo campo/config (download incompleto,
+  `lyrics`, `--force`), COMMENT troca provedor/sincronia sem
+  duplicar; sem sincronizada, existente fica intacta e sincronizada
+  boa nunca rebaixa. `only_synced_lyrics=false` explícito segue
+  respeitado. Tradução humana de provedor primeiro, Google só por
+  último na vencedora sincronizada sem bilíngue (nunca com humana
+  nem sem sincronia); ISRC da faixa + UPC do álbum vão ao motor p/
+  rejeitar outra faixa/edição.
+
 - Limpeza automática da lixeira do iOS/a-Shell (main, sem
   lançamento), igual ultra-core/qobuz/tidal: só no iOS, candidatos
   fechados `~/Documents/.Trash` + `~/.Trash` validados sem symlink,

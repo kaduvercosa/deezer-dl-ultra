@@ -163,7 +163,7 @@ def test_executar_plano_sequencial_barra_e_fim_da_letra(tmp_path, monkeypatch, c
     assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
     captura = capsys.readouterr()
     assert "⬇️" in captura.err and "%|" in captura.err  # barra tqdm do sequencial
-    assert "├─ Procurando letras: Um" in captura.out
-    assert "├─ Letras: Um" in captura.out and "via LRCLIB" in captura.out
-    assert "Nenhuma letra encontrada: Dois" in captura.out
+    assert "├─ Procurando letras" in captura.out and "Procurando letras: Um" not in captura.out
+    assert "├─ Letras:" in captura.out and "via LRCLIB" in captura.out and "Letras: Um" not in captura.out
+    assert "Letras: sem sincronizada" in captura.out and "Dois sem sincronização" not in captura.out
     assert "Buscando letra" not in captura.out
