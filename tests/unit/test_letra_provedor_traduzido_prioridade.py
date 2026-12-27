@@ -574,3 +574,104 @@ def test_provedor_lrcred_respeitado_e_force_sobrescreve(tmp_path):
     )
     assert not resultado.get("success")
     assert letra_embutida(caminho3) == ""
+
+
+def test_force_lrc_ttml_embutidos_nao_perde_melhor_traducao(tmp_path):
+    """Devin #45: gravar LRC não apaga a barreira do TTML presente."""
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred", lyrics_format="ambos")
+    origem = (
+        "Deezer · sincronizada · EN · lrc/embutida; "
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · ttml/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem=origem)
+    ttml_lrcred = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000">Hello lrcred</p>'
+        '<p begin="00:00:03.000">World lrcred</p>'
+        "</div></body></tt>"
+    )
+    escrita.gravar_valores(caminho, {"LYRICS_TTML": [ttml_lrcred]})
+    motor = _motor(real, settings, {"lrcred": None})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["success"] and resultado["alterada"]
+    assert letra_embutida(caminho) == DEEZER_BILINGUE  # LRC melhorou
+    assert _tags(caminho)["lyrics_ttml"][0] == ttml_lrcred  # TTML preservado
+    assert "LrcRed" in resultado["origem_mesclada"]
+    assert "ttml/embutida" in resultado["origem_mesclada"]
+
+
+def test_force_origem_arquivo_apagado_nao_bloqueia_recriacao(tmp_path):
+    """Devin #45: manual embutida + origem de .lrc apagado, --force."""
+    import os
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="lrclib", lyrics_location="ambos")
+    origem = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/arquivo"
+    )
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem=origem)
+    motor = _motor(real, settings, {"lrclib": _candidata(SYNC_SEM, "LRCLIB")})
+    resultado = real.completar_letra(settings, _faixa(), caminho, engine=motor, force=True)
+    assert resultado["success"] and resultado["alterada"]
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    assert os.path.isfile(sidecar)  # .lrc recriado, sem barreira fantasma
+
+
+def test_fallback_nativo_humano_melhora_automatica(tmp_path):
+    """Devin #45: cache nativo humano troca automática com --force."""
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    origem_auto = (
+        "LrcRed · sincronizada · EN+PT · tradução automática no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=LRCRED_BILINGUE, letra_origem=origem_auto)
+    cliente = _ClienteNativo(DEEZER_BILINGUE, True)
+    motor = _motor(real, settings, {"lrcred": None})
+    motor.definir_nativa(cliente, "42")
+    assert motor._provider_deezer(None) is not None  # popula o cache
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=cliente,
+        engine=motor,
+        prefetch={"tipo": "expirada"},
+        force=True,
+    )
+    assert resultado["success"] and resultado["alterada"]
+    assert resultado["source"] == "Deezer" and resultado["bilingual"]
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_json_fonte_so_nome_e_agora_rotulo_qobuz(tmp_path, monkeypatch):
+    """Devin #45: ``fonte`` JSON é o nome; terminal mostra o rótulo."""
+    import argparse
+
+    from deezer_dl import cli
+
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM)
+    origem = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    monkeypatch.setattr(
+        servico,
+        "completar_letra",
+        lambda *a, **k: {"alterada": True, "source": "LrcRed", "origem_mesclada": origem},
+    )
+    estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho)
+    assert (estado, fonte) == ("gravada", "LrcRed")
+    assert cli._meta_letra_arquivo(Settings(), caminho, fonte) == ("BILINGUAL · sincronizadas · via LrcRed")

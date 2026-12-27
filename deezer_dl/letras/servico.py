@@ -764,6 +764,7 @@ def _buscar_e_gravar_uma_vez(
     prefetch: dict[str, Any] | None = None,
     cancelar: Any = None,
     cliente: Any = None,
+    origem_registrada: str | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -974,9 +975,15 @@ def _buscar_e_gravar_uma_vez(
                 # origem registrada de .lrc apagado não bloqueia
                 # recriar o arquivo com candidata de nível menor.
                 presente = any(s["existe"] and s["sincronizada"] for s in saidas_letra(settings, caminho))
+                # Origem ORIGINAL da matriz (snapshot de quem chama):
+                # gravar uma combinação troca o COMMENT e a próxima
+                # não pode perder a barreira da saída ainda presente
+                # (devin PR #45, LRC+TTML embutidos).
                 existente = (
                     nivel_origem_registrada(
-                        origem_letra_registrada(caminho),
+                        origem_registrada
+                        if origem_registrada is not None
+                        else origem_letra_registrada(caminho),
                         settings.lyrics_format,
                         settings.lyrics_location,
                     )
@@ -1102,6 +1109,7 @@ def buscar_e_gravar(
     prefetch: dict[str, Any] | None = None,
     cancelar: Any = None,
     cliente: Any = None,
+    origem_registrada: str | None = None,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -1130,6 +1138,7 @@ def buscar_e_gravar(
             prefetch=captura,
             cancelar=cancelar,
             cliente=cliente,
+            origem_registrada=origem_registrada,
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
@@ -2010,19 +2019,10 @@ def completar_letra(
                 "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
             }
         exigir_uniforme = {exigir for _f, _l, exigir in alvos}
-        # Níveis diferentes por saída (ex.: embutida LrcRed humana e
-        # .lrc sem tradução): --force por combinação, senão a melhor
-        # saída bloqueia melhorar as outras (devin PR #43).
-        niveis_saidas = {
-            (nivel_origem_registrada(origem_registrada, formato, local) or (None,))[0]
-            if any(
-                s["formato"] == formato and s["local"] == local and s["existe"] and s["sincronizada"]
-                for s in saidas_antes
-            )
-            else None
-            for formato, local, _exigir in alvos
-        }
-        dividir = force and len(alvos) > 1 and len(niveis_saidas) > 1
+        # Force na matriz inteira é por combinação: nível de saída
+        # ausente/manual não bloqueia as outras nem a origem de
+        # arquivo apagado protege saída que não existe (devin #45).
+        dividir = force and len(alvos) > 1
         origem_acumulada = origem_registrada
         if expirada:
             pass  # cascata já gastou o prazo na pré-busca: só nativa
@@ -2038,6 +2038,7 @@ def completar_letra(
                 prefetch=prefetch,
                 cancelar=cancelar,
                 cliente=cliente,
+                origem_registrada=origem_registrada,
             )
             if resultado.get("success"):
                 origem_acumulada = mesclar_origem_letra(origem_acumulada, origem_letra(resultado))
@@ -2063,6 +2064,7 @@ def completar_letra(
                     prefetch=prefetch,
                     cancelar=cancelar,
                     cliente=cliente,
+                    origem_registrada=origem_registrada,
                 )
                 if parcial_resultado.get("success"):
                     resultado = parcial_resultado
@@ -2079,41 +2081,11 @@ def completar_letra(
         # sem sincronia só entra em saída ausente sem only_synced.
         pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
         if force and not resultado.get("success"):
+            # Sem pré-filtrar saída sincronizada: a nativa pode
+            # MELHORAR a existente (humana > automática) e só a
+            # comparação de nível por combinação, com a candidata
+            # em mãos, decide preservar (devin PR #45).
             pendentes = alvos
-            # Existente traduzida (humana/automática) não rebaixa p/
-            # nativa sem prova de tradução quando o provedor não
-            # achou válida melhor ou igual: preserva como está.
-            existente = nivel_origem_registrada(
-                origem_registrada, settings.lyrics_format, settings.lyrics_location
-            )
-            saidas_agora = saidas_letra(settings, caminho)
-            if existente is not None and existente[0] <= 3:
-                # Só saída ausente/sem sincronia recebe a nativa;
-                # existente traduzida sincronizada fica intacta.
-                pendentes = [
-                    (formato, local, exigir)
-                    for formato, local, exigir in alvos
-                    if not any(
-                        s["formato"] == formato and s["local"] == local and s["existe"] and s["sincronizada"]
-                        for s in saidas_agora
-                    )
-                ]
-            if (
-                existente is not None
-                and existente[0] <= 3
-                and all(s["existe"] and s["sincronizada"] for s in saidas_agora)
-            ):
-                pendentes = []
-                if not resultado.get("preservada_sem_rebaixar"):
-                    resultado = {
-                        **resultado,
-                        "success": False,
-                        "source": existente[1],
-                        "synchronized": True,
-                        "bilingual": existente[2],
-                        "preservada_sem_rebaixar": True,
-                        "error": "letra existente melhor preservada (provedor sem válida melhor)",
-                    }
         if pendentes and tem_nativa and not (cancelar is not None and cancelar.is_set()):
             # Nativa dentro do mesmo teto total, com vigia de demora
             # transitória (motivo visível, flush, some depois) e fio
@@ -2189,6 +2161,23 @@ def completar_letra(
                     texto, sincronizada, *resto_nativa = caixa_nativa.get("resultado", ("", False))
                     bilingue_nativa = bool(resto_nativa and resto_nativa[0])
                     pares_nativa = resto_nativa[1] if len(resto_nativa) > 1 else ()
+            if texto and sincronizada and not (cancelar is not None and cancelar.is_set()):
+                # Nível nativo x existente DESTA combinação (origem
+                # original, saída presente sincronizada): pior não
+                # grava, igual/melhor sobrescreve com --force.
+                nivel_nativo = nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "")
+                saidas_originais = {(saida["formato"], saida["local"]): saida for saida in saidas_antes}
+                elegiveis = []
+                for formato_alvo, local_alvo, exigir in pendentes:
+                    saida_original = saidas_originais.get((formato_alvo, local_alvo), {})
+                    existente_combo = (
+                        nivel_origem_registrada(origem_registrada, formato_alvo, local_alvo)
+                        if saida_original.get("existe") and saida_original.get("sincronizada")
+                        else None
+                    )
+                    if existente_combo is None or existente_combo[0] >= nivel_nativo:
+                        elegiveis.append((formato_alvo, local_alvo, exigir))
+                pendentes = elegiveis
             if texto and not (cancelar is not None and cancelar.is_set()):
                 nativo: dict[str, Any] = {"success": False, "source": None}
                 for formato_alvo, local_alvo, exigir in pendentes:
@@ -2234,6 +2223,28 @@ def completar_letra(
                             "synchronized": False,
                             "descartada_sem_sincronia": True,
                         }
+        if force and not resultado.get("success") and not resultado.get("preservada_sem_rebaixar"):
+            # Existente traduzida intacta (cascata e fallback sem
+            # candidata igual/melhor): já completa, sem falso erro.
+            existente_final = nivel_origem_registrada(
+                origem_registrada, settings.lyrics_format, settings.lyrics_location
+            )
+            saidas_finais = saidas_letra(settings, caminho)
+            if (
+                existente_final is not None
+                and existente_final[0] <= 3
+                and saidas_finais
+                and all(saida["existe"] and saida["sincronizada"] for saida in saidas_finais)
+            ):
+                resultado = {
+                    **resultado,
+                    "success": False,
+                    "source": existente_final[1],
+                    "synchronized": True,
+                    "bilingual": existente_final[2],
+                    "preservada_sem_rebaixar": True,
+                    "error": "letra existente melhor preservada (provedor sem válida melhor)",
+                }
         saidas_depois = saidas_letra(settings, caminho)
         resultado = dict(resultado)
         if (

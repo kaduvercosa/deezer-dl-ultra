@@ -2775,6 +2775,27 @@ def _meta_letra_retroativa(settings: settings_mod.Settings, fonte: str) -> str:
     return _meta_letra_origem(_terminal(settings.accent_color), settings, texto)
 
 
+def _meta_letra_arquivo(settings: settings_mod.Settings, caminho: str, fonte: str) -> str:
+    """Rótulo do ``Agora``/watch a partir da origem gravada no arquivo.
+
+    ``fonte`` continua só o nome do provedor (JSON ``arquivos[].fonte``
+    estável p/ automação, devin PR #45); o terminal lê o slot LETRA
+    do COMMENT e escolhe a parte daquele provedor.
+    """
+    try:
+        from deezer_dl.tags import escrita as _escrita
+
+        origem = _escrita.origem_do_comentario(caminho, "letra")
+    except Exception:
+        origem = ""
+    partes = [parte.strip() for parte in origem.split("; ") if parte.strip()]
+    escolhida = next(
+        (parte for parte in partes if parte.split("·")[0].split("(")[0].strip() == fonte),
+        partes[-1] if partes else "",
+    )
+    return _meta_letra_retroativa(settings, escolhida) if escolhida else ""
+
+
 def _ramos_resultado(
     settings: settings_mod.Settings,
     plano: PlanoLote,
@@ -8216,7 +8237,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                     # (``BILINGUAL · sincronizadas · via X``), não a
                     # origem longa do COMMENT nem só o provedor.
                     detalhe = (
-                        _meta_letra_retroativa(settings, fonte) or fonte
+                        _meta_letra_arquivo(settings, caminho, fonte)
+                        or _meta_letra_retroativa(settings, fonte)
+                        or fonte
                         if estado in ("gravada", "existente")
                         else fonte
                     )
@@ -9160,10 +9183,10 @@ def _processar_letra_arquivo(
                     _atualizar_origem_letra(caminho, origem)
                 except Exception:
                     pass
-            # Origem completa (provedor/sincronia/tradução), não só
-            # o nome: o bloco ``Agora`` mostra o rótulo do qobuz
-            # (``BILINGUAL · sincronizadas · via LrcRed``).
-            return "gravada", origem or str(resultado_letra.get("source") or "provedor")
+            # Só o nome do provedor: JSON ``fonte`` estável; o
+            # bloco ``Agora`` lê a origem do COMMENT p/ o rótulo
+            # do qobuz (``BILINGUAL · sincronizadas · via LrcRed``).
+            return "gravada", str(resultado_letra.get("source") or "provedor")
         auditoria = auditar_letra(settings, caminho)
         estado_letra = auditoria.estado
         origem_registrada = auditoria.origem
@@ -12912,7 +12935,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                     "alterado",
                     [
                         ("Resultado", "Alterada -- letra inserida"),
-                        ("Agora", _meta_letra_retroativa(settings, fonte) or "-"),
+                        ("Agora", _meta_letra_arquivo(settings, caminho, fonte) or fonte or "-"),
                     ],
                 )
             if estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada"):
@@ -13032,9 +13055,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
         provedores_usados: dict[str, int] = {}
         for _c, estado, fonte in resultados_letra:
             if estado == "gravada" and fonte:
-                # Fonte é a origem completa; contagem é por provedor.
-                nome_fonte = fonte.split("·")[0].split("(")[0].strip() or fonte
-                provedores_usados[nome_fonte] = provedores_usados.get(nome_fonte, 0) + 1
+                provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
         if not dry:
             progresso_letra.terminar()
         undo_letra = 0
