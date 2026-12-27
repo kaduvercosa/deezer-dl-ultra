@@ -183,20 +183,22 @@ def test_quiet_e_pipe_sem_barra(tmp_path, monkeypatch, capsys):
     assert "⬇️" not in captura.err and "%|" not in captura.err
 
 
-def test_paralelo_sem_linha_agregada_stall_e_do_vigia(tmp_path, monkeypatch, capsys):
-    """Paralelo idêntico ao qobuz: sem barra/linha agregada própria.
+def test_paralelo_viva_agregada_stall_nomeado(tmp_path, monkeypatch, capsys):
+    """Paralelo: viva agregada única no fim, sem barra.
 
-    Stall/retry não vira linha permanente nem dono do stderr: quem
-    avisa é a linha viva transitória do vigia de demora; na tela
-    ficam largadas e o bloco atômico de cada faixa.
+    Stall/retry aparece nomeado na viva transitória (Áudio/motivo/
+    tentativa), nunca linha permanente nem "Aguardando" genérico;
+    na tela ficam largadas, bloco atômico de cada faixa e a viva
+    embaixo da pronta.
     """
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     settings = Settings(directory=str(tmp_path), max_workers=3, check_storage=False)
     donos: list[str] = []
     assert _executar_fake(tmp_path, monkeypatch, settings, total=3, donos=donos) == 0
     captura = capsys.readouterr()
-    assert "Aguardando:" not in captura.err and "HTTP 429" not in captura.err
-    assert "agregada" not in donos and cli._dono_stderr() == ""
+    assert "[*] Aguardando" not in captura.err
+    assert "Áudio: Deezer" in captura.err and "HTTP 429 · tentativa 2/4" in captura.err
+    assert cli._dono_stderr() == ""
     assert "[01/03] Baixando: T1" in captura.out
     assert "Concluído: T1" in captura.out
     assert "Buscando letra" not in captura.out

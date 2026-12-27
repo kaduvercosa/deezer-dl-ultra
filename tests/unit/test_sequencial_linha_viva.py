@@ -1,16 +1,17 @@
-"""Visual aprovado 2026-12-26: barra sequencial desde o início e
-linha viva transitória única só em demora real.
+"""Visual aprovado em vídeo: linha viva desde o início da etapa.
 
-Sequencial: barra tqdm nasce na largada (antes do primeiro byte) e
-a etapa demorada vai ao postfix (``Letra Musixmatch 6s de 15s``),
-somando com retry/sem-dados. Paralelo: uma linha só p/ o lote
-(etapa/provedor/tempo, timeout de fonte nomeado), some ao terminar
-e a árvore final continua idêntica ao qobuz (Qualidade, sem Capa).
+Sequencial: barra tqdm em linha própria nasce na largada (antes
+do primeiro byte) e a viva da etapa fica logo abaixo dela
+(``[|] Letra: Musixmatch · 6s de 15s``), sem postfix cortado.
+Paralelo: viva agregada única no fim (etapa mais antiga/travada,
+pronta acima e viva embaixo), spinner ASCII, ``sem resposta``
+aos ~18s, timeout ``trocando de provedor``, quebra pela guia
+vertical sem cortar e árvore final idêntica ao qobuz
+(Qualidade, sem ramo Capa). Nunca o silêncio do
+``[01/14] Baixando: Profondo`` travado sem etapa/motivo.
 """
 
 from __future__ import annotations
-
-import time
 
 from deezer_dl.cli import _BarraSequencial, _LinhaVivaEtapas, _truncar_visivel
 from deezer_dl.downloads.transferencia import ProgressoTransferencia
@@ -60,37 +61,29 @@ def test_barra_nasce_na_largada_antes_do_primeiro_byte():
     assert criadas[0].refreshes >= 1  # desenhada já, sem esperar byte
     barra.iniciar(0)  # mesma faixa: não recria
     assert len(criadas) == 1
-    # Sem byte há >= 5s (existente/capa/letra), postfix avisa.
-    barra._ultimo_byte = time.monotonic() - 6
-    barra.vigiar_sem_dados()
-    assert criadas[0].postfix == "sem dados há 6s"
     barra.fechar()
     assert criadas[0].fechada and not barra.ativa
 
 
-def test_postfix_soma_retry_etapa_e_sem_dados():
+def test_viva_abaixo_da_barra_sem_postfix(capsys):
     criadas = []
     barra = _BarraSequencial(fabrica=lambda **kw: criadas.append(_BarraFalsa(**kw)) or criadas[-1])
     barra.iniciar(0)
-    barra.atualizar(0, _prog(10, estado="aguardando", motivo="HTTP 429", tentativa=2))
-    barra.definir_etapa("Letra Musixmatch 6s de 15s")
-    barra._ultimo_byte = time.monotonic() - 7
-    barra.vigiar_sem_dados()
-    assert criadas[0].postfix == "HTTP 429 · tentativa 2/4 · Letra Musixmatch 6s de 15s · sem dados há 7s"
-    # Byte novo limpa sem-dados/retry, etapa demorada continua.
+    barra.definir_etapa("[|] Letra: Musixmatch · 6s de 15s · [01/01] Um")
     barra.atualizar(0, _prog(50))
-    barra.vigiar_sem_dados()
-    assert criadas[0].postfix == "Letra Musixmatch 6s de 15s"
-    barra.definir_etapa("")
-    assert criadas[0].postfix == ""
+    err = capsys.readouterr().err
+    # Barra em linha própria, viva logo abaixo, cursor volta.
+    assert "\n[|] Letra: Musixmatch · 6s de 15s · [01/01] Um\033[1A" in err
+    assert criadas[0].postfix is None  # nada no postfix cortável
     barra.fechar()
+    assert criadas[0].fechada and not barra.ativa
 
 
-def test_linha_viva_so_demora_real_com_etapa_provedor_tempo():
+def test_linha_viva_comeca_com_a_etapa_provedor_tempo():
     linha = _LinhaVivaEtapas(total=3)
     linha.provedor(1, "slide", "Musixmatch", 15, agora=100.0)
-    assert linha.texto(agora=104.9) == ""  # < 5s: nada aparece
-    assert linha.texto(agora=106.0) == "[*] Letra: Musixmatch · 6s de 15s · [01/03] slide"
+    assert linha.texto(agora=100.0) == "[|] Letra: Musixmatch · 0s de 15s · [01/03] slide"
+    assert linha.texto(agora=106.0) == "[|] Letra: Musixmatch · 6s de 15s · [01/03] slide"
     assert linha.postfix(1, agora=106.0) == "Letra Musixmatch 6s de 15s"
     linha.limpar(1)
     assert linha.texto(agora=120.0) == ""  # some ao terminar
@@ -102,9 +95,9 @@ def test_linha_viva_timeout_nomeado_e_proxima_fonte():
     linha.timeout(1, "slide", "Musixmatch", 15, agora=15.0)
     linha.provedor(1, "slide", "LRCLIB", 15, agora=15.0)
     # Timeout nomeado fica visível mesmo com a próxima fonte andando.
-    assert "Musixmatch tempo esgotado (15s)" in linha.texto(agora=16.0)
+    assert "Musixmatch · 15s de 15s · trocando de provedor" in linha.texto(agora=16.0)
     # Depois dos 3s, vale a fonte corrente com o tempo dela.
-    assert linha.texto(agora=21.0) == "[*] Letra: LRCLIB · 6s de 15s · [01/01] slide"
+    assert linha.texto(agora=21.0) == "[-] Letra: LRCLIB · 6s de 15s · [01/01] slide"
 
 
 def test_linha_viva_paralelo_uma_so_agregada():
@@ -113,7 +106,7 @@ def test_linha_viva_paralelo_uma_so_agregada():
     linha.provedor(1, "primeira", "LRCLIB", 15, agora=1.0)
     linha.registrar(2, "segunda", "Capa", agora=2.0)
     texto = linha.texto(agora=10.0)
-    assert texto.startswith("[*] Letra: Musixmatch · 10s de 15s · [03/20] terceira")
+    assert texto.startswith("[|] Letra: Musixmatch · 10s de 15s · [03/20] terceira")
     assert texto.endswith("· 3 esperas")  # lote inteiro numa linha só
     assert "\n" not in texto
 
@@ -126,11 +119,15 @@ def test_linha_viva_sequencial_nao_rouba_faixa_corrente():
 
 
 def test_linha_viva_estreita_preserva_provedor_e_tempo():
+    from deezer_dl.cli import _celulas, _quebrar_viva
+
     linha = _LinhaVivaEtapas(total=20)
-    linha.provedor(3, "um título bem longo que não cabe na tela do celular", "Musixmatch", 15, agora=0.0)
-    cortada = _truncar_visivel(linha.texto(agora=6.0), 37)
-    assert len(cortada.replace("\033[0m", "")) <= 37
-    assert "Musixmatch" in cortada and "6s de 15s" in cortada
+    titulo = "um título bem longo que não cabe na tela do celular"
+    linha.provedor(3, titulo, "Musixmatch", 15, agora=0.0)
+    linhas = _quebrar_viva(linha.texto(agora=6.0), 40)
+    assert all(sum(_celulas(c) for c in linha_fisica) <= 39 for linha_fisica in linhas)
+    junto = " ".join(linha_fisica.replace("  │ ", "") for linha_fisica in linhas)
+    assert "Musixmatch" in junto and "6s de 15s" in junto and titulo in junto
 
 
 def test_motor_nomeia_fonte_e_timeout(monkeypatch):
@@ -153,7 +150,7 @@ def test_motor_nomeia_fonte_e_timeout(monkeypatch):
     assert not etapas[-1].startswith("letra:timeout")
 
 
-def test_executar_plano_sequencial_barra_desde_inicio_e_postfix(tmp_path, monkeypatch, capsys):
+def test_executar_plano_sequencial_barra_desde_inicio_e_viva(tmp_path, monkeypatch, capsys):
     import argparse
 
     from deezer_dl import cli
@@ -189,9 +186,9 @@ def test_executar_plano_sequencial_barra_desde_inicio_e_postfix(tmp_path, monkey
     args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=True, no_m3u=True)
     assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
     captura = capsys.readouterr()
-    assert "⬇️" in captura.err  # barra desde a largada
-    assert "Letra Musixmatch" in captura.err  # etapa no postfix
-    assert "tempo esgotado (15s)" in captura.err  # timeout nomeado
+    assert "⬇️" in captura.err  # barra desde a largada, linha própria
+    assert "Letra: Musixmatch" in captura.err  # viva da etapa embaixo
+    assert "trocando de provedor" in captura.err  # timeout nomeado
     assert "Qualidade" in captura.out and "─ Capa" not in captura.out
 
 
@@ -249,10 +246,10 @@ def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m")
-    linha.registrar(1, "Um", "Capa", agora=0.0)
+    linha.registrar(1, "Um", "Capa", provedor="Apple", agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
-    assert "\033[35m[*] Capa:\033[0m 6s · [01/02] Um" in err
+    assert "\033[35m[|] Capa:\033[0m Apple · 6s · [01/02] Um" in err
     linha.desenhar(agora=6.0)  # mesmo texto: não redesenha
     assert capsys.readouterr().err == ""
     linha.limpar(1)
@@ -298,7 +295,7 @@ def test_motor_traducao_google_nomeada_e_excecao_timeout(monkeypatch):
         LyricsEngine, "_com_traducao_automatica", lambda self, c, b=None: SimpleNamespace(bilingual=False)
     )
     motor._com_traducao_automatica(candidata, 0.01)
-    assert etapas == ["letra:buscando:Google (tradução):0.01", "letra:timeout:Google (tradução):0.01"]
+    assert etapas == ["letra:buscando:Google Tradutor:0.01", "letra:timeout:Google Tradutor:0.01"]
     # Tradução desligada: sem evento (nada está esperando).
     motor.settings = SimpleNamespace(lyrics_auto_translation=False)
     motor._com_traducao_automatica(candidata, 0.01)
@@ -333,13 +330,13 @@ def test_truncar_estreito_preserva_etapa_provedor_tempo_contagem():
         assert "\n" not in cortada
     # CJK conta 2 células; combinante/ZWJ não contam.
     assert _celulas("歌") == 2 and _celulas("́") == 0 and _celulas("‍") == 0
-    cortada = _truncar_visivel("[*] Letra: Musixmatch · 6s de 15s · [01/03] " + "歌" * 40, 39)
+    cortada = _truncar_visivel("[|] Letra: Musixmatch · 6s de 15s · [01/03] " + "歌" * 40, 39)
     assert sum(_celulas(c) for c in cortada) <= 39 and "Musixmatch" in cortada
     # Com accent: cabeça intacta, provedor não cede p/ título.
     linha = _LinhaVivaEtapas(total=3, accent_escape="\033[35m")
     linha.provedor(1, titulo, "Musixmatch", 15, agora=0.0)
     cortada = _truncar_visivel(linha.texto(agora=6.0), 39)
-    assert cortada.startswith("\033[35m[*] Letra:\033[0m")
+    assert cortada.startswith("\033[35m[|] Letra:\033[0m")
     assert "Musixmatch" in cortada and "6s de 15s" in cortada
 
 
@@ -351,7 +348,7 @@ def test_fim_busca_encerra_espera_mas_mantem_timeout():
     assert linha.postfix(1, agora=30.0) == ""
     linha.timeout(1, "Um", "Musixmatch", 15, agora=30.0)
     linha.encerrar_fonte(1)
-    assert "tempo esgotado (15s)" in linha.texto(agora=31.0)
+    assert "trocando de provedor" in linha.texto(agora=31.0)
     assert linha.texto(agora=34.0) == ""  # timeout expira, nada volta
 
 
@@ -378,9 +375,128 @@ def test_linha_viva_flush_imediato_e_sem_spam(capsys, monkeypatch):
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
-    assert err.startswith("\r\033[K[*] Letra: Musixmatch")
+    assert err.startswith("\r\033[K[|] Letra: Musixmatch")
     assert "\n" not in err  # transitória, sem linha permanente
     linha.desenhar(agora=6.0)
     assert capsys.readouterr().err == ""  # mesmo texto: sem spam
     linha.desenhar(agora=7.0)
     assert "7s de 15s" in capsys.readouterr().err
+
+
+def test_viva_audio_travado_sem_resposta_e_spinner():
+    # Caso do Eduardo: [01/14] Baixando: Profondo travado sem
+    # etapa/motivo -- agora Áudio nomeado desde 0s, spinner
+    # girando e ``sem resposta`` aos ~18s sem byte.
+    linha = _LinhaVivaEtapas(total=14)
+    linha.registrar(1, "Profondo", "Áudio", provedor="Deezer", agora=0.0)
+    assert linha.texto(agora=0.0) == "[|] Áudio: Deezer · 0s · [01/14] Profondo"
+    assert linha.texto(agora=0.5).startswith("[/] Áudio:")
+    assert linha.texto(agora=1.0).startswith("[-] Áudio:")
+    assert linha.texto(agora=1.5).startswith("[\\] Áudio:")
+    assert "sem dados há 7s" in linha.texto(agora=7.0)
+    assert "sem resposta" not in linha.texto(agora=17.0)
+    assert linha.texto(agora=18.0) == "[|] Áudio: Deezer · 18s · sem resposta · [01/14] Profondo"
+    # Byte novo limpa o sem-resposta (bytes fluindo não é demora).
+    linha.atualizar_audio(1, "Profondo", _prog(50), agora=19.0)
+    assert "sem resposta" not in linha.texto(agora=20.0)
+    assert "50%" in linha.texto(agora=20.0)
+
+
+def test_viva_capa_apple_e_letra_google_tradutor_nomeados():
+    linha = _LinhaVivaEtapas(total=3)
+    linha.registrar(1, "Um", "Capa", provedor="Apple", agora=0.0)
+    assert linha.texto(agora=0.0) == "[|] Capa: Apple · 0s · [01/03] Um"
+    assert "sem resposta" in linha.texto(agora=18.0)
+    linha.encerrar_etapa(1, "Capa")
+    linha.provedor(1, "Um", "Google Tradutor", 15, agora=20.0)
+    assert "Letra: Google Tradutor · 0s de 15s" in linha.texto(agora=20.0)
+
+
+def test_quebrar_viva_larguras_sem_cortar_nada():
+    from deezer_dl.cli import _celulas, _quebrar_viva
+
+    titulo = "Profondo Um Título Bem Longo Que Não Cabe Na Tela Do iPhone"
+    texto = f"[|] Letra: Musixmatch · 18s de 45s · sem resposta · [01/14] {titulo} · 3 esperas"
+    for largura in (79, 60, 48, 40, 37):
+        linhas = _quebrar_viva(texto, largura)
+        assert all(sum(_celulas(c) for c in linha_fisica) <= largura - 1 for linha_fisica in linhas)
+        junto = " ".join(linha_fisica.removeprefix("  │ ") for linha_fisica in linhas)
+        assert junto == texto  # nome/etapa/provedor/tempo inteiros
+        assert all(linha_fisica.startswith("  │ ") for linha_fisica in linhas[1:])
+    # CJK (2 células) e combinante nunca estouram nem abrem linha.
+    for titulo_cjk in ("歌" * 30, "é" * 30, "a‍b" * 20):
+        linhas = _quebrar_viva(f"[|] Áudio: Deezer · 3s · [01/01] {titulo_cjk}", 40)
+        assert all(sum(_celulas(c) for c in linha_fisica) <= 39 for linha_fisica in linhas)
+        assert titulo_cjk.replace(" ", "") in "".join(
+            linha_fisica.replace("  │ ", "").replace(" ", "") for linha_fisica in linhas
+        )
+
+
+def test_viva_multilinha_substituicao_apaga_todas(capsys, monkeypatch):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    monkeypatch.setattr(cli, "_largura_terminal", lambda: 40)
+    linha = _LinhaVivaEtapas(total=14)
+    linha.provedor(1, "Profondo Um Título Bem Longo", "Musixmatch", 15, agora=0.0)
+    linha.desenhar(agora=6.0)
+    err = capsys.readouterr().err
+    assert "\n  │ " in err  # desceu pela guia vertical
+    fisicas = err.count("\n") + 1
+    linha.limpar(1)
+    linha.desenhar(agora=7.0)  # terminou: apaga TODAS as físicas
+    err = capsys.readouterr().err
+    assert err.count("\033[K") == fisicas
+    assert err.count("\033[A") == fisicas - 1
+
+
+def test_permanente_substitui_viva_e_ela_repoe_embaixo(capsys, monkeypatch):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    linha = _LinhaVivaEtapas(total=2)
+    linha.ao_repor = lambda: linha.desenhar(agora=6.0)
+    monkeypatch.setattr(cli, "_LINHA_ETAPAS_ATUAL", linha)
+    linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
+    linha.desenhar(agora=6.0)
+    capsys.readouterr()
+    cli._aviso("Capa: Deezer · Apple: sem correspondência")
+    captura = capsys.readouterr()
+    # Aviso permanente acima, viva da etapa de volta embaixo.
+    assert "Capa: Deezer" in captura.err
+    assert captura.err.index("Capa: Deezer") < captura.err.index("Letra: Musixmatch")
+
+
+def test_arvore_final_40_colunas_mesma_quebra_sem_cortar(capsys, monkeypatch):
+    from deezer_dl import cli
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
+    from deezer_dl.ui.apresentacao import terminal
+
+    monkeypatch.setenv("COLUMNS", "40")
+    settings = Settings(directory="/tmp", lyrics=True, check_storage=False)
+    faixa = Faixa(
+        id="1",
+        titulo="Profondo Um Título Bem Longo",
+        artista="Artista",
+        album="Disco",
+        numero=1,
+    )
+    resultado = ResultadoItem(
+        faixa=faixa,
+        caminho="/tmp/x.flac",
+        posicao_lote=1,
+        qualidade_real="FLAC 24bit/192kHz",
+        tamanho_bytes=25_000_000,
+        tempo_download_s=8,
+        letra_origem="Musixmatch · sincronizada · tradução",
+    )
+    cli._emitir_fecho_faixa(
+        terminal(""), settings, PlanoLote(faixas=[faixa] * 14, pasta="/tmp"), resultado, total=14
+    )
+    saida = capsys.readouterr().out
+    assert "Profondo Um Título Bem Longo" in saida.replace("\n        ", " ")
+    assert "FLAC 24bit/192kHz" in saida  # qualidade inteira
+    assert "─ Capa" not in saida  # sem ramo Capa, igual ao qobuz
+    assert all(len(linha) <= 40 for linha in saida.splitlines())

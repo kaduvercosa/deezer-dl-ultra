@@ -50,12 +50,18 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    conteúdo, `[01/03] Baixando: Título`; sequencial 1 worker com
    barra tqdm desde a largada e ramos ao vivo na árvore
    (`Áudio transferido`, `Procurando letras`, `Letras`,
-   `Qualidade`, um só `└─ Concluído: Título`), etapa demorada no
-   postfix da barra (`Letra Musixmatch 6s de 15s`); paralelo com
-   bloco atômico na ordem de conclusão (Arquivo com
-   métricas/Origem/Letras/Qualidade, sem ramo Capa) e a mesma
-   etapa numa linha viva transitória única do lote, só em demora
-   real, com timeout de fonte nomeado, que some ao terminar.
+   `Qualidade`, um só `└─ Concluído: Título`), barra em linha
+   própria com a viva da etapa logo abaixo; paralelo com bloco
+   atômico na ordem de conclusão (Arquivo com
+   métricas/Origem/Letras/Qualidade, sem ramo Capa) e viva
+   agregada única no fim. A viva nasce com a etapa (capa
+   Apple/letra/áudio nomeados, provedor/tempo, spinner ASCII),
+   só sai substituída pela próxima permanente e volta embaixo
+   se a etapa continua; `sem resposta` aos ~18s, timeout
+   `trocando de provedor` (15s/fonte, 45s/faixa, Google
+   Tradutor nomeado), quebra pela guia vertical sem cortar
+   nome/etapa/provedor/tempo/qualidade. Atalho/JSON/quiet sem
+   viva.
 4. **Entrega** — no paralelo, capa/letra fora do worker, sobreposta
    aos downloads seguintes; no sequencial a faixa fecha inteira
    antes da próxima (pré-busca segue sobreposta ao áudio); reserva

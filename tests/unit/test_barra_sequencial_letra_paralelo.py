@@ -1,7 +1,7 @@
 """Foto 2026-12-26: sequencial básico e paralelo mudo na letra.
 
 Sequencial ganha a barra tqdm do qobuz (⬇️, %, bytes, tempo,
-postfix de stall/retry, ``leave=False``) e os ramos da letra dentro
+viva da etapa embaixo, ``leave=False``) e os ramos da letra dentro
 da árvore (``Procurando letras``/``Letras`` em cinza); paralelo não
 tem linha agregada nem "Buscando letra" permanente -- quem espera o
 fio da letra ticka o vigia de demora, então a linha viva aparece
@@ -76,16 +76,15 @@ def test_barra_sequencial_desenho_qobuz_e_fechamento():
     assert not barra.ativa
 
 
-def test_barra_sequencial_postfix_stall_retry_e_sem_dados():
+def test_barra_sequencial_sem_postfix_viva_abaixo(capsys):
     criadas = []
     barra = _BarraSequencial(fabrica=lambda **kw: criadas.append(_BarraFalsa(**kw)) or criadas[-1])
-    barra.atualizar(0, _prog(10))
+    barra.iniciar(0)
+    barra.definir_etapa("[/] Áudio: Deezer · 10% · 7s · HTTP 429 · tentativa 2/4 · [01/01] Um")
     barra.atualizar(0, _prog(10, estado="aguardando", motivo="HTTP 429", tentativa=2))
-    assert criadas[0].postfix == "HTTP 429 · tentativa 2/4"
-    barra._ultimo_byte = time.monotonic() - 7
-    barra.vigiar_sem_dados()
-    # Sem-dados soma ao motivo do retry, nunca o apaga.
-    assert criadas[0].postfix == "HTTP 429 · tentativa 2/4 · sem dados há 7s"
+    err = capsys.readouterr().err
+    assert "HTTP 429 · tentativa 2/4" in err  # motivo na viva, sem corte
+    assert criadas[0].postfix is None
     barra.fechar()
     assert criadas[0].fechada
 

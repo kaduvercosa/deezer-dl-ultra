@@ -348,7 +348,7 @@ class MotorLetras(LyricsEngine):
             teto = float(network_budget) if network_budget else float(LYRICS_NETWORK_BUDGET)
         except (TypeError, ValueError):
             teto = float(LYRICS_NETWORK_BUDGET)
-        rotulo = "Google (tradução)"
+        rotulo = "Google Tradutor"
         self._notificar_etapa(f"letra:buscando:{rotulo}:{teto:g}")
         inicio = time.monotonic()
         resultado = super()._com_traducao_automatica(candidate, network_budget)

@@ -2,6 +2,25 @@
 
 ## Em desenvolvimento
 
+- Linha viva desde o início da etapa (sem lançamento, 0.1.0 não
+  publicado): capa Apple/letra/áudio nomeados com
+  provedor/tempo e spinner ASCII, flush, atualizando sem
+  silêncio -- nunca mais ``[01/14] Baixando: Profondo`` travado
+  sem etapa/motivo. Sequencial com barra em linha própria e
+  viva logo abaixo (sem postfix cortado em 40 colunas);
+  paralelo com viva agregada única no fim (etapa mais
+  antiga/travada, pronta acima e viva embaixo). Só sai
+  substituída pela próxima permanente e repõe embaixo se a
+  etapa continua; ``sem resposta`` aos ~18s, timeout
+  ``trocando de provedor`` (15s/fonte e 45s/faixa da letra
+  preservados, Google Tradutor nomeado), sem spam permanente.
+  Árvore/viva em 40 colunas descem alinhadas pela guia vertical
+  sem cortar nome/etapa/provedor/tempo/qualidade (testado
+  79/60/48/40/37, CJK/combinantes, nunca última coluna;
+  substituição apaga todas as linhas físicas). Rótulo com
+  accent só até o ``:``, Qualidade sem ramo Capa, Atalho/JSON/
+  quiet limpos, compatível com ultra-core 0.10.6 do PyPI.
+
 - Letra: provedor traduzido vence a nativa (sem lançamento):
   sincronizada com tradução humana de provedor externo (ex.:
   LrcRed) tem prioridade sobre a nativa Deezer sincronizada

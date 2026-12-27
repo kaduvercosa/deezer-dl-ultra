@@ -69,15 +69,16 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header
   próprio; sync/import mantêm painéis próprios); largada
   `[01/03] Baixando: Título` sem nota de reuso da capa no tail;
-  sequencial = barra tqdm desde a largada (etapa demorada no
-  postfix, ex. `Letra Musixmatch 6s de 15s`) + ramos ao vivo
+  sequencial = barra tqdm em linha própria desde a largada +
+  viva da etapa logo abaixo (ex. `[|] Letra: Musixmatch · 6s de
+  15s`, sem postfix cortado) + ramos ao vivo
   (`Áudio transferido`/`Procurando letras`/`Letras`/`Qualidade`,
   um só `└─ Concluído: Título`) e faixa fecha inteira antes da
   próxima (pipeline de entrega só no paralelo; pré-busca sempre
   sobreposta ao áudio); paralelo = bloco atômico na ordem de
   conclusão via callback `concluido` do `baixar_plano` (pós-letra),
   ramos Arquivo (métricas, sem nome)/Origem (`via provedor`)/
-  Letras/Qualidade, sem ramo Capa, sem linha agregada, sem
+  Letras/Qualidade, sem ramo Capa, viva agregada única no fim, sem
   `Buscando letra` permanente; existente `Pulando: arquivo (Já
   existe · qualidade)` (+ Estado do existente completado/
   preservado/incompleto), falha `Não concluída`/`Erro:`; resumo
@@ -110,10 +111,17 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (sem duplicar local/comum). Índice exibido é posição/total do
   lote/fila, faixa do álbum separada (`[01/01]` + `faixa 08 do
   álbum`, nunca `[08/01]`); letra com teto total por faixa
-  (cascata reserva fatia p/ nativa), etapa visível e demora só em
-  linha viva transitória única (etapa/provedor/tempo, timeout
-  nomeado, some ao terminar; paralelo agrega o lote, sequencial
-  usa o postfix da barra; Atalho/JSON/quiet sem linha solta).
+  (cascata reserva fatia p/ nativa) e linha viva desde o início
+  da etapa (capa Apple/letra/áudio nomeados, provedor/tempo,
+  spinner ASCII, flush; só sai substituída pela próxima
+  permanente e repõe embaixo; `sem resposta` ~18s, timeout
+  `trocando de provedor` 15s/fonte/45s/faixa com Google
+  Tradutor nomeado; sequencial barra própria + viva abaixo,
+  paralelo agregada mais antiga/travada pronta acima/viva
+  embaixo; quebra pela guia vertical sem cortar em
+  79/60/48/40/37 CJK/combinantes, nunca última coluna,
+  substituição apaga todas as físicas; Atalho/JSON/quiet sem
+  viva; ultra-core 0.10.6 fallback).
   Provedor nomeado pelo wrapper do `MotorLetras`
   (`definir_etapa`/`_consultar_fonte`), sem depender de
   `on_provider` do núcleo novo nem duplicar com ele.
@@ -297,3 +305,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
 
 - Capa primeiro (2026-12-27, sem publicar): capa do álbum (uma vez; playlist agrupa por álbum, avulsa só a dela) resolve e a informação dela sai antes do primeiro byte de áudio, com prazo nomeado de 30 s -- vencido, aviso único conciso e o áudio começa sem esperar (busca segue, entrega nas tags); letra em paralelo sem serializar, existente completo não paga a espera, sem ramo Capa na árvore (origem no COMMENT), painel/resumo idênticos ao qobuz.
+
+- 2026-12-27: linha viva desde o início da etapa aprovada em
+  vídeo (ver desenho acima), testes em
+  `tests/unit/test_sequencial_linha_viva.py`. Sem
+  publicar/tag/wiki (0.1.0 não publicado); aparelho/conta real
+  pendentes.
