@@ -2,15 +2,16 @@
 
 Painéis/etapas/árvore/resumo com respiro entre blocos, destino de
 container iOS encurtado e quebrando dentro do painel no estreito,
-capa/letra com provedor e sincronização na árvore e no resumo, e
-qualidade real Hi-Res (24bit) sem prometer o teto quando veio 16bit.
+árvore idêntica à do qobuz (sequencial com ramos ao vivo, paralelo
+com bloco atômico na ordem de conclusão, sem ramo Capa nem linha
+agregada), letra com provedor e sincronização, e qualidade real
+Hi-Res (24bit) sem prometer o teto quando veio 16bit.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import re
 
 import pytest
 
@@ -148,28 +149,35 @@ def test_render_album_playlist_sequencial_paralelo(
     linhas = saida.splitlines()
     # Nada vaza da largura do terminal (painel/árvore quebram dentro).
     assert all(len(linha) <= largura for linha in linhas), [linha for linha in linhas if len(linha) > largura]
-    # Respiro: painel, etapa de capa, largadas, árvore e resumo
-    # nunca colados um no outro.
-    assert "╰" in saida and "\n\nCapa:" in saida
+    # Respiro: painel -> largadas e árvore -> resumo nunca colados.
     assert "\n\n[01/02] Baixando:" in saida or "\n\n[02/02] Baixando:" in saida
-    assert re.search(r"\n\n\[0[12]/02\] └─ Concluído:", saida)
-    assert "\n\n╭─ Álbum" in saida
+    assert "\n\n╭─ RESUMO DO ÁLBUM" in saida
+    # Reuso da capa avisa uma vez só, no tail da primeira largada;
+    # sem ramo Capa na árvore e sem linha agregada/"Buscando letra".
+    junto = " ".join(saida.split())
+    assert junto.count("capa uma vez por álbum, reutilizada nas faixas") == 1
+    assert "├─ Capa" not in saida and "└─ Capa" not in saida
+    assert "Buscando letra" not in saida and "Aguardando:" not in saida
     # Destino curto, sem UUID do container.
     assert "~/Documents/Deezer" in saida
     assert "UUID-1234" not in saida
-    # Capa e letra com provedor/sincronia na árvore e no resumo.
-    assert "LRCLIB" in saida and "sincronizada" in saida
-    assert "reutilizada do álbum" in saida
-    assert "capa Deezer" in " ".join(saida.replace("│", " ").split()) and "letra LRCLIB" in " ".join(
-        saida.replace("│", " ").split()
-    )
+    # Letra com provedor/sincronia na árvore.
+    assert "LRCLIB" in saida and "sincronizadas" in saida
     # Qualidade real: 24bit entregue aparece; 16bit com aviso de
     # fallback do teto Hi-Res, nunca prometido como Hi-Res.
     assert "FLAC 24bit/96kHz" in saida
     assert "FLAC 16bit/44,1kHz" in saida
     assert "fallback:" in saida
-    if largura >= 60:
-        assert "Arquivo" in saida and "Letras" in saida and "Capa" in saida and "Qualidade" in saida
+    if workers == 1:
+        # Sequencial: ramos ao vivo e um só └─ por faixa.
+        assert "├─ Áudio transferido" in saida
+        assert "├─ Procurando letras:" in saida
+        assert "├─ Letras:" in saida and "├─ Qualidade" in saida
+        assert saida.count("└─ Concluído:") == 2
+    elif largura >= 60:
+        # Paralelo largo: bloco atômico com ramos rotulados do qobuz.
+        assert "Arquivo" in saida and "Origem" in saida
+        assert "Letras" in saida and "Qualidade" in saida
 
 
 def test_render_faixa_unica_estreita(tmp_path, monkeypatch, capsys, _letra):

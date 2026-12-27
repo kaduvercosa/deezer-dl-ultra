@@ -69,6 +69,12 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   `--ui/--layout/--log-level`, hooks/webhook/ntfy/rescan
   (Navidrome/Subsonic, Plex, Jellyfin) e `--resume/--incremental`
   nos retroativos. Detalhes em `docs/COMANDOS.md`.
+- **Download igual ao qobuz**: painel inicial do conteúdo, largada
+  `[01/03] Baixando: Título`, sequencial com barra tqdm e ramos ao
+  vivo na árvore (`Procurando letras`/`Letras` dentro dela, um só
+  `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
+  (Arquivo/Origem/Letras/Qualidade, sem ramo Capa nem linha
+  agregada) e resumo final do núcleo sem `[+]`.
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
   álbum e cascata de letras (motor único do lote) em paralelo
   sobrepostas ao download do áudio, entrega da letra fora do worker

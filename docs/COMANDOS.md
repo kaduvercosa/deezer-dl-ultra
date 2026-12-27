@@ -43,17 +43,24 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    Musixmatch, Unison, LyricsPlus, SimpMusic, LRCLIB, KuGou,
    Megalobiz; motor único do lote, 15s/fonte em 45s total/faixa)
    largam junto do áudio, sem serializar o lote.
-3. **Download** — sequencial 1 worker com barra tqdm; paralelo com
-   árvore ordenada pela posição do plano (Arquivo/Capa/Letras/
-   Qualidade), linha transitória única na demora com provedor real.
-4. **Entrega** — capa/letra fora do worker, sobreposta aos downloads
-   seguintes; reserva sincronizada entregue no prazo, nunca
-   descartada; `--no-pipeline` volta a entrega ao worker.
+3. **Download** — desenho idêntico ao qobuz: painel inicial do
+   conteúdo, `[01/03] Baixando: Título`; sequencial 1 worker com
+   barra tqdm e ramos ao vivo na árvore (`Áudio transferido`,
+   `Procurando letras`, `Letras`, `Qualidade`, um só
+   `└─ Concluído: Título`); paralelo com bloco atômico na ordem de
+   conclusão (Arquivo com métricas/Origem/Letras/Qualidade, sem
+   ramo Capa nem linha agregada), linha viva transitória na demora
+   com provedor/motivo reais, que some depois.
+4. **Entrega** — no paralelo, capa/letra fora do worker, sobreposta
+   aos downloads seguintes; no sequencial a faixa fecha inteira
+   antes da próxima (pré-busca segue sobreposta ao áudio); reserva
+   sincronizada entregue no prazo, nunca descartada;
+   `--no-pipeline` volta a entrega ao worker.
 5. **Tags/COMMENT** — qualidade real entregue, COMMENT canônico sem
    duplicar, letra bilíngue no mesmo campo/timestamps iguais.
 6. **Organizar** — pasta final pela qualidade real, relacionados e
    sentinela/M3U/relatórios reconciliados.
-7. **Resumo/Atalho** — resumo explicado sem `[+]`; Atalho só texto
+7. **Resumo/Atalho** — resumo do núcleo (`RESUMO DO ÁLBUM` etc.) sem `[+]`, qualidade mista agrupada pela real; Atalho só texto
    puro com nome e resumo total, sem barra/heartbeat/JSON.
 
 Primitivas do ultra-core são reusadas quando a versão instalada

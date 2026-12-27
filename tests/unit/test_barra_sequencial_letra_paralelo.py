@@ -1,9 +1,11 @@
 """Foto 2026-12-26: sequencial básico e paralelo mudo na letra.
 
 Sequencial ganha a barra tqdm do qobuz (⬇️, %, bytes, tempo,
-postfix de stall/retry, ``leave=False``); paralelo não fica mudo
-após "Buscando letra": quem espera o fio da letra ticka o vigia de
-demora, então a linha viva aparece aos 5s e some no fim.
+postfix de stall/retry, ``leave=False``) e os ramos da letra dentro
+da árvore (``Procurando letras``/``Letras`` em cinza); paralelo não
+tem linha agregada nem "Buscando letra" permanente -- quem espera o
+fio da letra ticka o vigia de demora, então a linha viva aparece
+aos 5s e some no fim, e o resultado entra no bloco atômico.
 """
 
 from __future__ import annotations
@@ -161,6 +163,7 @@ def test_executar_plano_sequencial_barra_e_fim_da_letra(tmp_path, monkeypatch, c
     assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
     captura = capsys.readouterr()
     assert "⬇️" in captura.err and "%|" in captura.err  # barra tqdm do sequencial
-    assert "Buscando letra: Um" in captura.out
-    assert "Letra: Um · LRCLIB · sincronizada" in captura.out
-    assert "Sem letra sincronizada: Dois" in captura.out
+    assert "├─ Procurando letras: Um" in captura.out
+    assert "├─ Letras: Um" in captura.out and "via LRCLIB" in captura.out
+    assert "Nenhuma letra encontrada: Dois" in captura.out
+    assert "Buscando letra" not in captura.out

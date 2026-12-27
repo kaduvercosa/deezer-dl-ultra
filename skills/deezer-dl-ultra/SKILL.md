@@ -101,9 +101,14 @@ mergeia com review/thread aberta. Cobertura com piso no
 `pyproject.toml` (`fail_under = 70` na última sincronização) e meta no
 `codecov.yml`: melhorar com teste de verdade, nunca baixar. Modelos em
 `docs/ci-colavel/` byte a byte com `.github/workflows/` têm teste próprio.
-Linha temporária ("buscando Letra", "Aguardando") só em demora real, com
-flush e sumindo depois; no terminal do deezer, sem linha permanente de
-demora.
+Design de download idêntico ao qobuz: painel header do núcleo,
+sequencial com barra tqdm e ramos ao vivo na árvore (`Procurando
+letras`/`Letras` dentro dela, um só `└─ Concluído`), paralelo com
+bloco atômico na ordem de conclusão (Arquivo métricas/Origem/
+Letras/Qualidade, sem ramo Capa, sem linha agregada nem "Buscando
+letra" permanente). Linha temporária de demora só em demora real,
+com flush e sumindo depois; no terminal do deezer, sem linha
+permanente de demora.
 
 ## Ao entregar
 

@@ -20,6 +20,10 @@ Sem comando, abre a home; `dzdl <comando> --help` detalha cada um.
   salvar/usar a prévia.
 - Fim da API pública anunciado para 2027: com ARL o catálogo segue
   pelo gateway; sem login, erro claro (canário diário vigia).
+- Download com o mesmo desenho do qobuz: painel inicial, largada
+  `[01/03] Baixando: Título`, sequencial com barra e ramos ao vivo
+  na árvore, paralelo com bloco por faixa na ordem de conclusão
+  (Arquivo/Origem/Letras/Qualidade) e resumo final do núcleo.
 - Demora nunca fica muda: espera longa avisa operação, serviço,
   tempo e motivo no terminal; no Atalho, telas de até 32 caracteres
   ordenadas, sem vazar para o terminal.
