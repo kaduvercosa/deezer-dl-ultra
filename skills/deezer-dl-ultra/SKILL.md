@@ -122,13 +122,19 @@ sequencial com barra tqdm desde a largada e ramos ao vivo na
 árvore (`Procurando letras`/`Letras` dentro dela, um só
 `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
 (Arquivo métricas/Origem/Letras/Qualidade, sem ramo Capa nem
-"Buscando letra" permanente). Demora real (>= 5s) numa linha viva
-transitória única com etapa/provedor/tempo
-(`[*] Letra: Musixmatch · 6s de 15s`), timeout de fonte nomeado,
-sumindo ao terminar; sequencial mostra a mesma etapa no postfix
-da barra e o paralelo agrega o lote (`N esperas`). No terminal do
-deezer, sem linha permanente de demora; Atalho/JSON/quiet sem
-linha solta.
+"Buscando letra" permanente). Linha viva desde o início da
+etapa (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
+ASCII, `[|] Letra: Musixmatch · 6s de 15s`), atualizando sem
+silêncio e só saindo substituída pela próxima permanente (repõe
+embaixo se a etapa continua); sequencial barra em linha própria
+com a viva abaixo (sem postfix), paralelo viva agregada única
+no fim (mais antiga/travada, pronta acima/viva embaixo, `N
+esperas`). `sem resposta` ~18s, timeout `trocando de provedor`
+(15s/fonte, 45s/faixa, Google Tradutor nomeado), quebra pela
+guia vertical sem cortar (79/60/48/40/37, CJK/combinantes,
+nunca última coluna, substituição apaga todas as físicas), sem
+repetir índice/título da largada/bloco (paralelo só `N esperas`).
+Atalho/JSON/quiet sem viva; compatível ultra-core 0.10.6.
 
 ## Ao entregar
 

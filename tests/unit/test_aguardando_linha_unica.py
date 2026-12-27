@@ -38,7 +38,9 @@ def test_linha_transitoria_unica_sobrescreve_sem_quebra(monkeypatch, capsys):
         _escrever_linha_transitoria(f"[*] [03/20] Baixando: slide · 2,6 MiB/17,6 MiB · {pct}% · 646 KiB/s")
     saida = capsys.readouterr().err
     assert "\n" not in saida  # nenhuma atualização vira linha permanente
-    assert saida.count("\r\033[K") == 5  # sempre a mesma linha, sobrescrita
+    # Cada redesenho apaga o bloco anterior e escreve o novo:
+    # nenhuma atualização vira linha permanente repetida.
+    assert saida.count("[*] [03/20] Baixando: slide") == 5
 
 
 def test_arvore_na_ordem_de_conclusao_do_paralelo(capsys):
