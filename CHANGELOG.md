@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Capa primeiro, antes do áudio (main, sem lançamento): as capas
+  do lote (uma por álbum, playlist agrupada, Apple prioridade)
+  resolvem antes da largada dos workers, com a etapa Capa
+  primeiro no Atalho/linha viva; prazo nomeado de 30 s -- vencido,
+  aviso único de abandono por demora e o áudio começa sem esperar,
+  com a busca seguindo até o teto de espera e a entrega nas tags.
+  Letra continua em paralelo; lote só com existente (sem áudio
+  novo) não paga a espera; árvore/resumo idênticos ao qobuz, sem
+  ramo Capa.
+
 - Capa por edição e letra GraphQL traduzida (main, sem
   lançamento): sem `album_id`/UPC, a identidade da arte Deezer
   separa edições homônimas (mesma arte em outro tamanho agrupa);
