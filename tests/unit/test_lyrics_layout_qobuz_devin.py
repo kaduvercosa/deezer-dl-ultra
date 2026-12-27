@@ -196,3 +196,26 @@ def test_motor_proprio_fecha_mesmo_com_falha_na_gravacao(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         servico.completar_letra(settings, _faixa(), caminho, cliente=Cliente())
     assert fechados == ["motor", "sessao"]
+
+
+def test_ttml_cdata_nao_apaga_tempo_entre_blocos():
+    # devin PR #39: <!-- dentro de CDATA é texto literal; os versos
+    # cronometrados entre dois blocos continuam sincronia/duração.
+    texto = (
+        "<tt><body><div>"
+        "<p><![CDATA[<!--]]></p>"
+        "<p begin='00:00:30.000'>Verso</p>"
+        "<p><![CDATA[-->]]></p>"
+        "</div></body></tt>"
+    )
+    assert servico.texto_sincronizado(texto, "ttml")
+    assert servico._letra_cabe_na_duracao(texto, 60.0)
+    assert not servico._letra_cabe_na_duracao(texto, 10.0)
+
+
+def test_ttml_tempo_so_em_comentario_ou_cdata_nao_e_sincronia():
+    comentado = "<tt><body><!-- <p begin='00:00:01.000'>x</p> --></body></tt>"
+    cdata = "<tt><body><p><![CDATA[<p begin='00:00:01.000'>x</p>]]></p></body></tt>"
+    assert not servico.texto_sincronizado(comentado, "ttml")
+    assert not servico.texto_sincronizado(cdata, "ttml")
+    assert servico._letra_cabe_na_duracao(comentado, 1.0)

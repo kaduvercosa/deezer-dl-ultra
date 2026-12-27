@@ -1141,11 +1141,30 @@ def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
     return sondada or do_comment
 
 
-def _sem_comentarios_xml(texto: str) -> str:
-    """TTML sem comentários XML: tempo comentado não é sincronia."""
-    import re
+def _tempos_begin_ttml(texto: str) -> list[str]:
+    """Valores ``begin`` dos elementos TTML (nunca comentário/CDATA).
 
-    return re.sub(r"<!--.*?-->", "", texto, flags=re.S)
+    Parse XML de verdade: ``<!--`` dentro de CDATA é texto literal,
+    não comentário -- regex de comentários apagava os versos entre
+    dois blocos CDATA e a letra sincronizada era sobrescrita sem
+    ``--force`` (devin PR #39). TTML malformado cai p/ regex sobre
+    o texto sem CDATA e sem comentários, nessa ordem.
+    """
+    import re
+    import xml.etree.ElementTree as ET
+
+    try:
+        raiz = ET.fromstring(texto)
+    except ET.ParseError:
+        limpo = re.sub(r"<!\[CDATA\[.*?\]\]>", "", texto, flags=re.S)
+        limpo = re.sub(r"<!--.*?-->", "", limpo, flags=re.S)
+        return re.findall(r"\bbegin\s*=\s*[\"']([^\"']+)[\"']", limpo)
+    return [
+        valor
+        for elemento in raiz.iter()
+        for chave, valor in elemento.attrib.items()
+        if chave == "begin" or chave.endswith("}begin")
+    ]
 
 
 def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:
@@ -1168,13 +1187,17 @@ def _letra_cabe_na_duracao(texto: str, duracao: float | None) -> bool:
     import re
 
     ultimo = 0.0
-    # Aspas simples também são XML válido: TTML manual sincronizado
-    # com begin='...' não é letra sem sincronia (devin PR #38).
-    for achado in re.finditer(
-        r"""begin\s*=\s*["'](?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)["']""", _sem_comentarios_xml(texto)
-    ):
-        horas = int(achado.group(1) or 0)
-        ultimo = max(ultimo, horas * 3600 + int(achado.group(2)) * 60 + float(achado.group(3)))
+    # Tempos dos elementos reais (aspas simples/duplas, sem
+    # comentário nem CDATA): devin PR #38/#39.
+    for valor in _tempos_begin_ttml(texto):
+        achado = re.fullmatch(r"(?:(\d+):)?(\d+):(\d{2}(?:\.\d+)?)", valor.strip())
+        if achado:
+            horas = int(achado.group(1) or 0)
+            ultimo = max(ultimo, horas * 3600 + int(achado.group(2)) * 60 + float(achado.group(3)))
+            continue
+        segundos = re.fullmatch(r"(\d+(?:\.\d+)?)s", valor.strip())
+        if segundos:
+            ultimo = max(ultimo, float(segundos.group(1)))
     return ultimo <= duracao + 5
 
 
@@ -1337,10 +1360,11 @@ def texto_sincronizado(texto: str, formato: str = "lrc") -> bool:
     if not (texto or "").strip():
         return False
     if formato == "ttml":
-        # Aspas simples ou duplas (XML válido dos dois jeitos):
-        # exigir só duplas tratava TTML manual sincronizado como
-        # sem sincronia e o sobrescrevia sem --force (devin #38).
-        return bool(re.search(r"\bbegin\s*=\s*[\"'][^\"']+[\"']", _sem_comentarios_xml(texto)))
+        # begin dos elementos reais (aspas simples/duplas, sem
+        # comentário nem CDATA): exigir só duplas ou apagar entre
+        # CDATA tratava TTML manual sincronizado como sem
+        # sincronia e o sobrescrevia sem --force (devin #38/#39).
+        return any(valor.strip() for valor in _tempos_begin_ttml(texto))
     return bool(re.search(r"(?m)^\[\d+:\d{2}(?:\.\d+)?\]", texto))
 
 
