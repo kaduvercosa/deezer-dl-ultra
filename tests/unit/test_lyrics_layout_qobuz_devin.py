@@ -219,3 +219,16 @@ def test_ttml_tempo_so_em_comentario_ou_cdata_nao_e_sincronia():
     assert not servico.texto_sincronizado(comentado, "ttml")
     assert not servico.texto_sincronizado(cdata, "ttml")
     assert servico._letra_cabe_na_duracao(comentado, 1.0)
+
+
+def test_ttml_malformado_cdata_citado_em_comentario():
+    # devin PR #39: & sem escape cai no fallback; marcador CDATA
+    # dentro de comentário não engole o verso cronometrado.
+    texto = (
+        "<tt><body><!-- exemplo <![CDATA[ -->"
+        '<p begin="00:00:30.000"><![CDATA[Verso]]></p>'
+        "<p>A & B</p></body></tt>"
+    )
+    assert servico.texto_sincronizado(texto, "ttml")
+    assert servico._letra_cabe_na_duracao(texto, 60.0)
+    assert not servico._letra_cabe_na_duracao(texto, 10.0)

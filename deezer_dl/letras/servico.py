@@ -1156,8 +1156,22 @@ def _tempos_begin_ttml(texto: str) -> list[str]:
     try:
         raiz = ET.fromstring(texto)
     except ET.ParseError:
-        limpo = re.sub(r"<!\[CDATA\[.*?\]\]>", "", texto, flags=re.S)
-        limpo = re.sub(r"<!--.*?-->", "", limpo, flags=re.S)
+        # Passagem única: o bloco aberto manda no delimitador --
+        # "<![CDATA[" citado dentro de comentário não abre CDATA
+        # nem engole o verso cronometrado seguinte (devin PR #39).
+        partes: list[str] = []
+        posicao = 0
+        while posicao < len(texto):
+            if texto.startswith("<!--", posicao):
+                fim = texto.find("-->", posicao + 4)
+                posicao = len(texto) if fim < 0 else fim + 3
+            elif texto.startswith("<![CDATA[", posicao):
+                fim = texto.find("]]>", posicao + 9)
+                posicao = len(texto) if fim < 0 else fim + 3
+            else:
+                partes.append(texto[posicao])
+                posicao += 1
+        limpo = "".join(partes)
         return re.findall(r"\bbegin\s*=\s*[\"']([^\"']+)[\"']", limpo)
     return [
         valor
