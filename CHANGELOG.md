@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Capa Apple com teto total e fallback (sem lançamento): a busca
+  Apple vence em 15 s no total (antes cada consulta levava até
+  8 s e a cascata somava minutos em ``Capa: Apple`` sem prazo
+  visível), cai para a capa Deezer com motivo
+  (``Capa: Deezer · Apple: sem resposta em 15s``) e a linha viva
+  mostra o teto (``12s de 15s``) trocando p/ ``Capa: Deezer`` no
+  fallback. Enriquecer total/UPC vence em 5 s e segue sem ele;
+  transferência da capa 30 s, espera do lote 45 s (antes
+  150/180 s) e áudio espera no máximo 20 s pela capa.
+
 - Linha viva desde o início da etapa (sem lançamento, 0.1.0 não
   publicado): capa Apple/letra/áudio nomeados com
   provedor/tempo e spinner ASCII, flush, atualizando sem
@@ -42,8 +52,8 @@
 - Capa primeiro, antes do áudio (main, sem lançamento): as capas
   do lote (uma por álbum, playlist agrupada, Apple prioridade)
   resolvem antes da largada dos workers, com a etapa Capa
-  primeiro no Atalho/linha viva; prazo nomeado de 30 s -- vencido,
-  aviso único de abandono por demora e o áudio começa sem esperar,
+  primeiro no Atalho/linha viva; prazo nomeado de 20 s -- vencido,
+  o áudio começa sem esperar e o fecho avisa com a fonte real,
   com a busca seguindo até o teto de espera e a entrega nas tags.
   Letra continua em paralelo; lote só com existente (sem áudio
   novo) não paga a espera; árvore/resumo idênticos ao qobuz, sem

@@ -310,3 +310,77 @@ def test_homonimas_distintas_contam_na_lista(monkeypatch):
         faixas.append(faixa)
     capa_mod.buscar_capa_album(Settings(), _Cliente(), faixas)
     assert pedidos[0]["album_tracks"] == ["Intro", "Tema", "Tema"]
+
+
+# -- Timeout da Apple: teto total, fallback Deezer, sem travamento --
+# Regressão da foto do Eduardo (2026-12-27): ``Capa: Apple · 12s``
+# sem prazo visível nem fallback -- cada consulta do núcleo leva
+# até 8 s e a cascata somava minutos; a espera do lote era 180 s.
+
+
+def test_apple_lenta_vence_teto_e_cai_para_deezer(monkeypatch):
+    import asyncio
+    import time
+
+    async def _apple_lenta(settings, faixa, faixas_album, total_album, upc, record_type=""):
+        await asyncio.sleep(30)  # cascata Apple pendurada
+        return "https://apple/capa.jpg", "Apple Music HQ", ""
+
+    monkeypatch.setattr(capa_mod, "_capa_apple", _apple_lenta)
+    fontes = []
+    cliente = _Cliente()
+    faixa = _faixa()
+    faixa.total_faixas_album = 5
+    faixa.upc = "00602400000000"
+    inicio = time.monotonic()
+    conteudo, _salva, origem = capa_mod.buscar_capas_album(
+        Settings(),
+        cliente,
+        [faixa],
+        prazo_s=1.0,
+        ao_trocar_fonte=lambda fonte, teto: fontes.append((fonte, teto)),
+    )
+    assert time.monotonic() - inicio < 5  # teto, não os 30 s da Apple
+    assert conteudo == b"capa:https://deezer/capa.jpg"
+    assert origem.startswith("Deezer (Apple: Apple sem resposta em ")
+    assert cliente.baixadas == ["https://deezer/capa.jpg"]
+    # Viva acompanha a fonte: Apple com teto, depois Deezer.
+    assert [f for f, _t in fontes] == ["Apple", "Deezer"]
+    assert 0 < fontes[0][1] <= capa_mod.PRAZO_BUSCA_CAPA_APPLE_S
+
+
+def test_enriquecer_lento_nao_segura_a_capa(monkeypatch):
+    import time
+
+    from deezer_dl.api.models import Album
+
+    pedidos = _capturar_apple(monkeypatch)
+
+    class _ClienteAlbumLento(_Cliente):
+        def album_info(self, album_id):
+            time.sleep(30)  # API pública pendurada
+            return Album(id="a1", titulo="Álbum", total_faixas=13, upc="00602400000000")
+
+    monkeypatch.setattr(capa_mod, "PRAZO_ENRIQUECER_CAPA_S", 0.2)
+    inicio = time.monotonic()
+    _c, origem = capa_mod.buscar_capa_album(Settings(), _ClienteAlbumLento(), [_faixa()])
+    assert time.monotonic() - inicio < 5
+    assert origem.startswith("Apple Music HQ")  # seguiu sem enriquecer
+    assert pedidos[0]["upc"] is None
+
+
+def test_prazos_da_capa_curtos_e_coerentes():
+    from deezer_dl.downloads.transferencia import (
+        PRAZO_BUSCA_CAPA_APPLE_S,
+        PRAZO_CAPA_ANTES_AUDIO_S,
+        PRAZO_ESPERA_CAPA_S,
+        PRAZO_TRANSFERENCIA_CAPA_S,
+    )
+
+    # Nada de 180/150/30 s: capa é extra pequeno.
+    assert PRAZO_BUSCA_CAPA_APPLE_S == 15.0
+    assert PRAZO_TRANSFERENCIA_CAPA_S == 30.0
+    assert PRAZO_ESPERA_CAPA_S == 45.0
+    # Áudio espera a Apple + reserva do fallback, nem mais.
+    assert PRAZO_CAPA_ANTES_AUDIO_S == PRAZO_BUSCA_CAPA_APPLE_S + capa_mod.RESERVA_FALLBACK_CAPA_S
+    assert PRAZO_ESPERA_CAPA_S >= PRAZO_BUSCA_CAPA_APPLE_S + PRAZO_TRANSFERENCIA_CAPA_S

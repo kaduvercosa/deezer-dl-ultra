@@ -75,7 +75,11 @@ from deezer_dl.downloads.downloader import (
     trabalhadores_efetivos,
     verificar_espaco,
 )
-from deezer_dl.downloads.transferencia import ProgressoTransferencia
+from deezer_dl.downloads.transferencia import (
+    PRAZO_BUSCA_CAPA_APPLE_S,
+    PRAZO_TRANSFERENCIA_CAPA_S,
+    ProgressoTransferencia,
+)
 from deezer_dl.nucleo.exceptions import DeezerUltraError
 from deezer_dl.ui.apresentacao import (
     Apresentacao,
@@ -3366,6 +3370,20 @@ def _executar_plano(
 
         def buscar_capas(cancelar=None) -> dict[str, tuple[bytes, str]]:
             avisos_capa: list[str] = []
+
+            def _fonte_capa(fonte: str, teto_s: float) -> None:
+                # Viva acompanha a fonte real com o teto dela:
+                # Apple vencida vira ``Capa: Deezer · Xs de Ys``,
+                # não fica ``Capa: Apple`` até o fim da busca.
+                try:
+                    if mostrar_linha_viva and plano.faixas:
+                        linha_viva.registrar(
+                            1, _titulo_faixa(plano.faixas[0]), "Capa", provedor=fonte, teto=teto_s
+                        )
+                        _mostrar_viva()
+                except Exception:
+                    pass
+
             capas = capas_do_plano(
                 settings,
                 cliente,
@@ -3374,6 +3392,7 @@ def _executar_plano(
                 salvas=plano.capas_salvas,
                 cancelar=cancelar,
                 avisos=avisos_capa,
+                ao_trocar_fonte=_fonte_capa,
             )
             if avisos_capa and not plano.aviso_capa:
                 plano.aviso_capa = avisos_capa[0]
@@ -3729,7 +3748,17 @@ def _executar_plano(
                             and prioridade.split(",")[0].strip() == "apple"
                             else "Deezer"
                         )
-                        linha_viva.registrar(indice, _titulo_faixa(faixa), "Capa", provedor=provedor_capa)
+                        linha_viva.registrar(
+                            indice,
+                            _titulo_faixa(faixa),
+                            "Capa",
+                            provedor=provedor_capa,
+                            teto=(
+                                PRAZO_BUSCA_CAPA_APPLE_S
+                                if provedor_capa == "Apple"
+                                else PRAZO_TRANSFERENCIA_CAPA_S
+                            ),
+                        )
                     else:
                         linha_viva.encerrar_etapa(indice, "Capa")
                         linha_viva.registrar(indice, _titulo_faixa(faixa), "Tags")

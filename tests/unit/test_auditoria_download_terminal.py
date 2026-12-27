@@ -534,7 +534,9 @@ def test_capa_primeiro_antes_do_audio_e_timeout_nao_trava(tmp_path):
     assert time.monotonic() - inicio < 1.5
     assert not resultados[0].erro
     assert ordem and ordem[0] == "audio"
-    assert "abandonada por demora" in plano2.aviso_capa
+    # Aviso só no teto total vencido (abandono real), não na
+    # espera inicial: presetar ali escondia o motivo do fallback.
+    assert plano2.aviso_capa == "Capa: busca abandonada por demora"
 
     # Falha da capa não derruba o áudio.
     def buscar_capas_falha(cancelar=None):
