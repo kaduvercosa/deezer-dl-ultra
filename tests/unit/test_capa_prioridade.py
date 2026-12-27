@@ -469,3 +469,53 @@ def test_variante_cover_vencida_preserva_capa_das_tags(monkeypatch):
     assert conteudo == b"capa-embutida"
     assert salva == conteudo
     assert origem.startswith("Apple Music HQ")
+
+
+def test_sem_url_deezer_apple_usa_prazo_total(monkeypatch):
+    # Devin PR #47: sem URL Deezer não há fallback de verdade;
+    # a reserva não pode descartar capa Apple que cabe no total.
+    import time
+
+    async def _apple_rapida(settings, faixa, faixas_album, total_album, upc, record_type=""):
+        return "https://apple/capa.jpg", "Apple Music HQ", ""
+
+    monkeypatch.setattr(capa_mod, "_capa_apple", _apple_rapida)
+
+    class _ClienteLento(_Cliente):
+        def baixar_capa(self, url):
+            self.baixadas.append(url)
+            time.sleep(0.8)  # cabe em 1 s, não nos 0,75 s com reserva
+            return b"capa-apple"
+
+    faixa = _faixa()
+    faixa.capa_url = ""
+    faixa.total_faixas_album = 5
+    faixa.upc = "00602400000000"
+    conteudo, _salva, origem = capa_mod.buscar_capas_album(Settings(), _ClienteLento(), [faixa], prazo_s=1.0)
+    assert conteudo == b"capa-apple"
+    assert origem.startswith("Apple Music HQ")
+
+
+def test_abandono_sinaliza_cancelamento_da_transferencia():
+    # Devin PR #47: ao vencer o prazo, o evento é sinalizado p/
+    # a leitura descartada parar no próximo bloco/retentativa.
+    import threading
+    import time
+
+    eventos = []
+
+    class _ClienteBloqueado:
+        def baixar_capa(self, url, *, cancelar=None):
+            eventos.append(cancelar)
+            time.sleep(5)
+            return b"tarde"
+
+    faixa = _faixa()
+    inicio = time.monotonic()
+    conteudo, _salva, _origem = capa_mod.buscar_capas_album(
+        Settings(cover_priority="deezer"), _ClienteBloqueado(), [faixa], prazo_s=0.5
+    )
+    assert time.monotonic() - inicio < 3
+    assert conteudo is None
+    assert eventos and eventos[0] is not None and eventos[0].is_set()
+    assert isinstance(eventos[0], threading.Event)

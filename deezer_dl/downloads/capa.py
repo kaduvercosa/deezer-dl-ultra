@@ -345,6 +345,11 @@ def _baixar_capa_com_prazo(cliente: Any, url: str, cancelar: threading.Event | N
     fio.start()
     fio.join(max(0.0, float(prazo_s)))
     if fio.is_alive():
+        # Sinaliza antes de abandonar: leitura que voltar a
+        # responder para no próximo ponto de cancelamento, sem
+        # continuar gastando rede/retentativas (devin PR #47).
+        if cancelar is not None:
+            cancelar.set()
         raise TimeoutError("transferência da capa sem resposta no prazo")
     if "erro" in resultado:
         raise resultado["erro"]
@@ -518,12 +523,19 @@ def _buscar_capas_album_interno(
         # comer o tempo do Deezer (devin PR #47). Proporcional:
         # prazo curto de teste/chamador também deixa a primeira
         # fonte tentar e a seguinte baixar.
-        reserva = min(RESERVA_FALLBACK_CAPA_S, _restante() / 4) if posicao + 1 < len(fontes) else 0.0
+        # Sem URL Deezer no álbum, o nome na lista não é fallback
+        # de verdade: não reduzir a Apple por alternativa que não
+        # existe (devin PR #47).
+        posteriores_viaveis = any(
+            posterior == "apple" or any(f.capa_url for f in faixas_album)
+            for posterior in fontes[posicao + 1 :]
+        )
+        reserva = min(RESERVA_FALLBACK_CAPA_S, _restante() / 4) if posteriores_viaveis else 0.0
         limite_fonte = prazo_final - reserva
         inicio_fonte = time.monotonic()
         if fonte == "apple":
             prazo_apple = min(PRAZO_BUSCA_CAPA_APPLE_S, max(0.0, limite_fonte - inicio_fonte))
-            if posicao + 1 < len(fontes):
+            if posteriores_viaveis:
                 # Operação Apple inteira (busca + transferência)
                 # cabe na espera antes do áudio: teto da busca +
                 # reserva; vencida, o Deezer assume com o resto.
@@ -785,11 +797,6 @@ def capas_do_plano(
             break
         for fio in fios:
             fio.join(timeout=min(0.5, restante))
-    if abandonou and avisos is not None and len(resultados) < len(por_album):
-        avisos.append(
-            "Capa: busca abandonada "
-            + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
-        )
     # Ordem da primeira faixa de cada grupo (alias resolvido):
     # fusão sem-URL não empurra o álbum p/ trás do intermediário
     # no cover.jpg da playlist (devin PR #42).
@@ -811,4 +818,12 @@ def capas_do_plano(
             retorno.setdefault(alias, retorno[destino])
             if salvas is not None and destino in salvas:
                 salvas.setdefault(alias, salvas[destino])
+    # Busca que consome o prazo inteiro e volta vazia também é
+    # abandono por demora, mesmo se o fio termina no teto antes
+    # do vigia declarar (corrida vista no CI): aviso uma vez.
+    if avisos is not None and (abandonou or time.monotonic() >= prazo) and len(retorno) < len(por_album):
+        avisos.append(
+            "Capa: busca abandonada "
+            + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
+        )
     return retorno
