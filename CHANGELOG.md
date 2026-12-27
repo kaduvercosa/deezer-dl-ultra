@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- Letra: provedor traduzido vence a nativa (sem lançamento):
+  sincronizada com tradução humana de provedor externo (ex.:
+  LrcRed) tem prioridade sobre a nativa Deezer sincronizada
+  traduzida, que vence sincronizada sem tradução; Google só por
+  último, sem tradução humana. Original+tradução no mesmo
+  timestamp/campo LYRICS, COMMENT slot 07 com fonte/tradução,
+  ISRC/UPC na identidade, só sincronizadas; `--force` sobrescreve
+  com nível igual/melhor e nunca apaga/rebaixa a existente se o
+  provedor não achar válida. `--provedor lrcred` é só esse
+  provedor (nativa fora da cascata e do fallback, `--force`
+  incluso). Rótulo idêntico ao qobuz no ramo, no fecho e no
+  `lyrics` retroativo (`Agora`/`Atual`): `BILINGUAL ·
+  sincronizadas · via X` com tradução (legado bilíngue incluso),
+  `sincronizadas · via X` sem. Vale direto/fila/retry/delegado/
+  Atalho/`lyrics`, painel de prioridade conciso.
+
 - Capa primeiro, antes do áudio (main, sem lançamento): as capas
   do lote (uma por álbum, playlist agrupada, Apple prioridade)
   resolvem antes da largada dos workers, com a etapa Capa

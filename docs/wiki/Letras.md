@@ -34,10 +34,14 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
 - `lyrics_location`: `embutida`, `arquivo` ou `ambos`.
 - `lyrics_word_sync`: sincronização por palavra quando a fonte
   oferece.
-- Tradução humana de qualquer provedor vence; tradução automática
-  (Google web) vem ligada por padrão (`lyrics_auto_translation = true`; desligue no config), com aviso
-  de que as linhas são enviadas ao Google, original e tradução no
-  mesmo timestamp e COMMENT marcando "tradução automática".
+- Prioridade de entrega: sincronizada com tradução humana de
+  provedor externo (ex.: LrcRed) > nativa Deezer sincronizada
+  traduzida > sincronizada sem tradução > Google por último, só
+  sem tradução humana. Tradução automática (Google web) vem
+  ligada por padrão (`lyrics_auto_translation = true`; desligue
+  no config), com aviso de que as linhas são enviadas ao Google,
+  original e tradução no mesmo timestamp/campo LYRICS e COMMENT
+  marcando a fonte e o tipo da tradução.
 - O provedor vencedor aparece na tela do Atalho e no slot 07 do
   COMMENT.
 
@@ -55,6 +59,9 @@ faltam (local × formato) são gravadas e letra existente sem
 sincronia (plana/metadata/manual) sobe p/ sincronizada válida no
 mesmo campo, com o COMMENT trocando provedor/sincronia; sem
 sincronizada, a existente fica intacta. Com `--force`, rebusca tudo pela
-config atual, sem prompt e ignorando resume/incremental, mas
-sincronizada nunca regride p/ sem sincronia. Valor existente
-nunca é apagado com vazio; motivo conciso por item quando não dá.
+config atual, sem prompt e ignorando resume/incremental, e
+sobrescreve com nível igual ou melhor (provedor traduzido troca
+a nativa traduzida); sem provedor válido melhor ou igual, a
+existente traduzida nunca é apagada nem rebaixada. Valor
+existente nunca é apagado com vazio; motivo conciso por item
+quando não dá.
