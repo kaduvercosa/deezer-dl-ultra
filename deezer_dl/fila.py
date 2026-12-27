@@ -75,7 +75,7 @@ def buscar_nome(link: str, timeout: float = 4.0, **_kwargs: object) -> str | Non
         _registrar_erro(f"não deu para consultar o Deezer: {exc}"[:160])
         return None
     nome = " ".join(nome.split())
-    if not nome or nome.isdigit():
+    if not nome or nome.isdecimal():
         _registrar_erro("o Deezer não devolveu nome para este link")
         return None
     return nome

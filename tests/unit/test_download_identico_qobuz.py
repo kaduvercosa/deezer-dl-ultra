@@ -107,7 +107,7 @@ def _executar(tmp_path, monkeypatch, *, workers=1, largura=100, args_extra=None,
     monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
     monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: False)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: False)
     valores = {"dry_run": False, "atalho": False, "no_sentinel": True, "no_m3u": True}
     valores.update(args_extra or {})
     args = argparse.Namespace(**valores)

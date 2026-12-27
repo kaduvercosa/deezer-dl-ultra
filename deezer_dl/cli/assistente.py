@@ -180,7 +180,7 @@ def executar(
             emitir_linha("Qualidade: a mostrada é sempre a real de cada faixa.", recuo=2)
             while True:
                 bruto = perguntar("Qualidade pedida", str(settings.quality)).strip()
-                if bruto.isdigit() and int(bruto) in QUALITY_NAMES:
+                if bruto.isdecimal() and int(bruto) in QUALITY_NAMES:
                     settings.quality = int(bruto)
                     break
                 emitir_aviso("Escolha 0 (MP3 128), 1 (MP3 320), 2 (FLAC) ou 3 (FLAC Hi-Res, teto 24/192)")
@@ -251,7 +251,7 @@ def executar(
         )
         while True:
             bruto = perguntar("Downloads paralelos (1-16)", str(settings.max_workers)).strip()
-            if bruto.isdigit() and 1 <= int(bruto) <= 16:
+            if bruto.isdecimal() and 1 <= int(bruto) <= 16:
                 settings.max_workers = int(bruto)
                 break
             emitir_aviso("Escolha um número de 1 a 16")

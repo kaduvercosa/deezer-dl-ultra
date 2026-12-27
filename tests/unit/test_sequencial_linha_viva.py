@@ -182,7 +182,7 @@ def test_executar_plano_sequencial_barra_desde_inicio_e_postfix(tmp_path, monkey
         kw["concluido"](resultado)
         return [resultado]
 
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
     monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)
@@ -230,7 +230,7 @@ def test_executar_plano_paralelo_linha_unica_e_some(tmp_path, monkeypatch, capsy
         kw["tick_progresso"]()
         return resultados
 
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
     monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
     monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)
@@ -247,7 +247,7 @@ def test_executar_plano_paralelo_linha_unica_e_some(tmp_path, monkeypatch, capsy
 def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
     from deezer_dl import cli
 
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m")
     linha.registrar(1, "Um", "Capa", agora=0.0)
     linha.desenhar(agora=6.0)
@@ -361,7 +361,7 @@ def test_modo_demora_off_json_quiet_desliga_linha_viva(monkeypatch):
 
     from deezer_dl import cli
 
-    monkeypatch.setattr(cli.paths_mod, "eh_ios", lambda: True)
+    monkeypatch.setattr(cli.paths_mod, "eh_ios", lambda **kw: True)
     monkeypatch.setattr(sys, "stderr", io.StringIO())
     for modo in ("off", "json", "quiet", "0"):
         monkeypatch.setenv("ULTRA_CORE_DEMORA", modo)
@@ -373,7 +373,7 @@ def test_modo_demora_off_json_quiet_desliga_linha_viva(monkeypatch):
 def test_linha_viva_flush_imediato_e_sem_spam(capsys, monkeypatch):
     from deezer_dl import cli
 
-    monkeypatch.setattr(cli, "_terminal_vivo", lambda: True)
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     linha = _LinhaVivaEtapas(total=2)
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
     linha.desenhar(agora=6.0)

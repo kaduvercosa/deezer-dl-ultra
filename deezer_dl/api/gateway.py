@@ -589,7 +589,7 @@ class ClienteGateway:
         res = self._gw_call(
             "deezer.pageProfile",
             {
-                "USER_ID": int(usuario.id) if usuario.id.isdigit() else usuario.id,
+                "USER_ID": int(usuario.id) if usuario.id.isdecimal() else usuario.id,
                 "tab": str(tab),
                 "nb": max(1, int(limite)),
             },
@@ -605,7 +605,7 @@ class ClienteGateway:
         self._garantir_usuario()
         saida: list[dict[str, Any]] = []
         for i in range(0, len(ids), max(1, lote)):
-            fatia = [int(x) if str(x).isdigit() else x for x in ids[i : i + lote]]
+            fatia = [int(x) if str(x).isdecimal() else x for x in ids[i : i + lote]]
             res = self._gw_call("song.getListData", {"SNG_IDS": fatia})
             if isinstance(res, dict) and isinstance(res.get("data"), list):
                 saida.extend(item for item in res["data"] if isinstance(item, dict))
@@ -638,7 +638,7 @@ class ClienteGateway:
         alvo = str(user_id or usuario.id)
         res = self._gw_call(
             "deezer.pageProfile",
-            {"USER_ID": int(alvo) if alvo.isdigit() else alvo, "tab": "playlists", "nb": limite},
+            {"USER_ID": int(alvo) if alvo.isdecimal() else alvo, "tab": "playlists", "nb": limite},
         )
         if not isinstance(res, dict):
             return []

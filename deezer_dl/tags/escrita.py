@@ -604,7 +604,7 @@ def tags_faltantes(
             continue
         if chave == "DATE" and atuais:
             atual, esperado = atuais[0], valores[0]
-            if len(atual) == 4 and atual.isdigit() and esperado.startswith(atual) and len(esperado) > 4:
+            if len(atual) == 4 and atual.isdecimal() and esperado.startswith(atual) and len(esperado) > 4:
                 faltantes[chave] = valores
             continue
         if chave == "GENRE" and atuais:

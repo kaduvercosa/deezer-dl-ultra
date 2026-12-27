@@ -1117,7 +1117,7 @@ def _duracao_faixa(faixa: Faixa, caminho: str) -> float | None:
 
         previa = "prévia" in ler_comentario(caminho).lower()
         texto_duracao = origem_do_comentario(caminho, "duracao")
-        partes = [int(parte) for parte in texto_duracao.split(":") if parte.strip().isdigit()]
+        partes = [int(parte) for parte in texto_duracao.split(":") if parte.strip().isdecimal()]
         if len(partes) >= 2:
             total = 0
             for parte in partes:
