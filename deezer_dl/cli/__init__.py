@@ -12675,11 +12675,6 @@ def _cmd_local(args: argparse.Namespace) -> int:
         if getattr(args, "provedor", None):
             settings.lyrics_providers = ",".join(args.provedor)
         provedores_letra = _validar_provedores_letra(settings)
-        if settings.lyrics_auto_translation and not dry and not quer_json:
-            _aviso(
-                "Letras: tradução automática ligada; linhas da letra podem ser enviadas "
-                "ao Google Tradutor (desligue com --sem-traducao-automatica)."
-            )
         todos_letra, erros_varredura_letra = listar_audio_com_erros(pasta)
         arquivos = todos_letra
         posicoes_letra = {c: i + 1 for i, c in enumerate(todos_letra)}
@@ -12782,10 +12777,26 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         "Prioridade",
                         "Deezer sincronizada > LrcRed > BetterLyrics > BiniLyrics > "
                         "Musixmatch > Unison > LyricsPlus > SimpMusic > LRCLIB > "
-                        "KuGou > Megalobiz (só sincronizada)"
+                        "KuGou > Megalobiz"
                         if settings.only_synced_lyrics
                         else "Deezer > LrcRed > BetterLyrics > BiniLyrics > Musixmatch > "
                         "Unison > LyricsPlus > SimpMusic > LRCLIB > KuGou > Megalobiz",
+                    )
+                )
+            _pares_letra.append(
+                (
+                    "Sincronia",
+                    "só letra sincronizada"
+                    if settings.only_synced_lyrics
+                    else "sem sincronia aceita (--no-only-synced-lyrics)",
+                )
+            )
+            if settings.lyrics_auto_translation:
+                _pares_letra.append(
+                    (
+                        "Tradução automática",
+                        "Google, só sem tradução humana (linhas enviadas ao Google; "
+                        "desligue com --sem-traducao-automatica)",
                     )
                 )
             _pares_letra.append(
@@ -12802,25 +12813,104 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(("Simulação", "nada será gravado (--dry-run)"))
             _retro_ini.emitir(
                 ap.painel("LETRAS RETROATIVAS", pares=_pares_letra),
-                ap.legenda_cores(),
+                ap.legenda_cores(
+                    [
+                        ("verde", "letra inserida ou alterada"),
+                        ("amarelo", "atenção: letra não encontrada ou falha ao gravar"),
+                        ("cinza", "nada a alterar"),
+                        ("vermelho", "erro"),
+                    ]
+                ),
             )
+            if a_processar_letra:
+                _nota_pulados = f" ({pulados_letra} já em dia, pulados)" if pulados_letra else ""
+                _retro_ini.emitir(
+                    ap.texto(f"{len(a_processar_letra)} arquivo(s) para verificar{_nota_pulados}.")
+                )
         concluidas_letra = [0]
+
+        def _item_letra(caminho: str, estado: str, fonte: str):
+            """Bloco de uma faixa, mesmo desenho do qobuz."""
+            if estado == "gravada":
+                return (
+                    _nome_musica_artista(caminho),
+                    "alterado",
+                    [("Resultado", "Alterada -- letra inserida"), ("Agora", fonte or "-")],
+                )
+            if estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada"):
+                return (
+                    _nome_musica_artista(caminho),
+                    "erro" if estado == "erro" else "atencao",
+                    [
+                        (
+                            "Resultado",
+                            "Erro -- falha ao gravar a letra"
+                            if estado == "erro"
+                            else "Atenção -- sem letra sincronizada"
+                            if estado == "sem-sincronia"
+                            else "Atenção -- nenhuma letra encontrada"
+                            if estado == "sem-letra"
+                            else f"Atenção -- {estado}",
+                        ),
+                        ("Motivo", fonte or estado),
+                    ],
+                )
+            if estado == "existente":
+                return (
+                    _nome_musica_artista(caminho),
+                    "inalterado",
+                    [("Resultado", "Sem alterações"), ("Atual", fonte or "já completa")],
+                )
+            if estado == "dry-run":
+                return (
+                    _nome_musica_artista(caminho),
+                    "atencao",
+                    [("Resultado", "Seria alterada"), ("Motivo", fonte or "seria processada")],
+                )
+            return (
+                _nome_musica_artista(caminho),
+                "inalterado",
+                [("Resultado", "Sem alterações"), ("Atual", "pulado (resume)")],
+            )
+
+        # Bloco sai ao concluir, na ordem da leva (igual qobuz):
+        # sem linha prévia "[01/17] nome — estado" sem cor repetindo
+        # o bloco depois (foto 2026-12-27). Paralelo fora de ordem
+        # espera o anterior p/ o índice nunca andar p/ trás.
+        _blocos_pendentes: dict[str, tuple[str, str]] = {}
+        _proximo_bloco = [0]
+
+        def _emitir_blocos_prontos() -> None:
+            if quer_json:
+                return
+            from deezer_dl.ui import retroativos as _retro_bloco
+            from deezer_dl.ui.apresentacao import quiet_ativo
+
+            while _proximo_bloco[0] < len(a_processar_letra):
+                caminho_b = a_processar_letra[_proximo_bloco[0]]
+                if caminho_b not in _blocos_pendentes:
+                    return
+                estado_b, fonte_b = _blocos_pendentes.pop(caminho_b)
+                _proximo_bloco[0] += 1
+                _retro_bloco.emitir(
+                    *_retro_bloco.blocos_itens_simples(
+                        ap,
+                        [_item_letra(caminho_b, estado_b, fonte_b)],
+                        total_verificados=len(todos_letra),
+                        indices=[posicoes_letra.get(caminho_b, _proximo_bloco[0])],
+                    )
+                )
+                if not quiet_ativo():
+                    print(flush=True)
 
         def _checkpoint_letra(resultado) -> None:
             concluidas_letra[0] += 1
-            caminho_c, estado_c, _fonte_c = resultado
-            largura = max(2, len(str(len(todos_letra))))
+            caminho, estado, _fonte = resultado
             try:
-                if not quer_json:
-                    print(
-                        f"[{posicoes_letra.get(caminho_c, concluidas_letra[0]):0{largura}d}"
-                        f"/{len(todos_letra):0{largura}d}] "
-                        f"{_nome_musica_artista(caminho_c)} — {estado_c}",
-                        flush=True,
-                    )
+                _blocos_pendentes[caminho] = (estado, _fonte)
+                _emitir_blocos_prontos()
             except (BrokenPipeError, OSError, UnicodeEncodeError):
                 pass  # progresso nunca derruba a gravação
-            caminho, estado, _fonte = resultado
             if not dry:
                 if estado in ("gravada", "existente"):
                     progresso_letra.marcar(caminho)
@@ -12896,79 +12986,26 @@ def _cmd_local(args: argparse.Namespace) -> int:
             return 1 if (sem_letra and not dry) or erros_varredura_letra else 0
         from deezer_dl.ui import retroativos as _retro
 
-        itens_letra = []
-        indices_letra: list[int] = []
-        estados_letra = {c: (e, f) for c, e, f in resultados_letra}
-        for caminho in arquivos:
-            estado, fonte = estados_letra.get(caminho, ("pulado", ""))
-            if estado == "gravada":
-                itens_letra.append(
-                    (
-                        _nome_musica_artista(caminho),
-                        "alterado",
-                        [
-                            ("Resultado", "Alterada -- letra inserida"),
-                            ("Fonte", fonte or "-"),
-                        ],
-                    )
-                )
-            elif estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada"):
-                itens_letra.append(
-                    (
-                        _nome_musica_artista(caminho),
-                        "erro" if estado == "erro" else "atencao",
-                        [
-                            (
-                                "Resultado",
-                                "Erro -- falha ao gravar a letra"
-                                if estado == "erro"
-                                else "Atenção -- sem letra sincronizada"
-                                if estado == "sem-sincronia"
-                                else "Atenção -- nenhuma letra encontrada"
-                                if estado == "sem-letra"
-                                else f"Atenção -- {estado}",
-                            ),
-                            ("Motivo", fonte or estado),
-                        ],
-                    )
-                )
-            elif estado == "existente":
-                itens_letra.append(
-                    (
-                        _nome_musica_artista(caminho),
-                        "inalterado",
-                        [("Resultado", "Sem alterações"), ("Atual", fonte or "já completa")],
-                    )
-                )
-            elif estado == "dry-run":
-                itens_letra.append(
-                    (
-                        _nome_musica_artista(caminho),
-                        "atencao",
-                        [("Resultado", "Seria alterada"), ("Motivo", fonte or "seria processada")],
-                    )
-                )
-            else:
-                itens_letra.append(
-                    (
-                        _nome_musica_artista(caminho),
-                        "inalterado",
-                        [("Resultado", "Sem alterações"), ("Atual", "pulado (resume)")],
-                    )
-                )
-            indices_letra.append(posicoes_letra.get(caminho, len(indices_letra) + 1))
         _sem_alteracao = sum(1 for _c, e, _f in resultados_letra if e == "existente")
         _erros_letra = sum(1 for _c, e, _f in resultados_letra if e == "erro")
+        if not a_processar_letra:
+            _retro.emitir(
+                ap.conclusao(
+                    f"Nada a fazer: os {pulados_letra} arquivo(s) já estavam em dia. "
+                    "Rode sem --resume/--incremental para refazer tudo."
+                    if pulados_letra
+                    else "Nenhum arquivo de áudio encontrado na pasta.",
+                    status="inalterado" if pulados_letra else "atencao",
+                )
+            )
+            return 1 if erros_varredura_letra else 0
         _retro.emitir(
-            *_retro.blocos_itens_simples(
-                ap, itens_letra, total_verificados=len(todos_letra), indices=indices_letra
-            ),
             ap.resumo(
                 "Resumo",
                 [
                     ("Arquivos analisados", len(a_processar_letra), "faixas encontradas na pasta"),
                     ("Atualizados", gravados, "faixas com letra inserida ou alterada"),
-                    ("Sem alterações", _sem_alteracao, "letra já estava como deveria"),
+                    ("Sem alterações", _sem_alteracao, "faixas cuja letra já estava como deveria"),
                     (
                         "Sem letra / com falha",
                         len(sem_letra) - _erros_letra,
@@ -12987,10 +13024,6 @@ def _cmd_local(args: argparse.Namespace) -> int:
                         if fora_do_lote_letra
                         else []
                     ),
-                    *[
-                        (fonte, total, "letra(s) deste provedor")
-                        for fonte, total in sorted(provedores_usados.items())
-                    ],
                 ],
                 conclusao=(
                     "Simulação concluída: nada foi gravado." if dry else "Verificação de letras concluída."
