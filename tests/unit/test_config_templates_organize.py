@@ -185,7 +185,8 @@ def test_devin_playlist_ep_legada_sem_m3u(tmp_path):
     ep.mkdir()
     (ep / "01. Um.mp3").write_bytes(MP3)
     plano = planejar_playlist(settings, None, "EP", [_faixa()])
-    assert plano.pasta == str(ep)
+    # ID identifica a faixa, não a coleção: destino canônico.
+    assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
 
 
 def test_devin_variante_nao_aceita_playlist_nem_ep_agrupador(tmp_path):
@@ -206,7 +207,7 @@ def test_devin_variante_nao_aceita_playlist_nem_ep_agrupador(tmp_path):
     assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
 
 
-def test_devin_ep_legada_com_id_reutilizada(tmp_path):
+def test_devin_ep_id_sozinho_nao_desvia_playlist(tmp_path):
     from deezer_dl.tags import escrita
 
     ep = tmp_path / "EP"
@@ -216,4 +217,5 @@ def test_devin_ep_legada_com_id_reutilizada(tmp_path):
     escrita.gravar(str(arquivo), _faixa())
     agrupador = Settings(directory=str(tmp_path), folder_format="{release_type}")
     plano = planejar_playlist(agrupador, None, "EP", [_faixa()])
-    assert plano.pasta == str(ep)
+    # ID identifica a faixa, não a coleção: destino canônico.
+    assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")
