@@ -804,6 +804,13 @@ class ClienteGateway:
                 linha = _texto(item.get("line"))
                 traduzida = _texto(item.get("lineTranslated"))
                 ms_item = item.get("milliseconds")
+                if not (isinstance(ms_item, (int, float)) and ms_item >= 0):
+                    # Tempo só no lrcTimestamp também vira ms do
+                    # par estruturado (TTML/campo tradução).
+                    marcador = re.match(r"\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]", ts)
+                    if marcador:
+                        frac = (marcador.group(3) or "0").ljust(3, "0")
+                        ms_item = int(marcador.group(1)) * 60000 + int(marcador.group(2)) * 1000 + int(frac)
                 pares.append(
                     (
                         int(ms_item) if isinstance(ms_item, (int, float)) and ms_item >= 0 else None,

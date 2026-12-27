@@ -134,26 +134,60 @@ def test_provedor_deezer_estruturada_ttml_traducao():
 
     motor = object.__new__(MotorLetras)
     motor.__dict__["_cache_nativa"] = {}
-    motor.settings = Settings(lyrics_translation_lang="pt")
 
     class Cliente:
         pode_buscar_letra = True
 
         def buscar_letra_detalhada(self, faixa_id):
-            return (
-                "[00:12.00]Hello world again\n[00:12.00]Olá mundo outra vez",
-                True,
-                True,
-                ((12000, "Hello world again", "Olá mundo outra vez"),),
+            pares = tuple(
+                (12000 + i * 2000, f"Hello world again {i}", f"Olá mundo outra vez eu e você {i}")
+                for i in range(8)
             )
+            texto = "\n".join(
+                f"[00:{12 + i * 2:02d}.00]{original}\n[00:{12 + i * 2:02d}.00]{traducao}"
+                for i, (_ms, original, traducao) in enumerate(pares)
+            )
+            return texto, True, True, pares
 
     motor.definir_nativa(Cliente(), "1")
     candidata = motor._provider_deezer(None)
     assert candidata.bilingual and candidata.translation_kind == "humana"
     assert candidata.estruturada is not None
     linha = candidata.estruturada.linhas[0]
-    assert linha.texto == "Hello world again" and linha.traducao == "Olá mundo outra vez"
+    assert linha.texto.startswith("Hello world again") and "Olá mundo" in linha.traducao
     from ultra_core.letras.ttml import renderizar_ttml
 
     ttml = renderizar_ttml(candidata.estruturada)
     assert "Olá mundo outra vez" in ttml and "translat" in ttml.lower()
+    assert candidata.estruturada.idioma_traducao == "pt"
+
+
+def test_graphql_tempo_so_lrc_vira_ms():
+    def handler(request):
+        if "auth.deezer.com" in str(request.url):
+            return httpx.Response(200, json={"jwt": "jwt-falso"})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "track": {
+                        "lyrics": {
+                            "text": "",
+                            "synchronizedLines": [
+                                {
+                                    "line": "Um",
+                                    "lineTranslated": "One",
+                                    "lrcTimestamp": "[00:12.34]",
+                                    "milliseconds": None,
+                                    "duration": 0,
+                                }
+                            ],
+                        }
+                    }
+                }
+            },
+        )
+
+    gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
+    _texto, _sinc, _bil, pares = gw.get_lyrics_graphql("1")
+    assert pares == ((12340, "Um", "One"),)

@@ -342,16 +342,11 @@ class MotorLetras(LyricsEngine):
                         LinhaLetra(texto=linha, inicio_ms=ms, traducao=tr or None) for ms, linha, tr in pares
                     ),
                     idioma_original=idioma_real(original),
-                    idioma_traducao=(
-                        idioma_real(
-                            traducao,
-                            getattr(self.settings, "lyrics_translation_lang", "")
-                            if hasattr(self, "settings")
-                            else "",
-                        )
-                        if bilingue
-                        else ""
-                    ),
+                    # Sem chute: idioma alvo do Google não rotula
+                    # tradução humana da fonte (devin PR #42);
+                    # sem detecção forte fica "" e o núcleo não
+                    # grava tag de idioma errada.
+                    idioma_traducao=idioma_real(traducao) if bilingue else "",
                     tipo_traducao="humana" if bilingue else "",
                 )
             except Exception:
