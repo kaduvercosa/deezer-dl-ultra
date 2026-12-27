@@ -3453,6 +3453,9 @@ def _baixar_ref(
     if settings.albums_only and ref.tipo == "track":
         raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
     ref = _emitir_painel_conteudo(args, settings, cliente, ref)
+    if settings.albums_only and ref.tipo == "track":
+        # ID pelado só vira faixa na resolução: revalidar (devin PR #34).
+        raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
     if ref.tipo == "artist":
         return _baixar_artista(args, settings, cliente, ref)
     if ref.tipo == "playlist":

@@ -262,3 +262,18 @@ def test_id_pelado_resolve_tipo_sem_emitir_painel(tmp_path, monkeypatch, capsys)
         ref = _emitir_painel_conteudo(args, settings, object(), Referencia(tipo="", id="a1"))
         assert ref.tipo == "album", extra
     assert capsys.readouterr().out == ""
+
+
+def test_albums_only_recusa_id_pelado_de_faixa(tmp_path, monkeypatch):
+    # ID pelado resolve p/ faixa depois da 1ª validação: revalidar
+    # mesmo sem painel (quiet/JSON/Atalho) -- devin PR #34.
+    import pytest
+
+    from deezer_dl.api.referencia import Referencia
+
+    faixa = _faixas(1)[0]
+    monkeypatch.setattr(cli, "_buscar_catalogo", lambda args_, cliente, tipo, item_id: faixa)
+    settings = Settings(directory=str(tmp_path), check_storage=False, albums_only=True)
+    args = argparse.Namespace(quiet=True)
+    with pytest.raises(cli.DeezerUltraError, match="albums_only"):
+        cli._baixar_ref(args, settings, object(), Referencia(tipo="", id="1"))
