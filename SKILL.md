@@ -313,3 +313,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_sequencial_linha_viva.py`. Sem
   publicar/tag/wiki (0.1.0 não publicado); aparelho/conta real
   pendentes.
+
+- 2026-12-27: viva Apple sem congelar -- relógio próprio da
+  linha viva fora do laço do plano (spinner/tempo andam mesmo
+  com laço ocupado; antes ``Capa: Apple · 2s de 15s`` parava no
+  a-Shell) e tick da etapa antes do vigia de demora, teste em
+  `tests/unit/test_sequencial_linha_viva.py`. Sem
+  publicar/tag/wiki; validar no aparelho após Pull.

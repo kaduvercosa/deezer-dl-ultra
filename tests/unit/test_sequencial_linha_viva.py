@@ -516,3 +516,49 @@ def test_quebrar_viva_emoji_vs16_conta_duas_celulas():
     assert all(_largura_texto(linha_fisica) <= 39 for linha_fisica in linhas)
     junto = " ".join(linha_fisica.removeprefix("  │ ") for linha_fisica in linhas)
     assert junto == texto
+
+
+def test_viva_apple_andando_com_laco_do_plano_bloqueado(tmp_path, monkeypatch, capsys):
+    # Vídeo do Eduardo (2026-12-27): ``[/] Capa: Apple · 2s de
+    # 15s`` congelado no a-Shell. O redesenho dependia só da
+    # tarefa assíncrona do plano; laço ocupado/bloqueado (ou o
+    # vigia de demora na frente) e spinner/tempo não andavam,
+    # mesmo com a busca Apple viva em fio daemon. O relógio
+    # próprio da viva ticka fora do laço: aqui o plano bloqueia
+    # o laço por >2s sem chamar tick nenhum e a viva avança.
+    import argparse
+    import re
+    import time
+
+    from deezer_dl import cli
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem
+
+    faixas = [Faixa(id="1", titulo="Um", artista="Artista", album="Disco", numero=1)]
+    settings = Settings(directory=str(tmp_path), max_workers=1, lyrics=False, check_storage=False)
+    plano = PlanoLote(faixas=faixas, pasta=str(tmp_path))
+
+    async def baixar_fake(settings_, cliente, plano_, **kw):
+        faixa = plano_.faixas[0]
+        kw["inicio"](0, faixa)
+        kw["etapa"](0, faixa, "capa")  # Capa: Apple · 0s de 15s
+        time.sleep(2.3)  # laço bloqueado: nenhum tick assíncrono roda
+        resultado = ResultadoItem(
+            faixa=faixa, caminho=str(tmp_path / "0.flac"), posicao_lote=1, qualidade_real="FLAC 16/44.1"
+        )
+        kw["progresso"](resultado)
+        kw["concluido"](resultado)
+        return [resultado]
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    monkeypatch.setattr(cli, "baixar_plano", baixar_fake)
+    monkeypatch.setattr(cli, "gravar_capa_e_sentinela", lambda *a, **kw: None)
+    monkeypatch.setattr(cli, "_eventos_e_hooks", lambda *a, **kw: None)
+    args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=True, no_m3u=True)
+    assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
+    err = capsys.readouterr().err
+    tempos = [int(t) for t in re.findall(r"Capa: Apple · (\d+)s de 15s", err)]
+    assert tempos and max(tempos) >= 2, tempos  # contador andou, não congelou
+    quadros = set(re.findall(r"\[([|/\\-])\] Capa: Apple", err))
+    assert len(quadros) >= 3, quadros  # spinner girou

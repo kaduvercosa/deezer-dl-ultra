@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Linha viva Apple sem congelar (sem lançamento): spinner/tempo
+  da capa Apple andam mesmo com o laço do plano ocupado -- a
+  viva ganhou relógio próprio fora do laço (antes dependia só
+  da tarefa assíncrona do plano e ``[/] Capa: Apple · 2s de
+  15s`` ficava parado no a-Shell) e o tick da etapa sai antes
+  do vigia de demora. Mesmo desenho aprovado, sem spam;
+  Atalho/JSON/quiet/pipe seguem sem viva.
+
 - Capa Apple com teto total e fallback (sem lançamento): a busca
   Apple vence em 15 s no total (antes cada consulta levava até
   8 s e a cascata somava minutos em ``Capa: Apple`` sem prazo

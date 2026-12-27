@@ -3960,13 +3960,41 @@ def _executar_plano(
                 atalho_mod.EMISSOR.tela(indice + 1, total, nome, f"baixando {marco * 25}%")
 
     def tick_progresso() -> None:
-        # Tick periódico do laço do plano (2x/s): spinner, tempo,
-        # sem-dados/sem-resposta e troca de provedor atualizam na
-        # viva (abaixo da barra no sequencial, agregada no fim no
+        # Tick periódico (2x/s): spinner, tempo, sem-dados/
+        # sem-resposta e troca de provedor atualizam na viva
+        # (abaixo da barra no sequencial, agregada no fim no
         # paralelo) sem esperar byte/evento novo.
         if usar_barra and barra_sequencial.ativa:
             barra_sequencial.vigiar_sem_dados()
         _mostrar_viva()
+
+    # Relógio próprio da viva, fora do laço do plano: no a-Shell a
+    # etapa Apple congelava spinner/tempo (``[/] Capa: Apple · 2s
+    # de 15s`` parado no vídeo) porque o redesenho dependia só da
+    # tarefa assíncrona do plano -- laço ocupado/bloqueado ou vigia
+    # de demora na frente e a viva não andava, mesmo com a busca
+    # viva em fio daemon. Um fio daemon curto ticka a mesma viva
+    # (deduplicada por texto, trava do terminal serializa) e para
+    # antes do fecho, sem redesenhar depois de apagada. Atalho/
+    # JSON/quiet/pipe não têm viva: nenhum fio nasce.
+    parar_relogio_viva = threading.Event()
+    relogio_viva: threading.Thread | None = None
+    if mostrar_linha_viva:
+
+        def _relogio_viva() -> None:
+            while not parar_relogio_viva.wait(0.5):
+                try:
+                    tick_progresso()
+                except Exception:
+                    pass  # tela nunca derruba o download
+
+        relogio_viva = threading.Thread(target=_relogio_viva, name="dzdl-linha-viva", daemon=True)
+        relogio_viva.start()
+
+    def _parar_relogio_viva() -> None:
+        parar_relogio_viva.set()
+        if relogio_viva is not None:
+            relogio_viva.join(timeout=2)
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -3991,6 +4019,7 @@ def _executar_plano(
             )
         )
     except BaseException:
+        _parar_relogio_viva()
         barra_sequencial.fechar()
         linha_viva.apagar()
         _LINHA_ETAPAS_ATUAL = None
@@ -3998,6 +4027,7 @@ def _executar_plano(
         if plano_atalho >= 0:
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
+    _parar_relogio_viva()
     barra_sequencial.fechar()
     linha_viva.apagar()
     _LINHA_ETAPAS_ATUAL = None
