@@ -211,9 +211,7 @@ def test_ttml_traducao_sem_idioma_preservada_sem_rotulo(tmp_path):
     lado = tmp_path / "faixa.ttml"
     lado.write_text(renderizar_ttml(estruturada), encoding="utf-8")
     motor = object.__new__(MotorLetras)
-    candidata = LyricsCandidate(
-        "[00:12.00]Hello", "Deezer", True, bilingual=True, estruturada=estruturada
-    )
+    candidata = LyricsCandidate("[00:12.00]Hello", "Deezer", True, bilingual=True, estruturada=estruturada)
     motor._preservar_traducao_ttml(candidata, (str(audio), False, False, False, True, None))
     ttml = lado.read_text(encoding="utf-8")
     assert '<text for="L1">Olá mundo outra vez</text>' in ttml

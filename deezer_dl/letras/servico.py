@@ -386,7 +386,7 @@ class MotorLetras(LyricsEngine):
         vinculados por ``for="L<n>"`` (devin PR #42).
         """
         estruturada = getattr(candidate, "estruturada", None)
-        if estruturada is None or getattr(estruturada, "idioma_traducao", ""):
+        if estruturada is None or str(getattr(estruturada, "idioma_traducao", "") or ""):
             return
         linhas = list(getattr(estruturada, "linhas", ()) or ())
         traduzidas = [(i, linha.traducao) for i, linha in enumerate(linhas, 1) if linha.traducao]
