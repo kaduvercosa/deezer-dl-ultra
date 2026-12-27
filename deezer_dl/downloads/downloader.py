@@ -3198,6 +3198,8 @@ async def baixar_plano(
         # capa aqui (quem completa espera na tags, como antes); só
         # lote com download de verdade põe a capa na frente dele.
         def _precisa_audio(indice: int) -> bool:
+            if evento_cancelar.is_set():
+                return False  # Ctrl+C: varredura sai entre faixas
             destino = plano.destinos.get(indice, "")
             if not os.path.isfile(destino):
                 return True
@@ -3215,9 +3217,13 @@ async def baixar_plano(
         # decodificação em série não trava o tick (devin PR #44).
         _vai_baixar_audio = False
         if futuro_capas is not None and not futuro_capas.done() and not dry_run:
-            _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await asyncio.to_thread(
-                lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
-            )
+            try:
+                _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await asyncio.to_thread(
+                    lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
+                )
+            except asyncio.CancelledError:
+                evento_cancelar.set()
+                raise
         if futuro_capas is not None and not futuro_capas.done() and _vai_baixar_audio:
             # Capa primeiro, informação primeiro: etapa Capa do
             # primeiro item (Atalho/linha viva, sem poluir) e espera
