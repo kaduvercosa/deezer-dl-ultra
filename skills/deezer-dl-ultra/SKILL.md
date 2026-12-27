@@ -102,13 +102,17 @@ mergeia com review/thread aberta. Cobertura com piso no
 `codecov.yml`: melhorar com teste de verdade, nunca baixar. Modelos em
 `docs/ci-colavel/` byte a byte com `.github/workflows/` têm teste próprio.
 Design de download idêntico ao qobuz: painel header do núcleo,
-sequencial com barra tqdm e ramos ao vivo na árvore (`Procurando
-letras`/`Letras` dentro dela, um só `└─ Concluído`), paralelo com
-bloco atômico na ordem de conclusão (Arquivo métricas/Origem/
-Letras/Qualidade, sem ramo Capa, sem linha agregada nem "Buscando
-letra" permanente). Linha temporária de demora só em demora real,
-com flush e sumindo depois; no terminal do deezer, sem linha
-permanente de demora.
+sequencial com barra tqdm desde a largada e ramos ao vivo na
+árvore (`Procurando letras`/`Letras` dentro dela, um só
+`└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
+(Arquivo métricas/Origem/Letras/Qualidade, sem ramo Capa nem
+"Buscando letra" permanente). Demora real (>= 5s) numa linha viva
+transitória única com etapa/provedor/tempo
+(`[*] Letra: Musixmatch · 6s de 15s`), timeout de fonte nomeado,
+sumindo ao terminar; sequencial mostra a mesma etapa no postfix
+da barra e o paralelo agrega o lote (`N esperas`). No terminal do
+deezer, sem linha permanente de demora; Atalho/JSON/quiet sem
+linha solta.
 
 ## Ao entregar
 

@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Sequencial/linha viva aprovados (main, sem lançamento): barra
+  sequencial desde a largada, antes do primeiro byte, com a etapa
+  demorada no postfix (`Letra Musixmatch 6s de 15s`, somando com
+  retry/sem-dados); paralelo com a mesma etapa numa linha viva
+  transitória única do lote, só em demora real (>= 5s), timeout de
+  fonte nomeado (`Musixmatch tempo esgotado (15s)`) e sumindo ao
+  terminar -- sem linha permanente repetida, árvore final idêntica
+  ao qobuz e Atalho/JSON/quiet sem linha solta. Provedor é nomeado
+  pelo motor local, inclusive com o ultra-core 0.10.6 publicado.
+
 - Design de download idêntico ao qobuz-dl-ultra (main, sem
   lançamento; 0.1.0 segue não publicado): painel inicial no header
   do núcleo em toda rota (direto/fila/busca/artista/retry), largada

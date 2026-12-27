@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
 from deezer_dl import __version__
@@ -153,14 +154,16 @@ _ALIASES = {
 
 
 # Dono exclusivo da linha transitória do stderr: a barra tqdm do
-# sequencial enquanto ativa (o paralelo não tem linha própria,
-# igual ao qobuz). A linha viva da demora não disputa o mesmo
-# "\r" (flicker/linha grudada): stall/retry sequencial aparece no
-# postfix da barra e, ao fechar, a barra devolve a linha ao vigia
-# (tick imediato). A trava serializa barra/demora/linha permanente
-# vindas de threads de worker diferentes.
+# sequencial enquanto ativa, ou a linha viva de etapas do paralelo
+# (``Letra: Musixmatch · 6s de 15s``). A linha genérica da demora
+# não disputa o mesmo "\r" (flicker/linha grudada): stall/retry e
+# etapa sequencial aparecem no postfix da barra e, ao fechar, a
+# barra devolve a linha à etapa/vigia (tick imediato). A trava
+# serializa barra/etapa/demora/linha permanente vindas de threads
+# de worker diferentes.
 _TRAVA_TERMINAL = threading.RLock()
 _DONO_STDERR: dict[str, Any] = {"nome": "", "barra": None}
+_LINHA_ETAPAS_ATUAL: Any = None
 
 
 def _definir_dono_stderr(nome: str, barra: Any = None) -> None:
@@ -325,9 +328,11 @@ def _truncar_visivel(texto: str, limite: int) -> str:
         return sum(_celulas(c) for c in texto_seg)
 
     def _prioridade(seg: str) -> int:
+        if re.fullmatch(r"\d+s de \d+s", seg.strip()) or "tempo esgotado" in seg:
+            return 7  # etapa/provedor/tempo da linha viva: nunca cede
         if seg.startswith("aguardando"):
             return 6
-        if seg.endswith("faixas") or seg.endswith("faixa"):
+        if seg.endswith(("faixas", "faixa", "esperas", "espera")):
             return 5
         if seg.endswith("%"):
             return 4
@@ -384,6 +389,8 @@ def _limpar_linha_transitoria() -> None:
     if not _terminal_vivo() or _dono_stderr() == "barra":
         return
     with _TRAVA_TERMINAL:
+        if _LINHA_ETAPAS_ATUAL is not None:
+            _LINHA_ETAPAS_ATUAL.marcar_apagada()
         try:
             # Núcleo publicado antigo pode não ter limpar_linha_viva:
             # o "\r\033[K" abaixo cobre; com o novo, ele também zera
@@ -419,10 +426,13 @@ class _BarraSequencial:
     """Barra tqdm do sequencial, no mesmo desenho do qobuz.
 
     Sequencial (1 worker) não é modo básico: ``⬇️: 46%|████▌ |``
-    ``12,3M/26,7M [00:08<00:09]`` redesenhando no lugar, com
-    postfix de stall/retry (``sem dados há Xs``/motivo) e fechando
-    sem deixar linha (``leave=False``) antes da etapa da letra e da
-    árvore. O paralelo não tem barra nem linha agregada (qobuz).
+    ``12,3M/26,7M [00:08<00:09]`` redesenhando no lugar desde a
+    largada da faixa (antes do primeiro byte: existente/capa/letra
+    em pré-busca não ficam mudos), com postfix de stall/retry
+    (``sem dados há Xs``/motivo) e da etapa demorada
+    (``Letra Musixmatch 6s de 15s``), fechando sem deixar linha
+    (``leave=False``) antes da árvore. O paralelo não tem barra:
+    a mesma etapa vai na linha viva única do lote.
     Redesenho no máximo 10x/s, igual ao qobuz; o fechamento sempre
     descarrega o total. Falha da barra nunca derruba o download.
 
@@ -445,10 +455,37 @@ class _BarraSequencial:
         self._ultimo_byte: float | None = None
         self._postfix = ""
         self._postfix_fixo = ""  # motivo de retry: sem-dados soma, não apaga
+        self._postfix_etapa = ""  # etapa demorada (letra/capa) da faixa
+        self._sem_dados = ""
 
     @property
     def ativa(self) -> bool:
         return self._barra is not None
+
+    @property
+    def indice(self) -> int | None:
+        return self._indice
+
+    def iniciar(self, indice: int) -> None:
+        """Barra desde a largada, antes de qualquer byte chegar."""
+        with _TRAVA_TERMINAL:
+            try:
+                if self._barra is not None and self._indice != indice:
+                    self.fechar()
+                if self._barra is None:
+                    self._criar(indice)
+                    barra = self._barra
+                    if barra is not None and hasattr(barra, "refresh"):
+                        barra.refresh()
+            except Exception:
+                self.fechar()
+
+    def definir_etapa(self, texto: str) -> None:
+        """Etapa demorada no postfix (``Letra Musixmatch 6s de 15s``)."""
+        with _TRAVA_TERMINAL:
+            if texto != self._postfix_etapa:
+                self._postfix_etapa = texto
+                self._redesenhar_postfix()
 
     def _criar(self, indice: int) -> None:
         if self._fabrica is None:
@@ -474,6 +511,8 @@ class _BarraSequencial:
         self._ultimo_byte = time.monotonic()
         self._postfix = ""
         self._postfix_fixo = ""
+        self._postfix_etapa = ""
+        self._sem_dados = ""
         _definir_dono_stderr("barra", self)
 
     def _descarregar(self) -> None:
@@ -490,6 +529,11 @@ class _BarraSequencial:
         self._postfix = texto
         if hasattr(self._barra, "set_postfix_str"):
             self._barra.set_postfix_str(texto, refresh=True)
+
+    def _redesenhar_postfix(self) -> None:
+        # Retry, etapa demorada e sem-dados somam, nenhum apaga o outro.
+        partes = [p for p in (self._postfix_fixo, self._postfix_etapa, self._sem_dados) if p]
+        self._definir_postfix(" · ".join(partes))
 
     def atualizar(self, indice: int, prog: ProgressoTransferencia) -> None:
         with _TRAVA_TERMINAL:
@@ -533,15 +577,18 @@ class _BarraSequencial:
                         f" · tentativa {prog.tentativa}/{prog.total_tentativas}" if prog.tentativa > 1 else ""
                     )
                     self._postfix_fixo = f"{motivo}{tentativa}"
-                    self._definir_postfix(self._postfix_fixo)
+                    self._redesenhar_postfix()
                     self._descarregar()
                 elif prog.estado == "concluido":
                     self._postfix_fixo = ""
-                    self._definir_postfix("")
+                    self._sem_dados = ""
+                    self._redesenhar_postfix()
                     self.fechar()
                 else:
                     self._postfix_fixo = ""
-                    self._definir_postfix("")
+                    if delta > 0:
+                        self._sem_dados = ""
+                    self._redesenhar_postfix()
                     agora = time.monotonic()
                     if agora - self._ultimo_desenho >= 0.1 or (
                         prog.total is not None and prog.baixados >= prog.total
@@ -566,14 +613,11 @@ class _BarraSequencial:
             if self._pendente and time.monotonic() - self._ultimo_desenho >= 0.1:
                 self._descarregar()
             sem = time.monotonic() - self._ultimo_byte
-            if sem >= 5:
-                texto = f"sem dados há {int(sem)}s"
-                if self._postfix_fixo:
-                    texto = f"{self._postfix_fixo} · {texto}"
-                try:
-                    self._definir_postfix(texto)
-                except Exception:
-                    self.fechar()
+            self._sem_dados = f"sem dados há {int(sem)}s" if sem >= 5 else ""
+            try:
+                self._redesenhar_postfix()
+            except Exception:
+                self.fechar()
 
     def suspender(self) -> None:
         """Apaga a barra p/ linha permanente sair limpa (com trava)."""
@@ -596,6 +640,8 @@ class _BarraSequencial:
             barra, self._barra = self._barra, None
             self._indice = None
             self._postfix_fixo = ""
+            self._postfix_etapa = ""
+            self._sem_dados = ""
             if barra is None:
                 return
             try:
@@ -609,6 +655,195 @@ class _BarraSequencial:
             # (capa/letra) redesenha já, sem esperar o próximo tick.
             _liberar_dono_stderr("barra")
             _tick_vigia_demora()
+
+
+@dataclass
+class _EtapaViva:
+    indice: int
+    titulo: str
+    etapa: str = "Letra"
+    provedor: str = ""
+    inicio_etapa: float = 0.0
+    inicio_fonte: float = 0.0
+    teto_fonte: float = 0.0
+    timeout_provedor: str = ""
+    timeout_teto: float = 0.0
+    timeout_ate: float = 0.0
+
+
+@dataclass
+class _LinhaVivaEtapas:
+    """Linha viva transitória única das etapas demoradas do lote.
+
+    Desenho aprovado: só demora real (>= 5s) aparece, com
+    etapa/provedor/tempo (``[*] Letra: Musixmatch · 6s de 15s ·
+    [01/03] Título``), timeout de fonte nomeado por 3s
+    (``Musixmatch tempo esgotado (15s)``) e some ao terminar --
+    nunca linha permanente repetida; a árvore final é a do qobuz.
+    No paralelo é uma linha só p/ o lote inteiro (a espera mais
+    antiga + ``N esperas``); no sequencial a mesma informação vai
+    ao postfix da barra (``postfix``) enquanto ela é dona do
+    stderr, e a esta linha depois que a barra fecha (entrega da
+    letra). Pré-busca de faixa futura não rouba a tela da faixa
+    corrente no sequencial (``indice_atual``).
+    """
+
+    total: int
+    sequencial: bool = False
+    accent_escape: str = ""
+    _itens: dict[int, _EtapaViva] = field(default_factory=dict)
+    _visivel: bool = False
+    _ultimo_texto: str = ""
+
+    LIMIAR_S = 5.0
+    TIMEOUT_VISIVEL_S = 3.0
+
+    def _item(self, indice: int, titulo: str, agora: float) -> _EtapaViva:
+        item = self._itens.get(indice)
+        if item is None:
+            item = _EtapaViva(indice=indice, titulo=titulo, inicio_etapa=agora, inicio_fonte=agora)
+            self._itens[indice] = item
+        elif titulo:
+            item.titulo = titulo
+        return item
+
+    def registrar(self, indice: int, titulo: str, etapa: str, *, agora: float | None = None) -> None:
+        """Abre etapa (Letra/Capa/Tags) sem apagar provedor em curso."""
+        with _TRAVA_TERMINAL:
+            momento = time.monotonic() if agora is None else agora
+            item = self._item(indice, titulo, momento)
+            if item.etapa != etapa and not item.provedor:
+                item.etapa = etapa
+                item.inicio_etapa = momento
+                item.inicio_fonte = momento
+                item.teto_fonte = 0.0
+
+    def provedor(
+        self, indice: int, titulo: str, provedor: str, teto: float, *, agora: float | None = None
+    ) -> None:
+        with _TRAVA_TERMINAL:
+            momento = time.monotonic() if agora is None else agora
+            item = self._item(indice, titulo, momento)
+            if item.provedor != provedor or not item.inicio_fonte:
+                item.inicio_fonte = momento
+            item.etapa = "Letra"
+            item.provedor = provedor
+            item.teto_fonte = max(0.0, float(teto or 0.0))
+
+    def timeout(
+        self, indice: int, titulo: str, provedor: str, teto: float, *, agora: float | None = None
+    ) -> None:
+        """Timeout nomeado: fica 3s na linha, próxima fonte por baixo."""
+        with _TRAVA_TERMINAL:
+            momento = time.monotonic() if agora is None else agora
+            item = self._item(indice, titulo, momento)
+            item.etapa = "Letra"
+            item.timeout_provedor = provedor
+            item.timeout_teto = max(0.0, float(teto or 0.0))
+            item.timeout_ate = momento + self.TIMEOUT_VISIVEL_S
+            if item.provedor == provedor:
+                item.provedor = ""
+
+    def limpar(self, indice: int) -> None:
+        with _TRAVA_TERMINAL:
+            self._itens.pop(indice, None)
+
+    def limpar_tudo(self) -> None:
+        with _TRAVA_TERMINAL:
+            self._itens.clear()
+
+    def _devidos(self, agora: float, indice_atual: int | None) -> list[_EtapaViva]:
+        devidos = []
+        for item in self._itens.values():
+            if self.sequencial and indice_atual is not None and item.indice != indice_atual:
+                continue
+            if agora < item.timeout_ate:
+                devidos.append(item)
+            elif agora - (item.inicio_fonte or item.inicio_etapa) >= self.LIMIAR_S:
+                devidos.append(item)
+        devidos.sort(key=lambda i: (i.inicio_etapa, i.indice))
+        return devidos
+
+    def _trecho(self, item: _EtapaViva, agora: float) -> str:
+        if agora < item.timeout_ate and item.timeout_provedor:
+            teto = f" ({item.timeout_teto:g}s)" if item.timeout_teto else ""
+            return f"{item.timeout_provedor} tempo esgotado{teto}"
+        decorrido = int(max(0.0, agora - (item.inicio_fonte or item.inicio_etapa)))
+        if item.provedor:
+            tempo = f"{decorrido}s de {item.teto_fonte:g}s" if item.teto_fonte else f"{decorrido}s"
+            return f"{item.provedor} · {tempo}"
+        return f"aguardando · {decorrido}s"
+
+    def texto(self, *, agora: float | None = None, indice_atual: int | None = None) -> str:
+        """Linha completa ou ``""`` (sem demora real, nada aparece)."""
+        with _TRAVA_TERMINAL:
+            momento = time.monotonic() if agora is None else agora
+            devidos = self._devidos(momento, indice_atual)
+            if not devidos:
+                return ""
+            item = devidos[0]
+            rotulo = f"[*] {item.etapa}:"
+            if self.accent_escape:
+                rotulo = f"{self.accent_escape}{rotulo}\033[0m"
+            partes = [f"{rotulo} {self._trecho(item, momento)}"]
+            if item.titulo:
+                partes.append(f"[{item.indice:02d}/{self.total:02d}] {item.titulo}")
+            if len(devidos) > 1:
+                partes.append(f"{len(devidos)} esperas")
+            return " · ".join(partes)
+
+    def postfix(self, indice: int | None, *, agora: float | None = None) -> str:
+        """Mesma etapa p/ o postfix da barra sequencial (sem título)."""
+        if indice is None:
+            return ""
+        with _TRAVA_TERMINAL:
+            momento = time.monotonic() if agora is None else agora
+            devidos = [i for i in self._devidos(momento, indice) if i.indice == indice]
+            if not devidos:
+                return ""
+            item = devidos[0]
+            trecho = self._trecho(item, momento).replace(" · ", " ")
+            return f"{item.etapa} {trecho}"
+
+    def desenhar(self, *, agora: float | None = None, indice_atual: int | None = None) -> None:
+        """Sobrescreve a linha única; sem demora devida, ela some."""
+        if _dono_stderr() == "barra":
+            return
+        texto = self.texto(agora=agora, indice_atual=indice_atual)
+        with _TRAVA_TERMINAL:
+            if not texto:
+                if self._visivel:
+                    self.marcar_apagada()
+                    try:
+                        sys.stderr.write("\r\033[K")
+                        sys.stderr.flush()
+                    except Exception:
+                        pass
+                    _tick_vigia_demora()
+                return
+            if texto == self._ultimo_texto and self._visivel:
+                return
+            _definir_dono_stderr("etapa")
+            self._visivel = True
+            self._ultimo_texto = texto
+            _escrever_linha_transitoria(texto)
+
+    def marcar_apagada(self) -> None:
+        """Linha permanente limpou a transitória: redesenha no tick."""
+        with _TRAVA_TERMINAL:
+            self._visivel = False
+            self._ultimo_texto = ""
+            _liberar_dono_stderr("etapa")
+
+    def apagar(self) -> None:
+        with _TRAVA_TERMINAL:
+            if self._visivel:
+                self.marcar_apagada()
+                try:
+                    sys.stderr.write("\r\033[K")
+                    sys.stderr.flush()
+                except Exception:
+                    pass
 
 
 class _Parser(argparse.ArgumentParser):
@@ -2410,11 +2645,12 @@ def _executar_plano(
     concluidas = 0
     iniciou = False
     comecou = time.monotonic()
-    # Sequencial = 1 worker efetivo: barra tqdm + ramos ao vivo.
-    # Paralelo: largadas + bloco atômico na ordem de conclusão, sem
-    # barra nem linha agregada -- idêntico ao qobuz; stall/retry/
-    # letra demorando é a linha viva transitória do vigia de demora
-    # (flush, some depois, nunca permanente repetida).
+    # Sequencial = 1 worker efetivo: barra tqdm desde a largada +
+    # ramos ao vivo, etapa demorada no postfix da barra. Paralelo:
+    # largadas + bloco atômico na ordem de conclusão, sem barra --
+    # a etapa demorada (letra/capa) é a linha viva transitória
+    # única do lote (etapa/provedor/tempo, flush, some depois,
+    # nunca permanente repetida); árvore final idêntica ao qobuz.
     sequencial = trabalhadores_efetivos(settings, total) == 1
     barra_sequencial = _BarraSequencial()
     quiet = _quiet(args) or quiet_ativo()
@@ -2439,6 +2675,27 @@ def _executar_plano(
     # intermediários; o fecho sai em bloco atômico, como no paralelo.
     intermediario = humano and settings.progress_bar
     arvore_ao_vivo = sequencial and settings.progress_bar
+    # Linha viva de etapas: só terminal humano com progresso ligado
+    # (quiet/JSON/Atalho/pipe ficam com vigia/Atalho/JSON próprios).
+    mostrar_linha_viva = intermediario and not dry_run and _terminal_vivo()
+    linha_viva = _LinhaVivaEtapas(
+        total,
+        sequencial=sequencial,
+        accent_escape=ap.terminal.accent.escape if getattr(ap.terminal, "cor_ligada", False) else "",
+    )
+
+    def _indice_atual_seq() -> int | None:
+        if not sequencial:
+            return None
+        for posicao in range(1, total + 1):
+            if posicao not in _fechadas:
+                return posicao
+        return None
+
+    def _desenhar_linha_viva() -> None:
+        if mostrar_linha_viva:
+            linha_viva.desenhar(indice_atual=_indice_atual_seq())
+
     # Estado da árvore por posição: ramos da letra podem chegar
     # antes do fim do áudio (sem pipeline) e esperam o ramo
     # ``Áudio transferido`` -- a ordem da árvore é a do qobuz.
@@ -2503,6 +2760,11 @@ def _executar_plano(
                 terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {titulo}")
             finally:
                 terminal.reset_track_index(token)
+            if usar_barra:
+                # Barra desde o início: antes do primeiro byte ela
+                # já mostra vida (existente/capa/letra em pré-busca).
+                barra_sequencial.iniciar(indice)
+                barra_sequencial.definir_etapa(linha_viva.postfix(posicao))
 
     def progresso(resultado: ResultadoItem) -> None:
         nonlocal concluidas
@@ -2559,6 +2821,7 @@ def _executar_plano(
         if posicao in _fechadas:
             return
         _fechadas.add(posicao)
+        linha_viva.limpar(posicao)
         if atalho:
             return
         # Etapa final da letra sem origem gravada (dublê/compatível):
@@ -2633,26 +2896,43 @@ def _executar_plano(
         if indice < 1 or indice > total:
             return
         nome = _nome_faixa(faixa)
+        if texto.startswith(("letra:buscando:", "letra:timeout:")):
+            # Transitório do provedor: terminal vira linha viva
+            # (etapa/provedor/tempo) ou postfix da barra; Atalho já
+            # mostra a etapa Letra e o provedor final, sem tela
+            # repetida por fonte da cascata.
+            if not atalho and mostrar_linha_viva:
+                partes_fonte = texto.split(":")
+                rotulo_fonte = partes_fonte[2] if len(partes_fonte) > 2 else "provedor"
+                try:
+                    teto_fonte = float(partes_fonte[3]) if len(partes_fonte) > 3 else 0.0
+                except ValueError:
+                    teto_fonte = 0.0
+                if texto.startswith("letra:timeout:"):
+                    linha_viva.timeout(indice, _titulo_faixa(faixa), rotulo_fonte, teto_fonte)
+                else:
+                    linha_viva.provedor(indice, _titulo_faixa(faixa), rotulo_fonte, teto_fonte)
+                if usar_barra and barra_sequencial.indice == indice - 1:
+                    barra_sequencial.definir_etapa(linha_viva.postfix(indice))
+                else:
+                    _desenhar_linha_viva()
+            return
         if not atalho:
             # Terminal idêntico ao qobuz: no sequencial, ramos ao
             # vivo da árvore (Procurando letras/Letras em cinza,
             # dentro da árvore); no paralelo, nada permanente --
             # o resultado entra no bloco atômico do fecho e a
-            # demora é a linha viva do vigia (provedor atual
-            # inclusive, via ``letra:buscando:`` do serviço).
-            if (
-                texto.startswith("letra:buscando:")
-                or texto
-                in (
-                    "download",
-                    "capa",
-                    "tags",
-                )
-                or texto.startswith("delay:")
-            ):
+            # demora é a linha viva única de etapas.
+            if texto in ("capa", "tags"):
+                if mostrar_linha_viva:
+                    linha_viva.registrar(indice, _titulo_faixa(faixa), "Capa" if texto == "capa" else "Tags")
+                return
+            if texto == "download" or texto.startswith("delay:"):
                 return
             titulo = _titulo_faixa(faixa) + _sufixo_faixa_album(faixa, indice, total)
             if texto.startswith("letra: "):
+                linha_viva.limpar(indice)
+                _desenhar_linha_viva()
                 partes = texto.split(":", 1)[1].strip().split("|")
                 provedor = partes[0] or "provedor"
                 sincronizada = "sincronizada" in partes
@@ -2668,6 +2948,8 @@ def _executar_plano(
                         estado["pendentes"].append(("lyrics", mensagem))
                 return
             if texto == "letra:sem":
+                linha_viva.limpar(indice)
+                _desenhar_linha_viva()
                 if humano and arvore_ao_vivo and not dry_run:
                     mensagem = f"└─ Nenhuma letra encontrada: {titulo}"
                     estado = _estado_arvore(indice)
@@ -2677,6 +2959,8 @@ def _executar_plano(
                         estado["pendentes"].append(("warn", mensagem))
                 return
             if texto == "letra:inicio":
+                if mostrar_linha_viva:
+                    linha_viva.registrar(indice, _titulo_faixa(faixa), "Letra")
                 if humano and arvore_ao_vivo and not dry_run:
                     mensagem = f"Procurando letras: {titulo}"
                     estado = _estado_arvore(indice)
@@ -2686,6 +2970,8 @@ def _executar_plano(
                         estado["pendentes"].append(("search", mensagem))
                 return
             if texto.startswith("tags:erro:"):
+                linha_viva.limpar(indice)
+                _desenhar_linha_viva()
                 # Letra gravada, tags falharam: diz a etapa certa,
                 # nunca "Sem letra" (falso erro).
                 _tags_erro.add(indice)
@@ -2784,15 +3070,24 @@ def _executar_plano(
                 atalho_mod.EMISSOR.tela(indice + 1, total, nome, f"baixando {marco * 25}%")
 
     def tick_progresso() -> None:
-        # Tick periódico do laço do plano: stall sequencial ganha
-        # postfix na barra sem esperar byte novo. A linha viva da
-        # demora ticka no próprio laço do plano (baixar_plano).
-        if usar_barra:
+        # Tick periódico do laço do plano (2x/s): stall sequencial
+        # ganha postfix na barra sem esperar byte novo, a etapa
+        # demorada atualiza o tempo no postfix (sequencial) ou na
+        # linha viva única (paralelo/pós-barra) e some ao terminar.
+        if usar_barra and barra_sequencial.ativa:
             barra_sequencial.vigiar_sem_dados()
+            indice_barra = barra_sequencial.indice
+            barra_sequencial.definir_etapa(
+                linha_viva.postfix(indice_barra + 1 if indice_barra is not None else None)
+            )
+        else:
+            _desenhar_linha_viva()
 
     if atalho and total:
         primeira = plano.faixas[0]
         atalho_mod.EMISSOR.tela(1, total, f"{primeira.artista} — {primeira.titulo}".strip(" —"), "baixando")
+    global _LINHA_ETAPAS_ATUAL
+    _LINHA_ETAPAS_ATUAL = linha_viva if mostrar_linha_viva else None
     try:
         resultados = asyncio.run(
             baixar_plano(
@@ -2812,11 +3107,15 @@ def _executar_plano(
         )
     except BaseException:
         barra_sequencial.fechar()
+        linha_viva.apagar()
+        _LINHA_ETAPAS_ATUAL = None
         _limpar_linha_transitoria()
         if plano_atalho >= 0:
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
     barra_sequencial.fechar()
+    linha_viva.apagar()
+    _LINHA_ETAPAS_ATUAL = None
     _limpar_linha_transitoria()
     if plano.aviso_capa:
         # Abandono de capa nunca silencioso, uma vez, na superfície

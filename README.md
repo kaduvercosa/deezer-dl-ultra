@@ -70,11 +70,14 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (Navidrome/Subsonic, Plex, Jellyfin) e `--resume/--incremental`
   nos retroativos. Detalhes em `docs/COMANDOS.md`.
 - **Download igual ao qobuz**: painel inicial do conteúdo, largada
-  `[01/03] Baixando: Título`, sequencial com barra tqdm e ramos ao
-  vivo na árvore (`Procurando letras`/`Letras` dentro dela, um só
-  `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
-  (Arquivo/Origem/Letras/Qualidade, sem ramo Capa nem linha
-  agregada) e resumo final do núcleo sem `[+]`.
+  `[01/03] Baixando: Título`, sequencial com barra tqdm desde a
+  largada e ramos ao vivo na árvore (`Procurando letras`/`Letras`
+  dentro dela, um só `└─ Concluído`), paralelo com bloco atômico na
+  ordem de conclusão (Arquivo/Origem/Letras/Qualidade, sem ramo
+  Capa) e resumo final do núcleo sem `[+]`. Demora real aparece
+  numa linha viva transitória única com etapa/provedor/tempo
+  (`Letra Musixmatch 6s de 15s`; no sequencial, no postfix da
+  barra), timeout de fonte nomeado, sumindo ao terminar.
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
   álbum e cascata de letras (motor único do lote) em paralelo
   sobrepostas ao download do áudio, entrega da letra fora do worker
