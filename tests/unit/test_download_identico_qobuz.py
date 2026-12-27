@@ -184,6 +184,13 @@ def test_json_sem_desenho_humano(tmp_path, monkeypatch, capsys):
     saida = capsys.readouterr().out
     assert "Baixando:" not in saida and "Concluído:" not in saida
     assert "RESUMO" not in saida and '"evento": "faixa_concluida"' in saida
+    # Existente/falha também só como evento: JSONL puro (devin PR #34).
+    assert "Pulando:" not in saida and "Não concluída" not in saida
+    import json as _json
+
+    for linha in saida.splitlines():
+        if linha.strip():
+            _json.loads(linha)
 
 
 def test_dry_run_simulando_e_pulando(tmp_path, monkeypatch, capsys):
@@ -225,3 +232,33 @@ def test_painel_inicial_header_qobuz(tmp_path, monkeypatch, capsys):
     assert "CAPA" not in saida and "LETRA" not in saida
     # Caixa de 48 do header do núcleo, igual ao qobuz.
     assert all(len(linha) <= 48 for linha in saida.splitlines() if linha.strip())
+
+
+def test_no_progress_sem_linhas_intermediarias(tmp_path, monkeypatch, capsys):
+    _executar(tmp_path, monkeypatch, workers=1, settings_extra={"progress_bar": False})
+    saida = _ANSI.sub("", capsys.readouterr().out)
+    assert "Baixando:" not in saida and "Procurando letras" not in saida
+    assert "Concluído: Faixa Um" in saida and "RESUMO DO ÁLBUM" in saida
+
+
+def test_id_pelado_resolve_tipo_sem_emitir_painel(tmp_path, monkeypatch, capsys):
+    # tag-only/quiet/JSON/Atalho não emitem painel, mas o ID pelado
+    # precisa do tipo resolvido para a rota funcionar (devin PR #34).
+    from deezer_dl.api.models import Album
+    from deezer_dl.api.referencia import Referencia
+    from deezer_dl.cli import _emitir_painel_conteudo
+
+    album = Album(id="a1", titulo="Disco", artista="Artista", faixas=_faixas(), total_faixas=3)
+
+    def buscar(args_, cliente, tipo, item_id):
+        if tipo != "album":
+            raise cli.DeezerUltraError("não é deste tipo")
+        return album
+
+    monkeypatch.setattr(cli, "_buscar_catalogo", buscar)
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    for extra in ({"tag_only": True}, {"quiet": True}, {"atalho": True}):
+        args = argparse.Namespace(**extra)
+        ref = _emitir_painel_conteudo(args, settings, object(), Referencia(tipo="", id="a1"))
+        assert ref.tipo == "album", extra
+    assert capsys.readouterr().out == ""

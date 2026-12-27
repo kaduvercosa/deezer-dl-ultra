@@ -2435,6 +2435,10 @@ def _executar_plano(
     # Linhas humanas de largada/ramos: nunca misturadas ao JSONL nem
     # no quiet (só avisos/erros e o fecho de existente/falha).
     humano = not atalho and not settings.progress_json and not quiet
+    # --no-progress (progress_bar=false): sem largada nem ramos
+    # intermediários; o fecho sai em bloco atômico, como no paralelo.
+    intermediario = humano and settings.progress_bar
+    arvore_ao_vivo = sequencial and settings.progress_bar
     # Estado da árvore por posição: ramos da letra podem chegar
     # antes do fim do áudio (sem pipeline) e esperam o ramo
     # ``Áudio transferido`` -- a ordem da árvore é a do qobuz.
@@ -2487,7 +2491,7 @@ def _executar_plano(
         # na avulsa a posição no álbum vai no sufixo. No paralelo as
         # largadas saem conforme o worker pega a faixa.
         nonlocal iniciou, _nota_capa_pendente
-        if not humano:
+        if not intermediario:
             return
         with _TRAVA_TERMINAL:
             if not iniciou:
@@ -2540,7 +2544,7 @@ def _executar_plano(
             return
         with _TRAVA_TERMINAL:
             barra_sequencial.fechar()
-        if not humano or not sequencial:
+        if not humano or not arvore_ao_vivo:
             return
         posicao = resultado.posicao_lote
         estado = _estado_arvore(posicao)
@@ -2576,13 +2580,15 @@ def _executar_plano(
             resultado.letra_origem = f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
         if quiet and not (resultado.pulada or resultado.erro):
             return
-        if settings.progress_json and not (resultado.pulada or resultado.erro):
+        if settings.progress_json:
+            # JSONL puro: existente/falha já saíram como evento
+            # estruturado no progresso; texto aqui quebraria o leitor.
             return
         titulo = _titulo_faixa(resultado.faixa) + _sufixo_faixa_album(resultado.faixa, posicao, total)
         with _TRAVA_TERMINAL:
             barra_sequencial.fechar()
             _limpar_linha_transitoria()
-            if not sequencial or resultado.pulada or dry_run:
+            if not arvore_ao_vivo or resultado.pulada or dry_run:
                 _emitir_fecho_faixa(
                     ap.terminal,
                     settings,
@@ -2664,7 +2670,7 @@ def _executar_plano(
                 sincronizada = "sincronizada" in partes
                 traducao = "traducao" in partes
                 _letra_etapa[indice] = (provedor, sincronizada, traducao)
-                if humano and sequencial and not dry_run:
+                if humano and arvore_ao_vivo and not dry_run:
                     meta = _meta_letra(ap.terminal, settings, provedor, sincronizada, traducao)
                     mensagem = ap.terminal.tail(f"└─ Letras: {titulo}", meta)
                     estado = _estado_arvore(indice)
@@ -2674,7 +2680,7 @@ def _executar_plano(
                         estado["pendentes"].append(("lyrics", mensagem))
                 return
             if texto == "letra:sem":
-                if humano and sequencial and not dry_run:
+                if humano and arvore_ao_vivo and not dry_run:
                     mensagem = f"└─ Nenhuma letra encontrada: {titulo}"
                     estado = _estado_arvore(indice)
                     if estado["audio"]:
@@ -2683,7 +2689,7 @@ def _executar_plano(
                         estado["pendentes"].append(("warn", mensagem))
                 return
             if texto == "letra:inicio":
-                if humano and sequencial and not dry_run:
+                if humano and arvore_ao_vivo and not dry_run:
                     mensagem = f"Procurando letras: {titulo}"
                     estado = _estado_arvore(indice)
                     if estado["audio"]:
@@ -2695,7 +2701,7 @@ def _executar_plano(
                 # Letra gravada, tags falharam: diz a etapa certa,
                 # nunca "Sem letra" (falso erro).
                 _tags_erro.add(indice)
-                if humano and sequencial and not dry_run:
+                if humano and arvore_ao_vivo and not dry_run:
                     mensagem = "├─ Tags: não completaram; ação: tags --force"
                     estado = _estado_arvore(indice)
                     if estado["audio"]:
@@ -3389,13 +3395,22 @@ def _emitir_painel_conteudo(
     busca não emite painel enganoso; o download reporta o erro.
     Devolve a referência com o tipo resolvido (ID pelado).
     """
-    if _eh_atalho(args) or settings.progress_json or _quiet(args) or quiet_ativo():
+    emitir = not (
+        _eh_atalho(args)
+        or settings.progress_json
+        or _quiet(args)
+        or quiet_ativo()
+        or getattr(args, "tag_only", False)
+    )
+    if not emitir and ref.tipo:
         return ref
     try:
+        # Mesmo sem emitir (Atalho/JSON/quiet/tag-only), o ID pelado
+        # precisa do tipo resolvido para a rota funcionar.
         ref, pares = _pares_conteudo(args, cliente, ref)
     except Exception:
         return ref
-    if not pares:
+    if not emitir or not pares:
         return ref
     total_conteudo: int | None = 1 if ref.tipo == "track" else None
     for rotulo_par, valor_par in pares:
@@ -3437,8 +3452,7 @@ def _baixar_ref(
 ) -> int:
     if settings.albums_only and ref.tipo == "track":
         raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
-    if not getattr(args, "tag_only", False):
-        ref = _emitir_painel_conteudo(args, settings, cliente, ref)
+    ref = _emitir_painel_conteudo(args, settings, cliente, ref)
     if ref.tipo == "artist":
         return _baixar_artista(args, settings, cliente, ref)
     if ref.tipo == "playlist":
