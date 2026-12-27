@@ -43,9 +43,6 @@ _LIMITE_AUDIO = 300 * 1024 * 1024  # FLAC longo: teto defensivo de 300 MiB
 # binário público (prévia) é pequeno e não segura o lote. A capa
 # tem prazo menor que o teto de espera do lote (180 s): quem espera
 # a capa nunca abandona uma transferência ainda dentro do prazo.
-_POLITICA_STREAM = PoliticaTransferencia()
-_POLITICA_BINARIO = PoliticaTransferencia(tentativas=3, prazo_total_s=300.0)
-_POLITICA_CAPA = PoliticaTransferencia(tentativas=3, prazo_total_s=PRAZO_TRANSFERENCIA_CAPA_S)
 
 
 def _texto(valor: object) -> str:
@@ -286,6 +283,10 @@ def normalizar_catalog_provider(valor: object) -> str:
     return ",".join(fontes)
 
 
+_INSTANTES_API: list[float] = []
+_TRAVA_API = threading.Lock()
+
+
 class _Limitador:
     """50 requisições / 5 s por processo (limite público documentado).
 
@@ -294,32 +295,43 @@ class _Limitador:
     Espera conhecida longa avisa pela vigia de demora do núcleo.
     """
 
-    def __init__(self, maximo: int = 50, janela: float = 5.0) -> None:
-        self._maximo = maximo
-        self._janela = janela
-        self._instantes: list[float] = []
-        self._trava = threading.Lock()
+    def __init__(self, maximo: int = 50, janela: float = 5.0, por_minuto: int = 0) -> None:
+        # Janela curta documentada (50/5s) E teto configurado
+        # ``requests_per_minute`` (janela de 60s): vale o mais
+        # restritivo, nunca só um deles.
+        self._janelas = [(maximo, janela)]
+        if por_minuto and por_minuto > 0:
+            self._janelas.append((int(por_minuto), 60.0))
+        # Histórico compartilhado no processo: cliente novo por item
+        # da fila não reinicia a janela (50/5s nem requests/min).
+        self._instantes = _INSTANTES_API
+        self._trava = _TRAVA_API
 
     def esperar(self) -> None:
         while True:
             with self._trava:
                 agora = time.monotonic()
-                self._instantes = [i for i in self._instantes if agora - i < self._janela]
-                if len(self._instantes) < self._maximo:
+                maior_janela = max(janela for _m, janela in self._janelas)
+                self._instantes[:] = [i for i in self._instantes if agora - i < maior_janela]
+                espera = 0.0
+                motivo = ""
+                for maximo, janela in self._janelas:
+                    recentes = [i for i in self._instantes if agora - i < janela]
+                    if len(recentes) >= maximo:
+                        candidata = janela - (agora - recentes[0])
+                        if candidata > espera:
+                            espera = candidata
+                            motivo = f"limite de {maximo} requisições em {janela:.0f} s"
+                if espera <= 0:
                     self._instantes.append(agora)
                     return
-                espera = self._janela - (agora - self._instantes[0])
-            if espera > 0:
-                with vigiar(
-                    "aguardando limite da API do Deezer",
-                    servico="Deezer",
-                    espera_conhecida=espera,
-                    motivo="limite de 50 requisições em 5 s",
-                ):
-                    time.sleep(min(espera, self._janela))
-
-
-_LIMITADOR = _Limitador()
+            with vigiar(
+                "aguardando limite da API do Deezer",
+                servico="Deezer",
+                espera_conhecida=espera,
+                motivo=motivo,
+            ):
+                time.sleep(min(espera, 60.0))
 
 
 def _erro_http_sem_url(exc: httpx.HTTPError) -> str:
@@ -341,6 +353,8 @@ class ClienteDeezer:
         transporte: httpx.BaseTransport | None = None,
         limite_taxa_bytes: int = 0,
         catalog_provider: str = "gateway,publica",
+        retries: int = 5,
+        requests_per_minute: int = 240,
     ) -> None:
         self.access_token = access_token
         self._arl = (arl or "").strip()
@@ -365,6 +379,20 @@ class ClienteDeezer:
         self.ultimas_entregas_stream: dict[str, dict[str, Any]] = {}
         self._entregas_trava = threading.Lock()
         self.catalog_provider = normalizar_catalog_provider(catalog_provider)
+        # Config honrada (antes morta): ``retries`` é o teto de
+        # tentativas da transferência de áudio/prévia (capa/binário
+        # limitam a 3) e ``requests_per_minute`` o teto da API.
+        self.retries = max(1, int(retries or 5))
+        self.requests_per_minute = max(0, int(requests_per_minute or 0))
+        self._limitador = _Limitador(por_minuto=self.requests_per_minute)
+        self._politica_stream = PoliticaTransferencia(tentativas=self.retries)
+        self._politica_binario = PoliticaTransferencia(
+            tentativas=max(1, min(3, self.retries)), prazo_total_s=300.0
+        )
+        self._politica_capa = PoliticaTransferencia(
+            tentativas=max(1, min(3, self.retries)),
+            prazo_total_s=PRAZO_TRANSFERENCIA_CAPA_S,
+        )
         # Último fallback de catálogo (fonte que falhou + motivo curto);
         # vazio = a primeira fonte respondeu. Doctor/testes leem daqui.
         self.ultimo_fallback_catalogo: str = ""
@@ -411,6 +439,7 @@ class ClienteDeezer:
                 self._arl,
                 proxy=self._proxy or "",
                 transporte=self._transporte,
+                limitador=self._limitador,
             )
         return self._gateway
 
@@ -439,7 +468,7 @@ class ClienteDeezer:
         consulta = dict(params or {})
         if self.access_token:
             consulta["access_token"] = self.access_token
-        _LIMITADOR.esperar()
+        self._limitador.esperar()
         try:
             with vigiar("consultando a API do Deezer", servico="Deezer", item=caminho):
                 resposta = self._cliente_http(30).get(BASE + caminho, params=consulta)
@@ -1075,7 +1104,7 @@ class ClienteDeezer:
         if not eh_link_curto(url):
             raise DeezerUltraError(f"link curto fora do Deezer: {host_inicial or url}")
         alvo = url if "://" in url else f"https://{url}"
-        _LIMITADOR.esperar()
+        self._limitador.esperar()
         try:
             with vigiar("resolvendo link curto do Deezer", servico="Deezer"):
                 resposta = self._cliente_http(30).head(alvo)
@@ -1122,7 +1151,7 @@ class ClienteDeezer:
             self._cliente_http(),
             url,
             limite_bytes=limite,
-            politica=politica or _POLITICA_BINARIO,
+            politica=politica or self._politica_binario,
             progresso=progresso,
             cancelar=cancelar,
             limite_taxa_bytes=self.limite_taxa_bytes,
@@ -1134,7 +1163,7 @@ class ClienteDeezer:
         *,
         cancelar: threading.Event | None = None,
     ) -> bytes:
-        return self.baixar_bytes(url, cancelar=cancelar, politica=_POLITICA_CAPA)
+        return self.baixar_bytes(url, cancelar=cancelar, politica=self._politica_capa)
 
     def baixar_preview(
         self,
@@ -1250,14 +1279,14 @@ class ClienteDeezer:
             with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
-                timeout=_POLITICA_STREAM.timeout_httpx(),
+                timeout=self._politica_stream.timeout_httpx(),
                 follow_redirects=True,
             ) as cliente:
                 bruto = baixar_url_controlado(
                     cliente,
                     url,
                     limite_bytes=_LIMITE_AUDIO,
-                    politica=_POLITICA_STREAM,
+                    politica=self._politica_stream,
                     progresso=_progresso,
                     cancelar=cancelar,
                     renovar_url=_renovar,

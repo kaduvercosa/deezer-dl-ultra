@@ -146,8 +146,11 @@ def test_letra_orcamento_por_fonte_e_teto_total(tmp_path):
     assert time.monotonic() - inicio < 2
     assert resultado["success"] is False
     assert "tempo esgotado" in resultado["error"]
-    assert vistos["network_budget"] == servico.LYRICS_NETWORK_BUDGET
-    assert MotorLento.fechado is True
+    # Orçamento por fonte limitado ao teto restante da faixa e
+    # motor injetado/compartilhado nunca fecha no timeout (fechar
+    # derrubaria a busca das outras faixas do lote).
+    assert 0 < vistos["network_budget"] <= 0.2
+    assert MotorLento.fechado is False
 
 
 def test_vigia_terminal_so_transitoria(monkeypatch):

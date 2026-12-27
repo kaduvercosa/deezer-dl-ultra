@@ -8,7 +8,7 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
 `fila`). Aliases: `search`=`i`/`interactive`/`fun`,
 `sync-playlist`=`sp`, `sync-favorites`=`sf`,
 `import-playlist`=`ip`, `duplicates`=`dups`, `cleanup`=`clean`,
-`organize`=`rename`, `scan`=`library-scan`,
+`organize` (preserva `Playlist/`; `--include-playlists` inclui)=`rename`, `scan`=`library-scan`,
 `artists`=`artist-review`, `library`=`lib`, `doctor`=`check`,
 `auth`=`user`/`account`/`me`/`info`/`profile`,
 `perfis`=`profiles`, `config`=`cfg`, `update`=`upgrade`,
@@ -31,15 +31,44 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
 - `perfil [nome]` / `perfis` (`profiles`) — perfis de configuração
   (`--json`; `perfil --force` recria com backup, `--dry-run` prévia)
 
+## Pipeline de download (único, igual qobuz/tidal)
+
+Direto, fila, retry e delegado pelo ultra-core passam pelos mesmos
+estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
+
+1. **Plano** — catálogo, pasta/templates, existente íntegro auditado
+   (sem rebaixar) e incompleto/corrompido marcado p/ completar.
+2. **Pré-busca paralela** — capa (por álbum, Apple primeiro/Deezer
+   última) e letra (cascata Deezer, LrcRed, BetterLyrics, BiniLyrics,
+   Musixmatch, Unison, LyricsPlus, SimpMusic, LRCLIB, KuGou,
+   Megalobiz; motor único do lote, 15s/fonte em 45s total/faixa)
+   largam junto do áudio, sem serializar o lote.
+3. **Download** — sequencial 1 worker com barra tqdm; paralelo com
+   árvore ordenada pela posição do plano (Arquivo/Capa/Letras/
+   Qualidade), linha transitória única na demora com provedor real.
+4. **Entrega** — capa/letra fora do worker, sobreposta aos downloads
+   seguintes; reserva sincronizada entregue no prazo, nunca
+   descartada; `--no-pipeline` volta a entrega ao worker.
+5. **Tags/COMMENT** — qualidade real entregue, COMMENT canônico sem
+   duplicar, letra bilíngue no mesmo campo/timestamps iguais.
+6. **Organizar** — pasta final pela qualidade real, relacionados e
+   sentinela/M3U/relatórios reconciliados.
+7. **Resumo/Atalho** — resumo explicado sem `[+]`; Atalho só texto
+   puro com nome e resumo total, sem barra/heartbeat/JSON.
+
+Primitivas do ultra-core são reusadas quando a versão instalada
+aceita (inspeção de assinatura); com ultra-core 0.10.6 do PyPI vale
+o fallback compatível, sem depender de API nova.
+
 ## Baixar e buscar
 - `dl <url|id>` — faixa/álbum/playlist/artista (link curto
   `link.deezer.com`/`deezer.page.link`/`dzr.page.link` resolvido);
   com login ARL baixa a faixa completa conforme o plano da conta;
   `--preview` baixa a prévia oficial de 30s sem login; sem ARL e
   sem `--preview`, erro claro por faixa. `--dry-run` simula sem
-  gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum em
-  paralelo sobrepostas ao download, letra em estágio próprio depois
-  (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
+  gravar (nem a migração da fila antiga roda). Pipeline: capas por álbum e cascata de letras (motor único do
+  lote, prazo total da faixa) em paralelo sobrepostas ao download
+  do áudio, entrega fora do worker (`--no-pipeline` volta ao worker), `--adaptive-workers`, `--delay SEG`,
   `--limit-rate 500K|5M` (prévia/capa), `--cover-priority
   apple,deezer|deezer,apple|apple|deezer` (padrão `apple,deezer`:
   capa do Deezer só como última opção se a Apple HQ não encontrar;
@@ -158,12 +187,17 @@ São 33 comandos de topo no parser (mais os 8 subcomandos de
   único), `organize` (relacionados em qualquer caixa, diário
   write-ahead, `--undo` só último lote/parcial, `--show-files`;
   `--force` manda destino ocupado p/ quarentena restaurável),
-  `library [listar|resumo|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`,
+  `library [listar|resumo|missing|history|review|reconcile|artistas|albuns|sem-letra|sem-tags|sem-capa|sem-id|sem-isrc|formatos|generos|anos] [pasta]`
+  (missing = pendências de sentinela + sumidos do catálogo; history =
+  sincronizações registradas; review = auditoria só leitura com
+  `--report` HTML/CSV e `--duplicates`; reconcile = disco/sentinelas x
+  catálogo, `--fix` grava),
   `stats [--artistas|--generos|--anos]`, `scan`/`sync-db` (disco x
   catálogo local mesclado/atômico: `--limit`/subpasta nunca truncam;
   `--gravar` grava, `--force` sozinho não; corrompido só recria com
   `--force` + backup), `artists` (agrupa por caixa, vista parcial
-  avisada)
+  avisada; `--checklist` exporta e `--sincronizar-checklist` traz os
+  [x] de conferidos, espelhável no Apple Notas)
 - `inspect [arquivo|pasta] [outro]` igual qobuz: sem caminho ou com
   pasta abre navegador `prompt_toolkit` p/ escolher a faixa
   (`--resumo`/`--json`/`--auditar` resumem a pasta); arquivo

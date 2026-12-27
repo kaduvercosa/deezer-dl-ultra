@@ -618,6 +618,11 @@ def reescrever_journal(caminho: str, registros: list[dict[str, object]]) -> None
         raise
 
 
+def _rotulo_tipo_tags(tags: dict[str, list[str]]) -> str:
+    tipo = _primeira(tags, "release_type", "releasetype").strip().lower()
+    return {"ep": "EP", "single": "Single", "album": "Album"}.get(tipo, "Album")
+
+
 def organizar(
     raiz: str,
     *,
@@ -629,6 +634,7 @@ def organizar(
     limite: int | None = None,
     forcar: bool = False,
     detalhes: dict[str, object] | None = None,
+    include_playlists: bool = False,
 ) -> tuple[list[tuple[str, str]], list[str]]:
     """Move para ``Artista/Álbum/NN. Título`` pelas tags, sem apagar.
 
@@ -646,6 +652,15 @@ def organizar(
     avisos: list[str] = []
     reservados: set[str] = set()
     todos = listar_audio(raiz)
+    if not include_playlists:
+        # Pasta Playlist/ preservada por padrão (igual qobuz): a
+        # ordem/nome da playlist não vira pasta de álbum sem pedido.
+        raiz_abs = os.path.abspath(raiz)
+        todos = [
+            caminho
+            for caminho in todos
+            if os.path.relpath(os.path.abspath(caminho), raiz_abs).split(os.sep)[0].casefold() != "playlist"
+        ]
     arquivos_organizar = _limitar(todos, limite)
     if detalhes is not None:
         detalhes["total_arquivos"] = len(todos)
@@ -736,6 +751,9 @@ def organizar(
             "album_artist": artista,
             "artist": _nome_seguro(_primeira(tags, "artist")) or artista,
             "album": album,
+            "album_title": album,
+            "release_type": _rotulo_tipo_tags(tags),
+            "explicit": "[E]" if _primeira(tags, "explicit").lower() in ("1", "true", "yes", "sim") else "",
             "title": titulo,
             "track_title": titulo,
             "track_title_base": titulo,
@@ -747,7 +765,11 @@ def organizar(
             "playlist_name": album,
         }
         try:
-            pasta_rel = folder_format.format(**valores) if folder_format else os.path.join(artista, album)
+            pasta_rel = (
+                folder_format.replace("\\", "/").replace("/", "\x00").format(**valores)
+                if folder_format
+                else artista + "\x00" + album
+            )
             nome = (
                 track_format.format(**valores)
                 if track_format
@@ -758,9 +780,7 @@ def organizar(
             continue
         pasta_rel = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", pasta_rel).split()).strip(" -")
         nome = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", nome).split()).strip(" -")
-        partes = [
-            limpa for parte in pasta_rel.replace("\\", "/").split("/") if (limpa := _nome_seguro(parte))
-        ]
+        partes = [limpa for parte in pasta_rel.split("\x00") if (limpa := _nome_seguro(parte))]
         if not partes and folder_format.strip() not in (".", "./", ".\\"):
             partes = [artista]
         pasta_rel = os.sep.join(partes)

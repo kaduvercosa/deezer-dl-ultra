@@ -5,9 +5,18 @@ de provedores substituíveis do núcleo (LRCLIB, Musixmatch, BiniLyrics
 etc.), com ISRC/UPC/duração da faixa Deezer como identidade. Formato
 (lrc/ttml/ambos), local (embutida/arquivo/ambos), word-sync e
 tradução automática (ligada por padrão no deezer) são as chaves
-comuns do núcleo; o
-resultado informa provedor/sincronização p/ COMMENT e Atalho.
-Falha de letra nunca derruba o download.
+comuns do núcleo; o resultado informa provedor/sincronização p/
+COMMENT e Atalho. Falha de letra nunca derruba o download.
+
+Pipeline igual ao qobuz/tidal: a cascata roda em pré-busca junto do
+download do áudio (só a entrega espera o arquivo) e um motor só serve
+o lote inteiro, preservando cache de candidatos e token entre faixas
+-- motor novo por faixa repetia rede e era a causa do "Buscando
+letra" lento no iPad. O prazo total da faixa vai ao núcleo como
+``total_budget`` quando a assinatura instalada aceita (ultra-core
+pós-0.10.6: provedores e tradução automática dividem o mesmo prazo e
+a reserva sincronizada é entregue no vencimento); com o núcleo do
+PyPI (0.10.6) vale o teto externo daqui, sem depender de API nova.
 """
 
 from __future__ import annotations
@@ -22,8 +31,8 @@ from collections.abc import Callable
 from typing import Any
 
 from ultra_core.demora import vigia_padrao, vigiar
-from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsEngine
-from ultra_core.letras.provedores import OpcoesLetra, normalizar_provedores_de_letra
+from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsCandidate, LyricsEngine
+from ultra_core.letras.provedores import OpcoesLetra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
@@ -38,8 +47,71 @@ from deezer_dl.configuracao.settings import Settings
 TEMPO_MAXIMO_LETRA_S = 45.0
 RESERVA_NATIVA_S = 10.0
 
+# Ordem/prioridade da cascata IGUAL qobuz/tidal (decisão Eduardo
+# 2026-12-26): fonte da casa primeiro (Qobuz no qobuz, Tidal no
+# tidal, Deezer aqui), depois a mesma ordem do núcleo. O provedor
+# "qobuz" do núcleo sai: neste programa quem ocupa o slot é o
+# Deezer (gateway com ARL); sem login ele devolve ausência e a
+# cascata segue igual aos irmãos.
+PROVEDORES_DEEZER: tuple[str, ...] = (
+    "deezer",
+    "lrcred",
+    "betterlyrics",
+    "binilyrics",
+    "musixmatch",
+    "unison",
+    "lyricsplus",
+    "simpmusic",
+    "lrclib",
+    "kugou",
+    "megalobiz",
+)
 
-def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
+
+def normalizar_provedores_deezer(valor: Any) -> tuple[str, ...]:
+    """Texto/lista -> tupla canônica na ordem da cascata (vazio=todos).
+
+    ``qobuz``/``tidal`` são apelidos da fonte da casa (``deezer``),
+    p/ config copiado dos irmãos valer com o mesmo significado.
+    Nome desconhecido levanta ``ValueError`` listando os válidos.
+    A ordem devolvida é sempre a da cascata, não a escrita.
+    """
+    import re
+
+    if valor is None:
+        return ()
+    if isinstance(valor, str):
+        itens = re.split(r"[,;\s]+", valor)
+    else:
+        itens = []
+        for item in valor:
+            itens.extend(re.split(r"[,;\s]+", str(item)))
+    if any(item.strip().lower() in ("all", "todos", "todas") for item in itens):
+        return ()
+    escolhidos: list[str] = []
+    for item in itens:
+        nome = item.strip().lower()
+        if not nome:
+            continue
+        if nome in ("deezer", "qobuz", "tidal"):
+            nome = "deezer"
+        elif nome not in PROVEDORES_DEEZER:
+            from ultra_core.letras.provedores import normalizar_provedores_de_letra
+
+            try:
+                nome = normalizar_provedores_de_letra(nome)[0]
+            except Exception:
+                raise ValueError(
+                    f"provedor de letra desconhecido: {nome!r} (valores: {', '.join(PROVEDORES_DEEZER)})"
+                ) from None
+            if nome == "qobuz":
+                nome = "deezer"
+        if nome not in escolhidos:
+            escolhidos.append(nome)
+    return tuple(n for n in PROVEDORES_DEEZER if n in escolhidos)
+
+
+def _aguardar_fio(fio: threading.Thread, segundos: float, abandonar: Any = None) -> None:
     """Espera o fio em fatias, tickando o vigia de demora.
 
     A busca roda em thread e quem espera é outra thread (worker do
@@ -50,6 +122,8 @@ def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
     """
     prazo = time.monotonic() + max(0.0, segundos)
     while fio.is_alive():
+        if abandonar is not None and abandonar.is_set():
+            return  # resultado não será usado: não segura a saída
         restante = prazo - time.monotonic()
         if restante <= 0:
             return
@@ -61,7 +135,7 @@ def _aguardar_fio(fio: threading.Thread, segundos: float) -> None:
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
-    provedores = normalizar_provedores_de_letra(settings.lyrics_providers)
+    provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     campos: dict[str, Any] = {
         "lyrics_providers": provedores,
         "lyrics_word_sync": settings.lyrics_word_sync,
@@ -80,6 +154,302 @@ def opcoes(settings: Settings) -> OpcoesLetra:
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
         campos["only_synced_lyrics"] = settings.only_synced_lyrics
     return OpcoesLetra(**campos)
+
+
+class MotorLetras(LyricsEngine):
+    """Motor do núcleo com Deezer primeiro + pré-busca capturada.
+
+    Tabelas iguais ao _EngineTidal: fonte da casa no slot/rank do
+    Qobuz, restante na ordem do núcleo; com tradução pedida, a
+    sincronizada do Deezer fica de reserva enquanto as fontes que
+    traduzem tentam a bilíngue (humana vence; automática só na
+    vencedora, dentro do prazo total).
+    """
+
+    cliente_nativo_padrao: Any = None
+    PROVIDERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
+        nome for nome in LyricsEngine.PROVIDERS if nome != "_provider_qobuz"
+    )
+    PROVIDER_RANKS = {
+        **LyricsEngine.PROVIDER_RANKS,
+        "_provider_deezer": LyricsEngine.PROVIDER_RANKS["_provider_qobuz"],
+    }
+    PROVIDER_LABELS = {**LyricsEngine.PROVIDER_LABELS, "_provider_deezer": "Deezer"}
+    TRANSLATION_SEEKERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
+        nome for nome in LyricsEngine.TRANSLATION_SEEKERS if nome != "_provider_qobuz"
+    )
+    TRANSLATING_PROVIDERS: tuple[str, ...] = tuple(
+        nome for nome in LyricsEngine.TRANSLATING_PROVIDERS if nome != "_provider_qobuz"
+    )
+
+    def definir_nativa(self, cliente: Any, faixa_id: str) -> None:
+        """Cliente/faixa da busca corrente (por thread, motor único)."""
+        local = self._captura_local()
+        local.cliente_nativo = cliente
+        local.faixa_nativa = faixa_id
+
+    def _provider_deezer(self, query: Any) -> Any:
+        local = self._captura_local()
+        cliente = getattr(local, "cliente_nativo", None)
+        faixa_id = getattr(local, "faixa_nativa", "")
+        if cliente is None or not faixa_id or not getattr(cliente, "pode_buscar_letra", True):
+            return None
+        cache = self.__dict__.setdefault("_cache_nativa", {})
+        if faixa_id not in cache:
+            try:
+                cache[faixa_id] = cliente.buscar_letra(faixa_id)
+            except Exception:
+                cache[faixa_id] = ("", False)
+        texto, sincronizada = cache[faixa_id]
+        # Cascata é de sincronizada (igual irmãos); plana do Deezer
+        # só entra na reserva pós-cascata com only_synced=false.
+        if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
+            return None
+        return LyricsCandidate(texto, "Deezer", True, language=idioma_real(texto))
+
+    def nativa_em_cache(self, faixa_id: str) -> tuple[str, bool] | None:
+        cache = self.__dict__.get("_cache_nativa") or {}
+        valor = cache.get(faixa_id)
+        return valor if isinstance(valor, tuple) else None
+
+    def _captura_local(self) -> Any:
+        local = self.__dict__.get("_prefetch_local")
+        if local is None:
+            local = threading.local()
+            self.__dict__["_prefetch_local"] = local
+        return local
+
+    def _entregar_letra(self, candidate: Any, result: Any, _tw: Any, _ident: Any, track: Any, limitadas: Any, destino: Any) -> Any:  # fmt: skip
+        captura = getattr(self._captura_local(), "atual", None)
+        if captura is not None:
+            captura.update(
+                tipo="entrega",
+                candidate=candidate,
+                result=result,
+                ident=_ident,
+                track=track,
+                limitadas=list(limitadas or []),
+                destino=destino,
+            )
+            return result
+        return super()._entregar_letra(candidate, result, _tw, _ident, track, limitadas, destino)
+
+    def _avisar_sem_letra(self, result: Any, _tw: Any, _ident: Any, last_error: Any, limitadas: Any) -> Any:  # fmt: skip
+        captura = getattr(self._captura_local(), "atual", None)
+        if captura is not None:
+            captura.update(
+                tipo="sem_letra",
+                result=result,
+                ident=_ident,
+                last_error=last_error,
+                limitadas=list(limitadas or []),
+            )
+            if last_error is not None:
+                result["error"] = str(last_error)
+            return None
+        return super()._avisar_sem_letra(result, _tw, _ident, last_error, limitadas)
+
+    def buscar_prefetch(self, **kwargs: Any) -> dict[str, Any] | None:
+        """Busca sem gravar/imprimir; devolve a captura ou ``None``."""
+        if not (
+            hasattr(LyricsEngine, "_entregar_letra") and hasattr(LyricsEngine, "_avisar_sem_letra")
+        ):  # pragma: no cover - núcleo incompatível
+            return None
+        captura: dict[str, Any] = {}
+        local = self._captura_local()
+        anterior = getattr(local, "atual", None)
+        local.atual = captura
+        try:
+            kwargs["quiet"] = True
+            kwargs["buffer_output"] = True
+            retorno = self.fetch_and_inject(**kwargs)
+        finally:
+            local.atual = anterior
+        if not captura and isinstance(retorno, dict) and retorno:
+            # Núcleo novo devolve timeout/reserva por retorno direto
+            # sem passar pelos ganchos: preservar, não rebuscar.
+            captura = {"tipo": "sem_letra", "result": retorno}
+        return captura or None
+
+    def entregar_prefetch(
+        self,
+        captura: dict[str, Any],
+        *,
+        file_path: str,
+        formato: str | None = None,
+        local: str | None = None,
+    ) -> dict[str, Any]:
+        """Entrega a captura no arquivo final, sem repetir a rede.
+
+        ``formato``/``local`` restringem a entrega à combinação alvo
+        (matriz parcial: só o .lrc faltante, sem tocar a embutida
+        manual); sem eles vale o destino da pré-busca. O resultado é
+        cópia: entregar a mesma captura em duas saídas não mistura os
+        campos de uma na outra. Nada imprime aqui: quem mostra
+        provedor/sincronia é a etapa do chamador, uma vez só.
+        """
+        resultado = dict(captura.get("result") or {"success": False, "source": None})
+        if captura.get("tipo") != "entrega":
+            if captura.get("last_error") is not None:
+                resultado.setdefault("error", str(captura["last_error"]))
+            return resultado
+        _fp, embed, save_lrc, _dry, save_ttml, destinos = captura["destino"]
+        if formato is not None or local is not None:
+            try:
+                from ultra_core.letras.provedores import destinos_letra
+
+                destinos = destinos_letra(formato, local)
+                embed = local in ("embutida", "ambos")
+                save_lrc = formato in ("lrc", "ambos") and local in ("arquivo", "ambos")
+                save_ttml = formato in ("ttml", "ambos") and local in ("arquivo", "ambos")
+            except Exception:
+                pass  # núcleo sem destinos_letra: destino da captura
+        entregue = super()._entregar_letra(
+            captura["candidate"],
+            resultado,
+            lambda *_a: None,
+            captura.get("ident", ""),
+            captura.get("track", ""),
+            list(captura.get("limitadas") or []),
+            (file_path, embed, save_lrc, False, save_ttml, destinos),
+        )
+        return entregue if isinstance(entregue, dict) else resultado
+
+
+def criar_motor(settings: Settings, cliente: Any = None) -> tuple[Any, Any]:
+    """Um motor (e sessão) p/ o lote inteiro: cache/token reaproveitados."""
+    import httpx
+
+    sessao = httpx.Client(
+        follow_redirects=True,
+        trust_env=False,
+        proxy=settings.proxy or None,
+        timeout=15,
+    )
+    motor = MotorLetras(settings=opcoes(settings), session=sessao)
+    motor.cliente_nativo_padrao = cliente
+    return motor, sessao
+
+
+def fechar_motor(motor: Any, sessao: Any = None) -> None:
+    for alvo in (motor, sessao):
+        try:
+            if alvo is not None:
+                alvo.close()
+        except Exception:
+            pass
+
+
+def _kwargs_prazo(
+    motor: Any, teto: float, etapa: Callable[[str], None] | None, inicio: float
+) -> dict[str, Any]:
+    """``total_budget``/``on_provider`` só se o núcleo instalado aceita.
+
+    Com o ultra-core do PyPI (0.10.6) os argumentos novos são
+    omitidos e vale o teto externo; com o núcleo novo o prazo é um
+    só p/ provedores + tradução automática e a reserva sincronizada
+    é entregue no vencimento. ``on_provider`` vira etapa transitória
+    com o provedor real e o tempo decorrido (demora nunca muda).
+    """
+    import inspect
+
+    try:
+        parametros = inspect.signature(motor.fetch_and_inject).parameters
+    except (TypeError, ValueError):
+        return {}
+    extras: dict[str, Any] = {}
+    if "total_budget" in parametros:
+        extras["total_budget"] = max(0.0, teto)
+    if "on_provider" in parametros and etapa is not None:
+
+        def _provedor(rotulo: Any) -> None:
+            try:
+                etapa(f"letra:buscando:{rotulo}:{int(time.monotonic() - inicio)}")
+            except Exception:
+                pass
+
+        extras["on_provider"] = _provedor
+    return extras
+
+
+def prebuscar_letra(
+    settings: Settings,
+    faixa: Faixa,
+    *,
+    engine: Any,
+    etapa: Callable[[str], None] | None = None,
+    tempo_maximo: float | None = None,
+    abandonar: Any = None,
+    cliente: Any = None,
+    terminou: Any = None,
+) -> dict[str, Any] | None:
+    """Pré-busca da cascata junto do download; captura p/ entregar depois.
+
+    ``None`` = pré-busca indisponível (motor sem captura, letras
+    desligadas ou erro): quem chama busca no caminho normal.
+    ``{"tipo": "expirada"}`` = prazo da cascata já gasto na
+    pré-busca: a entrega NÃO reabre a cascata (só a reserva
+    nativa), senão o teto honesto da faixa dobrava. ``abandonar``
+    (áudio falhou/cancelou) solta a espera na hora.
+    """
+    if abandonar is not None and abandonar.is_set():
+        if terminou is not None:
+            terminou.set()
+        return {"tipo": "abandonada"}  # nem cria a thread da consulta
+    if not settings.lyrics or engine is None or not hasattr(engine, "buscar_prefetch"):
+        if terminou is not None:
+            terminou.set()
+        return None
+    teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
+    if teto <= 0:
+        return None
+    caixa: dict[str, Any] = {}
+    extras_prazo = _kwargs_prazo(engine, teto, etapa, time.monotonic())
+
+    def _buscar() -> None:
+        try:
+            if hasattr(engine, "definir_nativa"):
+                engine.definir_nativa(cliente or getattr(engine, "cliente_nativo_padrao", None), faixa.id)
+            duracao = faixa.duracao_segundos or None
+            caixa["captura"] = engine.buscar_prefetch(
+                file_path=f"prefetch-{faixa.id or 'faixa'}.flac",
+                artist=faixa.artista,
+                track=faixa.titulo,
+                album=faixa.album,
+                lyrics_format=settings.lyrics_format,
+                lyrics_location=settings.lyrics_location,
+                track_number=faixa.numero,
+                isrc=faixa.isrc or None,
+                upc=faixa.upc or None,
+                duration=int(duracao) if duracao else None,
+                track_id=faixa.id or None,
+                network_budget=min(LYRICS_NETWORK_BUDGET, teto),
+                **extras_prazo,
+            )
+        except Exception:
+            caixa["captura"] = None
+        finally:
+            if terminou is not None:
+                terminou.set()
+
+    fio = threading.Thread(target=_buscar, name="dzdl-letra-prefetch", daemon=True)
+    with vigiar(
+        "buscando letra",
+        servico="provedores de letra",
+        item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
+    ):
+        fio.start()
+        # Com total_budget o núcleo encerra a rede no teto e pode
+        # entregar a reserva logo depois: folga curta de entrega
+        # (sem renovar prazo de rede) p/ não descartar a reserva.
+        folga = 2.0 if "total_budget" in extras_prazo else 0.0
+        _aguardar_fio(fio, teto + folga, abandonar)
+    if abandonar is not None and abandonar.is_set():
+        return {"tipo": "abandonada"}
+    if fio.is_alive():
+        return {"tipo": "expirada", "gasto_s": teto}
+    captura = caixa.get("captura")
+    return captura if isinstance(captura, dict) and captura else None
 
 
 def _saida_presente_sem_sincronia(settings: Settings, caminho: str) -> bool:
@@ -103,6 +473,9 @@ def _buscar_e_gravar_uma_vez(
     etapa: Callable[[str], None] | None = None,
     tempo_maximo: float | None = None,
     exigir_sincronizada: bool = False,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: Any = None,
+    cliente: Any = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -134,15 +507,7 @@ def _buscar_e_gravar_uma_vez(
     sessao: Any = None
     try:
         if engine is None:
-            import httpx
-
-            sessao = httpx.Client(
-                follow_redirects=True,
-                trust_env=False,
-                proxy=settings.proxy or None,
-                timeout=15,
-            )
-            motor = LyricsEngine(settings=opcoes(settings), session=sessao)
+            motor, sessao = criar_motor(settings, cliente)
         # Isolamento: motor busca E grava numa cópia temporária;
         # publicar é decisão do chamador, só dentro do prazo.
         pasta_tmp = tempfile.mkdtemp(prefix="dzdl-letra-")
@@ -174,8 +539,24 @@ def _buscar_e_gravar_uma_vez(
 
         textos_antes = _textos_entregues(caminho_tmp)
 
+        teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
+        inicio_busca = time.monotonic()
+
         def _buscar() -> None:
             try:
+                if hasattr(motor, "definir_nativa"):
+                    motor.definir_nativa(cliente or getattr(motor, "cliente_nativo_padrao", None), faixa.id)
+                if prefetch is not None and hasattr(motor, "entregar_prefetch"):
+                    # Entrega da pré-busca (rede já feita junto do
+                    # áudio): grava na cópia temporária p/ as mesmas
+                    # validações de sincronia/duração de sempre.
+                    caixa["resultado"] = motor.entregar_prefetch(
+                        prefetch,
+                        file_path=caminho_tmp,
+                        formato=settings.lyrics_format,
+                        local=settings.lyrics_location,
+                    )
+                    return
                 caixa["resultado"] = motor.fetch_and_inject(
                     caminho_tmp,
                     faixa.artista,
@@ -188,14 +569,17 @@ def _buscar_e_gravar_uma_vez(
                     upc=faixa.upc or None,
                     duration=int(duracao) if duracao else None,
                     track_id=faixa.id or None,
-                    network_budget=LYRICS_NETWORK_BUDGET,
+                    # Orçamento por fonte nunca maior que o teto
+                    # restante da faixa (núcleo antigo sem
+                    # total_budget não soma 15s por provedor).
+                    network_budget=min(LYRICS_NETWORK_BUDGET, teto) if teto else LYRICS_NETWORK_BUDGET,
                     quiet=True,
                     buffer_output=True,
+                    **_kwargs_prazo(motor, teto, etapa, inicio_busca),
                 )
             except Exception as exc:  # letra é extra: nunca derruba o lote
                 caixa["erro"] = exc
 
-        teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
         fio = threading.Thread(target=_buscar, name="dzdl-letra", daemon=True)
         with vigiar(
             "buscando letra",
@@ -203,16 +587,19 @@ def _buscar_e_gravar_uma_vez(
             item=f"{faixa.artista} — {faixa.titulo}".strip(" —"),
         ):
             fio.start()
-            _aguardar_fio(fio, teto)
+            # Com total_budget o núcleo devolve no prazo (reserva
+            # entregue) e a gravação local fica fora do corte: a
+            # espera externa ganha folga curta p/ essa entrega, sem
+            # descartar a reserva por um fio ainda gravando.
+            folga = 10.0 if "total_budget" in _kwargs_prazo(motor, teto, None, inicio_busca) else 0.0
+            _aguardar_fio(fio, teto + folga)
         if fio.is_alive():
             # Cancela o que está em voo; o fio daemon só escreve na
             # cópia temporária, nunca no caminho real nem no fallback.
-            for alvo in (motor, sessao):
-                try:
-                    if alvo is not None:
-                        alvo.close()
-                except Exception:
-                    pass
+            # Motor compartilhado do lote NUNCA fecha aqui: fechar
+            # derrubaria a busca das outras faixas em paralelo.
+            if fechar:
+                fechar_motor(motor, sessao)
 
             def _remover_tmp() -> None:
                 shutil.rmtree(pasta_tmp, ignore_errors=True)
@@ -285,6 +672,8 @@ def _buscar_e_gravar_uma_vez(
                         "descartada_duracao_divergente": True,
                         "error": "letra com duração divergente da faixa descartada",
                     }
+            if sucesso and cancelar is not None and cancelar.is_set():
+                return {"success": False, "source": None, "error": "cancelado"}
             if sucesso:
                 # Publica só o que o motor gravou na cópia: sidecars
                 # e o áudio com a letra embutida.
@@ -382,6 +771,9 @@ def buscar_e_gravar(
     etapa: Callable[[str], None] | None = None,
     tempo_maximo: float | None = None,
     exigir_sincronizada: bool = False,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: Any = None,
+    cliente: Any = None,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -396,24 +788,34 @@ def buscar_e_gravar(
     prazo = time.monotonic() + teto
     excluidos: set[str] = set()
     atual = settings
+    motor_atual = engine
+    captura = prefetch
     while True:
         resultado = _buscar_e_gravar_uma_vez(
             atual,
             faixa,
             caminho,
-            engine=engine,
+            engine=motor_atual,
             etapa=etapa,
             tempo_maximo=max(0.0, prazo - time.monotonic()),
             exigir_sincronizada=exigir_sincronizada,
+            prefetch=captura,
+            cancelar=cancelar,
+            cliente=cliente,
         )
+        captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
             return resultado
         try:
-            from ultra_core.letras.provedores import PROVEDORES_DE_LETRA, PROVEDORES_ROTULOS
+            from ultra_core.letras.provedores import PROVEDORES_ROTULOS
 
             rotulo = str(resultado.get("source") or "").split(" (")[0].strip()
-            nome = next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
-            todos = list(normalizar_provedores_de_letra(settings.lyrics_providers) or PROVEDORES_DE_LETRA)
+            nome = (
+                "deezer"
+                if rotulo == "Deezer"
+                else next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
+            )
+            todos = list(normalizar_provedores_deezer(settings.lyrics_providers) or PROVEDORES_DEEZER)
         except Exception:
             return resultado
         if nome not in todos or nome in excluidos or prazo - time.monotonic() <= 0:
@@ -423,6 +825,13 @@ def buscar_e_gravar(
         if not restantes:
             return resultado
         atual = dataclasses.replace(settings, lyrics_providers=",".join(restantes))
+        # Motor compartilhado tem os provedores do lote nas opções:
+        # a retentativa sem a fonte divergente usa motor próprio
+        # (raro), nunca reconfigura o motor das outras faixas.
+        # Motor injetado por quem chama (dublê/compatível) é
+        # reutilizado como sempre foi.
+        if isinstance(engine, MotorLetras):
+            motor_atual = None
 
 
 def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
@@ -989,6 +1398,9 @@ def completar_letra(
     cliente: Any = None,
     etapa: Callable[[str], None] | None = None,
     force: bool = False,
+    engine: Any = None,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: Any = None,
 ) -> dict[str, Any]:
     """Completa faltantes e sobe letra de provedor sem sincronia.
 
@@ -1046,23 +1458,48 @@ def completar_letra(
     # no terminal e tela repetida no Atalho. As chamadas internas
     # registram; quem emite é o fim, com o provedor do resultado.
     def _etapa_unica(texto: str) -> None:
-        if not texto.startswith("letra:") and etapa is not None:
+        # Final (letra: PROVEDOR|...) sai uma vez no fim; o evento
+        # transitório do provedor atual (letra:buscando:...) passa
+        # na hora, p/ demora longa dizer onde está.
+        if etapa is not None and (not texto.startswith("letra:") or texto.startswith("letra:buscando:")):
             etapa(texto)
 
     # Teto total da faixa vale somando cascata + nativa e as saídas
     # parciais, não por combinação: 4 saídas não viram 4 tetos e a
     # nativa não soma outro teto depois da cascata travada.
-    prazo = time.monotonic() + TEMPO_MAXIMO_LETRA_S
+    expirada = isinstance(prefetch, dict) and (
+        prefetch.get("tipo") in ("expirada", "abandonada")
+        or (
+            prefetch.get("tipo") == "sem_letra"
+            and bool((prefetch.get("result") or {}).get("deadline_exceeded"))
+        )
+    )
+    prazo = time.monotonic() + (RESERVA_NATIVA_S if expirada else TEMPO_MAXIMO_LETRA_S)
     tem_nativa = (
         cliente is not None
         and hasattr(cliente, "buscar_letra")
         and bool(getattr(cliente, "pode_buscar_letra", True))
     )
-    reserva = min(RESERVA_NATIVA_S, TEMPO_MAXIMO_LETRA_S / 2) if tem_nativa else 0.0
-    prazo_cascata = prazo - reserva
+    # Nativa já é a 1ª fonte da cascata (igual qobuz/tidal): sem
+    # reserva separada cortando a cascata. Orçamento deezer
+    # nomeado: 15s/fonte (network_budget do núcleo) dentro do
+    # prazo total de 45s/faixa (total_budget quando o núcleo
+    # aceita); reserva sincronizada entregue no vencimento, nunca
+    # retida além dele. RESERVA_NATIVA_S só p/ plana em cache
+    # após cascata expirada.
+    prazo_cascata = prazo
     resultado: dict[str, Any] = {"success": False, "source": None}
+    if expirada:
+        resultado = {
+            "success": False,
+            "source": None,
+            "letra_tempo_esgotado": True,
+            "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+        }
     exigir_uniforme = {exigir for _f, _l, exigir in alvos}
-    if len(alvos) == total_saidas and len(exigir_uniforme) == 1:
+    if expirada:
+        pass  # cascata já gastou o prazo na pré-busca: só nativa
+    elif len(alvos) == total_saidas and len(exigir_uniforme) == 1:
         resultado = buscar_e_gravar(
             settings,
             faixa,
@@ -1070,6 +1507,10 @@ def completar_letra(
             etapa=_etapa_unica,
             tempo_maximo=max(0.0, prazo_cascata - time.monotonic()),
             exigir_sincronizada=exigir_uniforme.pop(),
+            engine=engine,
+            prefetch=prefetch,
+            cancelar=cancelar,
+            cliente=cliente,
         )
     else:
         # Só as combinações alvo recebem gravação: passar a matriz
@@ -1087,6 +1528,10 @@ def completar_letra(
                 etapa=_etapa_unica,
                 tempo_maximo=restante,
                 exigir_sincronizada=exigir,
+                engine=engine,
+                prefetch=prefetch,
+                cancelar=cancelar,
+                cliente=cliente,
             )
             if parcial_resultado.get("success"):
                 resultado = parcial_resultado
@@ -1100,7 +1545,7 @@ def completar_letra(
     pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
     if force and not resultado.get("success"):
         pendentes = alvos
-    if pendentes and tem_nativa:
+    if pendentes and tem_nativa and not (cancelar is not None and cancelar.is_set()):
         # Nativa dentro do mesmo teto total, com vigia de demora
         # transitória (motivo visível, flush, some depois) e fio
         # daemon: vencido o prazo, segue sem letra e o resultado
@@ -1110,12 +1555,29 @@ def completar_letra(
 
         def _buscar_nativa() -> None:
             try:
-                caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
+                em_cache = (
+                    engine.nativa_em_cache(faixa.id)
+                    if engine is not None and hasattr(engine, "nativa_em_cache")
+                    else None
+                )
+                if em_cache is not None:
+                    caixa_nativa["resultado"] = em_cache
+                elif expirada:
+                    # Prazo total já gasto: nada de nova rede.
+                    caixa_nativa["resultado"] = ("", False)
+                else:
+                    caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
             except Exception:
                 caixa_nativa["resultado"] = ("", False)
 
         restante_nativa = prazo - time.monotonic()
         texto, sincronizada = "", False
+        if restante_nativa <= 0 and not resultado.get("success"):
+            resultado = {
+                **resultado,
+                "letra_tempo_esgotado": True,
+                "error": resultado.get("error") or f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+            }
         if restante_nativa > 0:
             fio_nativo = threading.Thread(target=_buscar_nativa, name="dzdl-letra-nativa", daemon=True)
             with vigiar(
@@ -1125,7 +1587,7 @@ def completar_letra(
                 motivo="fallback nativo após os provedores",
             ):
                 fio_nativo.start()
-                _aguardar_fio(fio_nativo, restante_nativa)
+                _aguardar_fio(fio_nativo, restante_nativa, cancelar)
             if fio_nativo.is_alive():
                 if not resultado.get("success"):
                     resultado = {
@@ -1137,7 +1599,7 @@ def completar_letra(
                     }
             else:
                 texto, sincronizada = caixa_nativa.get("resultado", ("", False))
-        if texto:
+        if texto and not (cancelar is not None and cancelar.is_set()):
             nativo: dict[str, Any] = {"success": False, "source": None}
             for formato_alvo, local_alvo, exigir in pendentes:
                 if exigir and not sincronizada:

@@ -70,16 +70,18 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (Navidrome/Subsonic, Plex, Jellyfin) e `--resume/--incremental`
   nos retroativos. Detalhes em `docs/COMANDOS.md`.
 - **Pipeline**: cliente HTTP reutilizado (keep-alive), capas por
-  álbum em paralelo sobrepostas ao download, letra em estágio
-  próprio (`--no-pipeline` volta ao worker), planejamento de
+  álbum e cascata de letras (motor único do lote) em paralelo
+  sobrepostas ao download do áudio, entrega da letra fora do worker
+  (`--no-pipeline` volta ao worker), planejamento de
   alvos/artista/playlist-como-álbuns/retry em paralelo,
   `--adaptive-workers`, `--delay`, `--limit-rate` (prévia/capa).
   `--segment-workers`/`--download-parts` removidos.
 - **Modos locais completos**: `tags` (agrupado por álbum em
   FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas),
   `lyrics`, `duplicates` (conteúdo ou `--por-isrc`), `cleanup`,
-  `organize` (relacionados + diário/`--undo`), `library`
-  (listar/artistas/albuns/sem-letra/sem-tags), `stats`, `scan`
+  `organize` (preserva `Playlist/`; `--include-playlists` inclui) (relacionados + diário/`--undo`), `library`
+  (listar/resumo/missing/history/review/reconcile/artistas/albuns/
+  sem-letra/sem-tags), `stats`, `scan`
   (disco x catálogo), `sync-favorites`/`sync-playlist` com diff
   nominal e órfãs p/ `_removidas/`
   (`-y/--force/--download-new/--download-missing/--every`), `watch`

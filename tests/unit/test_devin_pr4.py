@@ -160,7 +160,7 @@ def test_devin_organize_etiqueta_pasta_igual_download(tmp_path):
 
 def test_devin_organize_m3u_acompanha_e_undo_restaura(tmp_path):
     raiz = tmp_path / "musica"
-    origem = raiz / "playlist"
+    origem = raiz / "colecao"
     _mp3_com_tags(origem / "Um.mp3", titulo="Um", album="Álbum Um")
     _mp3_com_tags(origem / "Dois.mp3", titulo="Dois", album="Álbum Dois")
     m3u = origem / "playlist.m3u"
@@ -208,7 +208,7 @@ def test_devin_tag_only_nao_remove_da_fila(tmp_path, monkeypatch):
 
 def test_devin_m3u_legado_e_undo_sem_sobrescrever_edicao(tmp_path):
     raiz = tmp_path / "musica"
-    origem = raiz / "playlist"
+    origem = raiz / "colecao"
     _mp3_com_tags(origem / "Um.mp3", titulo="Um", album="Álbum Um")
     _mp3_com_tags(origem / "Dois.mp3", titulo="Dois", album="Álbum Dois")
     m3u = origem / "playlist.m3u"

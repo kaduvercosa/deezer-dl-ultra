@@ -76,7 +76,8 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
 - `duplicates` (`dups`, `--por-isrc`, `--mover`/`--desfazer`),
   `cleanup` (`clean`, simula; `--apagar` remove), `organize`
   (`rename`, relacionados, `--undo`), `library` (`lib`:
-  listar/resumo/artistas/albuns/sem-letra/sem-tags/sem-capa/
+  listar/resumo/missing/history/review/reconcile/artistas/albuns/
+  sem-letra/sem-tags/sem-capa/
   sem-id/sem-isrc/formatos/generos/anos), `stats
   [--artistas|--generos|--anos]`, `scan` (`library-scan`,
   `--gravar`/`--sem-id`), `inspect [arquivo|pasta] [outro]`

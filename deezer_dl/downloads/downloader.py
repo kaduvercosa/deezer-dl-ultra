@@ -1,10 +1,11 @@
 """Orquestração de download sobre o pool do ultra-core.
 
-Pipeline (fatia 2): capas por álbum buscam em paralelo sobrepostas ao
-download (só são esperadas na gravação das tags) e a letra roda em
-estágio próprio depois dos downloads, fora do worker de áudio
-(``--no-pipeline``/``pipeline=false`` volta ao desenho antigo, letra
-dentro do worker). ``--delay`` pausa antes de cada faixa,
+Pipeline: capas por álbum e a cascata de letras buscam em paralelo
+sobrepostas ao download do áudio (pré-busca do lote com motor único;
+só a entrega da letra espera o arquivo) e a entrega roda fora do
+worker de áudio, sobreposta aos downloads seguintes -- nunca depois
+do lote inteiro (``--no-pipeline``/``pipeline=false`` volta a letra
+p/ dentro do worker, ainda com pré-busca junto do áudio). ``--delay`` pausa antes de cada faixa,
 ``--adaptive-workers`` ajusta os workers ao tamanho do lote e
 ``--limit-rate`` limita os bytes da prévia/capa no cliente HTTP.
 
@@ -94,6 +95,11 @@ class ResultadoItem:
     estado: str = ""
     detalhe_estado: str = ""
     letra_tentada: bool = False
+    # Métricas reais da transferência p/ o ramo Arquivo da árvore
+    # (tamanho entregue, tempo e velocidade média); 0 = existente/
+    # dry-run, onde só o tamanho do arquivo é mostrado.
+    tamanho_bytes: int = 0
+    tempo_download_s: float = 0.0
     # Posição 1-based no lote/fila (ordem do plano, não a de
     # conclusão do paralelo): árvore/resumo numeram por ela.
     posicao_lote: int = 0
@@ -181,6 +187,32 @@ def _colapsar_vazios(texto: str) -> str:
     return " ".join(texto.split()).strip(" -")
 
 
+def _rotulo_tipo(faixa: Faixa) -> str:
+    try:
+        from ultra_core.biblioteca.nomes import classificar_release_type
+
+        tipo = classificar_release_type(
+            title=faixa.album,
+            track_count=faixa.total_faixas_album or 0,
+            api_release_type=faixa.record_type or None,
+            item_type="album",
+        )
+        return {"ep": "EP"}.get(tipo, tipo.title() if tipo else "Album")
+    except Exception:
+        return {"ep": "EP", "single": "Single"}.get((faixa.record_type or "").lower(), "Album")
+
+
+def _segmentos_pasta(pasta: str) -> str:
+    """Template com ``/`` vira subpastas; cada segmento é limpo.
+
+    Só a barra literal do template separa (marcada com ``\\x00``
+    antes de formatar): barra vinda de valor (``FLAC 16/44,1``,
+    título com ``/``) vira ``／`` dentro do segmento, como sempre.
+    """
+    partes = [_limpar_nome(parte) for parte in pasta.split("\x00")]
+    return os.path.join(*[parte for parte in partes if parte]) if any(partes) else ""
+
+
 def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
@@ -189,8 +221,13 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         "track_title": faixa.titulo,
         "track_title_base": faixa.titulo,
         "artist": faixa.artista,
-        "album_artist": faixa.artista_album or faixa.artista,
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "id": faixa.id,
     }
@@ -204,26 +241,46 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     return _limpar_nome(_colapsar_vazios(nome)) or faixa.id
 
 
-def artista_principal(nome: str) -> str:
+def nomes_protegidos(valor: object) -> tuple[str, ...]:
+    """``artists_with_comma``: nomes com vírgula separados por ``;``.
+
+    Legado bool (``true``/``false`` gravado) não é nome: vira vazio.
+    """
+    texto = str(valor or "").strip()
+    if texto.lower() in ("true", "false"):
+        return ()
+    return tuple(parte.strip() for parte in texto.split(";") if parte.strip())
+
+
+def artista_principal(nome: str, protegidos: object = "") -> str:
     """Só o artista principal p/ a pasta (tags/créditos completos).
 
     Corta participação (feat./featuring/with); vírgula/& de nome de
-    banda ficam (``Earth, Wind & Fire`` é um artista só).
+    banda ficam (``Earth, Wind & Fire`` é um artista só) e nome
+    protegido em ``artists_with_comma`` nunca é cortado.
     """
+    for protegido in nomes_protegidos(protegidos):
+        if (nome or "").casefold().startswith(protegido.casefold()):
+            return protegido
     partes = re.split(r"\s+(?:feat\.?|featuring|with)\s+", nome or "", flags=re.IGNORECASE)
     return partes[0].strip() or (nome or "")
 
 
-def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> str:
+def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "", formato: str = "") -> str:
     valores = {
-        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "artist": faixa.artista,
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "quality_tag": quality_tag,
     }
     try:
-        pasta = settings.folder_format.format(**valores).strip()
+        pasta = (formato or settings.folder_format).replace("/", "\x00").format(**valores).strip()
         if not pasta.strip("[] "):
             raise ValueError("folder_format vazio")
     except (KeyError, IndexError, ValueError):
@@ -231,21 +288,83 @@ def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "") -> s
         # derruba o download; a reserva (também quebrada) cai no
         # "Artista - Álbum" fixo.
         try:
-            pasta = settings.fallback_folder_format.format(**valores).strip()
+            pasta = settings.fallback_folder_format.replace("/", "\x00").format(**valores).strip()
         except (KeyError, IndexError, ValueError):
             pasta = ""
         if not pasta:
             pasta = f"{valores['album_artist']} - {faixa.album}".strip(" -")
     pasta = _colapsar_vazios(pasta)
-    return os.path.join(settings.directory, _limpar_nome(pasta))
+    return os.path.join(settings.directory, _segmentos_pasta(pasta))
 
 
-def pasta_playlist(settings: Settings, nome: str) -> str:
+def pasta_playlist(settings: Settings, nome: str, *, formato: str = "") -> str:
     try:
-        pasta = settings.playlist_folder_format.format(playlist_name=nome)
+        pasta = (formato or settings.playlist_folder_format).replace("/", "\x00").format(playlist_name=nome)
     except (KeyError, IndexError, ValueError):
         pasta = nome
-    return os.path.join(settings.directory, _limpar_nome(pasta) or "Playlist")
+    return os.path.join(settings.directory, _segmentos_pasta(pasta) or "Playlist")
+
+
+def _pasta_legada_existente(
+    nova: str, legada: str, *, audio_direto_evidencia: bool = True, evidencia_colecao: bool = False
+) -> str:
+    """Layout antigo com arquivos vence pasta nova vazia (existente).
+
+    Trocar o template padrão não pode duplicar a biblioteca de quem
+    já baixou sem tipo/Playlist: se a pasta legada tem áudio e a
+    nova não existe, o plano continua na legada.
+    """
+    if os.path.abspath(nova) == os.path.abspath(legada) or os.path.isdir(nova):
+        return nova
+    if os.path.abspath(legada) == os.path.dirname(os.path.abspath(nova)):
+        return nova  # agrupador (Playlist/Album) nunca é a coleção
+    if os.path.basename(legada).casefold() in ("album", "single", "ep", "playlist"):
+        # Nome igual ao agrupador: só é coleção legada com evidência
+        # no próprio diretório (sentinela/m3u ou áudio direto, p/
+        # playlist antiga baixada com --no-m3u), não áudio recursivo
+        # de subpastas do agrupador.
+        evidencia = (
+            evidencia_colecao
+            or any(os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u"))
+            or (
+                audio_direto_evidencia
+                and os.path.isdir(legada)
+                and any(
+                    nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+                    and os.path.isfile(os.path.join(legada, nome))
+                    for nome in os.listdir(legada)
+                )
+            )
+        )
+        if not evidencia:
+            return nova
+    candidatas = [legada]
+    pai, base = os.path.dirname(legada), os.path.basename(legada)
+    prefixo = base.split(" [")[0]
+    # Prévia só aceita a pasta exata de prévias: variante FLAC
+    # legada nunca recebe MP3 de 30s por cima da faixa completa.
+    if "[MP3 prévia]" not in base:
+        try:
+            candidatas += [
+                os.path.join(pai, entrada)
+                for entrada in sorted(os.listdir(pai))
+                if entrada.startswith(prefixo + " [")
+            ]
+        except OSError:
+            pass
+    for candidata in candidatas:
+        if os.path.isdir(candidata) and any(
+            nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+            for _raiz, _subs, arquivos in os.walk(candidata)
+            for nome in arquivos
+        ):
+            # Variante etiquetada legada: base sem etiqueta p/ o
+            # reconhecimento/rename de qualidade real funcionar
+            # como antes (não gravar FLAC dentro de [MP3 320]).
+            if candidata != legada and " [" not in base:
+                return legada
+            return candidata
+    return nova
 
 
 def verificar_espaco(settings: Settings) -> str:
@@ -318,15 +437,25 @@ def _existente(
     faixa_id: str = "",
     reutilizavel: Callable[[str], bool] | None = None,
 ) -> str:
-    for extensao in _EXTENSOES_CONHECIDAS:
-        caminho = os.path.join(pasta, nome + extensao)
-        if os.path.isfile(caminho):
-            tag = id_da_tag(caminho)
-            if faixa_id and tag and tag != faixa_id:
-                continue
-            if reutilizavel is not None and not reutilizavel(caminho):
-                continue  # prévia/MP3 de fallback não esconde o FLAC ao lado
-            return caminho
+    # Nome legado sem [E] (e vice-versa) é o mesmo arquivo: template
+    # novo não duplica biblioteca antiga; identidade por DEEZER_ID.
+    nomes = [nome]
+    if nome.endswith(" [E]"):
+        nomes.append(nome[: -len(" [E]")])
+    else:
+        nomes.append(nome + " [E]")
+    for nome_candidato in nomes:
+        for extensao in _EXTENSOES_CONHECIDAS:
+            caminho = os.path.join(pasta, nome_candidato + extensao)
+            if os.path.isfile(caminho):
+                tag = id_da_tag(caminho)
+                if faixa_id and tag and tag != faixa_id:
+                    continue
+                if nome_candidato != nome and tag != faixa_id:
+                    continue  # nome alternativo só com identidade provada
+                if reutilizavel is not None and not reutilizavel(caminho):
+                    continue  # prévia/MP3 de fallback não esconde o FLAC ao lado
+                return caminho
     return ""
 
 
@@ -401,12 +530,42 @@ def planejar_album(
     qualidade = _qualidade_plano(settings)
     etiqueta = "MP3 prévia" if settings.preview else ""
     pasta = pasta_album(settings, faixas[0], quality_tag=etiqueta) if faixas else settings.directory
+    if faixas:
+        from deezer_dl.configuracao.constants import (
+            DEFAULT_FOLDER_FORMAT,
+            LEGACY_FOLDER_FORMAT,
+        )
+
+        # Legado só na transição do padrão: formato personalizado
+        # do usuário nunca é anulado pela pasta antiga.
+        if settings.folder_format == DEFAULT_FOLDER_FORMAT:
+            pasta = _pasta_legada_existente(
+                pasta,
+                pasta_album(settings, faixas[0], quality_tag=etiqueta, formato=LEGACY_FOLDER_FORMAT),
+            )
     return PlanoLote(
         faixas=faixas,
         pasta=pasta,
         qualidades={f.id: qualidade for f in faixas},
         album_completo=completo,
     )
+
+
+def _playlist_associada(pasta: str, playlist_id: str) -> bool:
+    """Associação gravada playlist->pasta prova a coleção legada."""
+    if not playlist_id:
+        return False
+    try:
+        with open(os.path.join(pasta, ".deezer-playlist-id"), encoding="utf-8") as fh:
+            if fh.read().strip() == str(playlist_id):
+                return True
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            return any(linha.strip().startswith(f"#contexto:playlist-id:{playlist_id}:") for linha in fh)
+    except OSError:
+        return False
 
 
 def planejar_playlist(
@@ -416,6 +575,7 @@ def planejar_playlist(
     faixas: list[Faixa],
     *,
     colecao_completa: list[Faixa] | None = None,
+    playlist_id: str = "",
 ) -> PlanoLote:
     """Plano de playlist; ``colecao_completa`` separa o todo do lote.
 
@@ -424,7 +584,23 @@ def planejar_playlist(
     é quem reconcilia M3U/sentinela.
     """
     plano = planejar_album(settings, cliente, faixas)
+    from deezer_dl.configuracao.constants import (
+        DEFAULT_PLAYLIST_FOLDER_FORMAT,
+        LEGACY_PLAYLIST_FOLDER_FORMAT,
+    )
+
     plano.pasta = pasta_playlist(settings, nome)
+    if settings.playlist_folder_format == DEFAULT_PLAYLIST_FOLDER_FORMAT:
+        # folder_format={release_type} grava álbuns direto em EP/:
+        # áudio direto lá não prova playlist legada homônima.
+        agrupador_album = settings.folder_format.strip().strip("/\\") == "{release_type}"
+        legada = pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT)
+        plano.pasta = _pasta_legada_existente(
+            plano.pasta,
+            legada,
+            audio_direto_evidencia=not agrupador_album,
+            evidencia_colecao=_playlist_associada(legada, playlist_id),
+        )
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
     plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
@@ -589,29 +765,49 @@ def _pastas_variantes_etiqueta(
     completo nunca reaproveita a prévia de 30s que mora lá.
     """
     marcador = "ZZETIQUETAZZ"
-    nome_marcador = os.path.basename(pasta_album(settings, faixa, quality_tag=marcador))
-    if marcador not in nome_marcador:
+    caminho_marcador = pasta_album(settings, faixa, quality_tag=marcador)
+    if marcador not in caminho_marcador:
         return []
-    prefixo, sufixo = nome_marcador.split(marcador, 1)
-    pai = os.path.dirname(pasta_base) or "."
-    base = os.path.basename(pasta_base)
+    # Etiqueta pode estar em segmento intermediário
+    # (Album/[{quality_tag}]/{album_title}): varre irmãs daquele
+    # segmento e reconstrói o resto do caminho.
+    antes, depois = caminho_marcador.split(marcador, 1)
+    pai_segmento = os.path.dirname(antes) or "."
+    prefixo = os.path.basename(antes)
+    resto = depois.split(os.sep, 1)
+    sufixo = resto[0]
+    cauda = resto[1] if len(resto) > 1 else ""
+    # Além do pai do segmento no modelo atual, varre o pai da base
+    # planejada e a raiz da biblioteca: entrega legada (álbum direto
+    # na raiz, antes do agrupador Album/) continua reconhecida.
+    pais: list[str] = []
+    extras = () if cauda else (os.path.dirname(pasta_base), settings.directory)
+    for pai in (pai_segmento, *extras):
+        if pai and os.path.abspath(pai) not in {os.path.abspath(x) for x in pais}:
+            pais.append(pai)
     variantes: list[str] = []
-    try:
-        entradas = sorted(os.listdir(pai))
-    except OSError:
-        return []
-    nome_preview = _nome_pasta_preview(settings, faixa) if excluir_preview else ""
-    for entrada in entradas:
-        if entrada == base or entrada == nome_preview or not entrada.startswith(prefixo):
+    for pai in pais:
+        try:
+            entradas = sorted(os.listdir(pai))
+        except OSError:
             continue
-        if sufixo and not entrada.endswith(sufixo):
-            continue
-        meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
-        if meio in ("", "[]", "[ ]"):
-            continue
-        caminho = os.path.join(pai, entrada)
-        if os.path.isdir(caminho):
-            variantes.append(caminho)
+        for entrada in entradas:
+            if not entrada.startswith(prefixo):
+                continue
+            if sufixo and not entrada.endswith(sufixo):
+                continue
+            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+            if meio in ("", "[]", "[ ]") or (excluir_preview and "MP3 prévia" in entrada):
+                continue
+            # Só etiqueta que o programa produz; agrupador (Playlist)
+            # no lugar de {quality_tag} não é variante do álbum.
+            if not any(formato in meio.upper() for formato in ("FLAC", "MP3", "AAC", "OGG", "OPUS")):
+                continue
+            caminho = os.path.join(pai, entrada, cauda) if cauda else os.path.join(pai, entrada)
+            if os.path.abspath(caminho) == os.path.abspath(pasta_base):
+                continue
+            if os.path.isdir(caminho) and caminho not in variantes:
+                variantes.append(caminho)
     return variantes
 
 
@@ -628,45 +824,57 @@ def _pastas_legadas_ano_vazio(
     if _ano_faixa(faixa) or "{year}" not in settings.folder_format:
         return []
     valores = {
-        "album_artist": artista_principal(faixa.artista_album or faixa.artista),
+        "album_artist": artista_principal(
+            faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
+        ),
         "artist": faixa.artista,
         "album": faixa.album,
+        "album_title": faixa.album,
+        "release_type": _rotulo_tipo(faixa),
+        "explicit": "[E]" if faixa.explicita else "",
         "year": "",
     }
 
     def legado(quality_tag: str) -> str:
         try:
-            nome = settings.folder_format.format(**valores, quality_tag=quality_tag).strip()
+            nome = (
+                settings.folder_format.replace("/", "\x00").format(**valores, quality_tag=quality_tag).strip()
+            )
         except (KeyError, IndexError, ValueError):
             return ""
         if not quality_tag:
             nome = nome.replace("[]", "").replace("[ ]", "").strip()
-        return _limpar_nome(nome)
+        return os.path.basename(_segmentos_pasta(nome))
 
     pai = os.path.dirname(pasta_base) or "."
     base = os.path.basename(pasta_base)
     nome_preview = legado("MP3 prévia")
+    pais = [pai]
+    raiz_legada = os.path.dirname(pai)
+    if raiz_legada and raiz_legada != pai:
+        pais.append(raiz_legada)  # layout antigo: álbum direto na raiz
     candidatas: list[str] = []
     exata = legado("")
     if exata and exata != base:
-        candidatas.append(os.path.join(pai, exata))
+        candidatas += [os.path.join(p, exata) for p in pais]
     marcador = "ZZETIQUETAZZ"
     nome_marcador = legado(marcador)
     if marcador in nome_marcador:
         prefixo, sufixo = nome_marcador.split(marcador, 1)
-        try:
-            entradas = sorted(os.listdir(pai))
-        except OSError:
-            entradas = []
-        for entrada in entradas:
-            if entrada in (base, exata) or not entrada.startswith(prefixo):
-                continue
-            if sufixo and not entrada.endswith(sufixo):
-                continue
-            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
-            if meio in ("", "[]", "[ ]"):
-                continue
-            candidatas.append(os.path.join(pai, entrada))
+        for pai_candidato in pais:
+            try:
+                entradas = sorted(os.listdir(pai_candidato))
+            except OSError:
+                entradas = []
+            for entrada in entradas:
+                if entrada in (base, exata) or not entrada.startswith(prefixo):
+                    continue
+                if sufixo and not entrada.endswith(sufixo):
+                    continue
+                meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+                if meio in ("", "[]", "[ ]"):
+                    continue
+                candidatas.append(os.path.join(pai_candidato, entrada))
     saida = [c for c in dict.fromkeys(candidatas) if os.path.isdir(c)]
     if excluir_preview:
         saida = [c for c in saida if os.path.basename(c) != nome_preview]
@@ -966,6 +1174,9 @@ def _completar_letra(
     etapa: Callable[[str], None] | None,
     *,
     force: bool = False,
+    engine: Any = None,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: threading.Event | None = None,
 ) -> str:
     """Letra completa na matriz formato x local, nova ou existente.
 
@@ -992,12 +1203,26 @@ def _completar_letra(
             except Exception:
                 pass
 
-    _etapa("letra:inicio")
+    # Pré-busca pronta: a busca já rodou junto do áudio (com linha
+    # de demora/provedor se demorou); "Buscando letra" agora seria
+    # falso. Sem pré-busca, a etapa abre como sempre.
+    if prefetch is None:
+        _etapa("letra:inicio")
     origem = ""
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
-        resultado = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa, force=force)
+        resultado = completar_letra(
+            settings,
+            faixa,
+            destino,
+            cliente=cliente,
+            etapa=_etapa,
+            force=force,
+            engine=engine,
+            prefetch=prefetch,
+            cancelar=cancelar,
+        )
         origem = resultado.get("origem_mesclada") or origem_letra(resultado)
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
@@ -1161,6 +1386,9 @@ def _completar_existente(
     apple_faixa: str,
     apple_album: str,
     etapa: Callable[[str], None] | None,
+    engine: Any = None,
+    prefetch: Any = None,
+    cancelar: threading.Event | None = None,
 ) -> tuple[ResultadoItem | None, str]:
     """Audita e completa o existente; ``(None, motivo)`` = rebaixar.
 
@@ -1305,7 +1533,20 @@ def _completar_existente(
             try:
                 from deezer_dl.letras.servico import completar_letra, origem_letra
 
-                resultado_letra = completar_letra(settings, faixa, destino, cliente=cliente, etapa=_etapa)
+                # Pré-busca só é esperada se a letra realmente
+                # precisa completar: existente completo não espera
+                # busca nenhuma (callable preguiçoso do pipeline).
+                captura = prefetch() if callable(prefetch) else prefetch
+                resultado_letra = completar_letra(
+                    settings,
+                    faixa,
+                    destino,
+                    cliente=cliente,
+                    etapa=_etapa,
+                    engine=engine,
+                    prefetch=captura,
+                    cancelar=cancelar,
+                )
                 letra_alterada = bool(resultado_letra.get("alterada"))
                 if letra_alterada:
                     letra_origem_final = (
@@ -1511,6 +1752,8 @@ def baixar_faixa(
     forcar: bool = False,
     progresso_download: Callable[[ProgressoTransferencia], None] | None = None,
     cancelar: threading.Event | None = None,
+    motor_letra: Any = None,
+    obter_prefetch_letra: Callable[[], dict[str, Any] | None] | None = None,
 ) -> ResultadoItem:
     # Pipeline: com letra_no_worker=False a letra é estágio próprio do
     # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
@@ -1534,6 +1777,14 @@ def baixar_faixa(
             except Exception:
                 pass  # progresso nunca derruba o download
 
+    def _prefetch() -> dict[str, Any] | None:
+        if obter_prefetch_letra is None:
+            return None
+        try:
+            return obter_prefetch_letra()
+        except Exception:
+            return None
+
     def _letra(destino_letra: str, qualidade_letra: str) -> str:
         if letra_no_worker or motivo_rebaixar or forcar:
             return _completar_letra(
@@ -1548,6 +1799,9 @@ def baixar_faixa(
                 apple_album,
                 etapa,
                 force=forcar,
+                engine=motor_letra,
+                prefetch=_prefetch(),
+                cancelar=cancelar,
             )
         return ""
 
@@ -1610,6 +1864,9 @@ def baixar_faixa(
             apple_faixa=apple_faixa,
             apple_album=apple_album,
             etapa=etapa,
+            engine=motor_letra,
+            prefetch=_prefetch,
+            cancelar=cancelar,
         )
         if resultado is None:
             motivo_rebaixar = motivo
@@ -1655,6 +1912,7 @@ def baixar_faixa(
                 return resultado_existente
 
     _etapa("download")
+    inicio_transferencia = time.monotonic()
     if settings.preview:
         item_preview = f"{faixa.artista} — {faixa.titulo}".strip(" —")
         with vigiar(
@@ -1966,6 +2224,8 @@ def baixar_faixa(
         estado=estado,
         detalhe_estado=detalhe_estado,
         letra_tentada=bool(motivo_rebaixar or forcar),
+        tamanho_bytes=len(conteudo),
+        tempo_download_s=max(0.0, time.monotonic() - inicio_transferencia),
     )
 
 
@@ -2064,6 +2324,17 @@ def gravar_capa_e_sentinela(
         except OSError:
             pass
     _gerar_booklet(settings, plano, resultados)
+    # Associação playlist->pasta sobrevive a --no-m3u/sentinela
+    # completa: é a prova p/ reconhecer pasta legada homônima.
+    contexto_marcador = contexto or plano.contexto
+    if contexto_marcador.startswith("playlist-id:"):
+        identidade = contexto_marcador.split(":", 2)[1]
+        try:
+            os.makedirs(plano.pasta, exist_ok=True)
+            with open(os.path.join(plano.pasta, ".deezer-playlist-id"), "w", encoding="utf-8") as marcador:
+                marcador.write(identidade + "\n")
+        except OSError:
+            pass
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
@@ -2247,6 +2518,13 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
+    if os.path.dirname(os.path.abspath(origem)) == os.path.abspath(settings.directory) and os.path.dirname(
+        os.path.abspath(origem)
+    ) != os.path.dirname(os.path.abspath(destino_pasta)):
+        # Biblioteca legada (álbum direto na raiz): etiqueta no
+        # mesmo pai, sem migrar p/ Album/ no meio do download.
+        # Modelo personalizado com subpastas respeita o caminho.
+        destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
     origem_abs = os.path.abspath(origem)
     destino_abs = os.path.abspath(destino_pasta)
     variantes_abs = {
@@ -2284,14 +2562,21 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     movidos: dict[str, str] = {}
     try:
         if os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
-            if not os.path.exists(destino_pasta):
+            if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
+                os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
                 os.rename(origem, destino_pasta)
                 for resultado in entregues:
                     relativo = os.path.relpath(resultado.caminho, origem)
                     if not relativo.startswith(".." + os.sep) and relativo != "..":
                         movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
             else:
-                for raiz, _pastas, arquivos in os.walk(origem):
+                os.makedirs(destino_pasta, exist_ok=True)
+                for raiz, pastas, arquivos in os.walk(origem):
+                    pastas[:] = [
+                        nome for nome in pastas if os.path.abspath(os.path.join(raiz, nome)) != destino_abs
+                    ]
+                    if os.path.abspath(raiz).startswith(destino_abs + os.sep):
+                        continue
                     for nome in arquivos:
                         de = os.path.join(raiz, nome)
                         para = os.path.join(destino_pasta, os.path.relpath(de, origem))
@@ -2536,7 +2821,158 @@ async def baixar_plano(
         ) as espera_demora:
             await vigia_padrao().dormir_async(espera, espera_demora)
 
+    # Motor de letras único do lote (cache/token entre faixas) e
+    # pré-busca da cascata junto do áudio, igual qobuz/tidal: as
+    # tarefas largam com o plano (pool limitado) e só a entrega
+    # espera o arquivo. Existente já completo não pré-busca à toa.
+    motor_letra: Any = None
+    sessao_letra: Any = None
+    prefetch_caixas: dict[int, dict[str, Any]] = {}
+    tarefas_prefetch: list[asyncio.Task[Any]] = []
+    tarefas_letra: list[asyncio.Task[Any]] = []
+    if settings.lyrics and not dry_run and plano.faixas:
+        try:
+            from deezer_dl.letras import servico as _servico_letra
+
+            motor_letra, sessao_letra = _servico_letra.criar_motor(settings, cliente)
+        except Exception:
+            motor_letra, sessao_letra = None, None
+    # Pré-busca e entrega com limites próprios: letra pronta nunca
+    # espera atrás das pré-buscas das faixas seguintes (devin #31).
+    semaforo_prefetch = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    semaforo_entrega = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    # Janela: pré-busca só das próximas faixas do download, não do
+    # lote inteiro enfileirado antes das entregas.
+    janela_prefetch = max(2, trabalhadores * 2)
+    cursor_prefetch = [0]  # próxima faixa ainda não liberada p/ pré-busca
+
+    def _liberar_prefetch(ate_indice: int) -> None:
+        # Cursor: tarefa só nasce quando entra na janela (lote de
+        # 2.000 favoritos não acorda 2.000 tarefas por faixa).
+        if motor_letra is None:
+            return
+        limite = min(len(plano.faixas), ate_indice + janela_prefetch + 1)
+        while cursor_prefetch[0] < limite:
+            indice = cursor_prefetch[0]
+            cursor_prefetch[0] += 1
+            tarefas_prefetch.append(asyncio.ensure_future(_prefetch(indice, plano.faixas[indice])))
+
+    def _precisa_prefetch(indice: int, faixa: Faixa) -> bool:
+        if motor_letra is None or evento_cancelar.is_set():
+            return False
+        if plano.forcar:
+            return True
+        destino = plano.destinos.get(indice, "")
+        if destino and os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
+            try:
+                from deezer_dl.letras.servico import saidas_letra
+
+                saidas = saidas_letra(settings, destino)
+                if (
+                    saidas
+                    and all(saida["existe"] for saida in saidas)
+                    and (not settings.only_synced_lyrics or all(saida["sincronizada"] for saida in saidas))
+                ):
+                    return False
+            except Exception:
+                pass
+        return True
+
+    async def _prefetch(indice: int, faixa: Faixa) -> None:
+        caixa = prefetch_caixas[indice]
+        try:
+            async with semaforo_prefetch:
+                if (
+                    evento_cancelar.is_set()
+                    or caixa["abandonar"].is_set()
+                    or not _precisa_prefetch(indice, faixa)
+                ):
+                    caixa["consulta"].set()
+                    return
+                from deezer_dl.letras import servico as _servico_letra
+
+                teto = _servico_letra.TEMPO_MAXIMO_LETRA_S
+                caixa["captura"] = await asyncio.to_thread(
+                    _servico_letra.prebuscar_letra,
+                    settings,
+                    faixa,
+                    engine=motor_letra,
+                    etapa=_etapa_da_faixa(indice, faixa),
+                    tempo_maximo=teto,
+                    abandonar=caixa["abandonar"],
+                    cliente=cliente,
+                    terminou=caixa["consulta"],
+                )
+                caixa["pronta"].set()  # entrega não espera a vaga
+                # Abandonada em curso: a vaga fica ocupada até a
+                # consulta terminar (sem travar o lote: esta tarefa
+                # é órfã e ninguém a aguarda na saída).
+                while not caixa["consulta"].is_set():
+                    await asyncio.sleep(0.05)
+        except Exception:
+            caixa["captura"] = None
+        finally:
+            caixa["pronta"].set()
+
+    def _obter_prefetch(indice: int) -> Callable[[], dict[str, Any] | None] | None:
+        caixa = prefetch_caixas.get(indice)
+        if caixa is None:
+            return None
+
+        def _esperar() -> dict[str, Any] | None:
+            # Espera só quem precisa entregar (existente completo
+            # nunca chama): teto da pré-busca + folga, sem travar.
+            caixa["pronta"].wait(timeout=60)
+            captura = caixa.get("captura")
+            return captura if isinstance(captura, dict) and captura else None
+
+        _esperar.caixa = caixa  # type: ignore[attr-defined]
+
+        return _esperar
+
+    async def _entregar_letra(resultado: ResultadoItem) -> None:
+        faixa = resultado.faixa
+        indice = max(0, resultado.posicao_lote - 1)
+        capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
+        if capa_faixa and settings.embed_art and not resultado.capa_origem:
+            resultado.capa_origem = origem_capa
+        apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
+        obter = _obter_prefetch(indice)
+        captura = None
+        if obter is not None:
+            # Espera assíncrona: não ocupa thread do executor que
+            # baixa o áudio só p/ aguardar a captura.
+            caixa = getattr(obter, "caixa", None)
+            limite = time.monotonic() + 60
+            while caixa is not None and not caixa["pronta"].is_set():
+                if time.monotonic() >= limite or evento_cancelar.is_set():
+                    break
+                await asyncio.sleep(0.05)
+            captura = obter() if caixa is not None and caixa["pronta"].is_set() else None
+        async with semaforo_entrega:
+            resultado.letra_origem = await asyncio.to_thread(
+                _completar_letra,
+                settings,
+                cliente,
+                faixa,
+                resultado.caminho,
+                (
+                    qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
+                    if resultado.pulada
+                    else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
+                ),
+                capa_faixa,
+                origem_capa,
+                apple_faixa,
+                apple_album,
+                _etapa_da_faixa(indice, faixa),
+                engine=motor_letra,
+                prefetch=captura,
+                cancelar=evento_cancelar,
+            )
+
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
+        _liberar_prefetch(indice)
         if dry_run:
             if inicio is not None:
                 inicio(indice, faixa)
@@ -2576,12 +3012,28 @@ async def baixar_plano(
                     ),
                     progresso_download=_progresso_da_faixa(indice, faixa),
                     cancelar=evento_cancelar,
+                    motor_letra=motor_letra,
+                    obter_prefetch_letra=_obter_prefetch(indice),
                 )
             except TransferenciaCancelada as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         resultado.posicao_lote = indice + 1
+        if resultado.erro and indice in prefetch_caixas:
+            # Áudio falhou: pré-busca descartada não segura a saída.
+            prefetch_caixas[indice]["abandonar"].set()
+        if (
+            pipeline
+            and settings.lyrics
+            and resultado.caminho
+            and not resultado.erro
+            and not resultado.letra_tentada
+        ):
+            # Entrega da letra sobreposta aos downloads seguintes,
+            # fora do worker de áudio: o lote nunca serializa
+            # áudios -> letras (causa do travamento no iPad).
+            tarefas_letra.append(asyncio.ensure_future(_entregar_letra(resultado)))
         if progresso is not None:
             progresso(resultado)
         return resultado
@@ -2627,10 +3079,21 @@ async def baixar_plano(
 
     tarefa_demora = asyncio.ensure_future(_tick_demora()) if not dry_run else None
     try:
+        if motor_letra is not None:
+            for indice_prefetch in range(len(plano.faixas)):
+                prefetch_caixas[indice_prefetch] = {
+                    "pronta": threading.Event(),
+                    "captura": None,
+                    "abandonar": threading.Event(),
+                    "consulta": threading.Event(),
+                }
+            _liberar_prefetch(0)
         try:
             resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
             evento_cancelar.set()
+            for tarefa in tarefas_prefetch + tarefas_letra:
+                tarefa.cancel()
             raise
         finally:
             if futuro_capas is not None and not futuro_capas.done():
@@ -2667,43 +3130,16 @@ async def baixar_plano(
                 raise DownloadError(str(item)) from item
             saida.append(item)
 
-        if pipeline and settings.lyrics:
-            # Estágio próprio da letra: fora do worker de áudio, com
-            # pool limitado; falha de letra nunca muda o resultado
-            # do download. Existente/force já tentou a letra no
-            # worker (estado certo sem rebuscar 45s de novo).
-            alvos = [r for r in saida if r.caminho and not r.erro and not r.letra_tentada]
-
-            async def worker_letra(_indice: int, resultado: ResultadoItem) -> ResultadoItem:
-                faixa = resultado.faixa
-                capa_faixa, origem_capa = plano.capas.get(faixa.album_id, (capa, plano.capa_origem))
-                if capa_faixa and settings.embed_art and not resultado.capa_origem:
-                    resultado.capa_origem = origem_capa
-                apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
-                resultado.letra_origem = await asyncio.to_thread(
-                    _completar_letra,
-                    settings,
-                    cliente,
-                    faixa,
-                    resultado.caminho,
-                    # Pulada: a qualidade da tag manda (o rótulo
-                    # genérico do plano apagava os kbps do COMMENT);
-                    # recém-baixada: a real entregue (devin PR #7).
-                    (
-                        qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
-                        if resultado.pulada
-                        else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
-                    ),
-                    capa_faixa,
-                    origem_capa,
-                    apple_faixa,
-                    apple_album,
-                    _etapa_da_faixa(max(0, resultado.posicao_lote - 1), faixa),
-                )
-                return resultado
-
-            if alvos:
-                await run_pool(alvos, worker_letra, workers=max(1, min(4, trabalhadores)))
+        if tarefas_letra:
+            # Entregas já rodaram sobrepostas; aqui só espera as
+            # restantes (falha de letra nunca muda o download).
+            try:
+                await asyncio.gather(*tarefas_letra, return_exceptions=True)
+            except asyncio.CancelledError:
+                evento_cancelar.set()  # nativa/cascata não gravam após Ctrl+C
+                for tarefa in tarefas_letra:
+                    tarefa.cancel()
+                raise
         if not dry_run:
             _pasta_qualidade_real(settings, plano, saida)
         return saida
@@ -2718,4 +3154,19 @@ async def baixar_plano(
             try:
                 await tarefa_demora
             except asyncio.CancelledError:
+                pass
+        if motor_letra is not None:
+            # Pré-buscas órfãs (faixa que falhou/existente completo)
+            # não seguram a saída: cancela a espera e fecha o motor
+            # do lote (fios daemon não gravam nada).
+            for caixa in prefetch_caixas.values():
+                caixa["abandonar"].set()
+            # Não cancela: quem está na fila vê o abandono e sai;
+            # quem segura vaga de consulta em curso solta ao fim
+            # dela. Ninguém aguarda essas tarefas na saída.
+            try:
+                from deezer_dl.letras.servico import fechar_motor
+
+                fechar_motor(motor_letra, sessao_letra)
+            except Exception:
                 pass

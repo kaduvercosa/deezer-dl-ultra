@@ -1,0 +1,480 @@
+"""Pipeline de letra igual qobuz/tidal: pré-busca junto do áudio,
+motor único do lote, prazo total compatível e métricas do Arquivo.
+
+Offline: cliente/motor falsos, sem rede.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import time
+
+from deezer_dl.api.models import Faixa
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, baixar_plano
+from deezer_dl.letras import servico
+from tests.unit.test_modos import MP3
+
+
+def _faixas(total=2):
+    return [
+        Faixa(
+            id=str(i), titulo=f"T{i}", artista="A", album="Al", album_id="9", numero=i, duracao_segundos=200
+        )
+        for i in range(1, total + 1)
+    ]
+
+
+def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
+    """Sequencial 1 worker: pré-busca das faixas larga com o plano
+    (junto do áudio), entrega usa a captura e o mesmo motor."""
+    import deezer_dl.downloads.downloader as downloader
+
+    ordem: list[str] = []
+    motores_criados: list[object] = []
+    motores_entrega: list[object] = []
+    capturas_entrega: list[object] = []
+
+    def criar_motor_fake(settings, cliente=None):
+        motor = object()
+        motores_criados.append(motor)
+        return motor, None
+
+    def prebuscar_fake(
+        settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None, cliente=None, terminou=None
+    ):
+        ordem.append(f"prefetch:{faixa.id}")
+        if terminou is not None:
+            terminou.set()
+        assert tempo_maximo and tempo_maximo <= servico.TEMPO_MAXIMO_LETRA_S
+        return {"tipo": "entrega", "faixa": faixa.id}
+
+    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
+        ordem.append(f"letra:{faixa.id}")
+        motores_entrega.append(kw.get("engine"))
+        capturas_entrega.append(kw.get("prefetch"))
+        return "LRCLIB · sincronizada"
+
+    monkeypatch.setattr(servico, "criar_motor", criar_motor_fake)
+    monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
+
+    class ClienteFake:
+        tem_arl = False
+
+        def baixar_preview(self, faixa):
+            ordem.append(f"audio:{faixa.id}")
+            time.sleep(0.05)
+            return MP3
+
+    settings = Settings(directory=str(tmp_path), preview=True, max_workers=1, lyrics=True)
+    plano = PlanoLote(faixas=_faixas(2), pasta=str(tmp_path / "album"))
+    resultados = asyncio.run(baixar_plano(settings, ClienteFake(), plano))
+
+    assert all(not r.erro for r in resultados)
+    assert len(motores_criados) == 1
+    assert motores_entrega == [motores_criados[0]] * 2
+    assert [c["faixa"] for c in capturas_entrega] == ["1", "2"]
+    # Pré-busca da faixa 2 não espera o lote inteiro: larga junto do
+    # áudio (antes da entrega da faixa 1 terminar o plano).
+    assert ordem.index("prefetch:2") < ordem.index("letra:2")
+    assert ordem.index("prefetch:1") < ordem.index("audio:2")
+
+
+def test_total_budget_e_on_provider_so_se_nucleo_aceita(tmp_path):
+    """Núcleo novo: prazo total + evento de provedor; antigo: sem erro."""
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = str(tmp_path / "faixa.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    from deezer_dl.tags import escrita
+
+    faixa = _faixas(1)[0]
+    escrita.gravar(caminho, faixa, qualidade_real="MP3 128kbps")
+    recebido: dict = {}
+    etapas: list[str] = []
+
+    class MotorNovo:
+        def fetch_and_inject(
+            self, caminho_motor, artista, titulo, album, *, total_budget=None, on_provider=None, **kw
+        ):
+            recebido["total_budget"] = total_budget
+            recebido["network_budget"] = kw.get("network_budget")
+            if on_provider is not None:
+                on_provider("LRCLIB")
+            escrita.gravar_valores(caminho_motor, {"LYRICS": ["[00:01.00]verso"]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(
+        Settings(), faixa, caminho, engine=MotorNovo(), etapa=etapas.append, tempo_maximo=20
+    )
+    assert resultado["success"] is True
+    assert 19 < recebido["total_budget"] <= 20
+    assert recebido["network_budget"] <= 15
+    assert any(e.startswith("letra:buscando:LRCLIB:") for e in etapas)
+
+    class MotorAntigo:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            assert "total_budget" not in kw and "on_provider" not in kw
+            escrita.gravar_valores(caminho_motor, {"LYRICS": ["[00:01.00]verso"]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True, "language": "pt"}
+
+        def close(self):
+            pass
+
+    resultado2 = real.buscar_e_gravar(Settings(), faixa, caminho, engine=MotorAntigo(), tempo_maximo=20)
+    assert resultado2["success"] is True
+
+
+def test_timeout_nao_fecha_motor_compartilhado(tmp_path):
+    """Teto vencido descarta o tardio sem fechar o motor do lote."""
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = str(tmp_path / "faixa.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    from deezer_dl.tags import escrita
+
+    faixa = _faixas(1)[0]
+    escrita.gravar(caminho, faixa, qualidade_real="MP3 128kbps")
+    fechado: list[bool] = []
+
+    class MotorLento:
+        def fetch_and_inject(self, *args, **kw):
+            time.sleep(2)
+            return {"success": True, "source": "LRCLIB", "synchronized": True}
+
+        def close(self):
+            fechado.append(True)
+
+    resultado = real.buscar_e_gravar(Settings(), faixa, caminho, engine=MotorLento(), tempo_maximo=0.2)
+    assert resultado["success"] is False
+    assert "tempo esgotado" in resultado["error"]
+    assert fechado == []
+
+
+def test_ramo_arquivo_com_metricas_reais(tmp_path):
+    from deezer_dl.cli import _ramos_resultado
+
+    settings = Settings(directory=str(tmp_path), lyrics=False, embed_art=False, save_cover_file=False)
+    plano = PlanoLote(faixas=_faixas(1), pasta=str(tmp_path))
+    resultado = ResultadoItem(
+        faixa=_faixas(1)[0],
+        caminho=os.path.join(str(tmp_path), "01. T1.flac"),
+        qualidade_real="FLAC 16/44,1",
+        tamanho_bytes=24_100_000,
+        tempo_download_s=8.0,
+    )
+    ramos = dict(_ramos_resultado(settings, plano, resultado))
+    assert ramos["Arquivo"] == "01. T1.flac · 24,1 MB · 8s · 3,0 MB/s"
+    assert ramos["Qualidade"] == "FLAC 16/44,1"
+
+
+def test_prefetch_expirada_nao_reabre_cascata(tmp_path):
+    """Devin #31: prazo gasto na pré-busca não dobra na entrega."""
+    import importlib
+    import threading
+
+    real = importlib.reload(servico)
+
+    class MotorLento:
+        def buscar_prefetch(self, **kw):
+            time.sleep(1)
+            return {"tipo": "entrega"}
+
+        def fetch_and_inject(self, **kw):  # pragma: no cover
+            raise AssertionError("cascata não pode reabrir")
+
+    faixa = _faixas(1)[0]
+    captura = real.prebuscar_letra(Settings(), faixa, engine=MotorLento(), tempo_maximo=0.1)
+    assert captura == {"tipo": "expirada", "gasto_s": 0.1}
+    # Abandono solta a espera na hora (áudio falhou).
+    abandonar = threading.Event()
+    abandonar.set()
+    inicio = time.monotonic()
+    captura2 = real.prebuscar_letra(
+        Settings(), faixa, engine=MotorLento(), tempo_maximo=5, abandonar=abandonar
+    )
+    assert captura2 == {"tipo": "abandonada"}
+    assert time.monotonic() - inicio < 0.5
+    # Entrega expirada: sem cascata nova e sem rede nativa nova
+    # (prazo total já gasto; só cache local valeria).
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+
+    class ClienteNativo:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            return "[00:01.00]linha", True
+
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativo(),
+        engine=MotorLento(),
+        prefetch=captura,
+    )
+    assert resultado["success"] is False
+    assert resultado["letra_tempo_esgotado"] is True
+
+
+def test_cancelamento_impede_letra_nativa(tmp_path):
+    """Devin #31: Ctrl+C durante a nativa não grava depois."""
+    import importlib
+    import threading
+
+    real = importlib.reload(servico)
+    faixa = _faixas(1)[0]
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+    cancelar = threading.Event()
+    cancelar.set()
+
+    class ClienteNativo:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):  # pragma: no cover
+            raise AssertionError("nativa não pode buscar após cancelar")
+
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativo(),
+        prefetch={"tipo": "expirada", "gasto_s": 35.0},
+        cancelar=cancelar,
+    )
+    assert resultado["success"] is False
+
+
+def test_motor_captura_e_entrega_prefetch(tmp_path, monkeypatch):
+    """Captura por thread + entrega sem rede (cobertura do motor)."""
+    import importlib
+
+    real = importlib.reload(servico)
+    motor = object.__new__(real.MotorLetras)
+
+    def fetch_fake(**kw):
+        captura = motor._captura_local().atual
+        motor._entregar_letra(
+            object(),
+            {"success": True, "source": "LRCLIB", "synchronized": True},
+            None,
+            "ident",
+            "T1",
+            [],
+            ("prefetch.flac", True, False, False, False, []),
+        )
+        assert captura["tipo"] == "entrega"
+        return {"success": True}
+
+    motor.fetch_and_inject = fetch_fake  # type: ignore[method-assign]
+    captura = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura["tipo"] == "entrega"
+
+    entregas = []
+    monkeypatch.setattr(
+        real.LyricsEngine,
+        "_entregar_letra",
+        lambda self, cand, result, tw, ident, track, lim, destino: entregas.append(destino) or result,
+    )
+    resultado = motor.entregar_prefetch(
+        captura, file_path=str(tmp_path / "01. T1.flac"), formato="lrc", local="embutida"
+    )
+    assert resultado["success"] is True
+    assert entregas and entregas[0][0].endswith("01. T1.flac")
+
+    # Sem letra: captura nomeia erro, entrega devolve sem gravar.
+    def fetch_sem(**kw):
+        motor._avisar_sem_letra({"success": False}, None, "ident", "sem fonte", [])
+        return {"success": False}
+
+    motor.fetch_and_inject = fetch_sem  # type: ignore[method-assign]
+    captura_sem = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura_sem["tipo"] == "sem_letra"
+    resultado_sem = motor.entregar_prefetch(captura_sem, file_path="x.flac")
+    assert resultado_sem["success"] is False
+    assert resultado_sem["error"] == "sem fonte"
+
+    # Timeout direto do núcleo novo (sem ganchos) é preservado.
+    motor.fetch_and_inject = lambda **kw: {  # type: ignore[method-assign]
+        "success": False,
+        "deadline_exceeded": True,
+    }
+    captura_timeout = motor.buscar_prefetch(file_path="prefetch.flac")
+    assert captura_timeout["result"]["deadline_exceeded"] is True
+
+
+def test_kwargs_prazo_e_motor_do_lote(monkeypatch):
+    import importlib
+
+    real = importlib.reload(servico)
+    etapas = []
+
+    class MotorNovo:
+        def fetch_and_inject(self, total_budget=None, on_provider=None):
+            return {}
+
+    extras = real._kwargs_prazo(MotorNovo(), 35.0, etapas.append, time.monotonic())
+    assert extras["total_budget"] == 35.0
+    extras["on_provider"]("LRCLIB")
+    assert etapas and etapas[0].startswith("letra:buscando:LRCLIB:")
+
+    class MotorAntigo:
+        def fetch_and_inject(self, network_budget=None):
+            return {}
+
+    assert real._kwargs_prazo(MotorAntigo(), 35.0, etapas.append, time.monotonic()) == {}
+    motor, sessao = real.criar_motor(Settings())
+    real.fechar_motor(motor, sessao)
+    real.fechar_motor(None, None)
+
+
+def test_deadline_exceeded_sem_letra_limita_nativa_a_reserva(tmp_path, monkeypatch):
+    """Devin #31: cascata esgotada não dá 45s novos à nativa."""
+    import importlib
+
+    real = importlib.reload(servico)
+    monkeypatch.setattr(real, "RESERVA_NATIVA_S", 0.2)
+    faixa = _faixas(1)[0]
+    caminho = tmp_path / "01. T1.mp3"
+    caminho.write_bytes(MP3)
+
+    class ClienteNativoLento:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            time.sleep(2)
+            return "[00:01.00]linha", True
+
+    inicio = time.monotonic()
+    resultado = real.completar_letra(
+        Settings(),
+        faixa,
+        str(caminho),
+        cliente=ClienteNativoLento(),
+        prefetch={
+            "tipo": "sem_letra",
+            "result": {"success": False, "deadline_exceeded": True},
+        },
+    )
+    assert time.monotonic() - inicio < 1.0
+    assert resultado["success"] is False
+
+
+def test_ordem_cascata_igual_qobuz_tidal():
+    """Fonte da casa primeiro, restante na ordem do núcleo."""
+    import importlib
+
+    real = importlib.reload(servico)
+    assert real.PROVEDORES_DEEZER == (
+        "deezer",
+        "lrcred",
+        "betterlyrics",
+        "binilyrics",
+        "musixmatch",
+        "unison",
+        "lyricsplus",
+        "simpmusic",
+        "lrclib",
+        "kugou",
+        "megalobiz",
+    )
+    # Ordem escrita não manda; apelidos dos irmãos = fonte da casa.
+    assert real.normalizar_provedores_deezer("lrclib, qobuz, musixmatch") == (
+        "deezer",
+        "musixmatch",
+        "lrclib",
+    )
+    assert real.normalizar_provedores_deezer("tidal") == ("deezer",)
+    assert real.normalizar_provedores_deezer("") == ()
+    try:
+        real.normalizar_provedores_deezer("inexistente")
+        raise AssertionError("devia recusar")
+    except ValueError as exc:
+        assert "deezer" in str(exc)
+    motor = object.__new__(real.MotorLetras)
+    assert motor.PROVIDERS[0] == "_provider_deezer"
+    assert "_provider_qobuz" not in motor.PROVIDERS
+    assert motor.PROVIDER_RANKS["_provider_deezer"] == 2
+    assert motor.PROVIDER_LABELS["_provider_deezer"] == "Deezer"
+    assert motor.TRANSLATION_SEEKERS[0] == "_provider_deezer"
+    # Restrição do usuário filtra mantendo a ordem da cascata.
+    motor.settings = real.opcoes(Settings(lyrics_providers="lrclib,deezer"))
+    assert motor._provedores_ativos() == ("_provider_deezer", "_provider_lrclib")
+
+
+def test_provedor_deezer_primeiro_sincronizada_e_cache():
+    import importlib
+
+    real = importlib.reload(servico)
+    motor = object.__new__(real.MotorLetras)
+    chamadas = []
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            chamadas.append(faixa_id)
+            return "[00:01.00]linha", True
+
+    motor.definir_nativa(Cliente(), "42")
+    candidata = motor._provider_deezer(None)
+    assert candidata.source == "Deezer" and candidata.synchronized is True
+    assert motor._provider_deezer(None) is not None
+    assert chamadas == ["42"]  # cache: uma chamada por faixa no lote
+    assert motor.nativa_em_cache("42") == ("[00:01.00]linha", True)
+
+    class ClientePlano:
+        pode_buscar_letra = True
+
+        def buscar_letra(self, faixa_id):
+            return "linha plana", False
+
+    motor.definir_nativa(ClientePlano(), "43")
+    assert motor._provider_deezer(None) is None  # plana só na reserva
+    motor.definir_nativa(None, "44")
+    assert motor._provider_deezer(None) is None  # sem login: cascata segue
+
+
+def test_orcamento_e_ranks_iguais_irmaos():
+    import importlib
+
+    real = importlib.reload(servico)
+    # Orçamento nomeado: 15s/fonte dentro de 45s total/faixa.
+    assert real.LYRICS_NETWORK_BUDGET == 15.0
+    assert real.TEMPO_MAXIMO_LETRA_S == 45.0
+    motor = object.__new__(real.MotorLetras)
+    ranks = motor.PROVIDER_RANKS
+    assert ranks["_provider_deezer"] == 2
+    for nome in ("lrcred", "betterlyrics", "binilyrics", "lyricsplus", "simpmusic", "unison"):
+        assert ranks[f"_provider_{nome}"] == 3, nome
+    assert ranks["_provider_musixmatch"] == 4
+    for nome in ("lrclib", "kugou", "megalobiz"):
+        assert ranks[f"_provider_{nome}"] == 5, nome
+    # Nativa busca tradução (reserva), mas não traduz (igual tidal).
+    assert "_provider_deezer" in motor.TRANSLATION_SEEKERS
+    assert "_provider_deezer" not in motor.TRANSLATING_PROVIDERS
+    assert Settings().only_synced_lyrics is True
+
+
+def test_aliases_antigos_de_provedores():
+    import importlib
+
+    real = importlib.reload(servico)
+    assert real.normalizar_provedores_deezer("all") == ()
+    assert real.normalizar_provedores_deezer("todos") == ()
+    assert real.normalizar_provedores_deezer("mxm") == ("musixmatch",)
+    assert real.normalizar_provedores_deezer("lrc.red,better-lyrics") == (
+        "lrcred",
+        "betterlyrics",
+    )
