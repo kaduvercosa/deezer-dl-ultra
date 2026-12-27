@@ -8218,7 +8218,10 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 trabalhadores,
             )
             if fechar_watch is not None:
-                undo_watch = fechar_watch(apenas={c for c, estado, _f in resultados if estado == "gravada"})
+                # Parcial também gravou: entra no diário p/ --undo (devin #45).
+                undo_watch = fechar_watch(
+                    apenas={c for c, estado, _f in resultados if estado in ("gravada", "parcial")}
+                )
             posicoes_watch = {c: i + 1 for i, c in enumerate(todos_watch)}
             largura_watch = max(2, len(str(len(todos_watch) or 1)))
             for caminho, estado, fonte in resultados:
@@ -13068,7 +13071,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
             from deezer_dl.biblioteca import desfazer as _desfazer_letra
 
             undo_letra = _fechar_undo_letra(
-                apenas={c for c, estado, _f in resultados_letra if estado == "gravada"}
+                apenas={c for c, estado, _f in resultados_letra if estado in ("gravada", "parcial")}
             )
         if quer_json:
             print(

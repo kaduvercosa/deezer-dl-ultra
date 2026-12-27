@@ -724,3 +724,41 @@ def test_lyrics_parcial_quando_saida_pedida_falta(tmp_path, monkeypatch):
     )
     estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho)
     assert estado == "parcial" and "faltam saídas" in motivo
+
+
+def test_lyrics_parcial_entra_no_undo(tmp_path, monkeypatch, capsys):
+    """Devin #45: parcial sinaliza falta e --undo restaura a antiga."""
+    from deezer_dl import cli
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.delenv("DEEZER_DL_PERFIL", raising=False)
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = str(raiz / "03. Música.mp3")
+    with open(caminho, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(
+        caminho,
+        _faixa(),
+        qualidade_real="MP3 128kbps",
+        letra=SYNC_SEM,
+        letra_origem="Deezer · sincronizada · EN · lrc/embutida",
+    )
+
+    def completar_fake(settings, faixa, destino, **kwargs):
+        escrita.gravar_valores(destino, {"LYRICS": [DEEZER_BILINGUE]})
+        return {
+            "alterada": True,
+            "source": "Deezer",
+            "origem_mesclada": "Deezer · sincronizada · EN+PT · tradução humana "
+            "no mesmo campo LYRICS, timestamps iguais · lrc/embutida",
+            "ausente_restante": True,
+        }
+
+    monkeypatch.setattr(servico, "completar_letra", completar_fake)
+    assert cli.main(["lyrics", str(raiz), "--force"]) == 1  # parcial: atenção
+    saida = capsys.readouterr().out
+    assert "faltam saídas" in saida
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+    assert cli.main(["lyrics", str(raiz), "--undo"]) == 0
+    assert letra_embutida(caminho) == SYNC_SEM
