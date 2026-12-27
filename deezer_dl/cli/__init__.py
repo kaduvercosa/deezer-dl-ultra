@@ -333,6 +333,25 @@ def _celulas(caractere: str) -> int:
     return 2 if unicodedata.east_asian_width(caractere) in {"W", "F"} else 1
 
 
+def _largura_texto(texto: str) -> int:
+    """Células do texto, com apresentação emoji (VS16) em 2.
+
+    ``❤️``/``⬇️`` são base de 1 célula + U+FE0F, mas o terminal
+    exibe 2: contar 1 fazia a linha quebrar sozinha e a limpeza
+    do bloco deixar resíduo (devin PR #46). CJK 2, combinante/
+    ZWJ 0, ANSI fora da conta.
+    """
+    limpo = _RE_ANSI_CLI.sub("", texto)
+    total = 0
+    for indice, caractere in enumerate(limpo):
+        if caractere == "\ufe0f":
+            if indice and _celulas(limpo[indice - 1]) == 1:
+                total += 1  # apresentação emoji: base 1 -> 2 células
+            continue
+        total += _celulas(caractere)
+    return total
+
+
 def _truncar_visivel(texto: str, limite: int) -> str:
     """Trunca p/ ``limite`` colunas (células), preservando ANSI.
 
@@ -345,7 +364,7 @@ def _truncar_visivel(texto: str, limite: int) -> str:
     """
     if limite <= 0:
         return ""
-    if sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", texto)) <= limite:
+    if _largura_texto(texto) <= limite:
         return texto
     # Cabeça com ANSI (rótulo em accent) fica intacta; corta o resto.
     corte_reset = texto.find("\033[0m")
@@ -354,13 +373,13 @@ def _truncar_visivel(texto: str, limite: int) -> str:
     else:
         cabeca, resto = "", texto
     resto = _RE_ANSI_CLI.sub("", resto)
-    orcamento = limite - sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", cabeca))
+    orcamento = limite - _largura_texto(cabeca)
     if orcamento < 8:  # rótulo gigante em tela estreita: corta tudo
         cabeca, resto, orcamento = "", _RE_ANSI_CLI.sub("", texto), limite
     segmentos = resto.split(" · ")
 
     def _largura(texto_seg: str) -> int:
-        return sum(_celulas(c) for c in texto_seg)
+        return _largura_texto(texto_seg)
 
     def _prioridade(seg: str) -> int:
         if re.fullmatch(r"\d+s(?: de \d+s)?", seg.strip()) or "tempo esgotado" in seg:
@@ -635,12 +654,12 @@ def _quebrar_viva(texto: str, largura: int) -> list[str]:
         nonlocal atual, largura_atual
         linhas.append(atual.rstrip())
         atual = guia
-        largura_atual = sum(_celulas(c) for c in guia)
+        largura_atual = _largura_texto(guia)
 
     for palavra in bruto.split(" "):
         if not palavra:
             continue
-        celulas = sum(_celulas(c) for c in _RE_ANSI_CLI.sub("", palavra))
+        celulas = _largura_texto(palavra)
         separador = 1 if atual.strip(" │") else 0
         if largura_atual + separador + celulas <= limite:
             atual += (" " if separador else "") + palavra
@@ -661,6 +680,8 @@ def _quebrar_viva(texto: str, largura: int) -> list[str]:
                     corte = unidade.end()
                     continue
                 largura_c = _celulas(trecho)
+                if largura_c == 1 and resto[unidade.end() : unidade.end() + 1] == "\ufe0f":
+                    largura_c = 2  # apresentação emoji (devin PR #46)
                 if usadas + largura_c > disponivel and usadas:
                     break
                 if not usadas and largura_c == 0 and linhas:

@@ -499,3 +499,17 @@ def test_arvore_final_40_colunas_mesma_quebra_sem_cortar(capsys, monkeypatch):
     assert "FLAC 24bit/192kHz" in saida  # qualidade inteira
     assert "─ Capa" not in saida  # sem ramo Capa, igual ao qobuz
     assert all(len(linha) <= 40 for linha in saida.splitlines())
+
+
+def test_quebrar_viva_emoji_vs16_conta_duas_celulas():
+    # Devin PR #46: ❤️/⬇️ exibem 2 células; contar 1 quebrava a
+    # linha no terminal e a limpeza deixava resíduo.
+    from deezer_dl.cli import _largura_texto, _quebrar_viva
+
+    assert _largura_texto("❤️") == 2 and _largura_texto("⬇️") == 2
+    assert _largura_texto("歌") == 2 and _largura_texto("é") == 1
+    texto = "[|] Áudio: " + "❤️" * 12 + " · 18s · sem resposta"
+    linhas = _quebrar_viva(texto, 40)
+    assert all(_largura_texto(linha_fisica) <= 39 for linha_fisica in linhas)
+    junto = " ".join(linha_fisica.removeprefix("  │ ") for linha_fisica in linhas)
+    assert junto == texto
