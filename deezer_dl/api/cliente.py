@@ -18,7 +18,7 @@ import httpx
 from ultra_core.demora import vigiar
 from ultra_core.http_cliente import make_sync_client
 
-from deezer_dl.api.gateway import ClienteGateway, _capa_gw, classificar_erro_stream, faixa_de_gw
+from deezer_dl.api.gateway import HEADERS_CDN, ClienteGateway, _capa_gw, classificar_erro_stream, faixa_de_gw
 from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
 from deezer_dl.downloads import criptografia
 from deezer_dl.downloads.qualidade import (
@@ -1290,6 +1290,8 @@ class ClienteDeezer:
                     progresso=_progresso,
                     cancelar=cancelar,
                     renovar_url=_renovar,
+                    headers_extra=HEADERS_CDN,
+                    range_inicial=True,
                     chave_conteudo_inicial=f"{formato_api}:{track_id_efetivo}",
                     ao_responder=lambda headers: setattr(
                         self, "ultimos_headers_stream", sanitizar_headers(headers)

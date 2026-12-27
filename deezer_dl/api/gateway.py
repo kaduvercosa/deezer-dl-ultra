@@ -38,6 +38,9 @@ _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+# Pedido ao CDN igual ao player web oficial: mesmo UA do gateway
+# e Accept genérico; sem cookie/credencial (URL assinada basta).
+HEADERS_CDN = {"User-Agent": _USER_AGENT, "Accept": "*/*"}
 
 # Ordem de fallback alinhada ao Deezer-dl (quality 2=FLAC, 1=MP3_320, 0=MP3_128)
 FORMATOS_ORDEM: list[tuple[str, str, str]] = [

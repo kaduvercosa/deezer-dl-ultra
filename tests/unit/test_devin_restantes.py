@@ -208,3 +208,43 @@ def test_album_completo_quality2_nao_divide_pasta_etiquetada(tmp_path):
     plano_avulsa = PlanoLote(faixas=[faixa], pasta=base, album_completo=False)
     destino_avulsa = downloader.reservar_destinos(settings, plano_avulsa)[0]
     assert destino_avulsa.startswith(variante + os.sep)
+
+
+def test_cdn_range_inicial_e_headers_app_web():
+    # Pedido FLAC ao CDN igual ao player oficial: Range bytes=0-,
+    # UA do gateway, Accept */*, identity; sem credencial.
+    import httpx
+
+    from deezer_dl.api.gateway import HEADERS_CDN
+    from deezer_dl.downloads.transferencia import baixar_url_controlado
+
+    vistos = []
+    corpo = b"fLaC" + b"x" * 1000
+
+    def handler(request):
+        vistos.append(dict(request.headers))
+        return httpx.Response(
+            206,
+            headers={
+                "content-range": f"bytes 0-{len(corpo) - 1}/{len(corpo)}",
+                "content-length": str(len(corpo)),
+                "content-type": "audio/flac",
+            },
+            content=corpo,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as cliente:
+        dados = baixar_url_controlado(
+            cliente,
+            "https://cdn.exemplo/audio.flac",
+            limite_bytes=10 * 1024 * 1024,
+            headers_extra=HEADERS_CDN,
+            range_inicial=True,
+        )
+    assert dados == corpo
+    assert vistos[0]["range"] == "bytes=0-"
+    assert vistos[0]["user-agent"] == HEADERS_CDN["User-Agent"]
+    assert "Mozilla" in vistos[0]["user-agent"]
+    assert vistos[0]["accept"] == "*/*"
+    assert vistos[0]["accept-encoding"] == "identity"
+    assert "cookie" not in vistos[0] and "authorization" not in vistos[0]
