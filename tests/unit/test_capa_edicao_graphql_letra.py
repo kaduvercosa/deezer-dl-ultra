@@ -191,3 +191,30 @@ def test_graphql_tempo_so_lrc_vira_ms():
     gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
     _texto, _sinc, _bil, pares = gw.get_lyrics_graphql("1")
     assert pares == ((12340, "Um", "One"),)
+
+
+def test_ttml_traducao_sem_idioma_preservada_sem_rotulo(tmp_path):
+    from ultra_core.letras.engine import LyricsCandidate
+    from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra, renderizar_ttml
+
+    from deezer_dl.letras.servico import MotorLetras
+
+    estruturada = LetraEstruturada(
+        linhas=(LinhaLetra(texto="Hello", inicio_ms=12000, traducao="Olá mundo outra vez"),),
+        idioma_original="en",
+        idioma_traducao="",
+        tipo_traducao="humana",
+    )
+    assert "Olá" not in renderizar_ttml(estruturada)  # núcleo omite sem idioma
+    audio = tmp_path / "faixa.flac"
+    audio.write_bytes(b"fLaC")
+    lado = tmp_path / "faixa.ttml"
+    lado.write_text(renderizar_ttml(estruturada), encoding="utf-8")
+    motor = object.__new__(MotorLetras)
+    candidata = LyricsCandidate(
+        "[00:12.00]Hello", "Deezer", True, bilingual=True, estruturada=estruturada
+    )
+    motor._preservar_traducao_ttml(candidata, (str(audio), False, False, False, True, None))
+    ttml = lado.read_text(encoding="utf-8")
+    assert '<text for="L1">Olá mundo outra vez</text>' in ttml
+    assert 'xml:lang="pt"' not in ttml  # sem idioma chutado

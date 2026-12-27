@@ -377,6 +377,65 @@ class MotorLetras(LyricsEngine):
             self.__dict__["_prefetch_local"] = local
         return local
 
+    def _preservar_traducao_ttml(self, candidate: Any, destino: Any) -> None:
+        """Tradução humana sem idioma detectado não some do TTML.
+
+        O renderizador do núcleo só escreve o bloco com idioma;
+        sem detecção forte, injeta o bloco sem ``xml:lang`` (sem
+        rotular idioma errado nem criar LYRICS-<LANG>), versos
+        vinculados por ``for="L<n>"`` (devin PR #42).
+        """
+        estruturada = getattr(candidate, "estruturada", None)
+        if estruturada is None or getattr(estruturada, "idioma_traducao", ""):
+            return
+        linhas = list(getattr(estruturada, "linhas", ()) or ())
+        traduzidas = [(i, linha.traducao) for i, linha in enumerate(linhas, 1) if linha.traducao]
+        if not traduzidas:
+            return
+        try:
+            file_path, embed, _lrc, _dry, save_ttml, destinos = destino
+        except (TypeError, ValueError):
+            return
+        import html
+        import os
+
+        automatica = getattr(estruturada, "tipo_traducao", "") == "automatica"
+        bloco = (
+            '<ttm:translation type="subtitle" '
+            f'automaticallyCreated="{"true" if automatica else "false"}">\n'
+            + "\n".join(
+                f'<text for="L{indice}">{html.escape(str(traducao))}</text>'
+                for indice, traducao in traduzidas
+            )
+            + "\n</ttm:translation>\n"
+        )
+
+        def injetar(texto: str) -> str:
+            if not texto or "<ttm:translation" in texto or "</metadata>" not in texto:
+                return texto
+            return texto.replace("</metadata>", bloco + "</metadata>", 1)
+
+        try:
+            if save_ttml:
+                lado = os.path.splitext(str(file_path))[0] + ".ttml"
+                if os.path.isfile(lado):
+                    with open(lado, encoding="utf-8", errors="replace") as fh:
+                        atual = fh.read()
+                    novo = injetar(atual)
+                    if novo != atual:
+                        with open(lado, "w", encoding="utf-8") as fh:
+                            fh.write(novo)
+            formato = str(getattr(destinos, "formato", "") or "")
+            if embed and formato in ("ttml", "ambos") and os.path.isfile(str(file_path)):
+                from deezer_dl.biblioteca.local import _tags
+                from deezer_dl.tags.escrita import gravar_valores
+
+                valores = _tags(str(file_path)).get("lyrics_ttml") or []
+                if valores and injetar(valores[0]) != valores[0]:
+                    gravar_valores(str(file_path), {"LYRICS_TTML": [injetar(valores[0])]})
+        except Exception:
+            pass  # preservação é extra: entrega principal já gravou
+
     def _entregar_letra(self, candidate: Any, result: Any, _tw: Any, _ident: Any, track: Any, limitadas: Any, destino: Any) -> Any:  # fmt: skip
         captura = getattr(self._captura_local(), "atual", None)
         if captura is not None:
@@ -390,7 +449,9 @@ class MotorLetras(LyricsEngine):
                 destino=destino,
             )
             return result
-        return super()._entregar_letra(candidate, result, _tw, _ident, track, limitadas, destino)
+        entregue = super()._entregar_letra(candidate, result, _tw, _ident, track, limitadas, destino)
+        self._preservar_traducao_ttml(candidate, destino)
+        return entregue
 
     def _avisar_sem_letra(self, result: Any, _tw: Any, _ident: Any, last_error: Any, limitadas: Any) -> Any:  # fmt: skip
         captura = getattr(self._captura_local(), "atual", None)
@@ -470,6 +531,9 @@ class MotorLetras(LyricsEngine):
             captura.get("track", ""),
             list(captura.get("limitadas") or []),
             (file_path, embed, save_lrc, False, save_ttml, destinos),
+        )
+        self._preservar_traducao_ttml(
+            captura["candidate"], (file_path, embed, save_lrc, False, save_ttml, destinos)
         )
         return entregue if isinstance(entregue, dict) else resultado
 
