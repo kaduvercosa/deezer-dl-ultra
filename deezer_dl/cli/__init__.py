@@ -3310,13 +3310,30 @@ def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -
     return "DA PLAYLIST", titulo
 
 
-def _capa_do_lote(cliente: ClienteDeezer, url: str, settings: settings_mod.Settings) -> bytes | None:
+def _capa_do_lote(
+    cliente: ClienteDeezer, url: str, settings: settings_mod.Settings, prazo_s: float = 0.0
+) -> bytes | None:
+    """Imagem de reserva do lote (playlist), dentro da janela dela.
+
+    Abandonável em fio daemon: leitura bloqueada não segura as
+    tags além do prazo do lote (devin PR #47).
+    """
     if not url or not (settings.embed_art or settings.save_cover_file):
         return None
-    try:
-        return cliente.baixar_capa(url)
-    except Exception:
-        return None  # capa é extra: nunca derruba o download
+    resultado: dict[str, bytes | None] = {}
+
+    def _rodar() -> None:
+        try:
+            resultado["conteudo"] = cliente.baixar_capa(url)
+        except Exception:
+            resultado["conteudo"] = None  # capa é extra
+
+    fio = threading.Thread(target=_rodar, name="dzdl-capa-lote", daemon=True)
+    fio.start()
+    fio.join(max(0.0, float(prazo_s)) if prazo_s else None)
+    if fio.is_alive():
+        return None
+    return resultado.get("conteudo")
 
 
 def _executar_plano(
@@ -3370,6 +3387,7 @@ def _executar_plano(
 
         def buscar_capas(cancelar=None) -> dict[str, tuple[bytes, str]]:
             avisos_capa: list[str] = []
+            inicio_capa = time.monotonic()
 
             def _fonte_capa(fonte: str, teto_s: float) -> None:
                 # Viva acompanha a fonte real com o teto dela:
@@ -3393,6 +3411,7 @@ def _executar_plano(
                 cancelar=cancelar,
                 avisos=avisos_capa,
                 ao_trocar_fonte=_fonte_capa,
+                reserva_externa=bool(capa_url),
             )
             if avisos_capa and not plano.aviso_capa:
                 plano.aviso_capa = avisos_capa[0]
@@ -3406,7 +3425,10 @@ def _executar_plano(
                         plano.aviso_capa = f"Capa: Deezer · Apple: {motivo}"
                         break
             if not capas and capa_url and not (cancelar is not None and cancelar.is_set()):
-                conteudo = _capa_do_lote(cliente, capa_url, settings)
+                from deezer_dl.downloads.transferencia import PRAZO_ESPERA_CAPA_S
+
+                janela = PRAZO_ESPERA_CAPA_S - (time.monotonic() - inicio_capa)
+                conteudo = _capa_do_lote(cliente, capa_url, settings, prazo_s=max(0.0, janela))
                 if conteudo:
                     from deezer_dl.downloads.capa import chave_capa as _chave_capa_lote
 

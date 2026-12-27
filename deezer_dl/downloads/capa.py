@@ -458,6 +458,7 @@ def _buscar_capas_album_interno(
     cancelar: threading.Event | None = None,
     prazo_s: float = PRAZO_ESPERA_CAPA_S,
     ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> tuple[bytes | None, bytes | None, str]:
     """Capas de um álbum (embutida, salva, origem), buscadas uma vez.
 
@@ -526,7 +527,10 @@ def _buscar_capas_album_interno(
         # Sem URL Deezer no álbum, o nome na lista não é fallback
         # de verdade: não reduzir a Apple por alternativa que não
         # existe (devin PR #47).
-        posteriores_viaveis = any(
+        # ``reserva_externa``: imagem da playlist fora das faixas,
+        # tentada pelo chamador depois -- também merece janela
+        # dentro do prazo do lote (devin PR #47).
+        posteriores_viaveis = reserva_externa or any(
             posterior == "apple" or any(f.capa_url for f in faixas_album)
             for posterior in fontes[posicao + 1 :]
         )
@@ -628,6 +632,7 @@ def buscar_capas_album(
     cancelar: threading.Event | None = None,
     prazo_s: float = PRAZO_ESPERA_CAPA_S,
     ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> tuple[bytes | None, bytes | None, str]:
     """Capas de um álbum com teto de parede p/ quem chama.
 
@@ -654,6 +659,7 @@ def buscar_capas_album(
                 cancelar=abandono,
                 prazo_s=prazo_s,
                 ao_trocar_fonte=ao_trocar_fonte,
+                reserva_externa=reserva_externa,
             )
         except BaseException as exc:  # repassado a quem chama
             resultado["erro"] = exc
@@ -692,6 +698,7 @@ def _buscar_capas_album(
     cancelar: threading.Event | None,
     prazo_s: float = PRAZO_ESPERA_CAPA_S,
     ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> tuple[bytes | None, bytes | None, str]:
     try:
         parametros: dict[str, inspect.Parameter] = dict(inspect.signature(buscar_capas_album).parameters)
@@ -704,6 +711,8 @@ def _buscar_capas_album(
         kwargs["prazo_s"] = prazo_s
     if "ao_trocar_fonte" in parametros:
         kwargs["ao_trocar_fonte"] = ao_trocar_fonte
+    if "reserva_externa" in parametros:
+        kwargs["reserva_externa"] = reserva_externa
     return buscar_capas_album(settings, cliente, grupo, **kwargs)
 
 
@@ -718,6 +727,7 @@ def capas_do_plano(
     prazo_s: float = PRAZO_ESPERA_CAPA_S,
     avisos: list[str] | None = None,
     ao_trocar_fonte: Any = None,
+    reserva_externa: bool = False,
 ) -> dict[str, tuple[bytes, str]]:
     """Uma capa por álbum presente no lote (playlist agrupada).
 
@@ -777,6 +787,7 @@ def capas_do_plano(
                     cancelar,
                     prazo_s=max(0.0, prazo - time.monotonic()),
                     ao_trocar_fonte=ao_trocar_fonte,
+                    reserva_externa=reserva_externa,
                 )
             except Exception:
                 achada = (None, None, "")  # capa é extra

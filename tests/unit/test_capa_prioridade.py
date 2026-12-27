@@ -519,3 +519,47 @@ def test_abandono_sinaliza_cancelamento_da_transferencia():
     assert conteudo is None
     assert eventos and eventos[0] is not None and eventos[0].is_set()
     assert isinstance(eventos[0], threading.Event)
+
+
+def test_reserva_externa_playlist_limita_operacao_apple(monkeypatch):
+    # Devin PR #47: imagem da playlist fora das faixas é reserva
+    # de verdade -- a Apple não ocupa o prazo todo do lote.
+    import time
+
+    async def _apple_rapida(settings, faixa, faixas_album, total_album, upc, record_type=""):
+        return "https://apple/capa.jpg", "Apple Music HQ", ""
+
+    monkeypatch.setattr(capa_mod, "_capa_apple", _apple_rapida)
+
+    class _ClientePendurado(_Cliente):
+        def baixar_capa(self, url):
+            self.baixadas.append(url)
+            time.sleep(30)
+            return b"tarde"
+
+    faixa = _faixa()
+    faixa.capa_url = ""  # só a playlist tem imagem Deezer
+    faixa.total_faixas_album = 5
+    faixa.upc = "00602400000000"
+    inicio = time.monotonic()
+    conteudo, _salva, _origem = capa_mod.buscar_capas_album(
+        Settings(), _ClientePendurado(), [faixa], prazo_s=2.0, reserva_externa=True
+    )
+    # Volta com janela sobrando p/ baixar a imagem da playlist.
+    assert time.monotonic() - inicio < 1.9
+    assert conteudo is None
+
+
+def test_capa_do_lote_respeita_janela():
+    import time
+
+    from deezer_dl.cli import _capa_do_lote
+
+    class _ClienteLento:
+        def baixar_capa(self, url):
+            time.sleep(5)
+            return b"tarde"
+
+    inicio = time.monotonic()
+    assert _capa_do_lote(_ClienteLento(), "https://x/c.jpg", Settings(), prazo_s=0.3) is None
+    assert time.monotonic() - inicio < 2
