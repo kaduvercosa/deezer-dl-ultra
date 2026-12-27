@@ -186,3 +186,21 @@ def test_devin_playlist_ep_legada_sem_m3u(tmp_path):
     (ep / "01. Um.mp3").write_bytes(MP3)
     plano = planejar_playlist(settings, None, "EP", [_faixa()])
     assert plano.pasta == str(ep)
+
+
+def test_devin_variante_nao_aceita_playlist_nem_ep_agrupador(tmp_path):
+    from deezer_dl.downloads.downloader import _pastas_variantes_etiqueta
+
+    settings = Settings(directory=str(tmp_path), folder_format="Album/{quality_tag}/{album_title}", quality=3)
+    playlist = tmp_path / "Playlist" / "Álbum"
+    playlist.mkdir(parents=True)
+    (playlist / "03. Um.flac").write_bytes(MP3)
+    base = pasta_album(settings, _faixa())
+    assert _pastas_variantes_etiqueta(settings, base, _faixa()) == []
+
+    ep = tmp_path / "EP"
+    ep.mkdir()
+    (ep / "01. Um.mp3").write_bytes(MP3)
+    agrupador = Settings(directory=str(tmp_path), folder_format="{release_type}")
+    plano = planejar_playlist(agrupador, None, "EP", [_faixa()])
+    assert plano.pasta == os.path.join(str(tmp_path), "Playlist", "EP")

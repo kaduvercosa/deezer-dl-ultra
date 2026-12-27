@@ -305,7 +305,7 @@ def pasta_playlist(settings: Settings, nome: str, *, formato: str = "") -> str:
     return os.path.join(settings.directory, _segmentos_pasta(pasta) or "Playlist")
 
 
-def _pasta_legada_existente(nova: str, legada: str) -> str:
+def _pasta_legada_existente(nova: str, legada: str, *, audio_direto_evidencia: bool = True) -> str:
     """Layout antigo com arquivos vence pasta nova vazia (existente).
 
     Trocar o template padrão não pode duplicar a biblioteca de quem
@@ -324,7 +324,8 @@ def _pasta_legada_existente(nova: str, legada: str) -> str:
         evidencia = any(
             os.path.isfile(os.path.join(legada, nome)) for nome in (".missing.txt", "playlist.m3u")
         ) or (
-            os.path.isdir(legada)
+            audio_direto_evidencia
+            and os.path.isdir(legada)
             and any(
                 nome.lower().endswith(_EXTENSOES_CONHECIDAS) and os.path.isfile(os.path.join(legada, nome))
                 for nome in os.listdir(legada)
@@ -567,9 +568,13 @@ def planejar_playlist(
 
     plano.pasta = pasta_playlist(settings, nome)
     if settings.playlist_folder_format == DEFAULT_PLAYLIST_FOLDER_FORMAT:
+        # folder_format={release_type} grava álbuns direto em EP/:
+        # áudio direto lá não prova playlist legada homônima.
+        agrupador_album = settings.folder_format.strip().strip("/\\") == "{release_type}"
         plano.pasta = _pasta_legada_existente(
             plano.pasta,
             pasta_playlist(settings, nome, formato=LEGACY_PLAYLIST_FOLDER_FORMAT),
+            audio_direto_evidencia=not agrupador_album,
         )
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
@@ -751,7 +756,8 @@ def _pastas_variantes_etiqueta(
     # planejada e a raiz da biblioteca: entrega legada (álbum direto
     # na raiz, antes do agrupador Album/) continua reconhecida.
     pais: list[str] = []
-    for pai in (pai_segmento, os.path.dirname(pasta_base), settings.directory):
+    extras = () if cauda else (os.path.dirname(pasta_base), settings.directory)
+    for pai in (pai_segmento, *extras):
         if pai and os.path.abspath(pai) not in {os.path.abspath(x) for x in pais}:
             pais.append(pai)
     variantes: list[str] = []
@@ -767,6 +773,10 @@ def _pastas_variantes_etiqueta(
                 continue
             meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
             if meio in ("", "[]", "[ ]") or (excluir_preview and "MP3 prévia" in entrada):
+                continue
+            # Só etiqueta que o programa produz; agrupador (Playlist)
+            # no lugar de {quality_tag} não é variante do álbum.
+            if not any(formato in meio.upper() for formato in ("FLAC", "MP3", "AAC", "OGG", "OPUS")):
                 continue
             caminho = os.path.join(pai, entrada, cauda) if cauda else os.path.join(pai, entrada)
             if os.path.abspath(caminho) == os.path.abspath(pasta_base):
