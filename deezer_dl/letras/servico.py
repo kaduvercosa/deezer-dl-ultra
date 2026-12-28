@@ -688,7 +688,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                 # dentro da segunda linha (風のよう -> kaze no you,
                 # leitura "noyou"), é romanização.
                 tem_kanji = any("\u4e00" <= ch <= "\u9fff" for ch in original)
-                return tem_kanji and (not leitura or leitura in segunda)
+                return tem_kanji and len(leitura) >= 4 and leitura in segunda
 
             # "z" só prova romaji com correspondência à leitura do
             # original (gotta maze no you = ごったまぜのよう);

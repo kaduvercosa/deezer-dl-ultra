@@ -1625,3 +1625,16 @@ def test_romanizado_com_kanji_nao_vira_traducao():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_refrao_kanji_uma_letra_nao_e_romanizacao():
+    """Devin PR #50: 君、凄え -> You amaze me não é leitura."""
+    real = importlib.reload(servico)
+    pares = [("君、凄え", "You amaze me")] * 6 + [("きみはたのしい", "You amuse me")] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual
