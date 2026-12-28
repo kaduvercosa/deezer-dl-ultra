@@ -560,9 +560,10 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                 if palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
                 and not palavras_construcao & set(re.findall(r"[^\W\d_]+", original.lower()))
             )
-            construcao_inglesa = (
-                alvo == "en" and linhas_construcao >= 3 and linhas_construcao * 3 >= len(traducoes)
-            )
+            # Dois versos com construção introduzida pela tradução
+            # já distinguem do romaji (o resto pode ser verso curto
+            # "You hide"); copiado do original não conta acima.
+            construcao_inglesa = alvo == "en" and linhas_construcao >= 2
             if linhas_romaji * 5 >= len(traducoes) * 4 and not construcao_inglesa:
                 return False
     try:

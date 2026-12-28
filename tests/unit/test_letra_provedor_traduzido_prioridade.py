@@ -1567,3 +1567,16 @@ def test_romanizado_com_gotta_copiado_nao_vira_traducao():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_inglesa_curta_dois_gotta_promove():
+    """Devin PR #50: 7x You hide + 2x You gotta hide é tradução."""
+    real = importlib.reload(servico)
+    pares = [("かくれなきゃ", "You hide")] * 7 + [("かくれなきゃ", "You gotta hide")] * 2
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual and candidata.language == "ja+en"
