@@ -3,10 +3,10 @@
 
 Uso no a-Shell (dentro da pasta do deezer-dl-ultra, já logado):
 
-    python3 testar-traducoes-deezer.py "LINK_DA_MUSICA"
-    python3 testar-traducoes-deezer.py "LINK_DO_ALBUM" --limite 5
-    python3 testar-traducoes-deezer.py "LINK1" "LINK2" --mostrar 3
-    python3 testar-traducoes-deezer.py "LINK" --lrc-completo
+    python3 tools/testar-traducoes-deezer.py "LINK_DA_MUSICA"
+    python3 tools/testar-traducoes-deezer.py "LINK_DO_ALBUM" --limite 5
+    python3 tools/testar-traducoes-deezer.py "LINK1" "LINK2" --mostrar 3
+    python3 tools/testar-traducoes-deezer.py "LINK" --lrc-completo
 
 Mostra TODAS as informações úteis por faixa, sem baixar áudio:
 
@@ -137,22 +137,22 @@ def _normalizar_linhas(linhas: list) -> list[dict]:
 def _resumo_linhas(linhas: list) -> dict:
     normalizadas = _normalizar_linhas(linhas)
     traduzidas = sum(
-        1 for l in normalizadas if l["traducao"] and l["traducao"] != l["original"]
+        1 for linha in normalizadas if linha["traducao"] and linha["traducao"] != linha["original"]
     )
     iguais = sum(
-        1 for l in normalizadas if l["traducao"] and l["traducao"] == l["original"]
+        1 for linha in normalizadas if linha["traducao"] and linha["traducao"] == linha["original"]
     )
-    vazias = sum(1 for l in normalizadas if not l["traducao"])
-    com_tempo = [l["ms"] for l in normalizadas if l["ms"] is not None]
+    vazias = sum(1 for linha in normalizadas if not linha["traducao"])
+    com_tempo = [linha["ms"] for linha in normalizadas if linha["ms"] is not None]
     return {
         "total": len(normalizadas),
         "traduzidas": traduzidas,
         "iguais": iguais,
         "traducao_vazia": vazias,
         "exemplos": [
-            (l["original"], l["traducao"])
-            for l in normalizadas
-            if l["traducao"] and l["traducao"] != l["original"]
+            (linha["original"], linha["traducao"])
+            for linha in normalizadas
+            if linha["traducao"] and linha["traducao"] != linha["original"]
         ][:10],
         "linhas": normalizadas,
         "primeiro_ms": min(com_tempo) if com_tempo else None,
@@ -247,7 +247,7 @@ def graphql_cru(cliente, faixa_id: str, idioma: str | None) -> dict:
     plana = str(letra.get("text") or "")
     resumo["gasto"] = gasto
     resumo["plana"] = bool(plana.strip())
-    resumo["plana_linhas"] = len([l for l in plana.splitlines() if l.strip()])
+    resumo["plana_linhas"] = len([linha for linha in plana.splitlines() if linha.strip()])
     resumo["plana_chars"] = len(plana)
     return resumo
 
@@ -283,7 +283,7 @@ def caminho_programa(cliente, faixa_id: str, idioma: str) -> dict:
         "bilingue": bool(bilingue),
         "pares": len(pares or ()),
         "pares_traduzidos": pares_traduzidos,
-        "linhas_texto": len([l for l in str(texto or "").splitlines() if l.strip()]),
+        "linhas_texto": len([linha for linha in str(texto or "").splitlines() if linha.strip()]),
         "chars_texto": len(str(texto or "")),
         "gasto": gasto,
     }
@@ -356,7 +356,7 @@ def cascata(settings, cliente, faixa) -> dict:
         "resultado": _campos_seguros(resultado),
         "candidata": _campos_seguros(candidata),
         "texto": texto,
-        "texto_linhas": len([l for l in texto.splitlines() if l.strip()]),
+        "texto_linhas": len([linha for linha in texto.splitlines() if linha.strip()]),
         "texto_chars": len(texto),
     }
 
@@ -497,7 +497,7 @@ def gerar_html(relatorios: list[dict], config: list[tuple[str, str]]) -> str:
     ]
     for rel in relatorios:
         faixa = rel["faixa"]
-        partes.append(f"<h2>{html.escape(faixa.artista)} -- {html.escape(faixa.titulo)}</h2>")
+        partes.append(f"<h2>{html.escape(faixa.artista)} — {html.escape(faixa.titulo)}</h2>")
         links = "".join(
             f"<li><a href='{html.escape(url, quote=True)}'>{html.escape(rotulo)}</a>: "
             f"{html.escape(url)}</li>"
@@ -605,7 +605,7 @@ def main() -> int:
     relatorios: list[dict] = []
     vereditos = []
     for indice, faixa in enumerate(faixas, 1):
-        print(f"\n[{indice:02d}/{len(faixas):02d}] {faixa.artista} -- {faixa.titulo}  (id {faixa.id})")
+        print(f"\n[{indice:02d}/{len(faixas):02d}] {faixa.artista} — {faixa.titulo}  (id {faixa.id})")
         links = links_navegador(faixa)
         meta = metadados(faixa)
         resultado_linhas: list[tuple[str, str]] = []
@@ -685,7 +685,7 @@ def main() -> int:
         lrc = ""
         if com.get("linhas"):
             lrc = montar_lrc_bilingue(faixa, com["linhas"], args.idioma)
-            total_lrc = len([l for l in lrc.splitlines() if l.strip()])
+            total_lrc = len([linha for linha in lrc.splitlines() if linha.strip()])
             _linha(
                 "LRC bilíngue formado",
                 f"{total_lrc} linhas · {com['traduzidas']} traduções no mesmo timestamp",
@@ -752,7 +752,7 @@ def main() -> int:
 
     print("\nResumo:")
     for faixa, veredito, links in vereditos:
-        print(f"  {faixa.artista} -- {faixa.titulo}: {veredito}")
+        print(f"  {faixa.artista} — {faixa.titulo}: {veredito}")
         print(f"    {links['Faixa no Deezer']}")
     cliente.fechar()
     return 0
