@@ -4832,7 +4832,7 @@ async def _emitir_painel_conteudo(
                 "artist": "ARTISTA",
             }.get(ref.tipo, "DEEZER"),
             pares,
-            lead=False,
+            lead=True,
         )
     return ref
 
