@@ -678,16 +678,11 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                     resto = resto[achado.end() :]
                 return True
 
-            def _eh_romanizacao(original: str, traducao: str, *, completa: bool = False) -> bool:
+            def _eh_romanizacao(original: str, traducao: str) -> bool:
                 leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
                 segunda = re.sub(r"[^a-z]", "", traducao.lower())
                 if leitura and leitura == segunda:
                     return True
-                if completa:
-                    # Construção inglesa só cai se a leitura explica
-                    # a linha inteira (gotta maze no you); coincidência
-                    # curta (ご退場 -> go em "You gotta go") não anula.
-                    return False
                 # Kanji sem leitura conhecida: inconclusivo, não
                 # evidência de tradução. Se a parte em kana casa
                 # dentro da segunda linha (風のよう -> kaze no you,
@@ -744,12 +739,21 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             # Só alvo inglês, evidência por par e cobrindo fração
             # dos versos: um "gotta" copiado do original num par
             # só não desativa o filtro da letra romanizada inteira.
+            def _construcao_explicada(original: str, traducao: str) -> bool:
+                # Marcador explicado pelo kana (ごった -> gotta em
+                # "gotta maze no you") não é inglês; coincidência
+                # curta em outro token (ご退場 -> go em "You gotta
+                # go") não anula o marcador.
+                marcadores = palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
+                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
+                return bool(marcadores) and all(marcador in leitura for marcador in marcadores)
+
             linhas_construcao = sum(
                 1
                 for original, traducao in zip(originais, traducoes, strict=True)
                 if palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
                 and not palavras_construcao & set(re.findall(r"[^\W\d_]+", original.lower()))
-                and not _eh_romanizacao(original, traducao, completa=True)
+                and not _construcao_explicada(original, traducao)
             )
             # Dois versos com construção introduzida pela tradução
             # já distinguem do romaji (o resto pode ser verso curto

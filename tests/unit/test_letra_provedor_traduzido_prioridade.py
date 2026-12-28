@@ -1667,3 +1667,18 @@ def test_traducao_you_gotta_go_kanji_nao_e_romanizacao():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual
+
+
+def test_romanizado_gotta_maze_kanji_nao_vira_traducao():
+    """Devin PR #50: ごった explica gotta em gotta maze no you."""
+    real = importlib.reload(servico)
+    pares = [("もういちどあえるよう", "mou ichido aeru you")] * 7 + [
+        ("ごったまぜの様", "gotta maze no you")
+    ] * 2
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
