@@ -29,7 +29,13 @@ def _faixas(total=2):
 def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
     """Sequencial 1 worker: pré-busca das faixas larga com o plano
     (junto do áudio), entrega usa a captura e o mesmo motor."""
+    import importlib
+
     import deezer_dl.downloads.downloader as downloader
+
+    # O conftest desliga a pré-busca por padrão; aqui ela é o objeto
+    # do teste, então recarrega o serviço real (como os testes acima).
+    importlib.reload(servico)
 
     ordem: list[str] = []
     motores_criados: list[object] = []
@@ -485,3 +491,165 @@ def test_aliases_antigos_de_provedores():
         "lrcred",
         "betterlyrics",
     )
+
+
+def test_heartbreaker_provedor_pendurado_nao_trava_album(tmp_path, monkeypatch):
+    """Regressão "terminal trava baixar Heartbreaker": provedor de
+    letra pendurado na faixa 1 segurava o semáforo de pré-busca para
+    sempre; a pré-busca da faixa 2 nunca largava e a entrega dela
+    esperava a captura sem etapa/motivo. Com teto+folga, a vaga
+    solta, as seguintes pré-buscam e o álbum fecha."""
+    import importlib
+
+    import deezer_dl.downloads.downloader as downloader
+
+    # O conftest desliga a pré-busca por padrão; aqui ela é o objeto
+    # do teste, então recarrega o serviço real (como os testes acima).
+    importlib.reload(servico)
+
+    ordem: list[str] = []
+    entregas: list[tuple[str, object]] = []
+
+    class MotorPendurado:
+        def buscar_prefetch(self, **kw):
+            ordem.append(f"prefetch:{kw.get('track')}")
+            if kw.get("track") == "Heartbreaker":
+                time.sleep(3)  # provedor pendurado além do teto
+            return {"tipo": "entrega", "titulo": kw.get("track")}
+
+        def fetch_and_inject(self, *args, **kw):
+            return {"success": False}
+
+        def close(self):
+            pass
+
+    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
+        entregas.append((faixa.titulo, kw.get("prefetch")))
+        return "LRCLIB · sincronizada"
+
+    monkeypatch.setattr(servico, "TEMPO_MAXIMO_LETRA_S", 0.3)
+    monkeypatch.setattr(downloader, "FOLGA_CONSULTA_PREFETCH_S", 0.2)
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (MotorPendurado(), None))
+    monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
+
+    class ClienteFake:
+        tem_arl = False
+
+        def baixar_preview(self, faixa):
+            time.sleep(0.02)
+            return MP3
+
+    faixas = [
+        Faixa(
+            id=str(i),
+            titulo=titulo,
+            artista="Artista",
+            album="Heartbreaker",
+            album_id="9",
+            numero=i,
+            duracao_segundos=200,
+        )
+        for i, titulo in enumerate(["Heartbreaker", "Segunda", "Terceira"], 1)
+    ]
+    settings = Settings(directory=str(tmp_path), preview=True, max_workers=1, lyrics=True)
+    plano = PlanoLote(faixas=faixas, pasta=str(tmp_path / "album"))
+    inicio = time.monotonic()
+    resultados = asyncio.run(asyncio.wait_for(baixar_plano(settings, ClienteFake(), plano), timeout=10))
+    decorrido = time.monotonic() - inicio
+
+    assert all(not r.erro for r in resultados)
+    # Teto da letra (0,3s) + folga da vaga (0,2s) por faixa, nunca os
+    # 60s de espera da captura nem o provedor pendurado (3s+).
+    assert decorrido < 2.5
+    assert ordem == ["prefetch:Heartbreaker", "prefetch:Segunda", "prefetch:Terceira"]
+    assert [titulo for titulo, _captura in entregas] == ["Heartbreaker", "Segunda", "Terceira"]
+    assert entregas[0][1] == {"tipo": "expirada", "gasto_s": 0.3}
+
+
+def test_prebuscar_teto_zero_solta_quem_espera_consulta():
+    """Teto zero devolve None mas marca a consulta terminada: quem
+    espera o evento não fica sem teto de parede."""
+    import importlib
+    import threading
+
+    importlib.reload(servico)  # conftest desliga a pré-busca
+    terminou = threading.Event()
+
+    class MotorComPrefetch:
+        def buscar_prefetch(self, **kw):  # pragma: no cover
+            raise AssertionError("teto zero não consulta")
+
+    captura = servico.prebuscar_letra(
+        Settings(),
+        _faixas(1)[0],
+        engine=MotorComPrefetch(),
+        tempo_maximo=0,
+        terminou=terminou,
+    )
+    assert captura is None
+    assert terminou.is_set()
+
+
+def test_heartbreaker_orfas_de_letra_tem_teto(tmp_path, monkeypatch):
+    """Soltar a vaga não acumula thread pendurada por faixa: no
+    teto de órfãs, a pré-busca nem abre (captura expirada encerra
+    a letra sem fallback) e o áudio do lote inteiro fecha."""
+    import importlib
+
+    import deezer_dl.downloads.downloader as downloader
+
+    importlib.reload(servico)  # conftest desliga a pré-busca
+    ordem: list[str] = []
+    entregas: list[tuple[str, object]] = []
+
+    class MotorSemprePendurado:
+        def buscar_prefetch(self, **kw):
+            ordem.append(kw.get("track"))
+            time.sleep(3)
+            return {"tipo": "entrega"}
+
+        def fetch_and_inject(self, *args, **kw):
+            return {"success": False}
+
+        def close(self):
+            pass
+
+    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
+        entregas.append((faixa.titulo, kw.get("prefetch")))
+        return ""
+
+    monkeypatch.setattr(servico, "TEMPO_MAXIMO_LETRA_S", 0.2)
+    monkeypatch.setattr(downloader, "FOLGA_CONSULTA_PREFETCH_S", 0.1)
+    monkeypatch.setattr(downloader, "LIMITE_CONSULTAS_LETRA_ORFAS", 2)
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (MotorSemprePendurado(), None))
+    monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
+
+    class ClienteFake:
+        tem_arl = False
+
+        def baixar_preview(self, faixa):
+            time.sleep(0.01)
+            return MP3
+
+    faixas = [
+        Faixa(
+            id=str(i),
+            titulo=f"Heartbreaker {i}",
+            artista="Artista",
+            album="Heartbreaker",
+            album_id="9",
+            numero=i,
+            duracao_segundos=200,
+        )
+        for i in range(1, 7)
+    ]
+    settings = Settings(directory=str(tmp_path), preview=True, max_workers=1, lyrics=True)
+    plano = PlanoLote(faixas=faixas, pasta=str(tmp_path / "album"))
+    inicio = time.monotonic()
+    resultados = asyncio.run(asyncio.wait_for(baixar_plano(settings, ClienteFake(), plano), timeout=10))
+    assert time.monotonic() - inicio < 2.5
+    assert all(not r.erro for r in resultados)
+    # Só as 2 consultas do teto abriram; as demais nem tentaram.
+    assert ordem == ["Heartbreaker 1", "Heartbreaker 2"]
+    assert len(entregas) == 6
+    assert all(captura and captura.get("tipo") == "expirada" for _t, captura in entregas)
