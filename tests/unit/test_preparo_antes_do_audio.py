@@ -228,3 +228,28 @@ def test_correcao_do_booklet_e_atomica_e_nao_regrava_corrigido(tmp_path, monkeyp
     mtime = os.stat(plano.booklet).st_mtime_ns
     dl._corrigir_qualidade_booklet(plano, [feito])
     assert os.stat(plano.booklet).st_mtime_ns == mtime
+
+
+def test_no_credits_nao_apaga_provisorio_de_escopo_menor(tmp_path):
+    """Devin PR #51: --no-credits não descarta o Tracklist existente."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    avulsa = _plano(tmp_path)
+    dl.preparar_album(settings, avulsa)
+    faixas = [
+        Faixa(id="1", titulo="Um", artista="Art", album="Disco", album_id="a1", numero=1, total_faixas=2),
+        Faixa(id="2", titulo="Dois", artista="Art", album="Disco", album_id="a1", numero=2, total_faixas=2),
+    ]
+    album = dl.PlanoLote(faixas=faixas, pasta=avulsa.pasta, tipo_destino="album")
+    album.destinos = {
+        0: os.path.join(album.pasta, "01. Um.flac"),
+        1: os.path.join(album.pasta, "02. Dois.flac"),
+    }
+    sem_creditos = Settings(directory=str(tmp_path), check_storage=False, no_credits=True)
+    dl.preparar_album(sem_creditos, album)
+    assert os.path.isfile(avulsa.booklet)
+    resultados = [
+        dl.ResultadoItem(faixa=f, caminho=album.destinos[i], qualidade_real="FLAC 16bit/44,1kHz")
+        for i, f in enumerate(faixas)
+    ]
+    dl.gravar_capa_e_sentinela(sem_creditos, album, resultados, None, sentinela=False)
+    assert os.path.isfile(avulsa.booklet)

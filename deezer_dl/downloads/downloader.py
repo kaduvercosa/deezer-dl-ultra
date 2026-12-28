@@ -2354,7 +2354,7 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     # Provisório de escopo menor (faixa avulsa cancelada) não pode
     # virar o Tracklist do álbum inteiro: sai p/ o gerador criar o
     # do plano atual. Só arquivo com a marca ``pedida`` é removido.
-    _remover_provisorio_de_escopo_menor(plano)
+    _remover_provisorio_de_escopo_menor(settings, plano)
     provisorios = [
         ResultadoItem(
             faixa=plano.faixas[0],
@@ -2396,7 +2396,7 @@ def _booklet_provisorio(plano: PlanoLote) -> str:
     return caminho if re.search(r"(?m)^QUALIDADE : pedida ", texto) else ""
 
 
-def _remover_provisorio_de_escopo_menor(plano: PlanoLote) -> None:
+def _remover_provisorio_de_escopo_menor(settings: Settings, plano: PlanoLote) -> None:
     """Remove provisório que não lista faixas do plano atual.
 
     Faixa avulsa cancelada deixa Tracklist só dela; baixar o álbum
@@ -2406,7 +2406,9 @@ def _remover_provisorio_de_escopo_menor(plano: PlanoLote) -> None:
     fica: escopo menor nunca encolhe o maior. Sem a marca
     ``pedida`` nada é removido.
     """
-    if plano.tipo_destino != "album":
+    if plano.tipo_destino != "album" or getattr(settings, "no_credits", False):
+        # Sem créditos não há substituto: apagar o provisório
+        # deixaria a pasta sem Tracklist (devin PR #51).
         return
     caminho = _booklet_provisorio(plano)
     if not caminho:
@@ -2534,7 +2536,7 @@ def gravar_capa_e_sentinela(
                     fh.write(capa_salva)
         except OSError:
             pass
-    _remover_provisorio_de_escopo_menor(plano)
+    _remover_provisorio_de_escopo_menor(settings, plano)
     _gerar_booklet(settings, plano, resultados)
     _corrigir_qualidade_booklet(plano, resultados)
     # Associação playlist->pasta sobrevive a --no-m3u/sentinela
