@@ -305,6 +305,165 @@ def _prazo_restante_fonte() -> float | None:
     return max(0.0, float(restante))
 
 
+def _romaji_de_kana(texto: str) -> str:
+    """Transliteração aproximada kana->romaji p/ comparar pares.
+
+    Só p/ reconhecer segunda linha que é a leitura do original
+    (ごったまぜのよう -> gotta maze no you), não tradução. Kanji
+    fica como está (sem leitura conhecida, não casa com romaji).
+    """
+    base = {
+        "あ": "a",
+        "い": "i",
+        "う": "u",
+        "え": "e",
+        "お": "o",
+        "か": "ka",
+        "き": "ki",
+        "く": "ku",
+        "け": "ke",
+        "こ": "ko",
+        "が": "ga",
+        "ぎ": "gi",
+        "ぐ": "gu",
+        "げ": "ge",
+        "ご": "go",
+        "さ": "sa",
+        "し": "shi",
+        "す": "su",
+        "せ": "se",
+        "そ": "so",
+        "ざ": "za",
+        "じ": "ji",
+        "ず": "zu",
+        "ぜ": "ze",
+        "ぞ": "zo",
+        "た": "ta",
+        "ち": "chi",
+        "つ": "tsu",
+        "て": "te",
+        "と": "to",
+        "だ": "da",
+        "ぢ": "ji",
+        "づ": "zu",
+        "で": "de",
+        "ど": "do",
+        "な": "na",
+        "に": "ni",
+        "ぬ": "nu",
+        "ね": "ne",
+        "の": "no",
+        "は": "ha",
+        "ひ": "hi",
+        "ふ": "fu",
+        "へ": "he",
+        "ほ": "ho",
+        "ば": "ba",
+        "び": "bi",
+        "ぶ": "bu",
+        "べ": "be",
+        "ぼ": "bo",
+        "ぱ": "pa",
+        "ぴ": "pi",
+        "ぷ": "pu",
+        "ぺ": "pe",
+        "ぽ": "po",
+        "ま": "ma",
+        "み": "mi",
+        "む": "mu",
+        "め": "me",
+        "も": "mo",
+        "や": "ya",
+        "ゆ": "yu",
+        "よ": "yo",
+        "ら": "ra",
+        "り": "ri",
+        "る": "ru",
+        "れ": "re",
+        "ろ": "ro",
+        "わ": "wa",
+        "を": "wo",
+        "ん": "n",
+        "ぁ": "a",
+        "ぃ": "i",
+        "ぅ": "u",
+        "ぇ": "e",
+        "ぉ": "o",
+    }
+    digrafos = {
+        "きゃ": "kya",
+        "きゅ": "kyu",
+        "きょ": "kyo",
+        "しゃ": "sha",
+        "しゅ": "shu",
+        "しょ": "sho",
+        "ちゃ": "cha",
+        "ちゅ": "chu",
+        "ちょ": "cho",
+        "にゃ": "nya",
+        "にゅ": "nyu",
+        "にょ": "nyo",
+        "ひゃ": "hya",
+        "ひゅ": "hyu",
+        "ひょ": "hyo",
+        "みゃ": "mya",
+        "みゅ": "myu",
+        "みょ": "myo",
+        "りゃ": "rya",
+        "りゅ": "ryu",
+        "りょ": "ryo",
+        "ぎゃ": "gya",
+        "ぎゅ": "gyu",
+        "ぎょ": "gyo",
+        "じゃ": "ja",
+        "じゅ": "ju",
+        "じょ": "jo",
+        "びゃ": "bya",
+        "びゅ": "byu",
+        "びょ": "byo",
+        "ぴゃ": "pya",
+        "ぴゅ": "pyu",
+        "ぴょ": "pyo",
+        "ふぁ": "fa",
+        "ふぃ": "fi",
+        "ふぇ": "fe",
+        "ふぉ": "fo",
+    }
+    # Katakana -> hiragana (mesma leitura).
+    texto = "".join(chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch for ch in str(texto or ""))
+    saida: list[str] = []
+    indice = 0
+    geminar = False
+    while indice < len(texto):
+        ch = texto[indice]
+        if ch == "っ":
+            geminar = True
+            indice += 1
+            continue
+        if ch == "ー":
+            if saida and saida[-1] and saida[-1][-1] in "aiueo":
+                saida.append(saida[-1][-1])
+            indice += 1
+            continue
+        par = texto[indice : indice + 2]
+        if par in digrafos:
+            silaba = digrafos[par]
+            indice += 2
+        elif ch in base:
+            silaba = base[ch]
+            indice += 1
+        else:
+            saida.append(ch)
+            indice += 1
+            geminar = False
+            continue
+        if geminar and silaba:
+            saida.append("t" if silaba.startswith("ch") else silaba[0])
+            geminar = False
+        saida.append(silaba)
+    return "".join(saida)
+
+
 def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bool:
     """Reconhece tradução intercalada sem marca, com prova de idioma.
 
@@ -408,7 +567,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         original_por_escrita = True
     if idioma_original == alvo:
         return False
-    if original_por_escrita:
+    if original_por_escrita or idioma_original == "ja":
         # Romanização do original (kimi to boku no ai) não é
         # tradução: partículas romanizadas (to/no/de/na...) contam
         # como palavra comum do alvo no detector. Só promove com
@@ -511,7 +670,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                     elif resto.startswith("tch"):
                         resto = resto[1:]
                     achado = re.match(
-                        r"^(?:ch|sh|ts|[bcdfghjkmnprstwy]y?)?[aiueo]|^n(?![aiueoy])",
+                        r"^(?:ch|sh|ts|[bcdfghjkmnprstwyz]y?)?[aiueo]|^n(?![aiueoy])",
                         resto,
                     )
                     if not achado:
@@ -551,14 +710,21 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                 "thats",
                 "whats",
             }
+
             # Só alvo inglês, evidência por par e cobrindo fração
             # dos versos: um "gotta" copiado do original num par
             # só não desativa o filtro da letra romanizada inteira.
+            def _eh_romanizacao(original: str, traducao: str) -> bool:
+                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
+                segunda = re.sub(r"[^a-z]", "", traducao.lower())
+                return bool(leitura) and leitura == segunda
+
             linhas_construcao = sum(
                 1
                 for original, traducao in zip(originais, traducoes, strict=True)
                 if palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
                 and not palavras_construcao & set(re.findall(r"[^\W\d_]+", original.lower()))
+                and not _eh_romanizacao(original, traducao)
             )
             # Dois versos com construção introduzida pela tradução
             # já distinguem do romaji (o resto pode ser verso curto

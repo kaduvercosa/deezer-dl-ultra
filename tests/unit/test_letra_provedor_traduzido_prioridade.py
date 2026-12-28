@@ -1580,3 +1580,19 @@ def test_traducao_inglesa_curta_dois_gotta_promove():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual and candidata.language == "ja+en"
+
+
+def test_romanizado_gotta_maze_nao_vira_traducao():
+    """Devin PR #50: gotta maze no you é leitura de ごったまぜのよう."""
+    real = importlib.reload(servico)
+    assert real._romaji_de_kana("ごったまぜのよう") == "gottamazeno" + "you"
+    pares = [("もういちどあえるよう", "mou ichido aeru you")] * 7 + [
+        ("ごったまぜのよう", "gotta maze no you")
+    ] * 2
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
