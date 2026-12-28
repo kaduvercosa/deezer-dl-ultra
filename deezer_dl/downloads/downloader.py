@@ -2906,6 +2906,50 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         plano.pasta = destino_pasta
 
 
+def _completar_letra_com_qualidade(
+    settings: Settings,
+    cliente: Any,
+    faixa: Faixa,
+    resultado: ResultadoItem,
+    capa_faixa: bytes | None,
+    origem_capa: str,
+    apple_faixa: str,
+    apple_album: str,
+    etapa: Callable[[str], None] | None,
+    *,
+    engine: Any = None,
+    prefetch: dict[str, Any] | None = None,
+    cancelar: threading.Event | None = None,
+) -> str:
+    """Entrega da letra inteira fora do laço, qualidade da tag inclusa.
+
+    A qualidade do COMMENT era lida (mutagen/disco) como argumento
+    do ``asyncio.to_thread`` -- ou seja, no laço de eventos, com o
+    tick da linha viva esperando a leitura. Aqui ela nasce na
+    mesma thread que entrega a letra.
+    """
+    qualidade = (
+        qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
+        if resultado.pulada
+        else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
+    )
+    return _completar_letra(
+        settings,
+        cliente,
+        faixa,
+        resultado.caminho,
+        qualidade,
+        capa_faixa,
+        origem_capa,
+        apple_faixa,
+        apple_album,
+        etapa,
+        engine=engine,
+        prefetch=prefetch,
+        cancelar=cancelar,
+    )
+
+
 async def baixar_plano(
     settings: Settings,
     cliente: Any,
@@ -2957,7 +3001,9 @@ async def baixar_plano(
     inclusive, e é aguardado no cancelamento.
     """
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
-    reservar_destinos(settings, plano)
+    # Reserva varre a pasta e lê tags (mutagen) por faixa: fora do
+    # laço, igual ao download -- lote grande não congela o tick.
+    await asyncio.to_thread(reservar_destinos, settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     # Pipeline de entrega da letra só no paralelo: no sequencial a
     # faixa fecha inteira (áudio -> letra -> Concluído) antes da
@@ -3098,7 +3144,25 @@ async def baixar_plano(
         try:
             from deezer_dl.letras import servico as _servico_letra
 
-            motor_letra, sessao_letra = _servico_letra.criar_motor(settings, cliente)
+            # Sessão HTTP do motor (contexto TLS/certificados) fora
+            # do laço; cancelado no meio, o motor que nascer tarde é
+            # fechado pelo callback -- sessão nunca vaza aberta.
+            tarefa_motor = asyncio.ensure_future(
+                asyncio.to_thread(_servico_letra.criar_motor, settings, cliente)
+            )
+            try:
+                motor_letra, sessao_letra = await asyncio.shield(tarefa_motor)
+            except asyncio.CancelledError:
+
+                def _fechar_motor_tardio(tarefa: asyncio.Task[Any]) -> None:
+                    if not tarefa.cancelled() and tarefa.exception() is None:
+                        motor_tardio, sessao_tardia = tarefa.result()
+                        _servico_letra.fechar_motor(motor_tardio, sessao_tardia)
+
+                tarefa_motor.add_done_callback(_fechar_motor_tardio)
+                raise
+        except asyncio.CancelledError:
+            raise
         except Exception:
             motor_letra, sessao_letra = None, None
     # Pré-busca e entrega com limites próprios: letra pronta nunca
@@ -3147,11 +3211,13 @@ async def baixar_plano(
         caixa = prefetch_caixas[indice]
         try:
             async with semaforo_prefetch:
-                if (
-                    evento_cancelar.is_set()
-                    or caixa["abandonar"].is_set()
-                    or not _precisa_prefetch(indice, faixa)
-                ):
+                # Conferir existente lê DEEZER_ID e saídas de letra
+                # do disco (mutagen): fora do laço, senão cada
+                # pré-busca congelava o tick da linha viva.
+                precisa = not evento_cancelar.is_set() and not caixa["abandonar"].is_set()
+                if precisa:
+                    precisa = await asyncio.to_thread(_precisa_prefetch, indice, faixa)
+                if not precisa:
                     caixa["consulta"].set()
                     return
                 consultas_letra_vivas[:] = [e for e in consultas_letra_vivas if not e.is_set()]
@@ -3238,7 +3304,12 @@ async def baixar_plano(
                 if time.monotonic() >= limite or evento_cancelar.is_set():
                     break
                 await asyncio.sleep(0.05)
-            captura = obter() if caixa is not None and caixa["pronta"].is_set() else None
+            # Leitura direta da caixa: o ``obter()`` espera com
+            # ``Event.wait`` -- certo na thread do worker, bloqueio
+            # desnecessário aqui no laço (pronta já foi conferida).
+            if caixa is not None and caixa["pronta"].is_set():
+                bruta = caixa.get("captura")
+                captura = bruta if isinstance(bruta, dict) and bruta else None
         try:
             await _entregar_letra_inner(
                 resultado, indice, capa_faixa, origem_capa, apple_faixa, apple_album, captura
@@ -3252,16 +3323,11 @@ async def baixar_plano(
         faixa = resultado.faixa
         async with semaforo_entrega:
             resultado.letra_origem = await asyncio.to_thread(
-                _completar_letra,
+                _completar_letra_com_qualidade,
                 settings,
                 cliente,
                 faixa,
-                resultado.caminho,
-                (
-                    qualidade_da_tag(resultado.caminho) or resultado.qualidade_real
-                    if resultado.pulada
-                    else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
-                ),
+                resultado,
                 capa_faixa,
                 origem_capa,
                 apple_faixa,
@@ -3458,7 +3524,12 @@ async def baixar_plano(
         # largada, na ordem do qobuz.
         if antes_do_audio is not None and not dry_run and not evento_cancelar.is_set():
             try:
-                antes_do_audio()
+                # Preparação grava cover.jpg/booklet (disco): fora
+                # do laço, aguardada na mesma ordem de antes.
+                await asyncio.to_thread(antes_do_audio)
+            except asyncio.CancelledError:
+                evento_cancelar.set()
+                raise
             except Exception:
                 pass  # preparação é extra: nunca derruba o download
         try:
@@ -3514,7 +3585,10 @@ async def baixar_plano(
                     tarefa.cancel()
                 raise
         if not dry_run:
-            _pasta_qualidade_real(settings, plano, saida)
+            # Sondar cada arquivo e renomear/mover a pasta é disco
+            # em série: fora do laço (cancelar aqui não interrompe
+            # a movimentação no meio -- ela termina na thread).
+            await asyncio.to_thread(_pasta_qualidade_real, settings, plano, saida)
         return saida
     finally:
         if manipulador_anterior is not None:
@@ -3540,6 +3614,11 @@ async def baixar_plano(
             try:
                 from deezer_dl.letras.servico import fechar_motor
 
-                fechar_motor(motor_letra, sessao_letra)
+                # Fechar a sessão pode esperar o pool de conexões:
+                # fora do laço e blindado -- no cancelamento a
+                # thread termina o fechamento mesmo com o laço
+                # saindo, sem mascarar o CancelledError original.
+                with contextlib.suppress(asyncio.CancelledError):
+                    await asyncio.shield(asyncio.to_thread(fechar_motor, motor_letra, sessao_letra))
             except Exception:
                 pass

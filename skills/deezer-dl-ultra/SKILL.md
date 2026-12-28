@@ -146,6 +146,14 @@ nunca última coluna, substituição apaga todas as físicas), sem
 repetir índice/título da largada/bloco (paralelo só `N esperas`).
 Atalho/JSON/quiet sem viva; compatível ultra-core 0.10.6.
 
+- **Laço sem bloqueio** (2026-12-28): em `baixar_plano`, disco/
+  tags fora do laço via `asyncio.to_thread` (reserva de destinos,
+  motor de letras, existente na pré-busca, qualidade da tag,
+  preparação do álbum, pasta pela qualidade real); capa/letra em
+  fio daemon com prazo/abandono de propósito (cancelar `await`
+  não mata thread), callbacks de terminal no laço na ordem.
+  Teste por thread: `tests/unit/test_asyncio_to_thread_deezer.py`.
+
 ## Ao entregar
 
 Atualize esta skill se arquitetura/comando/comportamento mudar, o
