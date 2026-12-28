@@ -468,6 +468,14 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             "bu",
             "ta",
             "men",
+            # Romanização plausível que também é palavra do alvo:
+            # よう -> you, いん -> in, おん -> on, かん -> can,
+            # なう -> now, 有 -> you.
+            "you",
+            "in",
+            "on",
+            "can",
+            "now",
         }
         tokens = re.findall(r"[^\W\d_]+", " ".join(traducoes).lower())
         evidencia = [t for t in tokens if t in palavras_alvo]

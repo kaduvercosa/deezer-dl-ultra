@@ -1481,3 +1481,20 @@ def test_traducao_vocabulario_repetido_promove():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "pt")
     assert candidata.bilingual and candidata.language == "ja+pt"
+
+
+def test_romanizado_you_nao_vira_traducao_ingles():
+    """Devin PR #50: よう romanizado "you" não é tradução inglesa."""
+    real = importlib.reload(servico)
+    pares = [
+        ("もういちどあえるよう", "mou ichido aeru you"),
+        ("こころがとどくよう", "kokoro ga todoku you"),
+        ("きみがわらえるよう", "kimi ga waraeru you"),
+    ] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
