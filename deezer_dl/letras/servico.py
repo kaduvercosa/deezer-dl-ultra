@@ -504,6 +504,12 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                     return False
                 resto = token
                 while resto:
+                    # Geminação (sokuon): kitto/zutto/ippai/gakkou
+                    # e tcha de matcha são romaji válido.
+                    if len(resto) >= 2 and resto[0] == resto[1] and resto[0] in "bcdfghjkprstz":
+                        resto = resto[1:]
+                    elif resto.startswith("tch"):
+                        resto = resto[1:]
                     achado = re.match(
                         r"^(?:ch|sh|ts|[bcdfghjkmnprstwy]y?)?[aiueo]|^n(?![aiueoy])",
                         resto,

@@ -1512,3 +1512,20 @@ def test_traducao_inglesa_curta_you_promove():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual and candidata.language == "ja+en"
+
+
+def test_romanizado_geminado_kitto_nao_vira_traducao():
+    """Devin PR #50: kitto ... you é romaji, não tradução inglesa."""
+    real = importlib.reload(servico)
+    pares = [
+        ("きっとまたあえるよう", "kitto mata aeru you"),
+        ("こころがとどくよう", "kokoro ga todoku you"),
+        ("きみがわらえるよう", "kimi ga waraeru you"),
+    ] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
