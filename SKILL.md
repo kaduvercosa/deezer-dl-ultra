@@ -393,3 +393,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_async_rede_deezer.py`,
   `tests/unit/test_async_pools_subprocessos.py` e
   `tests/unit/test_async_orquestracao_retroativos.py`.
+- 2026-12-28: `shutil.rmtree` fora do programa -- em thread
+  trava no a-Shell (download congelado limpando a pasta
+  temporária da letra; lixeira automática também roda em
+  fio). Limpeza recursiva arquivo por arquivo em
+  `deezer_dl/nucleo/arquivos.py` (`apagar_arvore`, symlink
+  nunca seguido); teste de varredura em
+  `tests/unit/test_rmtree_thread_ashell.py`. Sem publicar.

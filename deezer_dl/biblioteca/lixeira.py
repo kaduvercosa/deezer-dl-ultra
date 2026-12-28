@@ -51,6 +51,8 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 
+from deezer_dl.nucleo.arquivos import apagar_arvore
+
 __all__ = [
     "ENV_LIXEIRA",
     "GRACA_SEGUNDOS",
@@ -264,7 +266,7 @@ def _apagar(entrada: _Entrada, agora: float | None = None) -> bool:
     if os.path.islink(entrada.caminho) or not os.path.isdir(entrada.caminho):
         os.unlink(entrada.caminho)
     else:
-        shutil.rmtree(entrada.caminho)
+        apagar_arvore(entrada.caminho)
     return True
 
 

@@ -57,6 +57,10 @@ instalado conhece.
   7d, teto 1024MB, graça 1h, throttle 24h, env
   `ULTRA_TRASH_AUTO_CLEAN`); dl/fila/retry/doctor/cleanup, dry-run
   nunca apaga, superfícies silenciosas sem linha solta.
+  Limpeza recursiva sem `shutil.rmtree` (em thread trava no
+  a-Shell): `deezer_dl/nucleo/arquivos.py` apaga arquivo por
+  arquivo, symlink nunca seguido -- vale p/ lixeira e p/ a
+  pasta temporária da letra.
 - **DRM**: detectado, para com motivo claro, sem contorno e sem derrubar o
   restante legítimo do lote. Headers de diagnóstico só por allowlist
   sanitizada, sem URL assinada nem segredo.
