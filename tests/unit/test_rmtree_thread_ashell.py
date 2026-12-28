@@ -1,0 +1,138 @@
+"""``shutil.rmtree`` em thread trava no a-Shell: fora do programa.
+
+Caso do Eduardo (2026-12-28): download parado em
+``[01/02] Baixando: TOGETHER`` e o registro de travamento mostrando
+o fio da letra parado no ``shutil.rmtree`` da pasta temporária
+(``letras/servico.py``). O qobuz já evitava essa chamada em thread;
+o deezer fazia exatamente ela -- na limpeza tardia da letra, no
+fecho da busca e na lixeira automática (que roda em fio pelo
+``em_fio`` do doctor). A limpeza agora é arquivo por arquivo
+(``deezer_dl/nucleo/arquivos.py``) e este teste impede o retorno.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+from pathlib import Path
+
+import pytest
+
+from deezer_dl.nucleo import arquivos
+from deezer_dl.nucleo.arquivos import apagar_arvore
+
+RAIZ = Path(__file__).resolve().parents[2]
+
+
+def test_nenhum_rmtree_no_programa():
+    ofensores = []
+    for caminho in sorted((RAIZ / "deezer_dl").rglob("*.py")):
+        texto = caminho.read_text(encoding="utf-8")
+        for numero, linha in enumerate(texto.splitlines(), 1):
+            codigo = linha.split("#", 1)[0]
+            if "shutil.rmtree(" in codigo or "from shutil import" in codigo and "rmtree" in codigo:
+                ofensores.append(f"{caminho.relative_to(RAIZ)}:{numero}: {linha.strip()}")
+    assert ofensores == []
+
+
+def test_apaga_arvore_aninhada(tmp_path):
+    pasta = tmp_path / "tmp-letra"
+    (pasta / "sub" / "funda").mkdir(parents=True)
+    (pasta / "faixa.flac").write_bytes(b"x" * 10)
+    (pasta / "sub" / "faixa.lrc").write_text("[00:01.00]oi", encoding="utf-8")
+    (pasta / "sub" / "funda" / "faixa.ttml").write_text("<tt/>", encoding="utf-8")
+    apagar_arvore(str(pasta))
+    assert not pasta.exists()
+
+
+def test_apaga_arquivo_e_pasta_vazia(tmp_path):
+    arquivo = tmp_path / "solto.bin"
+    arquivo.write_bytes(b"x")
+    apagar_arvore(str(arquivo))
+    assert not arquivo.exists()
+    vazia = tmp_path / "vazia"
+    vazia.mkdir()
+    apagar_arvore(str(vazia))
+    assert not vazia.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink sem privilégio no Windows do CI")
+def test_symlink_nunca_e_seguido(tmp_path):
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / "segredo.bin").write_bytes(b"s")
+    pasta = tmp_path / "tmp-letra"
+    pasta.mkdir()
+    (pasta / "link-pasta").symlink_to(fora)
+    (pasta / "link-arquivo").symlink_to(fora / "segredo.bin")
+    apagar_arvore(str(pasta))
+    assert not pasta.exists()
+    assert (fora / "segredo.bin").read_bytes() == b"s"
+    # A própria raiz sendo symlink: apaga só o link.
+    link = tmp_path / "link-raiz"
+    link.symlink_to(fora)
+    apagar_arvore(str(link))
+    assert not link.exists() and (fora / "segredo.bin").exists()
+
+
+def test_inexistente_ignora_ou_levanta(tmp_path):
+    apagar_arvore(str(tmp_path / "nada"), ignorar_erros=True)
+    with pytest.raises(OSError):
+        apagar_arvore(str(tmp_path / "nada"))
+
+
+def test_erro_num_arquivo_nao_para_os_outros_e_levanta(tmp_path, monkeypatch):
+    pasta = tmp_path / "tmp-letra"
+    pasta.mkdir()
+    (pasta / "a.bin").write_bytes(b"a")
+    (pasta / "b.bin").write_bytes(b"b")
+    unlink_real = os.unlink
+
+    def unlink_falho(caminho, *args, **kwargs):
+        if os.path.basename(str(caminho)) == "a.bin":
+            raise OSError("sem permissão")
+        return unlink_real(caminho, *args, **kwargs)
+
+    monkeypatch.setattr(arquivos.os, "unlink", unlink_falho)
+    with pytest.raises(OSError, match="sem permissão"):
+        apagar_arvore(str(pasta))
+    # O outro arquivo saiu mesmo com o erro; a pasta fica com o resto.
+    assert not (pasta / "b.bin").exists()
+    assert (pasta / "a.bin").exists()
+    # Ignorando erros, nada levanta (limpeza de temporário).
+    apagar_arvore(str(pasta), ignorar_erros=True)
+    assert (pasta / "a.bin").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="corrida dir_fd/O_NOFOLLOW é do caminho Unix/a-Shell")
+def test_corrida_troca_pasta_por_symlink_nao_sai_da_arvore(tmp_path, monkeypatch):
+    # Apontamento do Devin (PR #55): outro processo troca uma pasta
+    # já verificada por symlink p/ fora durante a varredura; a
+    # limpeza não pode apagar nada fora da árvore.
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / "segredo.bin").write_bytes(b"s")
+    pasta = tmp_path / "lixeira"
+    sub = pasta / "sub"
+    sub.mkdir(parents=True)
+    (sub / "dentro.bin").write_bytes(b"d")
+    (pasta / "irmao.bin").write_bytes(b"i")
+    scandir_real = os.scandir
+    trocou = {"feito": False}
+
+    def scandir_com_troca(alvo):
+        resultado = scandir_real(alvo)
+        entradas = list(resultado)
+        resultado.close()
+        if not trocou["feito"] and any(e.name == "sub" for e in entradas):
+            trocou["feito"] = True
+            sub.rename(pasta / "sub-real")
+            sub.symlink_to(fora)
+        return contextlib.nullcontext(iter(entradas))
+
+    monkeypatch.setattr(arquivos.os, "scandir", scandir_com_troca)
+    with pytest.raises(OSError):
+        apagar_arvore(str(pasta))
+    assert trocou["feito"]
+    assert (fora / "segredo.bin").read_bytes() == b"s"  # fora intacto
+    assert not (pasta / "irmao.bin").exists()  # irmão saiu mesmo assim

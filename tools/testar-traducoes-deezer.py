@@ -139,9 +139,7 @@ def _resumo_linhas(linhas: list) -> dict:
     traduzidas = sum(
         1 for linha in normalizadas if linha["traducao"] and linha["traducao"] != linha["original"]
     )
-    iguais = sum(
-        1 for linha in normalizadas if linha["traducao"] and linha["traducao"] == linha["original"]
-    )
+    iguais = sum(1 for linha in normalizadas if linha["traducao"] and linha["traducao"] == linha["original"])
     vazias = sum(1 for linha in normalizadas if not linha["traducao"])
     com_tempo = [linha["ms"] for linha in normalizadas if linha["ms"] is not None]
     return {
@@ -222,9 +220,7 @@ def graphql_cru(cliente, faixa_id: str, idioma: str | None) -> dict:
     except ValueError:
         return {"erro": "resposta não-JSON", "gasto": gasto}
     if isinstance(dados, dict) and dados.get("errors"):
-        tipos = sorted(
-            {str(e.get("message") or "")[:60] for e in dados["errors"] if isinstance(e, dict)}
-        )
+        tipos = sorted({str(e.get("message") or "")[:60] for e in dados["errors"] if isinstance(e, dict)})
         return {"erro": "GraphQL: " + "; ".join(tipos), "gasto": gasto}
     track = ((dados.get("data") or {}).get("track") or {}) if isinstance(dados, dict) else {}
     letra = track.get("lyrics") if isinstance(track, dict) else None
@@ -306,9 +302,7 @@ def _campos_seguros(obj) -> dict:
             if "://" in texto and ("token" in texto.lower() or "signature" in texto.lower()):
                 continue
             saida[str(chave)] = valor
-        elif isinstance(valor, (list, tuple)) and all(
-            isinstance(v, (str, int, float, bool)) for v in valor
-        ):
+        elif isinstance(valor, (list, tuple)) and all(isinstance(v, (str, int, float, bool)) for v in valor):
             saida[str(chave)] = list(valor)
     return saida
 
@@ -391,8 +385,7 @@ def resolver_faixas(cliente, entradas: list[str], limite: int) -> list:
 
 def links_navegador(faixa) -> dict[str, str]:
     links = {
-        "Faixa no Deezer": getattr(faixa, "link", "")
-        or f"https://www.deezer.com/track/{faixa.id}",
+        "Faixa no Deezer": getattr(faixa, "link", "") or f"https://www.deezer.com/track/{faixa.id}",
     }
     if getattr(faixa, "album_id", ""):
         links["Álbum no Deezer"] = getattr(faixa, "album_link", "") or (
@@ -403,9 +396,7 @@ def links_navegador(faixa) -> dict[str, str]:
             f"https://www.deezer.com/artist/{faixa.artista_id}"
         )
     if getattr(faixa, "playlist_id", ""):
-        links["Playlist no Deezer"] = (
-            f"https://www.deezer.com/playlist/{faixa.playlist_id}"
-        )
+        links["Playlist no Deezer"] = f"https://www.deezer.com/playlist/{faixa.playlist_id}"
     return links
 
 
@@ -426,9 +417,7 @@ def metadados(faixa) -> list[tuple[str, str]]:
     if g("disco"):
         disco = str(g("disco")) + (f"/{g('total_discos')}" if g("total_discos") else "")
     creditos = "; ".join(
-        f"{papel}: {', '.join(nomes)}"
-        for papel, nomes in (g("creditos") or {}).items()
-        if nomes
+        f"{papel}: {', '.join(nomes)}" for papel, nomes in (g("creditos") or {}).items() if nomes
     )
     explicita = g("explicita", None)
     campos = [
@@ -476,9 +465,7 @@ def _nome_arquivo(texto: str) -> str:
 def _secao_html(titulo: str, linhas: list[tuple[str, str]]) -> str:
     if not linhas:
         return ""
-    itens = "".join(
-        f"<tr><th>{html.escape(r)}</th><td>{html.escape(v)}</td></tr>" for r, v in linhas
-    )
+    itens = "".join(f"<tr><th>{html.escape(r)}</th><td>{html.escape(v)}</td></tr>" for r, v in linhas)
     return f"<h3>{html.escape(titulo)}</h3><table>{itens}</table>"
 
 
@@ -499,8 +486,7 @@ def gerar_html(relatorios: list[dict], config: list[tuple[str, str]]) -> str:
         faixa = rel["faixa"]
         partes.append(f"<h2>{html.escape(faixa.artista)} — {html.escape(faixa.titulo)}</h2>")
         links = "".join(
-            f"<li><a href='{html.escape(url, quote=True)}'>{html.escape(rotulo)}</a>: "
-            f"{html.escape(url)}</li>"
+            f"<li><a href='{html.escape(url, quote=True)}'>{html.escape(rotulo)}</a>: {html.escape(url)}</li>"
             for rotulo, url in rel["links"].items()
         )
         partes.append(f"<h3>Links pro navegador</h3><ul>{links}</ul>")
@@ -508,14 +494,10 @@ def gerar_html(relatorios: list[dict], config: list[tuple[str, str]]) -> str:
         partes.append(_secao_html("Resultado", rel["resultado"]))
         if rel.get("lrc"):
             partes.append(
-                "<h3>LRC bilíngue formado (Deezer GraphQL)</h3>"
-                f"<pre>{html.escape(rel['lrc'])}</pre>"
+                f"<h3>LRC bilíngue formado (Deezer GraphQL)</h3><pre>{html.escape(rel['lrc'])}</pre>"
             )
         if rel.get("lrc_vencedor"):
-            partes.append(
-                "<h3>LRC da cascata vencedora</h3>"
-                f"<pre>{html.escape(rel['lrc_vencedor'])}</pre>"
-            )
+            partes.append(f"<h3>LRC da cascata vencedora</h3><pre>{html.escape(rel['lrc_vencedor'])}</pre>")
     partes.append("</body></html>")
     return "\n".join(partes)
 
@@ -584,8 +566,7 @@ def main() -> int:
         ("lyrics_ttml", str(getattr(settings, "lyrics_ttml", "?"))),
         (
             "prioridade",
-            "Deezer traduzido > externo traduzido > Deezer sincronizada "
-            "> outros sincronizada > Google",
+            "Deezer traduzido > externo traduzido > Deezer sincronizada > outros sincronizada > Google",
         ),
     ]
     print("Config de letra na sua instalação:")
@@ -721,7 +702,9 @@ def main() -> int:
 
         tem_traducao_deezer = bool(com.get("traduzidas"))
         if tem_traducao_deezer and not prog.get("bilingue"):
-            veredito = "tradução EXISTE no Deezer, mas o programa não entrega bilíngue (instalação sem a correção?)"
+            veredito = (
+                "tradução EXISTE no Deezer, mas o programa não entrega bilíngue (instalação sem a correção?)"
+            )
         elif tem_traducao_deezer:
             veredito = "tradução do Deezer vindo e entregue bilíngue ✓"
         elif casc and casc.get("bilingue"):

@@ -2,6 +2,20 @@
 
 ## Em desenvolvimento
 
+- Download travado no a-Shell pelo `shutil.rmtree` em thread
+  (sem lançamento): a limpeza da pasta temporária da letra
+  (fecho da busca e limpeza tardia do fio abandonado) e a
+  lixeira automática (que roda em fio no doctor) chamavam
+  `shutil.rmtree`, que pode travar dentro de thread no
+  a-Shell/iOS -- o fio ficava parado na chamada e o terminal
+  congelava em `[01/02] Baixando: ...`. Limpeza recursiva
+  agora é arquivo por arquivo em
+  `deezer_dl/nucleo/arquivos.py` (`apagar_arvore`, symlink
+  nunca seguido, erro parcial levanta p/ a lixeira contar a
+  entrada como erro e é ignorado na limpeza de temporário);
+  nenhum `rmtree` resta no programa, com teste de varredura
+  em `tests/unit/test_rmtree_thread_ashell.py`.
+
 - Arquitetura async completa, igual qobuz/tidal (sem lançamento):
   rede/download/comandos de ponta a ponta sem bloquear o laço.
   Cliente/gateway com `httpx.AsyncClient` (catálogo gateway/
