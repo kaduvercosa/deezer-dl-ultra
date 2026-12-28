@@ -2966,6 +2966,33 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     return dados
 
 
+def _gravar_cover_jpg(pasta: str, capa: bytes, origem_capa: str) -> str:
+    """Grava/substitui ``cover.jpg`` atomicamente; devolve origem.
+
+    Apple provada substitui capa diferente; fallback Deezer nunca
+    rebaixa existente diferente. Falha de escrita preserva os bytes
+    originais (temporário + replace do núcleo, devin PR #57).
+    """
+    destino = os.path.join(pasta, "cover.jpg")
+    try:
+        existente = b""
+        if os.path.isfile(destino):
+            with open(destino, "rb") as fh:
+                existente = fh.read()
+        if existente == capa:
+            return origem_capa or "Deezer"
+        if existente and not (origem_capa or "").lower().startswith("apple"):
+            return ""
+        os.makedirs(pasta, exist_ok=True)
+        from ultra_core.auxiliares.arquivos import atomic_writer
+
+        with atomic_writer(destino, "wb") as fh:
+            fh.write(capa)
+        return origem_capa or "Deezer"
+    except OSError:
+        return ""
+
+
 def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     """Grava ``cover.jpg`` e o Tracklist antes do áudio (ordem do qobuz).
 
@@ -2978,25 +3005,19 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     """
     if plano.tipo_destino != "album" or not plano.faixas:
         return "", ""
+    # Faixa avulsa Hi-Res já na variante etiquetada: preparo mora
+    # na pasta real do áudio, sem criar pasta sem etiqueta com
+    # Tracklist duplicado (devin PR #57).
+    destinos = [d for d in plano.destinos.values() if d]
+    if destinos and all(os.path.isfile(d) for d in destinos):
+        comum = os.path.commonpath([os.path.dirname(d) for d in destinos])
+        if comum != plano.pasta and os.path.basename(comum).startswith(os.path.basename(plano.pasta)):
+            plano.pasta = comum
     origem = ""
     capa, origem_capa = next(iter(plano.capas.values()), (None, ""))
     capa = next(iter(plano.capas_salvas.values()), None) or capa
-    destino = os.path.join(plano.pasta, "cover.jpg")
     if capa and settings.save_cover_file:
-        try:
-            existente = b""
-            if os.path.isfile(destino):
-                with open(destino, "rb") as fh:
-                    existente = fh.read()
-            if existente == capa:
-                origem = origem_capa or "Deezer"
-            elif not existente or (origem_capa or "").lower().startswith("apple"):
-                os.makedirs(plano.pasta, exist_ok=True)
-                with open(destino, "wb") as fh:
-                    fh.write(capa)
-                origem = origem_capa or "Deezer"
-        except OSError:
-            pass
+        origem = _gravar_cover_jpg(plano.pasta, capa, origem_capa)
     # Provisório de escopo menor (faixa avulsa cancelada) não pode
     # virar o Tracklist do álbum inteiro: sai p/ o gerador criar o
     # do plano atual. Só arquivo com a marca ``pedida`` é removido.
@@ -3183,14 +3204,11 @@ def gravar_capa_e_sentinela(
         return
     capa_salva = next(iter(plano.capas_salvas.values()), None) or capa
     if capa_salva and settings.save_cover_file:
-        try:
-            os.makedirs(plano.pasta, exist_ok=True)
-            destino = os.path.join(plano.pasta, "cover.jpg")
-            if not os.path.isfile(destino):
-                with open(destino, "wb") as fh:
-                    fh.write(capa_salva)
-        except OSError:
-            pass
+        # Mesma política do preparo também no fecho: capa Apple que
+        # chegou depois do preparo substitui a antiga; fallback
+        # Deezer não rebaixa (devin PR #57).
+        _origem_fecho = next((o for _b, o in plano.capas.values() if o), "")
+        _gravar_cover_jpg(plano.pasta, capa_salva, _origem_fecho)
     _remover_provisorio_de_escopo_menor(settings, plano)
     _gerar_booklet(settings, plano, resultados)
     _corrigir_qualidade_booklet(plano, resultados)
@@ -4127,7 +4145,10 @@ async def baixar_plano(
             except asyncio.CancelledError:
                 evento_cancelar.set()
                 raise
-        if futuro_capas is not None and not futuro_capas.done() and _vai_baixar_audio:
+        _esperar_capa_preparo = _vai_baixar_audio or (
+            settings.save_cover_file and plano.tipo_destino == "album"
+        )
+        if futuro_capas is not None and not futuro_capas.done() and _esperar_capa_preparo:
             # Capa primeiro, informação primeiro: etapa Capa do
             # primeiro item (Atalho/linha viva, sem poluir) e espera
             # nomeada com prazo -- falha/demora da capa não trava o

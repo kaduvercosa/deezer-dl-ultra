@@ -281,3 +281,36 @@ def test_no_credits_nao_apaga_provisorio_de_escopo_menor(tmp_path):
     texto = open(avulsa.booklet, encoding="utf-8").read()
     assert "[01] Um" in texto and "[02] Dois" in texto
     assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto
+
+
+def test_cover_apple_atomico_e_fecho_substitui_antiga(tmp_path, monkeypatch):
+    """Devin PR #57: falha preserva original; Apple tardia substitui."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    os.makedirs(plano.pasta)
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    with open(destino, "wb") as fh:
+        fh.write(b"original")
+    # Fecho com Apple tardia substitui a capa Deezer antiga.
+    resultado = dl.ResultadoItem(faixa=plano.faixas[0], caminho=plano.destinos[0])
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"apple-nova", sentinela=False)
+    assert open(destino, "rb").read() == b"apple-nova"
+    # Fallback Deezer no fecho não rebaixa.
+    plano.capas = {"a1": (b"deezer", "Deezer")}
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"deezer", sentinela=False)
+    assert open(destino, "rb").read() == b"apple-nova"
+
+
+def test_preparo_avulsa_hires_na_variante_etiquetada(tmp_path):
+    """Devin PR #57: sem pasta sem etiqueta duplicada."""
+    settings = Settings(directory=str(tmp_path), quality=3, check_storage=False)
+    plano = _plano(tmp_path)
+    variante = str(tmp_path / "Disco [FLAC 24／96]")
+    os.makedirs(variante)
+    plano.destinos = {0: os.path.join(variante, "01. Um.flac")}
+    open(plano.destinos[0], "wb").close()
+    origem, booklet = dl.preparar_album(settings, plano)
+    assert plano.pasta == variante
+    assert origem == "Apple" and booklet.endswith("Tracklist.txt")
+    assert os.path.isfile(os.path.join(variante, "cover.jpg"))
+    assert not os.path.exists(str(tmp_path / "Disco"))
