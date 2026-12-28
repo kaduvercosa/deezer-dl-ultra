@@ -233,28 +233,57 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
 
 def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float | None) -> Any:
-    """Nativa detalhada com idioma alvo e teto da fonte.
+    """Nativa detalhada com idioma alvo e prazo absoluto da fonte.
 
     Cliente antigo/dublê sem ``idioma``/``prazo_s`` segue chamado
-    só com o ID; o cliente real limita JWT+GraphQL+fallback ao
-    orçamento da fonte (15s), reservando externos/Google.
+    só com o ID. Com prazo, a chamada roda em fio daemon e quem
+    chama retoma no vencimento mesmo se transporte, limitador ou
+    autenticação bloquearem: resultado tardio é descartado e não
+    come o tempo dos provedores externos/Google.
     """
-    import inspect
+    if prazo_s is not None and prazo_s <= 0:
+        return "", False, False, ()
 
-    detalhada = getattr(cliente, "buscar_letra_detalhada", None)
-    if not callable(detalhada):
-        texto, sincronizada = cliente.buscar_letra(faixa_id)
-        return texto, sincronizada, False
-    try:
-        parametros = inspect.signature(detalhada).parameters
-    except (TypeError, ValueError):
-        return detalhada(faixa_id)
-    kwargs: dict[str, Any] = {}
-    if "idioma" in parametros or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
-        kwargs["idioma"] = idioma
-    if "prazo_s" in parametros or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
-        kwargs["prazo_s"] = prazo_s
-    return detalhada(faixa_id, **kwargs)
+    def executar() -> Any:
+        import inspect
+
+        detalhada = getattr(cliente, "buscar_letra_detalhada", None)
+        if not callable(detalhada):
+            texto, sincronizada = cliente.buscar_letra(faixa_id)
+            return texto, sincronizada, False
+        try:
+            parametros = inspect.signature(detalhada).parameters
+        except (TypeError, ValueError):
+            return detalhada(faixa_id)
+        kwargs: dict[str, Any] = {}
+        if "idioma" in parametros or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()
+        ):
+            kwargs["idioma"] = idioma
+        if "prazo_s" in parametros or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()
+        ):
+            kwargs["prazo_s"] = prazo_s
+        return detalhada(faixa_id, **kwargs)
+
+    if prazo_s is None:
+        return executar()
+    caixa: dict[str, Any] = {}
+
+    def alvo() -> None:
+        try:
+            caixa["resultado"] = executar()
+        except BaseException as exc:  # repassa no fio chamador
+            caixa["erro"] = exc
+
+    fio = threading.Thread(target=alvo, name="dzdl-letra-nativa-fonte", daemon=True)
+    fio.start()
+    fio.join(max(0.0, float(prazo_s)))
+    if fio.is_alive():
+        return "", False, False, ()
+    if "erro" in caixa:
+        raise caixa["erro"]
+    return caixa.get("resultado", ("", False, False, ()))
 
 
 def _prazo_restante_fonte() -> float | None:
@@ -274,27 +303,137 @@ def _prazo_restante_fonte() -> float | None:
     return max(0.0, float(restante))
 
 
-def _texto_bilingue_intercalado(texto: str) -> bool:
-    """Texto já bilíngue (original+tradução no mesmo timestamp)?
+def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bool:
+    """Reconhece tradução intercalada sem marca, com prova de idioma.
 
-    Provedor externo pode entregar a tradução intercalada sem a
-    marca ``bilingual``: sem reconhecer, ela perdia p/ a reserva
-    nativa sem tradução e o Google traduzia por cima. Prova forte:
-    maioria dos timestamps com 2+ linhas distintas (refrão/dueto
-    isolado não conta).
+    Horário repetido sozinho não prova tradução: dueto monolíngue
+    também tem duas vozes no mesmo início. Só promove quando a
+    maioria dos timestamps traz exatamente original+segunda linha,
+    a detecção forte separa os idiomas e a segunda linha está no
+    idioma alvo. Ao promover, pareia original/tradução na
+    estruturada (preservando tempos/palavras do original), para o
+    TTML vincular a tradução em vez de gravá-la como verso.
     """
+    import dataclasses
     import re
-    from collections import defaultdict
 
-    por_tempo: dict[str, set[str]] = defaultdict(set)
-    for linha in (texto or "").splitlines():
-        achado = re.match(r"^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", linha.strip())
-        if achado and achado.group(2).strip():
-            por_tempo[achado.group(1)].add(achado.group(2).strip())
-    if len(por_tempo) < 3:
+    alvo = str(idioma_alvo_texto or "").strip().lower().replace("_", "-").split("-")[0]
+    if not alvo or getattr(candidata, "bilingual", False):
         return False
-    duplicados = sum(1 for linhas in por_tempo.values() if len(linhas) >= 2)
-    return duplicados >= 3 and duplicados * 5 >= len(por_tempo) * 3
+    estruturada = getattr(candidata, "estruturada", None)
+    if estruturada is not None and (
+        getattr(estruturada, "bilingue", False)
+        or any(getattr(linha, "traducao", None) for linha in getattr(estruturada, "linhas", ()) or ())
+    ):
+        return False
+    por_tempo: dict[int, list[str]] = {}
+    ordem: list[int] = []
+    for bruta in str(getattr(candidata, "text", "") or "").splitlines():
+        achado = re.match(r"^\[(\d+):(\d{2})(?:\.(\d{1,3}))?\](.*)$", bruta.strip())
+        if not achado:
+            continue
+        ms = (
+            int(achado.group(1)) * 60000
+            + int(achado.group(2)) * 1000
+            + int((achado.group(3) or "0").ljust(3, "0"))
+        )
+        # Sincronia por palavra não entra no texto visível.
+        texto = re.sub(r"<\d+:\d{2}(?:\.\d{1,3})?>", "", achado.group(4)).strip()
+        texto = " ".join(texto.split())
+        if not texto:
+            continue
+        if ms not in por_tempo:
+            por_tempo[ms] = []
+            ordem.append(ms)
+        por_tempo[ms].append(texto)
+    if len(ordem) < 3:
+        return False
+    pares = [
+        ms
+        for ms in ordem
+        if len(por_tempo[ms]) == 2 and por_tempo[ms][0].casefold() != por_tempo[ms][1].casefold()
+    ]
+    if len(pares) < 3 or len(pares) * 5 < len(ordem) * 3:
+        return False
+    originais = [por_tempo[ms][0] for ms in pares]
+    traducoes = [por_tempo[ms][1] for ms in pares]
+    try:
+        from ultra_core.letras.mxm_traducao import MIN_EVIDENCIA_IDIOMA, detect_language
+
+        idioma_original, evidencia_original = detect_language(originais)
+        idioma_traducao, evidencia_traducao = detect_language(traducoes)
+    except Exception:
+        return False
+    if (
+        not idioma_original
+        or idioma_original == alvo
+        or idioma_traducao != alvo
+        or evidencia_original < MIN_EVIDENCIA_IDIOMA
+        or evidencia_traducao < MIN_EVIDENCIA_IDIOMA
+    ):
+        return False
+    try:
+        from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+        if estruturada is not None:
+            existentes = list(getattr(estruturada, "linhas", ()) or ())
+            achatadas = [(ms, texto) for ms in ordem for texto in por_tempo[ms]]
+            if len(existentes) != len(achatadas) or any(
+                getattr(linha, "inicio_ms", None) != ms
+                or " ".join(str(getattr(linha, "texto", "") or "").split()) != texto
+                for linha, (ms, texto) in zip(existentes, achatadas, strict=True)
+            ):
+                return False
+            novas: list[Any] = []
+            indice = 0
+            for ms in ordem:
+                primeira = existentes[indice]
+                indice += 1
+                if ms in pares:
+                    segunda = existentes[indice]
+                    indice += 1
+                    novas.append(
+                        dataclasses.replace(
+                            primeira,
+                            traducao=por_tempo[ms][1],
+                            fim_ms=getattr(primeira, "fim_ms", None) or getattr(segunda, "fim_ms", None),
+                        )
+                    )
+                else:
+                    # Timestamp sem par inequívoco: mantém os versos
+                    # como originais, sem inventar tradução.
+                    novas.append(primeira)
+                    for _extra in por_tempo[ms][1:]:
+                        novas.append(existentes[indice])
+                        indice += 1
+            candidata.estruturada = dataclasses.replace(
+                estruturada,
+                linhas=tuple(novas),
+                idioma_original=idioma_original,
+                idioma_traducao=alvo,
+                tipo_traducao="humana",
+                traducao_completa=True,
+            )
+        else:
+            linhas: list[Any] = []
+            for ms in ordem:
+                if ms in pares:
+                    linhas.append(LinhaLetra(texto=por_tempo[ms][0], inicio_ms=ms, traducao=por_tempo[ms][1]))
+                else:
+                    linhas.extend(LinhaLetra(texto=texto, inicio_ms=ms) for texto in por_tempo[ms])
+            candidata.estruturada = LetraEstruturada(
+                linhas=tuple(linhas),
+                idioma_original=idioma_original,
+                idioma_traducao=alvo,
+                tipo_traducao="humana",
+                traducao_completa=True,
+            )
+    except Exception:
+        return False
+    candidata.bilingual = True
+    candidata.translation_kind = "humana"
+    candidata.language = f"{idioma_original}+{alvo}"
+    return True
 
 
 class MotorLetras(LyricsEngine):
@@ -370,17 +509,14 @@ class MotorLetras(LyricsEngine):
             raise
         if candidata is None and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
-        if (
-            candidata is not None
-            and provider_name != "_provider_deezer"
-            and not getattr(candidata, "bilingual", False)
-            and _texto_bilingue_intercalado(getattr(candidata, "text", "") or "")
-        ):
-            # Tradução intercalada sem marca do provedor: é humana
-            # bilíngue p/ prioridade/rótulo, e o Google não entra.
-            candidata.bilingual = True
-            if not str(getattr(candidata, "translation_kind", "") or "").strip():
-                candidata.translation_kind = "humana"
+        if candidata is not None and provider_name != "_provider_deezer":
+            # Tradução intercalada sem marca só vira humana com
+            # prova de idioma + pares estruturados p/ TTML; dueto
+            # monolíngue não sobrescreve tradução genuína.
+            _promover_bilingue_intercalado(
+                candidata,
+                str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or ""),
+            )
         return candidata
 
     def _acao_da_candidata(
@@ -463,7 +599,9 @@ class MotorLetras(LyricsEngine):
             try:
                 # Idioma alvo no GraphQL (lineTranslated) e teto da
                 # fonte: nativa não come externos/Google dos 45s.
-                idioma = str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or "pt")
+                # Idioma efetivo já vem de opcoes(): vazio só com
+                # automática desligada, e aí tradução não é pedida.
+                idioma = str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or "")
                 prazo = _prazo_restante_fonte()
                 if prazo is None:
                     prazo = float(LYRICS_NETWORK_BUDGET)
@@ -2211,7 +2349,7 @@ def completar_letra(
                         caixa_nativa["resultado"] = _chamar_nativa(
                             cliente,
                             faixa.id,
-                            idioma=idioma_alvo(settings) or "pt",
+                            idioma=idioma_alvo(settings),
                             prazo_s=min(
                                 float(LYRICS_NETWORK_BUDGET),
                                 max(0.0, prazo - time.monotonic()),

@@ -852,7 +852,11 @@ def test_integracao_lrcred_bilingue_sem_marca_vence_reserva(tmp_path, monkeypatc
         "_com_traducao_automatica",
         lambda self, c, b=None: chamadas_google.append(c.source) or c,
     )
-    texto = "\n".join(f"[00:{i:02d}.00]Hello lrcred {i}\n[00:{i:02d}.00]Olá lrcred {i}" for i in range(1, 9))
+    texto = "\n".join(
+        f"[00:{i:02d}.00]I love you and I need you tonight {i}\n"
+        f"[00:{i:02d}.00]Eu te amo e eu preciso de você esta noite {i}"
+        for i in range(1, 9)
+    )
     settings = Settings()
     caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem="Deezer · sincronizada · EN · lrc/embutida")
     motor = _motor_todos(real, settings, _candidata(texto, "LrcRed"))  # sem marca
@@ -960,3 +964,183 @@ def test_graphql_accept_language_e_prazo_no_timeout():
     gw2.get_lyrics_graphql("123", idioma="pt-BR\r\nX-Evil: 1", prazo_s=5.0)
     pipe2 = [r for r in pedidos if "pipe.deezer.com" in str(r.url)][-1]
     assert pipe2.headers["accept-language"] == "pt-BR"
+
+
+def test_dueto_monolingue_sem_marca_nao_sobrescreve_deezer_traduzido(tmp_path, monkeypatch):
+    """Horário repetido não é prova de tradução (devin PR #50)."""
+    real = importlib.reload(servico)
+    monkeypatch.setattr(
+        LyricsEngine,
+        "_com_traducao_automatica",
+        lambda self, c, b=None: c,
+    )
+    texto = "\n".join(
+        f"[00:{i:02d}.00]We are the ones who will stay with you {i}\n"
+        f"[00:{i:02d}.00]You are the light in the dark for me {i}"
+        for i in range(1, 9)
+    )
+    settings = Settings()
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE)
+    motor = _motor_todos(real, settings, _candidata(texto, "LrcRed"))  # dueto, sem marca
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(DEEZER_BILINGUE, True),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["source"] == "Deezer" and resultado["bilingual"]
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_bilingue_sem_marca_estruturada_vira_traducao_no_ttml(tmp_path):
+    """Pares promovidos vinculam tradução no TTML (devin PR #50)."""
+    import os
+
+    from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+    real = importlib.reload(servico)
+    originais = [f"I love you and I need you tonight {i}" for i in range(1, 9)]
+    traducoes = [f"Eu te amo e eu preciso de você esta noite {i}" for i in range(1, 9)]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{traducao}"
+        for i, (original, traducao) in enumerate(zip(originais, traducoes, strict=True), 1)
+    )
+    candidata = _candidata(texto, "Unison")  # sem marca, estruturada só original
+    candidata.estruturada = LetraEstruturada(
+        linhas=tuple(
+            LinhaLetra(texto=linha, inicio_ms=i * 1000)
+            for i, par in enumerate(zip(originais, traducoes, strict=True), 1)
+            for linha in par
+        ),
+        idioma_original="en",
+    )
+    settings = Settings(lyrics_format="ttml", lyrics_location="arquivo")
+    caminho = _arquivo(tmp_path)
+    motor = _motor_todos(real, settings, candidata)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["source"] == "Unison" and resultado["bilingual"]
+    with open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8") as fh:
+        ttml = fh.read()
+    assert "<ttm:translation" in ttml and 'for="L1"' in ttml
+    assert traducoes[0] in ttml
+    # Tradução não aparece como verso original duplicado no corpo.
+    corpo = ttml.split("</metadata>", 1)[-1]
+    assert traducoes[0] not in corpo
+
+
+def test_idioma_vazio_auto_desligada_nao_pede_traducao_nativa(tmp_path):
+    """Vazio + automática desligada: nativa só original (devin #50)."""
+    real = importlib.reload(servico)
+    chamadas = []
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra_detalhada(self, faixa_id, idioma=None, prazo_s=None):
+            chamadas.append(idioma)
+            return SYNC_SEM, True, False, ()
+
+        def buscar_letra(self, faixa_id):
+            return SYNC_SEM, True
+
+    settings = Settings(lyrics_translation_lang="", lyrics_auto_translation=False)
+    caminho = _arquivo(tmp_path)
+    motor = _motor_todos(real, settings, None)
+    resultado = real.completar_letra(settings, _faixa(), caminho, cliente=Cliente(), engine=motor, force=True)
+    assert chamadas and chamadas[0] == ""
+    assert resultado["success"] and not resultado["bilingual"]
+
+
+def test_graphql_idioma_vazio_sem_header_e_sem_line_translated():
+    from deezer_dl.api.gateway import ClienteGateway
+
+    pedidos = []
+
+    def handler(request):
+        pedidos.append(request)
+        if "auth.deezer.com" in str(request.url):
+            return httpx.Response(200, json={"jwt": "jwt-falso"})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "track": {
+                        "lyrics": {
+                            "text": "",
+                            "synchronizedLines": [
+                                {
+                                    "line": "Hello",
+                                    "lineTranslated": "Olá",
+                                    "lrcTimestamp": "[00:01.00]",
+                                    "milliseconds": 1000,
+                                    "duration": 2000,
+                                }
+                            ],
+                        }
+                    }
+                }
+            },
+        )
+
+    gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
+    texto, sincronizada, bilingue, pares = gw.get_lyrics_graphql("123", idioma="", prazo_s=5.0)
+    assert sincronizada and not bilingue and texto == "[00:01.00]Hello"
+    assert pares == ((1000, "Hello", ""),)
+    pipe = [r for r in pedidos if "pipe.deezer.com" in str(r.url)][0]
+    assert "accept-language" not in pipe.headers
+
+
+def test_prazo_absoluto_nativa_e_gateway_bloqueados():
+    """Transporte/limitador bloqueado não segura a cascata (devin #50)."""
+    import time
+
+    from deezer_dl.api.gateway import ClienteGateway
+
+    real = importlib.reload(servico)
+
+    class ClienteLento:
+        pode_buscar_letra = True
+
+        def buscar_letra_detalhada(self, faixa_id, idioma=None, prazo_s=None):
+            time.sleep(0.3)
+            return SYNC_SEM, True, False, ()
+
+    inicio = time.monotonic()
+    assert real._chamar_nativa(ClienteLento(), "42", idioma="pt", prazo_s=0.05) == (
+        "",
+        False,
+        False,
+        (),
+    )
+    assert time.monotonic() - inicio < 0.2
+
+    def handler_lento(request):
+        time.sleep(0.3)
+        return httpx.Response(200, json={"jwt": "jwt-falso"})
+
+    gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler_lento))
+    inicio = time.monotonic()
+    assert gw.get_lyrics_graphql("123", idioma="pt", prazo_s=0.05) == ("", False, False, ())
+    assert time.monotonic() - inicio < 0.2
+
+    class LimitadorLento:
+        def esperar(self):
+            time.sleep(0.3)
+
+    gw2 = ClienteGateway(
+        "arl-falso",
+        transporte=httpx.MockTransport(lambda request: httpx.Response(200, json={})),
+        limitador=LimitadorLento(),
+    )
+    inicio = time.monotonic()
+    assert gw2.get_lyrics("123", prazo_s=0.05) == ("", False)
+    assert time.monotonic() - inicio < 0.2

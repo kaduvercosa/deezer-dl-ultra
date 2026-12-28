@@ -13323,7 +13323,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
             }.get((settings.lyrics_format, settings.lyrics_location), "letra")
             _pares_letra = [
                 ("Pasta", _curto(pasta)),
-                ("Idioma alvo", (settings.lyrics_translation_lang or "pt").upper()),
+                (
+                    "Idioma alvo",
+                    (
+                        str(settings.lyrics_translation_lang or "").strip()
+                        or ("pt" if settings.lyrics_auto_translation else "nenhum")
+                    ).upper(),
+                ),
                 ("Gravação", _destino_letra),
             ]
             if provedores_letra:

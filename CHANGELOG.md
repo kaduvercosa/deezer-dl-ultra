@@ -7,14 +7,18 @@
   (`Accept-Language` de `lyrics_translation_lang`, padrão pt-BR;
   antes dependia do locale da conta e `lineTranslated` vinha
   vazio), dentro do teto de 15s da fonte (JWT+GraphQL+fallback
-  gw-light dividindo o orçamento, sem comer provedores/Google
-  dos 45s/faixa). Idioma alvo vazio com tradução automática
+  gw-light dividindo o orçamento com prazo absoluto de parede,
+  sem comer provedores/Google dos 45s/faixa). Idioma alvo vazio
+  com tradução automática
   ligada (config antiga) vale `pt` no motor -- o Google por
   último volta a entrar em vez de a nativa sem tradução entregar
   em silêncio; painel do `lyrics` mostra tradução automática
   ligada/desligada com motivo. Bilíngue intercalada de provedor
-  externo sem marca é reconhecida como humana e vence a reserva
-  nativa sem tradução. Prioridade mantida: provedor externo
+  externo sem marca só é reconhecida como humana com prova de
+  idioma (dueto monolíngue não conta), pareada na estruturada
+  p/ o TTML, e vence a reserva nativa sem tradução; idioma
+  vazio com automática desligada não pede nem entrega tradução
+  nativa. Prioridade mantida: provedor externo
   humano > Deezer humano > sincronizada sem tradução > Google;
   `--force` sobrescreve igual/melhor e nunca rebaixa a existente,
   `--provedor lrcred` segue só esse provedor.

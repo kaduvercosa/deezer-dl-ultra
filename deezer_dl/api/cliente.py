@@ -62,6 +62,32 @@ def _chamar_gateway_letra(funcao: Any, faixa_id: str, **kwargs: Any) -> Any:
     return funcao(faixa_id, **{k: v for k, v in kwargs.items() if k in parametros})
 
 
+def _sem_traducao_nativa(resultado: Any) -> Any:
+    """Remove tradução nativa quando o idioma alvo é vazio.
+
+    Gateway antigo/dublê que ignora ``idioma=""`` pode devolver
+    bilíngue: mantém só a primeira linha de cada timestamp e
+    pares sem tradução, respeitando a config sem tradução.
+    """
+    import re
+
+    texto, sincronizada, bilingue, *resto = resultado
+    pares = resto[0] if resto else ()
+    if not bilingue and not any(tr for _ms, _linha, tr in pares or ()):
+        return resultado
+    vistos: set[str] = set()
+    linhas: list[str] = []
+    for bruta in str(texto or "").splitlines():
+        achado = re.match(r"^(\[\d+:\d{2}(?:\.\d{1,3})?\])", bruta.strip())
+        if achado:
+            if achado.group(1) in vistos:
+                continue
+            vistos.add(achado.group(1))
+        linhas.append(bruta)
+    pares_limpos = tuple((ms, linha, "") for ms, linha, _tr in pares or ())
+    return "\n".join(linhas), sincronizada, False, pares_limpos
+
+
 def _texto(valor: object) -> str:
     return str(valor) if valor not in (None, "") else ""
 
@@ -1149,6 +1175,31 @@ class ClienteDeezer:
     def buscar_letra_detalhada(
         self, faixa_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
     ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        """Prazo absoluto: retoma no vencimento, tardio descartado."""
+        if prazo_s is None:
+            return self._buscar_letra_detalhada(faixa_id, idioma=idioma, prazo_s=None)
+        if prazo_s <= 0:
+            return "", False, False, ()
+        caixa: dict[str, Any] = {}
+
+        def alvo() -> None:
+            try:
+                caixa["resultado"] = self._buscar_letra_detalhada(faixa_id, idioma=idioma, prazo_s=prazo_s)
+            except BaseException as exc:  # repassa no fio chamador
+                caixa["erro"] = exc
+
+        fio = threading.Thread(target=alvo, name="dzdl-letra-cliente", daemon=True)
+        fio.start()
+        fio.join(max(0.0, float(prazo_s)))
+        if fio.is_alive():
+            return "", False, False, ()
+        if "erro" in caixa:
+            raise caixa["erro"]
+        return caixa.get("resultado", ("", False, False, ()))
+
+    def _buscar_letra_detalhada(
+        self, faixa_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
         """Letra Deezer: GraphQL sincronizada traduzida, gw fallback.
 
         Identidade exata pelo ID da faixa (ISRC/UPC da cascata
@@ -1178,6 +1229,10 @@ class ClienteDeezer:
             resultado = _chamar_gateway_letra(
                 self.gateway.get_lyrics_graphql, faixa_id, idioma=idioma, prazo_s=_restante()
             )
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            if not str(idioma or "").strip():
+                resultado = _sem_traducao_nativa(resultado)
             if resultado[0] and resultado[1]:
                 return resultado
             if resultado[0]:
@@ -1192,10 +1247,12 @@ class ClienteDeezer:
             texto, sincronizada = _chamar_gateway_letra(
                 self.gateway.get_lyrics, faixa_id, prazo_s=_restante()
             )
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return reserva_plana
             if texto and (sincronizada or not reserva_plana[0]):
                 return texto, sincronizada, False, ()
-        except DeezerUltraError:
-            pass
+        except Exception:
+            pass  # fallback é extra: prazo/erro não derruba a letra
         return reserva_plana
 
     # -- binários públicos e stream completo -------------------------------

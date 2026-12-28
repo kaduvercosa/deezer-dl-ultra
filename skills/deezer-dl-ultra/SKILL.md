@@ -80,8 +80,9 @@ instalado conhece.
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não
   documentar como opt-in/desligada. Nativa GraphQL com
-  `Accept-Language` do idioma alvo (padrão pt-BR) e teto de
-  15s da fonte (JWT+GraphQL+gw-light); idioma vazio com
+  `Accept-Language` do idioma alvo (padrão pt-BR) e teto
+  absoluto de 15s da fonte (JWT+GraphQL+gw-light); idioma vazio
+  com
   automática ligada vale `pt` no motor (config antiga não pode
   entregar nativa sem tradução em silêncio) e o painel do
   `lyrics` mostra automática ligada/desligada com motivo.

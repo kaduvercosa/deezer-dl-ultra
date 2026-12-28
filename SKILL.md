@@ -151,13 +151,17 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   do idioma alvo (`lyrics_translation_lang`, padrão pt-BR --
   sem ele `lineTranslated` dependia do locale da conta) e teto
   da fonte de verdade (JWT+GraphQL+gw-light dividem os 15s via
-  `prazo_s`, sem comer externos/Google dos 45s); idioma vazio
+  `prazo_s` absoluto de parede, limitador/transporte bloqueado
+  não segura a cascata); idioma vazio
   com automática ligada vale `pt` em `opcoes`/`idioma_alvo`
   (config antiga: Google nem era chamado e a nativa sem
   tradução entregava muda), painel do `lyrics` mostra
-  automática ligada/desligada+motivo; bilíngue intercalada de
-  provedor sem marca `bilingual` é reconhecida humana em
-  `_consultar_fonte` (`_texto_bilingue_intercalado`). Testes de
+  automática ligada/desligada+motivo (vazio+desligada não pede
+  nem entrega `lineTranslated`); bilíngue intercalada de
+  provedor sem marca `bilingual` só é reconhecida humana em
+  `_consultar_fonte` com prova de idioma e pares estruturados
+  p/ TTML (`_promover_bilingue_intercalado`; dueto monolíngue
+  não sobrescreve tradução genuína). Testes de
   integração laço real/config padrão (provedores vazios=todos)
   no mesmo arquivo de prioridade.
 - Linhas concisas/ajuda/`lyrics` (2026-12-27, sem publicar):
