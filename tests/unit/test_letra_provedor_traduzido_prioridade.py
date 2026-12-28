@@ -1546,3 +1546,24 @@ def test_traducao_inglesa_you_gotta_promove():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual and candidata.language == "ja+en"
+
+
+def test_romanizado_com_gotta_copiado_nao_vira_traducao():
+    """Devin PR #50: gotta num par só, copiado, não desativa filtro."""
+    real = importlib.reload(servico)
+    pares = [
+        ("きっとまたあえるよう", "kitto mata aeru you"),
+        ("こころがとどくよう", "kokoro ga todoku you"),
+        ("きみがわらえるよう", "kimi ga waraeru you"),
+    ] * 2 + [
+        ("きっとまたあえるよう", "kitto mata aeru you"),
+        ("こころがとどくよう", "kokoro ga todoku you"),
+        ("You gotta go", "You gotta go"),
+    ]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual

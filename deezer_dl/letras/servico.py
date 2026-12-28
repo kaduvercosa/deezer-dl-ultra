@@ -527,32 +527,41 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             # Construção inglesa ("You gotta go/run/hide"): gotta/
             # wanna/gonna e contrações são inglês, não romaji,
             # mesmo com sílabas plausíveis (go+ta).
-            construcao_inglesa = bool(
-                {
-                    "gotta",
-                    "wanna",
-                    "gonna",
-                    "hafta",
-                    "aint",
-                    "dont",
-                    "cant",
-                    "wont",
-                    "isnt",
-                    "arent",
-                    "doesnt",
-                    "didnt",
-                    "couldnt",
-                    "wouldnt",
-                    "shouldnt",
-                    "im",
-                    "youre",
-                    "weve",
-                    "theyre",
-                    "lets",
-                    "thats",
-                    "whats",
-                }
-                & set(tokens)
+            palavras_construcao = {
+                "gotta",
+                "wanna",
+                "gonna",
+                "hafta",
+                "aint",
+                "dont",
+                "cant",
+                "wont",
+                "isnt",
+                "arent",
+                "doesnt",
+                "didnt",
+                "couldnt",
+                "wouldnt",
+                "shouldnt",
+                "im",
+                "youre",
+                "weve",
+                "theyre",
+                "lets",
+                "thats",
+                "whats",
+            }
+            # Só alvo inglês, evidência por par e cobrindo fração
+            # dos versos: um "gotta" copiado do original num par
+            # só não desativa o filtro da letra romanizada inteira.
+            linhas_construcao = sum(
+                1
+                for original, traducao in zip(originais, traducoes, strict=True)
+                if palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
+                and not palavras_construcao & set(re.findall(r"[^\W\d_]+", original.lower()))
+            )
+            construcao_inglesa = (
+                alvo == "en" and linhas_construcao >= 3 and linhas_construcao * 3 >= len(traducoes)
             )
             if linhas_romaji * 5 >= len(traducoes) * 4 and not construcao_inglesa:
                 return False
