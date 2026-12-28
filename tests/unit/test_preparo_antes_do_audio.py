@@ -44,10 +44,10 @@ def test_baixar_plano_chama_o_preparo_antes_da_primeira_largada(tmp_path, monkey
     plano = _plano(tmp_path)
     ordem = []
 
-    def fake_baixar(settings_, cliente, faixa, pasta, **kwargs):
+    async def fake_baixar(settings_, cliente, faixa, pasta, **kwargs):
         return dl.ResultadoItem(faixa=faixa, erro="sem rede")
 
-    monkeypatch.setattr(dl, "baixar_faixa", fake_baixar)
+    monkeypatch.setattr(dl, "baixar_faixa_async", fake_baixar)
     asyncio.run(
         dl.baixar_plano(
             settings,

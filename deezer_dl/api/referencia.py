@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
-from ultra_core.http_cliente import make_sync_client
+from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.nucleo.exceptions import DeezerUltraError
 
@@ -112,6 +112,50 @@ def resolver_referencia(
             proxy=proxy,
             timeout=timeout,
             transporte=transporte,
+        )
+        if eh_link_curto(url_final):
+            raise DeezerUltraError(
+                f"Link: o link curto não redirecionou para faixa/álbum/artista/playlist: {texto!r}"
+            )
+        return parse_referencia(url_final)
+    return parse_referencia(bruto)
+
+
+async def resolver_link_curto_async(
+    url: str,
+    *,
+    proxy: str = "",
+    timeout: float = 15.0,
+    transporte: httpx.AsyncBaseTransport | None = None,
+) -> str:
+    alvo = _normalizar_url(url)
+    try:
+        async with make_async_client(
+            transport=transporte,
+            proxy=proxy or None,
+            timeout=timeout,
+            follow_redirects=True,
+            headers={"User-Agent": _USER_AGENT},
+        ) as cliente:
+            async with cliente.stream("GET", alvo) as resposta:
+                return str(resposta.url)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise DeezerUltraError(
+            f"não consegui abrir o link curto do Deezer ({type(exc).__name__}): {url}"
+        ) from exc
+
+
+async def resolver_referencia_async(
+    texto: str,
+    *,
+    proxy: str = "",
+    timeout: float = 15.0,
+    transporte: httpx.AsyncBaseTransport | None = None,
+) -> Referencia:
+    bruto = (texto or "").strip()
+    if eh_link_curto(bruto):
+        url_final = await resolver_link_curto_async(
+            bruto, proxy=proxy, timeout=timeout, transporte=transporte
         )
         if eh_link_curto(url_final):
             raise DeezerUltraError(

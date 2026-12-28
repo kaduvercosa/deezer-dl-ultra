@@ -32,6 +32,7 @@ from typing import Any
 
 from deezer_dl.api.models import Faixa, ResultadoBusca
 from deezer_dl.nucleo.exceptions import DeezerUltraError
+from deezer_dl.nucleo.orquestracao import chamar_metodo_async, em_fio
 
 PASTA_REMOVIDAS = "_removidas"
 _PASTAS_IGNORADAS = {PASTA_REMOVIDAS, "_duplicatas"}
@@ -801,3 +802,75 @@ def gravar_manifesto(caminho: str, payload: dict[str, Any], *, force: bool) -> N
         except OSError:
             pass
         raise
+
+
+# --- fronteira async: scan/parse/matching/disco fora do laço ------
+
+
+async def escanear_pasta_async(pasta: str) -> list[ArquivoLocal]:
+    """Varredura+tags da coleção fora do laço, ordem preservada."""
+    return await em_fio(escanear_pasta, pasta, categoria="scan")
+
+
+async def ler_playlist_import_async(caminho: str) -> ResultadoImport:
+    """Parse TXT/CSV/JSON fora do laço, ordem da origem intacta."""
+    return await em_fio(ler_playlist_import, caminho, categoria="scan")
+
+
+async def casar_entrada_async(cliente: Any, entrada: EntradaImport, posicao: int) -> MatchImport:
+    """``casar_entrada`` pelo cliente async, mesma ordem de decisão.
+
+    O lote casa em paralelo limitado pelo chamador
+    (``mapa_limitado``), com resultados na ordem das entradas.
+    Sobrescrita sync legada do cliente continua mandando.
+    """
+    match = MatchImport(entrada=entrada, posicao=posicao)
+    try:
+        if entrada.deezer_id:
+            match.faixa = await chamar_metodo_async(cliente, "faixa", entrada.deezer_id)
+            match.score, match.via = 1.0, "id"
+            return match
+        if entrada.isrc:
+            for candidato in await chamar_metodo_async(cliente, "buscar", entrada.isrc, "track", 5):
+                isrc_candidato = (candidato.isrc or "").strip().upper()
+                if not isrc_candidato:
+                    try:
+                        faixa_candidata = await chamar_metodo_async(cliente, "faixa", candidato.id)
+                        isrc_candidato = (faixa_candidata.isrc or "").strip().upper()
+                    except Exception:
+                        continue
+                if isrc_candidato == entrada.isrc:
+                    match.resultado, match.score, match.via = candidato, 1.0, "isrc"
+                    return match
+        termo = f"{entrada.artista} {entrada.titulo}".strip()
+        if not termo:
+            match.via = "sem-match"
+            return match
+        candidatos = await chamar_metodo_async(cliente, "buscar", termo, "track", 5)
+        candidato, score = _melhor_fuzzy(entrada, candidatos)
+        match.score = score
+        if candidato is not None and score >= LIMIAR_ACEITA:
+            match.resultado, match.via = candidato, "fuzzy"
+        elif candidato is not None and score >= LIMIAR_PERGUNTA:
+            match.resultado, match.via = candidato, "duvida"
+        else:
+            match.via = "sem-match"
+    except Exception as exc:  # uma entrada quebrada não derruba o lote
+        match.erro = str(exc)
+        match.via = "sem-match"
+    return match
+
+
+async def gravar_manifesto_async(caminho: str, payload: dict[str, Any], *, force: bool) -> None:
+    """Gravação atômica do manifesto fora do laço."""
+    await em_fio(gravar_manifesto, caminho, payload, force=force, categoria="escrita")
+
+
+async def mover_orfa_async(pasta: str, caminho: str, ocupados: set[str] | None = None) -> bool:
+    """Mover órfã p/ ``_removidas`` fora do laço."""
+    return await em_fio(mover_orfa, pasta, caminho, ocupados, categoria="escrita")
+
+
+async def limpar_pastas_vazias_async(pasta: str) -> None:
+    """Limpeza de pastas vazias do sync fora do laço."""
+    await em_fio(limpar_pastas_vazias, pasta)

@@ -612,14 +612,17 @@ def test_sync_favorites_diff_e_every(tmp_path, monkeypatch, capsys):
     # --every repete (sono falso interrompe na 2ª volta).
     dormidas = []
 
-    def dormir(segundos):
+    dormir_real = cli.asyncio.sleep
+
+    async def dormir(segundos):
         # Polling da linha viva (ms) não é o sono do --every.
         if segundos < 60:
+            await dormir_real(segundos)
             return
         dormidas.append(segundos)
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli.time, "sleep", dormir)
+    monkeypatch.setattr(cli.asyncio, "sleep", dormir)
     assert cli.main(["sync-favorites", "--preview", "--every", "5", "-y"]) == 130
     assert dormidas == [300]
 

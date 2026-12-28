@@ -24,18 +24,22 @@ vêm de variável de ambiente ``DEEZER_DL_*`` ou do config.ini escrito
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import os
 import secrets
 import subprocess
-import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 from urllib.parse import urlparse
+
+from deezer_dl.nucleo.executores import agrupar
+from deezer_dl.nucleo.processos import executar_shell, sem_subprocesso
 
 logger = logging.getLogger(__name__)
 
@@ -247,6 +251,41 @@ def texto_evento(ev: Mapping[str, Any]) -> tuple[str, str, bool]:
 _AVISOU_SEM_SUBPROCESSO = False
 
 
+def _avisar_sem_subprocesso(avisar: Any, detalhe: str = "") -> None:
+    """Aviso único de ambiente sem subprocesso (sync e async)."""
+    global _AVISOU_SEM_SUBPROCESSO
+    if _AVISOU_SEM_SUBPROCESSO:
+        return
+    _AVISOU_SEM_SUBPROCESSO = True
+    if avisar is not None:
+        avisar(
+            "Não consegui rodar o comando do hook neste ambiente "
+            f"({detalhe or 'o iOS não abre processos'}). Use --webhook ou --ntfy no lugar."
+        )
+
+
+def _ambiente_comando(ev: Mapping[str, Any]) -> tuple[dict[str, str], str, str | None]:
+    """(ambiente, entrada JSON, pasta) do comando do usuário."""
+    ambiente = dict(os.environ)
+    ambiente["PYTHONIOENCODING"] = "utf-8"
+    ambiente.update(variaveis_de_ambiente(ev))
+    pasta = str(ev.get("pasta") or "")
+    entrada = json.dumps(ev, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+    return ambiente, entrada, pasta if pasta and os.path.isdir(pasta) else None
+
+
+def _concluir_comando(codigo: int, stderr: str, comando: str, avisar: Any) -> bool:
+    if codigo == 0:
+        return True
+    detalhe = (stderr or "").strip().splitlines()
+    if avisar is not None:
+        avisar(
+            f"Hook terminou com código {codigo}: {comando[:60]}"
+            + (f" ({detalhe[-1][:120]})" if detalhe else "")
+        )
+    return False
+
+
 def executar_comando(
     comando: str, ev: Mapping[str, Any], timeout: float = 60.0, *, avisar: Any = None
 ) -> bool:
@@ -255,27 +294,12 @@ def executar_comando(
     Devolve True se saiu com código 0. Nunca levanta erro. No
     iOS/a-Shell abrir processo pode encerrar o app: nem tenta.
     """
-    global _AVISOU_SEM_SUBPROCESSO
     if not str(comando or "").strip():
         return False
-
-    def _aviso(mensagem: str) -> None:
-        if avisar is not None:
-            avisar(mensagem)
-
-    if sys.platform in {"ios", "emscripten", "wasi"}:
-        if not _AVISOU_SEM_SUBPROCESSO:
-            _AVISOU_SEM_SUBPROCESSO = True
-            _aviso(
-                "Não consegui rodar o comando do hook neste ambiente "
-                "(o iOS não abre processos). Use --webhook ou --ntfy no lugar."
-            )
+    if sem_subprocesso():
+        _avisar_sem_subprocesso(avisar)
         return False
-    ambiente = dict(os.environ)
-    ambiente["PYTHONIOENCODING"] = "utf-8"
-    ambiente.update(variaveis_de_ambiente(ev))
-    pasta = str(ev.get("pasta") or "")
-    entrada = json.dumps(ev, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+    ambiente, entrada, pasta = _ambiente_comando(ev)
     try:
         processo = subprocess.run(
             comando,
@@ -287,29 +311,54 @@ def executar_comando(
             errors="replace",
             timeout=timeout,
             env=ambiente,
-            cwd=pasta if pasta and os.path.isdir(pasta) else None,
+            cwd=pasta,
             check=False,
         )
     except subprocess.TimeoutExpired:
-        _aviso(f"Hook passou de {timeout:g}s e foi interrompido: {comando[:60]}")
+        if avisar is not None:
+            avisar(f"Hook passou de {timeout:g}s e foi interrompido: {comando[:60]}")
         return False
     except (OSError, ValueError) as exc:
-        if not _AVISOU_SEM_SUBPROCESSO:
-            _AVISOU_SEM_SUBPROCESSO = True
-            _aviso(
-                "Não consegui rodar o comando do hook neste ambiente "
-                f"({type(exc).__name__}). Use --webhook ou --ntfy no lugar."
-            )
+        _avisar_sem_subprocesso(avisar, type(exc).__name__)
         logger.debug("subprocess indisponível: %s", exc)
         return False
-    if processo.returncode != 0:
-        detalhe = (processo.stderr or "").strip().splitlines()
-        _aviso(
-            f"Hook terminou com código {processo.returncode}: {comando[:60]}"
-            + (f" ({detalhe[-1][:120]})" if detalhe else "")
-        )
+    return _concluir_comando(processo.returncode, processo.stderr or "", comando, avisar)
+
+
+async def executar_comando_async(
+    comando: str, ev: Mapping[str, Any], timeout: float = 60.0, *, avisar: Any = None
+) -> bool:
+    """``executar_comando`` sem bloquear o laço (subprocesso async).
+
+    Mesmo contrato e avisos; prazo vencido mata o processo e
+    cancelar quem espera também mata antes de propagar
+    ``CancelledError``. No iOS/a-Shell nem tenta, como o síncrono.
+    """
+    if not str(comando or "").strip():
         return False
-    return True
+    if sem_subprocesso():
+        _avisar_sem_subprocesso(avisar)
+        return False
+    ambiente, entrada, pasta = _ambiente_comando(ev)
+    try:
+        processo = await executar_shell(
+            comando,
+            entrada=entrada.encode("utf-8"),
+            prazo_s=timeout,
+            env=ambiente,
+            cwd=pasta,
+        )
+    except TimeoutError:
+        if avisar is not None:
+            avisar(f"Hook passou de {timeout:g}s e foi interrompido: {comando[:60]}")
+        return False
+    except (OSError, NotImplementedError, ValueError) as exc:
+        # Laço sem suporte a subprocesso (Windows/Selector) degrada
+        # igual ao ambiente sem processo, uma vez só.
+        _avisar_sem_subprocesso(avisar, type(exc).__name__)
+        logger.debug("subprocess indisponível: %s", exc)
+        return False
+    return _concluir_comando(processo.returncode, processo.texto_stderr(), comando, avisar)
 
 
 def criar_cliente_http(timeout: float = 10.0) -> Any:
@@ -317,6 +366,13 @@ def criar_cliente_http(timeout: float = 10.0) -> Any:
     import httpx
 
     return httpx.Client(timeout=timeout, follow_redirects=True, headers={"User-Agent": _AGENTE})
+
+
+def criar_cliente_http_async(timeout: float = 10.0) -> Any:
+    """Cliente HTTP assíncrono (mesmo contrato do síncrono)."""
+    import httpx
+
+    return httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers={"User-Agent": _AGENTE})
 
 
 def _requisitar(cliente: Any, metodo: str, url: str, **kwargs: Any) -> tuple[bool, str, Any]:
@@ -330,16 +386,50 @@ def _requisitar(cliente: Any, metodo: str, url: str, **kwargs: Any) -> tuple[boo
     return status < 400, f"HTTP {status}", resposta
 
 
-def enviar_webhook(
-    cliente: Any, url: str, ev: Mapping[str, Any], segredo: str = "", *, avisar: Any = None
-) -> bool:
-    """POST do evento em JSON; com segredo, assina (HMAC-SHA256)."""
+async def _requisitar_async(cliente: Any, metodo: str, url: str, **kwargs: Any) -> tuple[bool, str, Any]:
+    """``_requisitar`` aguardando o cliente async (fake síncrono vale).
+
+    Cancelamento propaga: hook cancelado não vira "falha HTTP".
+    """
+    try:
+        resposta = getattr(cliente, metodo)(url, **kwargs)
+        if inspect.isawaitable(resposta):
+            resposta = await resposta
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.debug("Falha HTTP em %s: %s", _host(url), exc, exc_info=True)
+        return False, type(exc).__name__, None
+    status = int(getattr(resposta, "status_code", 0) or 0)
+    return status < 400, f"HTTP {status}", resposta
+
+
+def _carga_webhook(ev: Mapping[str, Any], segredo: str) -> tuple[bytes, dict[str, str]]:
     corpo = json.dumps(ev, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
     cabecalhos = {"Content-Type": "application/json", "X-Deezer-DL-Event": str(ev.get("evento"))}
     if segredo:
         assinatura = hmac.new(segredo.encode("utf-8"), corpo, hashlib.sha256).hexdigest()
         cabecalhos["X-Deezer-DL-Signature"] = f"sha256={assinatura}"
+    return corpo, cabecalhos
+
+
+def enviar_webhook(
+    cliente: Any, url: str, ev: Mapping[str, Any], segredo: str = "", *, avisar: Any = None
+) -> bool:
+    """POST do evento em JSON; com segredo, assina (HMAC-SHA256)."""
+    corpo, cabecalhos = _carga_webhook(ev, segredo)
     ok, detalhe, _ = _requisitar(cliente, "post", url, content=corpo, headers=cabecalhos)
+    if not ok and avisar is not None:
+        avisar(f"Webhook falhou ({_host(url)}): {detalhe}")
+    return ok
+
+
+async def enviar_webhook_async(
+    cliente: Any, url: str, ev: Mapping[str, Any], segredo: str = "", *, avisar: Any = None
+) -> bool:
+    """``enviar_webhook`` com cliente async, sem bloquear o laço."""
+    corpo, cabecalhos = _carga_webhook(ev, segredo)
+    ok, detalhe, _ = await _requisitar_async(cliente, "post", url, content=corpo, headers=cabecalhos)
     if not ok and avisar is not None:
         avisar(f"Webhook falhou ({_host(url)}): {detalhe}")
     return ok
@@ -372,6 +462,14 @@ def enviar_ntfy(
         if avisar is not None:
             avisar("ntfy: informe o tópico (ex.: --ntfy meu-topico).")
         return False
+    carga, cabecalhos = _carga_ntfy(topico, ev, token)
+    ok, detalhe, _ = _requisitar(cliente, "post", servidor, json=carga, headers=cabecalhos)
+    if not ok and avisar is not None:
+        avisar(f"ntfy falhou ({_host(servidor)}): {detalhe}")
+    return ok
+
+
+def _carga_ntfy(topico: str, ev: Mapping[str, Any], token: str) -> tuple[dict[str, Any], dict[str, str]]:
     titulo, mensagem, problema = texto_evento(ev)
     carga = {
         "topic": topico,
@@ -381,7 +479,20 @@ def enviar_ntfy(
         "tags": ["warning"] if problema else ["white_check_mark"],
     }
     cabecalhos = {"Authorization": f"Bearer {token}"} if token else {}
-    ok, detalhe, _ = _requisitar(cliente, "post", servidor, json=carga, headers=cabecalhos)
+    return carga, cabecalhos
+
+
+async def enviar_ntfy_async(
+    cliente: Any, destino: str, ev: Mapping[str, Any], token: str = "", *, avisar: Any = None
+) -> bool:
+    """``enviar_ntfy`` com cliente async, sem bloquear o laço."""
+    servidor, topico = separar_ntfy(destino)
+    if not topico:
+        if avisar is not None:
+            avisar("ntfy: informe o tópico (ex.: --ntfy meu-topico).")
+        return False
+    carga, cabecalhos = _carga_ntfy(topico, ev, token)
+    ok, detalhe, _ = await _requisitar_async(cliente, "post", servidor, json=carga, headers=cabecalhos)
     if not ok and avisar is not None:
         avisar(f"ntfy falhou ({_host(servidor)}): {detalhe}")
     return ok
@@ -462,19 +573,124 @@ def reescanear(cliente: Any, cfg: ConfigHooks) -> dict[str, tuple[bool, str]]:
     return resultados
 
 
+async def _rescan_subsonic_async(cliente: Any, cfg: ConfigHooks) -> tuple[bool, str]:
+    if not (cfg.subsonic_url and cfg.subsonic_user and cfg.subsonic_password):
+        return False, "faltam subsonic_url, subsonic_user ou subsonic_password"
+    sal = secrets.token_hex(4)
+    token = hashlib.md5((cfg.subsonic_password + sal).encode("utf-8"), usedforsecurity=False).hexdigest()
+    params = {"u": cfg.subsonic_user, "t": token, "s": sal, "v": "1.16.1", "c": _AGENTE, "f": "json"}
+    ok, detalhe, resposta = await _requisitar_async(
+        cliente, "get", f"{_base(cfg.subsonic_url)}/rest/startScan", params=params
+    )
+    if not ok:
+        return False, detalhe
+    try:
+        corpo = resposta.json().get("subsonic-response", {})
+    except (ValueError, AttributeError):
+        return True, detalhe
+    if corpo.get("status") == "ok":
+        return True, "varredura iniciada"
+    erro = (corpo.get("error") or {}).get("message", "resposta de erro")
+    return False, str(erro)
+
+
+async def _rescan_plex_async(cliente: Any, cfg: ConfigHooks) -> tuple[bool, str]:
+    secoes = [s.strip() for s in cfg.plex_section.split(",") if s.strip()]
+    if not (cfg.plex_url and cfg.plex_token and secoes):
+        return False, (
+            "faltam plex_url, plex_token ou plex_section (o número da biblioteca: "
+            "veja /library/sections no seu servidor)"
+        )
+
+    async def _secao(secao: str) -> tuple[bool, str]:
+        ok, detalhe, _ = await _requisitar_async(
+            cliente,
+            "get",
+            f"{_base(cfg.plex_url)}/library/sections/{secao}/refresh",
+            headers={"X-Plex-Token": cfg.plex_token},
+        )
+        return ok, detalhe
+
+    # Seções em paralelo no grupo; falhas na ordem das seções.
+    respostas = await agrupar(*(_secao(secao) for secao in secoes))
+    falhas = [
+        f"seção {secao}: {detalhe}" for secao, (ok, detalhe) in zip(secoes, respostas, strict=True) if not ok
+    ]
+    return (not falhas), ("; ".join(falhas) or f"{len(secoes)} seção(ões) em varredura")
+
+
+async def _rescan_jellyfin_async(cliente: Any, cfg: ConfigHooks) -> tuple[bool, str]:
+    if not (cfg.jellyfin_url and cfg.jellyfin_api_key):
+        return False, "faltam jellyfin_url ou jellyfin_api_key"
+    chave = cfg.jellyfin_api_key
+    ok, detalhe, _ = await _requisitar_async(
+        cliente,
+        "post",
+        f"{_base(cfg.jellyfin_url)}/Library/Refresh",
+        headers={"Authorization": f'MediaBrowser Token="{chave}"', "X-Emby-Token": chave},
+    )
+    return ok, ("varredura iniciada" if ok else detalhe)
+
+
+_RESCAN_ASYNC = {
+    "subsonic": _rescan_subsonic_async,
+    "plex": _rescan_plex_async,
+    "jellyfin": _rescan_jellyfin_async,
+}
+
+
+async def reescanear_async(cliente: Any, cfg: ConfigHooks) -> dict[str, tuple[bool, str]]:
+    """``reescanear`` com cliente async; servidores em paralelo.
+
+    Cada servidor falha sozinho (resultado na ordem de
+    ``cfg.rescan``); cancelamento propaga pelo grupo.
+    """
+
+    async def _um(nome: str) -> tuple[str, tuple[bool, str]]:
+        try:
+            return nome, await _RESCAN_ASYNC[nome](cliente, cfg)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Rescan %s falhou: %s", nome, exc, exc_info=True)
+            return nome, (False, type(exc).__name__)
+
+    return dict(await agrupar(*(_um(nome) for nome in cfg.rescan)))
+
+
+@dataclass
+class _PlanoFinalizacao:
+    """O que o fechamento da sessão dispara, já deduplicado."""
+
+    ev: dict[str, Any]
+    destinos_rescan: list[tuple[str, ConfigHooks]]
+    comandos_finish: list[tuple[str, float]]
+    webhooks: list[tuple[str, str, float]]
+    ntfys: list[tuple[str, str, float]]
+
+
 @dataclass
 class Sessao:
-    """Agrega os lançamentos da execução e dispara o que é uma vez só."""
+    """Agrega os lançamentos da execução e dispara o que é uma vez só.
+
+    Dois caminhos com o mesmo plano/contagem: síncrono (API legada
+    do CLI) e assíncrono (``*_async``, cliente ``AsyncClient`` e
+    hook em subprocesso async, sem bloquear o laço). Não misturar
+    os dois na mesma sessão: clientes sync/async fecham no
+    fechamento do caminho usado.
+    """
 
     cfg: ConfigHooks
     avisar: Any = None
     cliente_factory: Any = None
+    cliente_factory_async: Any = None
     lancamentos: int = 0
     incompletos: int = 0
     faixas_novas: int = 0
     faixas_falhas: int = 0
     _inicio: float = field(default_factory=time.monotonic)
     _clientes: dict[float, Any] = field(default_factory=dict)
+    _clientes_async: dict[float, Any] = field(default_factory=dict)
     _finalizada: bool = False
     _cfgs: list[ConfigHooks] = field(default_factory=list)
 
@@ -485,6 +701,14 @@ class Sessao:
             self._clientes[prazo] = (self.cliente_factory or criar_cliente_http)(prazo)
         return self._clientes[prazo]
 
+    def _http_async(self, timeout: float | None = None) -> Any:
+        """Cliente HTTP async com o prazo do lançamento."""
+        prazo = self.cfg.timeout_http if timeout is None else timeout
+        if prazo not in self._clientes_async:
+            fabrica = self.cliente_factory_async or self.cliente_factory or criar_cliente_http_async
+            self._clientes_async[prazo] = fabrica(prazo)
+        return self._clientes_async[prazo]
+
     def _fechar_http(self) -> None:
         clientes, self._clientes = self._clientes, {}
         for cliente in clientes.values():
@@ -493,6 +717,30 @@ class Sessao:
                     cliente.close()
                 except Exception as exc:
                     logger.debug("Falha ao fechar o cliente HTTP: %s", exc)
+
+    async def _fechar_http_async(self) -> None:
+        clientes, self._clientes_async = self._clientes_async, {}
+        for cliente in clientes.values():
+            if cliente is None:
+                continue
+            try:
+                fechar = getattr(cliente, "aclose", None) or getattr(cliente, "close", None)
+                if fechar is not None:
+                    resultado = fechar()
+                    if inspect.isawaitable(resultado):
+                        await resultado
+            except Exception as exc:
+                logger.debug("Falha ao fechar o cliente HTTP: %s", exc)
+
+    def _contabilizar(self, ev: dict[str, Any], cfg: ConfigHooks) -> None:
+        if cfg not in self._cfgs:
+            self._cfgs.append(cfg)
+        self.lancamentos += 1
+        resumo = ev.get("resumo") or {}
+        self.faixas_novas += int(ev.get("faixas_novas") or 0)
+        self.faixas_falhas += int(resumo.get("falhas") or 0)
+        if not ev.get("completo"):
+            self.incompletos += 1
 
     def registrar_lancamento(
         self, ev: dict[str, Any] | None = None, *, cfg: ConfigHooks | None = None
@@ -504,14 +752,7 @@ class Sessao:
         """
         ev = ev or {}
         cfg = cfg or self.cfg
-        if cfg not in self._cfgs:
-            self._cfgs.append(cfg)
-        self.lancamentos += 1
-        resumo = ev.get("resumo") or {}
-        self.faixas_novas += int(ev.get("faixas_novas") or 0)
-        self.faixas_falhas += int(resumo.get("falhas") or 0)
-        if not ev.get("completo"):
-            self.incompletos += 1
+        self._contabilizar(ev, cfg)
         try:
             comando = cfg.on_complete if ev.get("completo") else cfg.on_error
             if comando:
@@ -525,6 +766,122 @@ class Sessao:
         except Exception as exc:  # hook com defeito não derruba o download
             logger.warning("Hook falhou: %s", exc, exc_info=True)
 
+    async def registrar_lancamento_async(
+        self, ev: dict[str, Any] | None = None, *, cfg: ConfigHooks | None = None
+    ) -> None:
+        """``registrar_lancamento`` sem bloquear o laço.
+
+        Hook em subprocesso async e webhook/ntfy no cliente async;
+        falha de hook continua aviso, cancelamento propaga.
+        """
+        ev = ev or {}
+        cfg = cfg or self.cfg
+        self._contabilizar(ev, cfg)
+        try:
+            comando = cfg.on_complete if ev.get("completo") else cfg.on_error
+            if comando:
+                await executar_comando_async(comando, ev, timeout=cfg.timeout_comando, avisar=self.avisar)
+            if cfg.webhook_url and "lancamento_concluido" in cfg.webhook_eventos:
+                await enviar_webhook_async(
+                    self._http_async(cfg.timeout_http),
+                    cfg.webhook_url,
+                    ev,
+                    cfg.webhook_segredo,
+                    avisar=self.avisar,
+                )
+            if cfg.ntfy and "lancamento_concluido" in cfg.ntfy_eventos:
+                await enviar_ntfy_async(
+                    self._http_async(cfg.timeout_http), cfg.ntfy, ev, cfg.ntfy_token, avisar=self.avisar
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # hook com defeito não derruba o download
+            logger.warning("Hook falhou: %s", exc, exc_info=True)
+
+    def _plano_finalizacao(self, ok: bool) -> _PlanoFinalizacao | None:
+        """Evento da sessão + disparos deduplicados (sync e async)."""
+        if not self.lancamentos:
+            return None
+        ev: dict[str, Any] = {
+            "evento": "sessao_concluida",
+            "ok": bool(ok) and not self.faixas_falhas,
+            "lancamentos": self.lancamentos,
+            "lancamentos_incompletos": self.incompletos,
+            "faixas_novas": self.faixas_novas,
+            "faixas_falhas": self.faixas_falhas,
+            "duracao_s": round(time.monotonic() - self._inicio, 3),
+        }
+        # Config de cada lançamento (item da fila/perfil) vale no
+        # fechamento: on_finish/webhook/ntfy/rescan distintos
+        # rodam uma vez cada, não só os do primeiro item.
+        cfgs = self._cfgs or [self.cfg]
+        destinos: list[tuple[str, ConfigHooks]] = []
+        if self.faixas_novas > 0:
+            # Dedupe pelo destino efetivo, não só pelo tipo: dois
+            # perfis podem apontar p/ bibliotecas/seções distintas
+            # do mesmo servidor e ambas precisam do rescan.
+            vistos: set[tuple[str, ...]] = set()
+            for cfg in cfgs:
+                for nome in cfg.rescan:
+                    if nome == "plex":
+                        chave_destino: tuple[str, ...] = (
+                            nome,
+                            cfg.plex_url,
+                            cfg.plex_section,
+                            cfg.plex_token,
+                        )
+                    elif nome == "jellyfin":
+                        chave_destino = (nome, cfg.jellyfin_url, cfg.jellyfin_api_key)
+                    else:
+                        chave_destino = (
+                            nome,
+                            cfg.subsonic_url,
+                            cfg.subsonic_user,
+                            cfg.subsonic_password,
+                        )
+                    if chave_destino not in vistos:
+                        vistos.add(chave_destino)
+                        destinos.append((nome, cfg))
+        comandos_finish: list[tuple[str, float]] = []
+        for cfg in cfgs:
+            if cfg.on_finish and (cfg.on_finish, cfg.timeout_comando) not in comandos_finish:
+                comandos_finish.append((cfg.on_finish, cfg.timeout_comando))
+        webhooks: list[tuple[str, str, float]] = []
+        for cfg in cfgs:
+            if cfg.webhook_url and "sessao_concluida" in cfg.webhook_eventos:
+                chave = (cfg.webhook_url, cfg.webhook_segredo, cfg.timeout_http)
+                if chave not in webhooks:
+                    webhooks.append(chave)
+        ntfys: list[tuple[str, str, float]] = []
+        for cfg in cfgs:
+            if cfg.ntfy and "sessao_concluida" in cfg.ntfy_eventos:
+                chave_ntfy = (cfg.ntfy, cfg.ntfy_token, cfg.timeout_http)
+                if chave_ntfy not in ntfys:
+                    ntfys.append(chave_ntfy)
+        return _PlanoFinalizacao(ev, destinos, comandos_finish, webhooks, ntfys)
+
+    @staticmethod
+    def _cfg_rescan(nome: str, cfg: ConfigHooks) -> ConfigHooks:
+        return ConfigHooks(
+            rescan=(nome,),
+            subsonic_url=cfg.subsonic_url,
+            subsonic_user=cfg.subsonic_user,
+            subsonic_password=cfg.subsonic_password,
+            plex_url=cfg.plex_url,
+            plex_token=cfg.plex_token,
+            plex_section=cfg.plex_section,
+            jellyfin_url=cfg.jellyfin_url,
+            jellyfin_api_key=cfg.jellyfin_api_key,
+        )
+
+    def _avisar_rescan(self, nome: str, deu: bool, detalhe: str) -> None:
+        rotulo = _NOMES_AMIGAVEIS.get(nome, nome)
+        if self.avisar is not None:
+            if deu:
+                self.avisar(f"{rotulo}: {detalhe}", info=True)
+            else:
+                self.avisar(f"{rotulo}: reescaneamento falhou ({detalhe})")
+
     def finalizar(self, ok: bool = True) -> dict[str, Any] | None:
         """Fim da sessão: rescan, on_finish, webhook e ntfy (uma vez só).
 
@@ -534,94 +891,67 @@ class Sessao:
             return None
         self._finalizada = True
         try:
-            if not self.lancamentos:
+            plano = self._plano_finalizacao(ok)
+            if plano is None:
                 return None
-            ev: dict[str, Any] = {
-                "evento": "sessao_concluida",
-                "ok": bool(ok) and not self.faixas_falhas,
-                "lancamentos": self.lancamentos,
-                "lancamentos_incompletos": self.incompletos,
-                "faixas_novas": self.faixas_novas,
-                "faixas_falhas": self.faixas_falhas,
-                "duracao_s": round(time.monotonic() - self._inicio, 3),
-            }
-            # Config de cada lançamento (item da fila/perfil) vale no
-            # fechamento: on_finish/webhook/ntfy/rescan distintos
-            # rodam uma vez cada, não só os do primeiro item.
-            cfgs = self._cfgs or [self.cfg]
-            if self.faixas_novas > 0:
-                # Dedupe pelo destino efetivo, não só pelo tipo: dois
-                # perfis podem apontar p/ bibliotecas/seções distintas
-                # do mesmo servidor e ambas precisam do rescan.
-                destinos: list[tuple[str, ConfigHooks]] = []
-                vistos: set[tuple[str, ...]] = set()
-                for cfg in cfgs:
-                    for nome in cfg.rescan:
-                        if nome == "plex":
-                            chave_destino: tuple[str, ...] = (
-                                nome,
-                                cfg.plex_url,
-                                cfg.plex_section,
-                                cfg.plex_token,
-                            )
-                        elif nome == "jellyfin":
-                            chave_destino = (nome, cfg.jellyfin_url, cfg.jellyfin_api_key)
-                        else:
-                            chave_destino = (
-                                nome,
-                                cfg.subsonic_url,
-                                cfg.subsonic_user,
-                                cfg.subsonic_password,
-                            )
-                        if chave_destino not in vistos:
-                            vistos.add(chave_destino)
-                            destinos.append((nome, cfg))
-                for nome, cfg_rescan in destinos:
-                    deu, detalhe = reescanear(
-                        self._http(cfg_rescan.timeout_http),
-                        ConfigHooks(
-                            rescan=(nome,),
-                            subsonic_url=cfg_rescan.subsonic_url,
-                            subsonic_user=cfg_rescan.subsonic_user,
-                            subsonic_password=cfg_rescan.subsonic_password,
-                            plex_url=cfg_rescan.plex_url,
-                            plex_token=cfg_rescan.plex_token,
-                            plex_section=cfg_rescan.plex_section,
-                            jellyfin_url=cfg_rescan.jellyfin_url,
-                            jellyfin_api_key=cfg_rescan.jellyfin_api_key,
-                        ),
-                    )[nome]
-                    rotulo = _NOMES_AMIGAVEIS.get(nome, nome)
-                    if self.avisar is not None:
-                        if deu:
-                            self.avisar(f"{rotulo}: {detalhe}", info=True)
-                        else:
-                            self.avisar(f"{rotulo}: reescaneamento falhou ({detalhe})")
-            comandos_finish: list[tuple[str, float]] = []
-            for cfg in cfgs:
-                if cfg.on_finish and (cfg.on_finish, cfg.timeout_comando) not in comandos_finish:
-                    comandos_finish.append((cfg.on_finish, cfg.timeout_comando))
-            for comando, prazo in comandos_finish:
-                executar_comando(comando, ev, timeout=prazo, avisar=self.avisar)
-            webhooks: list[tuple[str, str, float]] = []
-            for cfg in cfgs:
-                if cfg.webhook_url and "sessao_concluida" in cfg.webhook_eventos:
-                    chave = (cfg.webhook_url, cfg.webhook_segredo, cfg.timeout_http)
-                    if chave not in webhooks:
-                        webhooks.append(chave)
-            for url, segredo, prazo in webhooks:
-                enviar_webhook(self._http(prazo), url, ev, segredo, avisar=self.avisar)
-            ntfys: list[tuple[str, str, float]] = []
-            for cfg in cfgs:
-                if cfg.ntfy and "sessao_concluida" in cfg.ntfy_eventos:
-                    chave_ntfy = (cfg.ntfy, cfg.ntfy_token, cfg.timeout_http)
-                    if chave_ntfy not in ntfys:
-                        ntfys.append(chave_ntfy)
-            for destino, token, prazo in ntfys:
-                enviar_ntfy(self._http(prazo), destino, ev, token, avisar=self.avisar)
-            return ev
+            for nome, cfg_rescan in plano.destinos_rescan:
+                deu, detalhe = reescanear(
+                    self._http(cfg_rescan.timeout_http), self._cfg_rescan(nome, cfg_rescan)
+                )[nome]
+                self._avisar_rescan(nome, deu, detalhe)
+            for comando, prazo in plano.comandos_finish:
+                executar_comando(comando, plano.ev, timeout=prazo, avisar=self.avisar)
+            for url, segredo, prazo in plano.webhooks:
+                enviar_webhook(self._http(prazo), url, plano.ev, segredo, avisar=self.avisar)
+            for destino, token, prazo in plano.ntfys:
+                enviar_ntfy(self._http(prazo), destino, plano.ev, token, avisar=self.avisar)
+            return plano.ev
         except Exception as exc:
             logger.warning("Falha ao encerrar os hooks: %s", exc, exc_info=True)
             return None
         finally:
             self._fechar_http()
+
+    async def finalizar_async(self, ok: bool = True) -> dict[str, Any] | None:
+        """``finalizar`` sem bloquear o laço (rescan em paralelo).
+
+        Mesmo plano/dedupe do síncrono; destinos de rescan rodam
+        juntos no grupo e os avisos saem na ordem dos destinos.
+        Comandos/webhooks/ntfy seguem em sequência, como antes.
+        Cancelamento propaga (clientes async fecham no caminho).
+        """
+        if self._finalizada:
+            return None
+        self._finalizada = True
+        try:
+            plano = self._plano_finalizacao(ok)
+            if plano is None:
+                return None
+
+            async def _rescan(nome: str, cfg_rescan: ConfigHooks) -> tuple[bool, str]:
+                resultado = await reescanear_async(
+                    self._http_async(cfg_rescan.timeout_http), self._cfg_rescan(nome, cfg_rescan)
+                )
+                return resultado[nome]
+
+            respostas = await agrupar(
+                *(_rescan(nome, cfg_rescan) for nome, cfg_rescan in plano.destinos_rescan)
+            )
+            for (nome, _cfg), (deu, detalhe) in zip(plano.destinos_rescan, respostas, strict=True):
+                self._avisar_rescan(nome, deu, detalhe)
+            for comando, prazo in plano.comandos_finish:
+                await executar_comando_async(comando, plano.ev, timeout=prazo, avisar=self.avisar)
+            for url, segredo, prazo in plano.webhooks:
+                await enviar_webhook_async(
+                    self._http_async(prazo), url, plano.ev, segredo, avisar=self.avisar
+                )
+            for destino, token, prazo in plano.ntfys:
+                await enviar_ntfy_async(self._http_async(prazo), destino, plano.ev, token, avisar=self.avisar)
+            return plano.ev
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning("Falha ao encerrar os hooks: %s", exc, exc_info=True)
+            return None
+        finally:
+            await self._fechar_http_async()

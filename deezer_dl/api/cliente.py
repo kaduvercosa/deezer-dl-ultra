@@ -9,6 +9,7 @@ ecoam credenciais.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections.abc import Callable
@@ -16,7 +17,7 @@ from typing import Any
 
 import httpx
 from ultra_core.demora import vigiar
-from ultra_core.http_cliente import make_sync_client
+from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.api.gateway import HEADERS_CDN, ClienteGateway, _capa_gw, classificar_erro_stream, faixa_de_gw
 from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
@@ -32,9 +33,11 @@ from deezer_dl.downloads.transferencia import (
     PoliticaTransferencia,
     ProgressoTransferencia,
     baixar_url_controlado,
+    baixar_url_controlado_async,
     formatar_progresso,
 )
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
+from deezer_dl.nucleo.executores import rodar
 
 BASE = "https://api.deezer.com"
 _LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
@@ -60,6 +63,18 @@ def _chamar_gateway_letra(funcao: Any, faixa_id: str, **kwargs: Any) -> Any:
     if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
         return funcao(faixa_id, **kwargs)
     return funcao(faixa_id, **{k: v for k, v in kwargs.items() if k in parametros})
+
+
+async def _chamar_gateway_letra_async(funcao: Any, faixa_id: str, **kwargs: Any) -> Any:
+    import inspect
+
+    try:
+        parametros = inspect.signature(funcao).parameters
+    except (TypeError, ValueError):
+        return await funcao(faixa_id)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
+        return await funcao(faixa_id, **kwargs)
+    return await funcao(faixa_id, **{k: v for k, v in kwargs.items() if k in parametros})
 
 
 def _sem_traducao_nativa(resultado: Any) -> Any:
@@ -350,24 +365,29 @@ class _Limitador:
         self._instantes = _INSTANTES_API
         self._trava = _TRAVA_API
 
+    def _tentar_reservar(self) -> tuple[float, str]:
+        with self._trava:
+            agora = time.monotonic()
+            maior_janela = max(janela for _m, janela in self._janelas)
+            self._instantes[:] = [i for i in self._instantes if agora - i < maior_janela]
+            espera = 0.0
+            motivo = ""
+            for maximo, janela in self._janelas:
+                recentes = [i for i in self._instantes if agora - i < janela]
+                if len(recentes) >= maximo:
+                    candidata = janela - (agora - recentes[0])
+                    if candidata > espera:
+                        espera = candidata
+                        motivo = f"limite de {maximo} requisições em {janela:.0f} s"
+            if espera <= 0:
+                self._instantes.append(agora)
+            return espera, motivo
+
     def esperar(self) -> None:
         while True:
-            with self._trava:
-                agora = time.monotonic()
-                maior_janela = max(janela for _m, janela in self._janelas)
-                self._instantes[:] = [i for i in self._instantes if agora - i < maior_janela]
-                espera = 0.0
-                motivo = ""
-                for maximo, janela in self._janelas:
-                    recentes = [i for i in self._instantes if agora - i < janela]
-                    if len(recentes) >= maximo:
-                        candidata = janela - (agora - recentes[0])
-                        if candidata > espera:
-                            espera = candidata
-                            motivo = f"limite de {maximo} requisições em {janela:.0f} s"
-                if espera <= 0:
-                    self._instantes.append(agora)
-                    return
+            espera, motivo = self._tentar_reservar()
+            if espera <= 0:
+                return
             with vigiar(
                 "aguardando limite da API do Deezer",
                 servico="Deezer",
@@ -375,6 +395,19 @@ class _Limitador:
                 motivo=motivo,
             ):
                 time.sleep(min(espera, 60.0))
+
+    async def esperar_async(self) -> None:
+        while True:
+            espera, motivo = self._tentar_reservar()
+            if espera <= 0:
+                return
+            with vigiar(
+                "aguardando limite da API do Deezer",
+                servico="Deezer",
+                espera_conhecida=espera,
+                motivo=motivo,
+            ):
+                await asyncio.sleep(min(espera, 60.0))
 
 
 def _erro_http_sem_url(exc: httpx.HTTPError) -> str:
@@ -409,6 +442,8 @@ class ClienteDeezer:
         # chamada. Criado sob demanda e fechável (fechar/contexto).
         self._http: httpx.Client | None = None
         self._http_trava = threading.Lock()
+        self._http_async: httpx.AsyncClient | None = None
+        self._http_async_loop: asyncio.AbstractEventLoop | None = None
         # --limit-rate honrado nos bytes que este cliente baixa
         # (prévia/capa); o stream completo é fronteira e não muda aqui.
         self.limite_taxa_bytes = max(0, int(limite_taxa_bytes or 0))
@@ -468,6 +503,37 @@ class ClienteDeezer:
 
     def __exit__(self, *exc: object) -> None:
         self.fechar()
+
+    def _cliente_http_async(self, timeout: float = 30) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        with self._http_trava:
+            if self._http_async is None or self._http_async.is_closed or self._http_async_loop is not loop:
+                self._http_async = make_async_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=timeout,
+                    follow_redirects=True,
+                    limits=httpx.Limits(
+                        max_connections=16,
+                        max_keepalive_connections=8,
+                        keepalive_expiry=30.0,
+                    ),
+                )
+                self._http_async_loop = loop
+            return self._http_async
+
+    async def fechar_async(self) -> None:
+        with self._http_trava:
+            cliente, self._http_async = self._http_async, None
+            self._http_async_loop = None
+        if cliente is not None:
+            await cliente.aclose()
+
+    async def __aenter__(self) -> ClienteDeezer:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        await self.fechar_async()
 
     @property
     def tem_arl(self) -> bool:
@@ -1430,6 +1496,966 @@ class ClienteDeezer:
         )
         if cifrado:
             audio = b"".join(criptografia.descriptografar_stream([bruto], chave))
+        else:
+            audio = bruto
+        audio = criptografia.remover_padding_inicial(audio)
+        # DRM novo/estranho: detecta e para, sem bypass nem gravar
+        # lixo como se fosse áudio (descriptografia atual intocada).
+        marcadores_drm = detectar_drm(audio, self.ultimos_headers_stream)
+        if marcadores_drm:
+            raise DeezerUltraError(
+                "DRM/proteção: stream entregue com DRM detectado ("
+                + ", ".join(marcadores_drm)
+                + "); nada foi gravado e nenhum contorno é tentado"
+            )
+        if not formato_entregue_confere(audio, formato_api):
+            tipo_conteudo = self.ultimos_headers_stream.get("content-type", "")
+            raise DeezerUltraError(
+                f"formato entregue não confere: a Media API liberou {formato_api}, "
+                f"mas a assinatura do conteúdo é {assinatura_audio(audio)}"
+                + (f" (Content-Type: {tipo_conteudo})" if tipo_conteudo else "")
+                + "; nada foi gravado e a entrega não conta como sucesso"
+            )
+        codec = "FLAC" if extensao == ".flac" else "MP3"
+        return audio, rotulo, extensao, codec
+
+    async def _faixa_gateway_async(self, faixa_id: str) -> Faixa:
+        return faixa_de_gw(await self.gateway.get_track_async(faixa_id))
+
+    async def _album_faixas_gateway_async(self, album_id: str, limite: int) -> list[ResultadoBusca]:
+        return [
+            resultado_de_gw(f, "track")
+            for f in (await self.gateway.get_album_tracks_async(album_id))[:limite]
+        ]
+
+    async def _playlist_faixas_gateway_async(self, playlist_id: str, limite: int) -> list[ResultadoBusca]:
+        return [
+            resultado_de_gw(f, "track")
+            for f in (await self.gateway.get_playlist_tracks_async(playlist_id))[:limite]
+        ]
+
+    async def _favoritos_gateway_async(self, tab: str, tipo: str, limite: int) -> list[ResultadoBusca]:
+        return [
+            resultado_de_gw(a, tipo) for a in (await self.gateway.get_profile_tab_async(tab, limite=limite))
+        ]
+
+    async def validar_arl_async(self, arl: str) -> dict[str, Any]:
+        """Valida uma sessão ARL via ``deezer.getUserData`` sem ecoar a credencial."""
+        info = await self.validar_arl_completo_async(arl)
+        return {"id": info["id"], "name": info["name"]}
+
+    async def validar_arl_completo_async(self, arl: str) -> dict[str, Any]:
+        """Valida uma sessão ARL e devolve dados da conta + capacidades de stream."""
+        gw = ClienteGateway(arl, proxy=self._proxy or "", transporte=self._transporte)
+        usuario = await gw.get_user_data_async()
+        return {
+            "id": usuario.id,
+            "name": usuario.name,
+            "can_stream_hq": usuario.can_stream_hq,
+            "can_stream_lossless": usuario.can_stream_lossless,
+            # Sem campo inventado: só lê se o gateway um dia expuser.
+            "can_stream_hires": _bool_ou_none(getattr(usuario, "can_stream_hires", None)),
+            "country": usuario.country,
+            "offer_name": usuario.offer_name,
+            "loved_tracks_id": usuario.loved_tracks_id,
+        }
+
+    async def _get_async(self, caminho: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        consulta = dict(params or {})
+        if self.access_token:
+            consulta["access_token"] = self.access_token
+        await self._limitador.esperar_async()
+        try:
+            with vigiar("consultando a API do Deezer", servico="Deezer", item=caminho):
+                resposta = await self._cliente_http_async(30).get(BASE + caminho, params=consulta)
+        except httpx.HTTPError as exc:
+            raise DeezerUltraError(f"falha de rede na API do Deezer: {_erro_http_sem_url(exc)}") from exc
+        try:
+            dados = resposta.json()
+        except ValueError:
+            dados = None
+        if not isinstance(dados, dict):
+            raise DeezerUltraError(f"resposta inesperada da API do Deezer (HTTP {resposta.status_code})")
+        erro = dados.get("error")
+        if isinstance(erro, dict) and erro:
+            mensagem = _texto(erro.get("message")) or _texto(erro.get("type"))
+            if "token" in mensagem.lower() or _texto(erro.get("code")) in ("300", "200"):
+                raise AuthError("sessão recusada pelo Deezer; rode `dzdl login` de novo")
+            raise DeezerUltraError(f"API do Deezer: {mensagem or 'erro sem mensagem'}")
+        if resposta.status_code in (404, 410) and caminho not in ("/user/me",):
+            # A Deezer anunciou o fim da API pública para 2027: 404/410
+            # em rota conhecida pode ser item ausente OU API desligada;
+            # a mensagem cobre os dois sem inventar diagnóstico.
+            raise DeezerUltraError(
+                f"API do Deezer: HTTP {resposta.status_code} em {caminho} "
+                "(item não encontrado ou API pública indisponível/desligada; "
+                "confira o link e tente de novo mais tarde)"
+            )
+        if resposta.status_code == 429:
+            raise DeezerUltraError(
+                "API do Deezer: limite de requisições atingido (HTTP 429); aguarde e tente de novo"
+            )
+        if resposta.status_code >= 400:
+            raise DeezerUltraError(f"API do Deezer: HTTP {resposta.status_code}")
+        return dados
+
+    async def _paginas_async(self, caminho: str, limite: int) -> list[dict[str, Any]]:
+        itens: list[dict[str, Any]] = []
+        indice = 0
+        while len(itens) < limite:
+            dados = await self._get_async(caminho, {"index": indice, "limit": min(100, limite - len(itens))})
+            pagina = dados.get("data")
+            if not isinstance(pagina, list) or not pagina:
+                break
+            novos = [i for i in pagina if isinstance(i, dict)]
+            if not novos:
+                break
+            itens.extend(novos)
+            indice += len(pagina)
+            if not dados.get("next"):
+                break
+        return itens[:limite]
+
+    async def _catalogo_async(self, operacao, via_gateway, via_publica):
+        """Roteia catálogo pela ordem configurada, com fallback claro.
+
+        Gateway exige ARL (sem login é pulado com motivo registrado);
+        se a primeira fonte falhar e houver outra, usa a outra e
+        registra ``ultimo_fallback_catalogo``. Fonte única que falha
+        levanta o erro dela, sem mascarar.
+        """
+        fontes: dict[str, Callable[[], Any]] = {"gateway": via_gateway, "publica": via_publica}
+        ordem = self.catalog_provider.split(",")
+        motivos: list[str] = []
+        for indice, fonte in enumerate(ordem):
+            if fonte == "gateway" and not self._arl:
+                motivos.append("gateway: sem login ARL")
+                continue
+            try:
+                resultado = fontes[fonte]()
+                if asyncio.iscoroutine(resultado):
+                    resultado = await resultado
+            except DeezerUltraError as exc:
+                motivos.append(f"{fonte}: {exc}")
+                if indice == len(ordem) - 1:
+                    if len(motivos) > 1:
+                        raise DeezerUltraError(
+                            f"catálogo ({operacao}) falhou nas fontes tentadas: " + "; ".join(motivos)
+                        ) from exc
+                    raise
+                continue
+            self.ultima_fonte_catalogo = fonte
+            self.ultimo_fallback_catalogo = "; ".join(motivos)
+            return resultado
+        raise DeezerUltraError(
+            f"catálogo ({operacao}) indisponível: " + "; ".join(motivos or ["sem fonte configurada"])
+        )
+
+    async def _enriquecer_album_async(self, album: Album) -> Album:
+        """Gateway sem gênero/data/gravadora/UPC completa na pública.
+
+        Uma requisição por álbum; tracklist/tags/painel/pasta param
+        de mostrar Unknown Genre/Unknown Date e ano vazio. Falha da
+        pública mantém o que o gateway deu, sem apagar nada.
+        """
+        if not self._pode_enriquecer_publica() or not album.id or not self._album_incompleto(album):
+            return album
+        try:
+            publico = await self._album_info_publica_async(album.id)
+        except Exception:
+            return album
+        album.generos = album.generos or list(publico.generos)
+        album.genero = album.genero or publico.genero
+        album.data = album.data or publico.data
+        album.ano = album.ano or publico.ano
+        album.gravadora = album.gravadora or publico.gravadora
+        album.upc = album.upc or publico.upc
+        album.record_type = album.record_type or publico.record_type
+        album.total_faixas = album.total_faixas or publico.total_faixas
+        album.capa_url = album.capa_url or publico.capa_url
+        album.duracao_segundos = album.duracao_segundos or publico.duracao_segundos
+        for faixa in album.faixas:
+            self._completar_faixa(faixa, album)
+        self.ultimo_fallback_catalogo = "metadados: API pública"
+        return album
+
+    async def _enriquecer_faixas_async(self, faixas: list[Faixa]) -> list[Faixa]:
+        """Faixa/playlist do gateway: completa por álbum, 1 req/álbum."""
+        if not self._pode_enriquecer_publica():
+            return faixas
+        por_album: dict[str, list[Faixa]] = {}
+        for faixa in faixas:
+            if faixa.album_id and not (
+                faixa.genero and faixa.data and faixa.ano and faixa.gravadora and faixa.upc
+            ):
+                por_album.setdefault(faixa.album_id, []).append(faixa)
+        completou = False
+        for album_id, grupo in por_album.items():
+            try:
+                publico = await self._album_info_publica_async(album_id)
+            except Exception:
+                continue
+            for faixa in grupo:
+                self._completar_faixa(faixa, publico)
+            completou = True
+        if completou:
+            self.ultimo_fallback_catalogo = "metadados: API pública"
+        return faixas
+
+    # -- catálogo (gateway primeiro com ARL; pública fallback/sem login) --
+    async def _buscar_publica_async(
+        self, termo: str, tipo: str = "track", limite: int = 25, *, indice: int = 0
+    ) -> list[ResultadoBusca]:
+        """Busca paginada (``index``/``limit`` da API pública).
+
+        ``limite`` é o total desejado a partir de ``indice``; páginas
+        de até 100 são pedidas até juntar o total, a API acabar
+        (sem ``next``/página vazia) ou repetir item já visto.
+        """
+        caminho = "/search" if tipo == "track" else f"/search/{tipo}"
+        total = max(1, int(limite))
+        saida: list[ResultadoBusca] = []
+        vistos: set[str] = set()
+        posicao = max(0, int(indice))
+        while len(saida) < total:
+            dados = await self._get_async(
+                caminho, {"q": termo, "index": posicao, "limit": min(100, total - len(saida))}
+            )
+            pagina = [i for i in dados.get("data") or [] if isinstance(i, dict)]
+            if not pagina:
+                break
+            novos = 0
+            for item in pagina:
+                resultado = resultado_de(item, tipo)
+                if resultado.id and resultado.id in vistos:
+                    continue
+                vistos.add(resultado.id)
+                saida.append(resultado)
+                novos += 1
+            posicao += len(pagina)
+            if not dados.get("next") or novos == 0:
+                break
+        return saida[:total]
+
+    async def _faixa_publica_async(self, faixa_id: str) -> Faixa:
+        return faixa_de(await self._get_async(f"/track/{faixa_id}"))
+
+    async def _album_info_publica_async(self, album_id: str) -> Album:
+        """Metadados do álbum (sem faixas): total/UPC p/ capa Apple.
+
+        Uma requisição só; ``album()`` completa com as faixas.
+        """
+        dados = await self._get_async(f"/album/{album_id}")
+        artista = _dict(dados.get("artist"))
+        generos = dados.get("genres")
+        lista_generos: list[str] = []
+        if isinstance(generos, dict) and isinstance(generos.get("data"), list):
+            lista_generos = list(
+                dict.fromkeys(
+                    _texto(g.get("name"))
+                    for g in generos["data"]
+                    if isinstance(g, dict) and _texto(g.get("name"))
+                )
+            )
+        genero = ", ".join(lista_generos)
+        album = Album(
+            id=_texto(dados.get("id")),
+            titulo=_texto(dados.get("title")),
+            artista=_texto(artista.get("name")),
+            artista_id=_texto(artista.get("id")),
+            ano=_ano(_texto(dados.get("release_date"))),
+            data=_texto(dados.get("release_date")),
+            capa_url=_texto(dados.get("cover_xl")) or _texto(dados.get("cover_big")),
+            generos=lista_generos,
+            genero=genero,
+            gravadora=_texto(dados.get("label")),
+            total_faixas=_inteiro(dados.get("nb_tracks")),
+            upc=_texto(dados.get("upc")),
+            link=_texto(dados.get("link")),
+            artista_link=_texto(artista.get("link")),
+            duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
+            record_type=_texto(dados.get("record_type")).lower(),
+        )
+        return album
+
+    async def _album_publico_async(self, album_id: str) -> Album:
+        album = await self._album_info_publica_async(album_id)
+        faixas_brutas = await self._paginas_async(f"/album/{album_id}/tracks", 1000)
+        if album.total_faixas and len(faixas_brutas) < album.total_faixas:
+            raise DeezerUltraError(
+                f"álbum parcial na API pública ({len(faixas_brutas)}/{album.total_faixas} faixas)"
+            )
+        album.faixas = [faixa_de(f, album) for f in faixas_brutas]
+        for i, faixa in enumerate(album.faixas, 1):
+            if faixa.numero is None:
+                faixa.numero = i
+            if faixa.total_faixas is None:
+                faixa.total_faixas = len(album.faixas)
+        return album
+
+    async def _artista_publico_async(self, artista_id: str) -> dict[str, Any]:
+        return await self._get_async(f"/artist/{artista_id}")
+
+    async def _artista_albuns_publico_async(
+        self, artista_id: str, limite: int = 100, *, indice: int = 0
+    ) -> list[ResultadoBusca]:
+        itens = (await self._paginas_async(f"/artist/{artista_id}/albums", indice + limite))[indice:]
+        return [resultado_de(a, "album") for a in itens]
+
+    async def _album_faixas_publico_async(self, album_id: str, limite: int = 1000) -> list[ResultadoBusca]:
+        """Faixas do álbum p/ drill-down (sem baixar o álbum inteiro)."""
+        return [
+            resultado_de(f, "track") for f in (await self._paginas_async(f"/album/{album_id}/tracks", limite))
+        ]
+
+    async def _playlist_faixas_publico_async(
+        self, playlist_id: str, limite: int = 2000
+    ) -> list[ResultadoBusca]:
+        return [
+            resultado_de(f, "track")
+            for f in (await self._paginas_async(f"/playlist/{playlist_id}/tracks", limite))
+        ]
+
+    async def _playlist_publica_async(self, playlist_id: str) -> Playlist:
+        dados = await self._get_async(f"/playlist/{playlist_id}")
+        criador = _dict(dados.get("creator"))
+        total = _inteiro(dados.get("nb_tracks"))
+        faixas = [faixa_de(f) for f in (await self._paginas_async(f"/playlist/{playlist_id}/tracks", 2000))]
+        if total and len(faixas) < total:
+            raise DeezerUltraError(f"playlist parcial na API pública ({len(faixas)}/{total} faixas)")
+        for i, faixa in enumerate(faixas, 1):
+            faixa.numero = i
+            faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("id"))
+            faixa.playlist_titulo = _texto(dados.get("title"))
+        return Playlist(
+            id=_texto(dados.get("id")),
+            titulo=_texto(dados.get("title")),
+            faixas=faixas,
+            capa_url=_texto(dados.get("picture_xl")) or _texto(dados.get("picture_big")),
+            curador=_texto(criador.get("name")),
+            link=_texto(dados.get("link")),
+            descricao=_texto(dados.get("description")),
+            total_faixas=total,
+        )
+
+    # -- catálogo via gateway ---------------------------------------------
+    async def _buscar_gateway_async(self, termo, tipo, limite, indice):
+        chave = {"track": "TRACK", "album": "ALBUM", "artist": "ARTIST", "playlist": "PLAYLIST"}.get(tipo)
+        if chave is None:
+            raise DeezerUltraError(f"tipo de busca sem rota no gateway: {tipo}")
+        total = max(1, int(limite))
+        saida: list[ResultadoBusca] = []
+        vistos: set[str] = set()
+        posicao = max(0, int(indice))
+        while len(saida) < total:
+            dados = await self.gateway.search_async(termo, start=posicao, nb=min(100, total - len(saida)))
+            secao = dados.get(chave)
+            pagina = secao.get("data") if isinstance(secao, dict) else None
+            itens = [i for i in pagina if isinstance(i, dict)] if isinstance(pagina, list) else []
+            if not itens:
+                break
+            novos = 0
+            for item in itens:
+                resultado = resultado_de_gw(item, tipo)
+                if resultado.id and resultado.id in vistos:
+                    continue
+                vistos.add(resultado.id)
+                saida.append(resultado)
+                novos += 1
+            posicao += len(itens)
+            if novos == 0:
+                break
+        return saida[:total]
+
+    async def buscar_async(
+        self, termo: str, tipo: str = "track", limite: int = 25, *, indice: int = 0
+    ) -> list[ResultadoBusca]:
+        return await self._catalogo_async(
+            "busca",
+            lambda: self._buscar_gateway_async(termo, tipo, limite, indice),
+            lambda: self._buscar_publica_async(termo, tipo, limite, indice=indice),
+        )
+
+    async def faixa_async(self, faixa_id: str) -> Faixa:
+        faixa = await self._catalogo_async(
+            "faixa",
+            lambda: self._faixa_gateway_async(faixa_id),
+            lambda: self._faixa_publica_async(faixa_id),
+        )
+        return (await self._enriquecer_faixas_async([faixa]))[0]
+
+    async def _album_de_pagina_gw_async(self, album_id: str, *, com_faixas: bool) -> Album:
+        pagina = await self.gateway.get_album_page_async(album_id)
+        dados = _dict(pagina.get("DATA"))
+        if not dados:
+            raise DeezerUltraError(f"álbum {album_id} não retornado pelo gateway Deezer")
+        songs = _dict(pagina.get("SONGS"))
+        brutas = (
+            [i for i in songs.get("data") or [] if isinstance(i, dict)]
+            if isinstance(songs.get("data"), list)
+            else []
+        )
+        data = _texto(dados.get("DIGITAL_RELEASE_DATE")) or _texto(dados.get("PHYSICAL_RELEASE_DATE"))
+        generos_brutos = dados.get("GENRES") or dados.get("GENRE")
+        generos: list[str] = []
+        if isinstance(generos_brutos, list):
+            generos = [
+                _texto(g.get("NAME") or g.get("name")) if isinstance(g, dict) else _texto(g)
+                for g in generos_brutos
+            ]
+            generos = [g for g in generos if g]
+        album = Album(
+            id=_texto(dados.get("ALB_ID")) or str(album_id),
+            titulo=_texto(dados.get("ALB_TITLE")),
+            artista=_texto(dados.get("ART_NAME")),
+            artista_id=_texto(dados.get("ART_ID")),
+            ano=_ano(data),
+            data=data,
+            capa_url=_capa_gw(_texto(dados.get("ALB_PICTURE"))),
+            generos=generos,
+            genero=", ".join(generos),
+            gravadora=_texto(dados.get("LABEL_NAME") or dados.get("LABEL")),
+            total_faixas=_inteiro(dados.get("NB_SONG") or dados.get("NB_TRACKS") or songs.get("total")),
+            upc=_texto(dados.get("UPC") or dados.get("ALB_UPC") or dados.get("EAN")),
+            link=f"https://www.deezer.com/album/{album_id}",
+            artista_link=f"https://www.deezer.com/artist/{dados.get('ART_ID')}"
+            if dados.get("ART_ID")
+            else "",
+            duracao_segundos=_float_texto(dados.get("DURATION")),
+            record_type="single" if _texto(dados.get("TYPE")) == "0" else "",
+        )
+        if com_faixas:
+            if album.total_faixas and len(brutas) < album.total_faixas:
+                completas = await self.gateway.get_album_tracks_async(album_id)
+                if len(completas) > len(brutas):
+                    brutas = completas
+            if album.total_faixas and len(brutas) < album.total_faixas:
+                raise DeezerUltraError(
+                    f"álbum parcial no gateway ({len(brutas)}/{album.total_faixas} faixas)"
+                )
+            album.faixas = [faixa_de_gw(item) for item in brutas]
+            for i, faixa in enumerate(album.faixas, 1):
+                if faixa.numero is None:
+                    faixa.numero = i
+                faixa.total_faixas = album.total_faixas or len(album.faixas)
+                faixa.total_faixas_album = album.total_faixas or len(album.faixas)
+                faixa.artista_album = faixa.artista_album or album.artista
+                faixa.generos = faixa.generos or list(album.generos)
+                faixa.genero = faixa.genero or album.genero
+                faixa.gravadora = faixa.gravadora or album.gravadora
+                faixa.upc = faixa.upc or album.upc
+                faixa.data = faixa.data or album.data
+                faixa.ano = faixa.ano or album.ano
+                faixa.capa_url = faixa.capa_url or album.capa_url
+            if album.total_faixas is None:
+                album.total_faixas = len(album.faixas)
+        return album
+
+    async def album_info_async(self, album_id: str) -> Album:
+        return await self._enriquecer_album_async(
+            await self._catalogo_async(
+                "álbum",
+                lambda: self._album_de_pagina_gw_async(album_id, com_faixas=False),
+                lambda: self._album_info_publica_async(album_id),
+            )
+        )
+
+    async def album_async(self, album_id: str) -> Album:
+        return await self._enriquecer_album_async(
+            await self._catalogo_async(
+                "álbum",
+                lambda: self._album_de_pagina_gw_async(album_id, com_faixas=True),
+                lambda: self._album_publico_async(album_id),
+            )
+        )
+
+    async def _artista_gateway_async(self, artista_id: str) -> dict[str, Any]:
+        pagina = await self.gateway.get_artist_page_async(artista_id)
+        dados = _dict(pagina.get("DATA"))
+        if not dados:
+            dados = await self.gateway.get_artist_info_async(artista_id)
+        nome = _texto(dados.get("ART_NAME") or dados.get("NAME"))
+        if not nome:
+            raise DeezerUltraError(f"artista {artista_id} não retornado pelo gateway Deezer")
+        albuns = _dict(pagina.get("ALBUMS"))
+        return {
+            "id": _texto(dados.get("ART_ID")) or str(artista_id),
+            "name": nome,
+            "picture_xl": _capa_gw(_texto(dados.get("ART_PICTURE")), tipo="artist"),
+            "nb_album": _inteiro(albuns.get("total") or dados.get("NB_ALBUM")),
+            "link": f"https://www.deezer.com/artist/{artista_id}",
+        }
+
+    async def artista_async(self, artista_id: str) -> dict[str, Any]:
+        return await self._catalogo_async(
+            "artista",
+            lambda: self._artista_gateway_async(artista_id),
+            lambda: self._artista_publico_async(artista_id),
+        )
+
+    async def _artista_albuns_gateway_async(self, artista_id, limite, indice):
+        itens = await self.gateway.get_artist_discography_async(artista_id)
+        return [resultado_de_gw(a, "album") for a in itens[indice : indice + limite]]
+
+    async def artista_albuns_async(
+        self, artista_id: str, limite: int = 100, *, indice: int = 0
+    ) -> list[ResultadoBusca]:
+        albuns = await self._catalogo_async(
+            "discografia",
+            lambda: self._artista_albuns_gateway_async(artista_id, limite, indice),
+            lambda: self._artista_albuns_publico_async(artista_id, limite, indice=indice),
+        )
+        # Gateway não distingue EP: completa só a classificação que
+        # falta na pública (filtro --eps não descarta tudo).
+        if (
+            self.ultima_fonte_catalogo == "gateway"
+            and "publica" in self.catalog_provider.split(",")
+            and any(not a.record_type for a in albuns)
+        ):
+            try:
+                publicos = {
+                    a.id: a
+                    for a in await self._artista_albuns_publico_async(artista_id, limite, indice=indice)
+                }
+            except DeezerUltraError:
+                publicos = {}
+            for album in albuns:
+                publico = publicos.get(album.id)
+                if publico is not None:
+                    album.record_type = album.record_type or publico.record_type
+                    album.total_faixas = album.total_faixas or publico.total_faixas
+            if publicos:
+                self.ultimo_fallback_catalogo = "record_type: API pública"
+        return albuns
+
+    async def album_faixas_async(self, album_id: str, limite: int = 1000) -> list[ResultadoBusca]:
+        return await self._catalogo_async(
+            "faixas do álbum",
+            lambda: self._album_faixas_gateway_async(album_id, limite),
+            lambda: self._album_faixas_publico_async(album_id, limite),
+        )
+
+    async def playlist_faixas_async(self, playlist_id: str, limite: int = 2000) -> list[ResultadoBusca]:
+        return await self._catalogo_async(
+            "faixas da playlist",
+            lambda: self._playlist_faixas_gateway_async(playlist_id, limite),
+            lambda: self._playlist_faixas_publico_async(playlist_id, limite),
+        )
+
+    async def _playlist_gateway_async(self, playlist_id: str) -> Playlist:
+        pagina = await self.gateway.get_playlist_info_async(playlist_id)
+        dados = _dict(pagina.get("DATA"))
+        songs = _dict(pagina.get("SONGS"))
+        brutas = (
+            [i for i in songs.get("data") or [] if isinstance(i, dict)]
+            if isinstance(songs.get("data"), list)
+            else []
+        )
+        total = _inteiro(dados.get("NB_SONG") or songs.get("total"))
+        if total and len(brutas) < total:
+            completas = await self.gateway.get_playlist_tracks_async(playlist_id)
+            if len(completas) > len(brutas):
+                brutas = completas
+        if not dados and not brutas:
+            raise DeezerUltraError(f"playlist {playlist_id} não retornada pelo gateway Deezer")
+        if total and len(brutas) < total:
+            raise DeezerUltraError(f"playlist parcial no gateway ({len(brutas)}/{total} faixas)")
+        faixas = [faixa_de_gw(item) for item in brutas]
+        for i, faixa in enumerate(faixas, 1):
+            faixa.numero = i
+            faixa.total_faixas = len(faixas)
+            faixa.playlist_id = _texto(dados.get("PLAYLIST_ID")) or str(playlist_id)
+            faixa.playlist_titulo = _texto(dados.get("TITLE"))
+        return Playlist(
+            id=_texto(dados.get("PLAYLIST_ID")) or str(playlist_id),
+            titulo=_texto(dados.get("TITLE")),
+            faixas=faixas,
+            capa_url=_capa_gw(_texto(dados.get("PLAYLIST_PICTURE")), tipo="playlist"),
+            curador=_texto(dados.get("PARENT_USERNAME") or dados.get("USER_NAME")),
+            link=f"https://www.deezer.com/playlist/{playlist_id}",
+            descricao=_texto(dados.get("DESCRIPTION")),
+            total_faixas=total if total is not None else len(faixas),
+        )
+
+    async def playlist_async(self, playlist_id: str) -> Playlist:
+        playlist = await self._catalogo_async(
+            "playlist",
+            lambda: self._playlist_gateway_async(playlist_id),
+            lambda: self._playlist_publica_async(playlist_id),
+        )
+        await self._enriquecer_faixas_async(playlist.faixas)
+        return playlist
+
+    async def chart_async(self, limite: int = 25) -> list[ResultadoBusca]:
+        # Sem rota de chart provada no gateway: pública é a fonte, e
+        # catalog_provider=gateway (só) falha claro em vez de inventar.
+        if self.catalog_provider == "gateway":
+            raise DeezerUltraError("chart sem rota no gateway; use catalog_provider com publica")
+        self.ultima_fonte_catalogo = "publica"
+        dados = await self._get_async("/chart/0/tracks", {"limit": limite})
+        return [resultado_de(t, "track") for t in dados.get("data") or [] if isinstance(t, dict)]
+
+    # -- conta (OAuth ou ARL/Gateway) ---------------------------------------
+
+    async def usuario_async(self) -> dict[str, Any]:
+        self._exigir_login()
+        if self.access_token:
+            return await self._get_async("/user/me")
+        info = await self.gateway.get_user_data_async()
+        return {
+            "id": info.id,
+            "name": info.name,
+            "country": info.country,
+            "can_stream_hq": info.can_stream_hq,
+            "can_stream_lossless": info.can_stream_lossless,
+            "can_stream_hires": _bool_ou_none(getattr(info, "can_stream_hires", None)),
+            "offer_name": info.offer_name,
+        }
+
+    async def favoritos_faixas_async(self, limite: int = 1000) -> list[Faixa]:
+        self._exigir_login()
+        if self.access_token:
+            return [faixa_de(f) for f in (await self._paginas_async("/user/me/tracks", limite))]
+        ids = await self.gateway.get_favorite_track_ids_async(limite=limite)
+        if not ids:
+            return []
+        brutas = await self.gateway.get_tracks_by_ids_async(ids[:limite])
+        return [faixa_de_gw(item) for item in brutas]
+
+    async def favoritos_albuns_async(self, limite: int = 500) -> list[ResultadoBusca]:
+        self._exigir_login()
+
+        async def via_publica():
+            if not self.access_token:
+                raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
+            return [resultado_de(a, "album") for a in (await self._paginas_async("/user/me/albums", limite))]
+
+        return await self._catalogo_async(
+            "álbuns favoritos",
+            lambda: self._favoritos_gateway_async("albums", "album", limite),
+            via_publica,
+        )
+
+    async def favoritos_artistas_async(self, limite: int = 500) -> list[ResultadoBusca]:
+        """Artistas favoritos: gateway (perfil) primeiro, OAuth fallback."""
+        self._exigir_login()
+
+        async def via_publica():
+            if not self.access_token:
+                raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
+            return [
+                resultado_de(a, "artist") for a in (await self._paginas_async("/user/me/artists", limite))
+            ]
+
+        return await self._catalogo_async(
+            "artistas favoritos",
+            lambda: self._favoritos_gateway_async("artists", "artist", limite),
+            via_publica,
+        )
+
+    async def minhas_playlists_async(self, limite: int = 500) -> list[ResultadoBusca]:
+        self._exigir_login()
+        if self.access_token:
+            return [
+                resultado_de(p, "playlist") for p in (await self._paginas_async("/user/me/playlists", limite))
+            ]
+        playlists = await self.gateway.get_user_playlists_async(limite=limite)
+        return [
+            ResultadoBusca(
+                id=_texto(p.get("PLAYLIST_ID")),
+                tipo="playlist",
+                titulo=_texto(p.get("TITLE")),
+                artista=_texto(p.get("PARENT_USERNAME")),
+            )
+            for p in playlists
+        ]
+
+    async def resolver_link_curto_async(self, url: str) -> str:
+        """``link.deezer.com/...`` -> URL final (redirect), sem baixar corpo.
+
+        Só segue redirect dos hosts curtos conhecidos (link.deezer.com,
+        deezer.page.link, dzr.page.link, conferidos antes de qualquer
+        requisição); destino fora do Deezer é recusado (link curto não
+        vira oráculo de URL qualquer).
+        """
+        from urllib.parse import urlparse as _urlparse
+
+        from deezer_dl.api.referencia import eh_link_curto
+
+        host_inicial = (_urlparse(url if "://" in url else f"https://{url}").hostname or "").lower()
+        if not eh_link_curto(url):
+            raise DeezerUltraError(f"link curto fora do Deezer: {host_inicial or url}")
+        alvo = url if "://" in url else f"https://{url}"
+        await self._limitador.esperar_async()
+        try:
+            with vigiar("resolvendo link curto do Deezer", servico="Deezer"):
+                resposta = await self._cliente_http_async(30).head(alvo)
+                final = str(resposta.url)
+        except httpx.HTTPError as exc:
+            raise DeezerUltraError(
+                f"falha ao resolver link curto do Deezer: {_erro_http_sem_url(exc)}"
+            ) from exc
+        from urllib.parse import urlparse
+
+        host = (urlparse(final).hostname or "").lower()
+        if host != "deezer.com" and not host.endswith(".deezer.com"):
+            raise DeezerUltraError(f"link curto resolveu para fora do Deezer: {host or final}")
+        return final
+
+    async def buscar_letra_async(self, faixa_id: str) -> tuple[str, bool]:
+        texto, sincronizada, _bilingue, _pares = await self.buscar_letra_detalhada_async(faixa_id)
+        return texto, sincronizada
+
+    async def buscar_letra_detalhada_async(
+        self, faixa_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        """Prazo absoluto async: cancela a consulta no vencimento."""
+        if prazo_s is None:
+            return await self._buscar_letra_detalhada_async(faixa_id, idioma=idioma, prazo_s=None)
+        if prazo_s <= 0:
+            return "", False, False, ()
+        try:
+            return await asyncio.wait_for(
+                self._buscar_letra_detalhada_async(faixa_id, idioma=idioma, prazo_s=prazo_s),
+                timeout=float(prazo_s),
+            )
+        except TimeoutError:
+            return "", False, False, ()
+
+    async def _buscar_letra_detalhada_async(
+        self, faixa_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        """Letra Deezer: GraphQL sincronizada traduzida, gw fallback.
+
+        Identidade exata pelo ID da faixa (ISRC/UPC da cascata
+        identificam as demais fontes). ``idioma`` é o alvo da
+        tradução (``Accept-Language`` do GraphQL); ``prazo_s`` é o
+        teto da fonte na cascata: GraphQL e fallback gw-light
+        dividem o mesmo orçamento, sem comer o tempo dos
+        provedores externos/Google. Sem ARL/sem resultado:
+        ``("", False, False)``; segredo nunca sai daqui.
+        """
+        if not self._arl or not faixa_id:
+            return "", False, False, ()
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
+        reserva_plana: tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]] = (
+            "",
+            False,
+            False,
+            (),
+        )
+        try:
+            resultado = await _chamar_gateway_letra_async(
+                self.gateway.get_lyrics_graphql_async, faixa_id, idioma=idioma, prazo_s=_restante()
+            )
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            if not str(idioma or "").strip():
+                resultado = _sem_traducao_nativa(resultado)
+            if resultado[0] and resultado[1]:
+                return resultado
+            if resultado[0]:
+                # Plana do GraphQL não bloqueia sincronizada do
+                # gateway (devin PR #42): reserva e consulta.
+                reserva_plana = resultado
+        except Exception:
+            pass  # GraphQL é extra: gw-light segue como antes
+        if prazo_s is not None and (_restante() or 0.0) <= 0:
+            return reserva_plana  # teto da fonte gasto: sem nova rede
+        try:
+            texto, sincronizada = await _chamar_gateway_letra_async(
+                self.gateway.get_lyrics_async, faixa_id, prazo_s=_restante()
+            )
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return reserva_plana
+            if texto and (sincronizada or not reserva_plana[0]):
+                return texto, sincronizada, False, ()
+        except Exception:
+            pass  # fallback é extra: prazo/erro não derruba a letra
+        return reserva_plana
+
+    # -- binários públicos e stream completo -------------------------------
+    async def baixar_bytes_async(
+        self,
+        url: str,
+        *,
+        limite: int = _LIMITE_BINARIO,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | asyncio.Event | None = None,
+        politica: PoliticaTransferencia | None = None,
+    ) -> bytes:
+        """Baixa arquivo com controle de transferência (timeout por
+        fase, stall, retry com Range, progresso), no cliente
+        reutilizado (keep-alive) e com --limit-rate quando ligado."""
+        return await baixar_url_controlado_async(
+            self._cliente_http_async(),
+            url,
+            limite_bytes=limite,
+            politica=politica or self._politica_binario,
+            progresso=progresso,
+            cancelar=cancelar,
+            limite_taxa_bytes=self.limite_taxa_bytes,
+        )
+
+    async def baixar_capa_async(
+        self,
+        url: str,
+        *,
+        cancelar: threading.Event | asyncio.Event | None = None,
+    ) -> bytes:
+        return await self.baixar_bytes_async(url, cancelar=cancelar, politica=self._politica_capa)
+
+    async def baixar_preview_async(
+        self,
+        faixa: Faixa,
+        *,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | asyncio.Event | None = None,
+    ) -> bytes:
+        if not faixa.preview_url and "publica" in self.catalog_provider.split(","):
+            # Prévia só existe na pública: completa só esse campo,
+            # sem trocar os metadados que vieram do gateway.
+            publica = await self._faixa_publica_async(faixa.id)
+            faixa.preview_url = publica.preview_url
+            self.ultimo_fallback_catalogo = "prévia: URL da API pública"
+        if not faixa.preview_url:
+            raise DeezerUltraError(f"faixa {faixa.id} sem prévia oficial (URL só da API pública)")
+        if progresso is None and cancelar is None:
+            return await self.baixar_bytes_async(faixa.preview_url)
+        return await self.baixar_bytes_async(faixa.preview_url, progresso=progresso, cancelar=cancelar)
+
+    async def baixar_stream_completo_async(
+        self,
+        faixa: Faixa,
+        *,
+        qualidade: int = 2,
+        allow_fallback: bool = True,
+        progresso: Callable[[ProgressoTransferencia], None] | None = None,
+        cancelar: threading.Event | asyncio.Event | None = None,
+    ) -> tuple[bytes, str, str, str]:
+        """Baixa e descriptografa o stream completo autorizado pelo plano.
+
+        Devolve ``(audio_bytes, qualidade_real, extensao, codec)``.
+        A transferência é controlada (timeout por fase, stall, retry
+        com retomada Range, progresso real, cancelamento) e vigiada:
+        demora aparece na linha viva com bytes/velocidade/tentativa,
+        nunca "Baixando" mudo. URL assinada expirada (401/403/410) é
+        resolvida de novo entre tentativas.
+        """
+        if qualidade not in (0, 1, 2, 3):
+            raise DeezerUltraError(f"qualidade inválida: {qualidade} (use 0, 1, 2 ou 3)")
+        criptografia.exigir_backend()
+        gw = self.gateway
+        item = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
+        with vigiar("baixando faixa", servico="Deezer", item=item) as espera:
+            bytes_vistos = 0
+
+            def _progresso(prog: ProgressoTransferencia) -> None:
+                nonlocal bytes_vistos
+                # Bytes fluindo não é demora (igual qobuz/tidal: a
+                # árvore/progresso já mostra vida); "Aguardando" só
+                # em stall/retry real, sem byte novo.
+                if prog.estado == "baixando" and prog.baixados > bytes_vistos:
+                    espera.registrar_bytes()
+                bytes_vistos = max(bytes_vistos, prog.baixados)
+                motivo = {
+                    "aguardando": "reconectando",
+                    "baixando": "rede",
+                    "concluido": "rede",
+                }.get(prog.estado, "rede")
+                if "HTTP 429" in prog.motivo:
+                    motivo = "limite"
+                elif "HTTP 5" in prog.motivo:
+                    motivo = "servidor_instavel"
+                espera.atualizar(
+                    item=f"{item} · {formatar_progresso(prog)}",
+                    motivo=motivo,
+                    tentativa=prog.tentativa,
+                    total_tentativas=prog.total_tentativas,
+                )
+                if progresso is not None:
+                    progresso(prog)
+
+            async def _resolver() -> tuple[str, str, str, str, str]:
+                if faixa.track_token:
+                    track_data: dict[str, Any] = {
+                        "SNG_ID": faixa.id,
+                        "TRACK_TOKEN": faixa.track_token,
+                    }
+                    if faixa.fallback_token:
+                        track_data["FALLBACK"] = {
+                            "SNG_ID": faixa.fallback_id or faixa.id,
+                            "TRACK_TOKEN": faixa.fallback_token,
+                        }
+                else:
+                    track_data = gw.get_track(faixa.id)
+                resolvido = await gw.resolve_stream_url_async(
+                    track_data,
+                    qualidade,
+                    allow_fallback=allow_fallback,
+                    cancelar=cancelar,
+                )
+                with self._entregas_trava:
+                    self.ultimas_entregas_stream[faixa.id] = {
+                        **(await gw.ultima_resolucao_stream_async()),
+                        "qualidade_pedida": qualidade,
+                        "allow_fallback": allow_fallback,
+                    }
+                return resolvido
+
+            url, formato_api, extensao, rotulo, track_id_efetivo = await _resolver()
+
+            async def _renovar(_tentativa: int, categoria: str) -> tuple[str, str] | None:
+                # Só URL expirada/recusada resolve de novo; falha de
+                # rede retoma na mesma URL com Range.
+                nonlocal url, formato_api, extensao, rotulo, track_id_efetivo
+                if categoria != "acesso":
+                    return None
+                url, formato_api, extensao, rotulo, track_id_efetivo = await _resolver()
+                # Chave do conteúdo: formato/faixa diferentes descartam
+                # o parcial cifrado (emenda corromperia o áudio).
+                return url, f"{formato_api}:{track_id_efetivo}"
+
+            async with make_async_client(
+                transport=self._transporte,
+                proxy=self._proxy,
+                timeout=self._politica_stream.timeout_httpx(),
+                follow_redirects=True,
+            ) as cliente:
+                bruto = await baixar_url_controlado_async(
+                    cliente,
+                    url,
+                    limite_bytes=_LIMITE_AUDIO,
+                    politica=self._politica_stream,
+                    progresso=_progresso,
+                    cancelar=cancelar,
+                    renovar_url=_renovar,
+                    headers_extra=HEADERS_CDN,
+                    range_inicial=True,
+                    chave_conteudo_inicial=f"{formato_api}:{track_id_efetivo}",
+                    ao_responder=lambda headers: setattr(
+                        self, "ultimos_headers_stream", sanitizar_headers(headers)
+                    ),
+                )
+        if not bruto:
+            raise DeezerUltraError(f"stream vazio recebido para a faixa {faixa.id}")
+        # Se a faixa tiver caído para FALLBACK, a chave Blowfish usa o ID efetivo!
+        chave = criptografia.gerar_chave_blowfish(track_id_efetivo)
+        cifrado = (
+            "/mobile/" in url
+            or "/media/" in url
+            or "dzcdn.net" in url
+            or formato_api in ("FLAC", "MP3_320", "MP3_128")
+        )
+        if cifrado:
+            audio = await rodar("cpu", lambda: b"".join(criptografia.descriptografar_stream([bruto], chave)))
         else:
             audio = bruto
         audio = criptografia.remover_padding_inicial(audio)

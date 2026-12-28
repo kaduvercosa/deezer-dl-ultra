@@ -38,6 +38,7 @@ from ultra_core.ui.seletor import (
 from ultra_core.ui.texto import alinhar, truncar
 
 from deezer_dl.api.models import ResultadoBusca
+from deezer_dl.nucleo.orquestracao import em_fio
 from deezer_dl.ui.apresentacao import aviso as _aviso_texto
 from deezer_dl.ui.apresentacao import comando as _comando_texto
 from deezer_dl.ui.apresentacao import linha as _linha_texto
@@ -559,3 +560,42 @@ def selecionar(
         except Exception:
             pass  # a-Shell/sem prompt_toolkit: textual resolve
     return selecionar_textual(estado, preferencia=preferencia)
+
+
+# --- fronteira async: TUI/prompt/histórico fora do laço -----------
+# prompt_toolkit (Application/PromptSession) tem laço próprio e o
+# fallback lê ``input``: rodar no laço do comando travaria os dois.
+# A corrotina só espera em fio; estado/seleção e telas são os mesmos.
+
+
+async def perguntar_termo_async(tipo: str, historico: HistoricoBusca, accent: str = "") -> str:
+    """``perguntar_termo`` fora do laço (prompt/histórico ↑↓)."""
+    return await em_fio(perguntar_termo, tipo, historico, accent, categoria="isolado")
+
+
+async def selecionar_async(
+    estado: EstadoBusca,
+    *,
+    preferencia: str = "auto",
+    accent: str = "",
+    forcar_textual: bool = False,
+) -> tuple[str, list[ResultadoBusca]]:
+    """``selecionar`` (TUI ou textual) fora do laço, mesma tela."""
+    return await em_fio(
+        selecionar,
+        estado,
+        preferencia=preferencia,
+        accent=accent,
+        forcar_textual=forcar_textual,
+        categoria="isolado",
+    )
+
+
+async def carregar_historico_async(pasta_config: str) -> HistoricoBusca:
+    """Histórico de busca do disco fora do laço."""
+    return await em_fio(carregar_historico, pasta_config)
+
+
+async def salvar_historico_async(pasta_config: str, termo: str) -> None:
+    """Gravação do histórico fora do laço."""
+    await em_fio(salvar_historico, pasta_config, termo)

@@ -27,6 +27,8 @@ from deezer_dl.biblioteca.local import (
     letra_embutida,
     sidecars_letra,
 )
+from deezer_dl.nucleo.executores import agrupar, mapear, rodar
+from deezer_dl.nucleo.processos import executar_processo, sem_subprocesso
 
 _GRUPOS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
@@ -471,19 +473,10 @@ def detalhe_arquivo(caminho: str, dados: dict[str, object] | None = None) -> dic
     }
 
 
-def integridade_volume(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
-    """``--completo``: decode inteiro + volume/pico (ebur128) via FFmpeg."""
-    try:
-        from ultra_core.ffmpeg import argv_ffmpeg, descobrir_ffmpeg, executar_ffmpeg
+def _comando_integridade(ffmpeg: str, caminho: str) -> Any:
+    from ultra_core.ffmpeg import argv_ffmpeg
 
-        descoberta = descobrir_ffmpeg(ffmpeg_location or None)
-        ffmpeg = descoberta.ffmpeg
-        motivo = descoberta.motivo
-    except Exception:
-        ffmpeg, motivo = "", "FFmpeg não encontrado"
-    if not ffmpeg:
-        return {"disponivel": False, "ok": None, "motivo": motivo or "FFmpeg não encontrado"}
-    comando = argv_ffmpeg(
+    return argv_ffmpeg(
         ffmpeg,
         [
             "-v",
@@ -499,14 +492,10 @@ def integridade_volume(caminho: str, *, ffmpeg_location: str = "") -> dict[str, 
             "-",
         ],
     )
-    try:
-        resultado = executar_ffmpeg(comando, timeout=300)
-    except subprocess.TimeoutExpired:
-        return {"disponivel": False, "ok": None, "motivo": "decode passou do prazo (300s)"}
-    except OSError as exc:
-        return {"disponivel": False, "ok": None, "motivo": f"FFmpeg não executável ({exc})"}
-    saida = (resultado.stderr or "") + (resultado.stdout or "")
-    if resultado.returncode != 0:
+
+
+def _interpretar_integridade(codigo: int, saida: str) -> dict[str, object]:
+    if codigo != 0:
         detalhe = next((linha.strip() for linha in reversed(saida.splitlines()) if linha.strip()), "")
         return {
             "disponivel": True,
@@ -518,18 +507,73 @@ def integridade_volume(caminho: str, *, ffmpeg_location: str = "") -> dict[str, 
         achado = re.search(padrao, saida)
         return float(achado.group(1)) if achado else None
 
-    lufs = _numero(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS")
-    lra = _numero(r"LRA:\s*(-?\d+(?:\.\d+)?)\s*LU")
     pico = _numero(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS")
     return {
         "disponivel": True,
         "ok": True,
         "motivo": "decode inteiro sem erro",
-        "lufs_integrado": lufs,
-        "lra_lu": lra,
+        "lufs_integrado": _numero(r"I:\s*(-?\d+(?:\.\d+)?)\s*LUFS"),
+        "lra_lu": _numero(r"LRA:\s*(-?\d+(?:\.\d+)?)\s*LU"),
         "true_peak_dbfs": pico,
         "clipping": bool(pico is not None and pico > -0.3),
     }
+
+
+def _descobrir_ffmpeg(ffmpeg_location: str) -> tuple[str, str]:
+    try:
+        from ultra_core.ffmpeg import descobrir_ffmpeg
+
+        descoberta = descobrir_ffmpeg(ffmpeg_location or None)
+        return descoberta.ffmpeg or "", descoberta.motivo or ""
+    except Exception:
+        return "", "FFmpeg não encontrado"
+
+
+def integridade_volume(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
+    """``--completo``: decode inteiro + volume/pico (ebur128) via FFmpeg."""
+    ffmpeg, motivo = _descobrir_ffmpeg(ffmpeg_location)
+    if not ffmpeg:
+        return {"disponivel": False, "ok": None, "motivo": motivo or "FFmpeg não encontrado"}
+    try:
+        from ultra_core.ffmpeg import executar_ffmpeg
+
+        resultado = executar_ffmpeg(_comando_integridade(ffmpeg, caminho), timeout=300)
+    except subprocess.TimeoutExpired:
+        return {"disponivel": False, "ok": None, "motivo": "decode passou do prazo (300s)"}
+    except OSError as exc:
+        return {"disponivel": False, "ok": None, "motivo": f"FFmpeg não executável ({exc})"}
+    return _interpretar_integridade(
+        int(resultado.returncode or 0), (resultado.stderr or "") + (resultado.stdout or "")
+    )
+
+
+async def integridade_volume_async(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
+    """``integridade_volume`` sem bloquear o laço (mesmo contrato).
+
+    Fora do iOS, subprocesso async com kill no prazo/cancelamento;
+    no iOS/a-Shell (sem exec) e com comando em string (Windows),
+    o caminho síncrono do núcleo roda no pool ``cpu``.
+    """
+    ffmpeg, motivo = await rodar("disco", _descobrir_ffmpeg, ffmpeg_location)
+    if not ffmpeg:
+        return {"disponivel": False, "ok": None, "motivo": motivo or "FFmpeg não encontrado"}
+    comando = _comando_integridade(ffmpeg, caminho)
+    try:
+        if sem_subprocesso() or isinstance(comando, str):
+            from ultra_core.ffmpeg import executar_ffmpeg
+
+            resultado = await rodar("cpu", executar_ffmpeg, comando, timeout=300)
+            codigo = int(resultado.returncode or 0)
+            saida = (resultado.stderr or "") + (resultado.stdout or "")
+        else:
+            processo = await executar_processo(list(comando), prazo_s=300)
+            codigo = processo.returncode
+            saida = processo.texto_stderr() + processo.texto_stdout()
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return {"disponivel": False, "ok": None, "motivo": "decode passou do prazo (300s)"}
+    except OSError as exc:
+        return {"disponivel": False, "ok": None, "motivo": f"FFmpeg não executável ({exc})"}
+    return _interpretar_integridade(codigo, saida)
 
 
 def _fft(valores: list[complex]) -> list[complex]:
@@ -562,77 +606,55 @@ def _fft(valores: list[complex]) -> list[complex]:
     return resultado
 
 
-def espectro_detalhado(
-    caminho: str, dados: dict[str, object] | None = None, *, ffmpeg_location: str = ""
+def _comando_janela(ffmpeg: str, caminho: str, inicio: float, taxa: int, tamanho: int) -> list[str]:
+    return [
+        ffmpeg,
+        "-v",
+        "error",
+        "-nostdin",
+        "-ss",
+        f"{inicio:.3f}",
+        "-t",
+        f"{tamanho / taxa:.3f}",
+        "-i",
+        caminho,
+        "-ac",
+        "1",
+        "-ar",
+        str(taxa),
+        "-f",
+        "s16le",
+        "-",
+    ]
+
+
+def _magnitudes_janela(bruto: bytes, taxa: int, tamanho: int) -> tuple[list[float], float] | None:
+    """(magnitudes da FFT com Hann, segundos) de uma janela, ou None."""
+    if len(bruto) < 8192:
+        return None
+    amostras = struct.unpack(f"<{len(bruto) // 2}h", bruto[: len(bruto) // 2 * 2])
+    trecho = list(amostras[:tamanho])
+    trecho.extend([0] * (tamanho - len(trecho)))
+    janela = [
+        complex(amostra * (0.5 - 0.5 * math.cos(2 * math.pi * i / (tamanho - 1))), 0)
+        for i, amostra in enumerate(trecho)
+    ]
+    espectro = _fft(janela)
+    return [abs(espectro[i]) for i in range(tamanho // 2)], len(amostras) / taxa
+
+
+def _montar_espectro(
+    dados: dict[str, object],
+    taxa: int,
+    tamanho: int,
+    janelas_magnitudes: list[tuple[list[float], float]],
 ) -> dict[str, object]:
-    """Autenticidade espectral na taxa nativa (sem reamostrar p/ 44,1).
-
-    Quatro janelas espalhadas, FFT com Hann, média espectral; corte
-    onde a energia cai e fica no piso. Veredito é heurística honesta:
-    conteúdo acústico pode não ter agudos sem ser falso.
-    """
-    dados = dados or inspecionar(caminho)
-    taxa = int(float(str(dados.get("sample_rate") or 44100)))
-    duracao = float(str(dados.get("duracao") or 0))
-    try:
-        from ultra_core.ffmpeg import descobrir_ffmpeg
-
-        ffmpeg = descobrir_ffmpeg(ffmpeg_location or None).ffmpeg
-    except Exception:
-        ffmpeg = ""
-    if not ffmpeg:
-        return {"disponivel": False, "motivo": "FFmpeg não encontrado (espectro opcional)"}
-    tamanho = 16384
-    inicios = [0.0]
-    if duracao > 20:
-        inicios = [duracao * fracao for fracao in (0.08, 0.35, 0.62, 0.88)]
-    magnitudes = [0.0] * (tamanho // 2)
-    janelas = 0
-    segundos = 0.0
-    for inicio in inicios:
-        comando = [
-            ffmpeg,
-            "-v",
-            "error",
-            "-nostdin",
-            "-ss",
-            f"{inicio:.3f}",
-            "-t",
-            f"{tamanho / taxa:.3f}",
-            "-i",
-            caminho,
-            "-ac",
-            "1",
-            "-ar",
-            str(taxa),
-            "-f",
-            "s16le",
-            "-",
-        ]
-        try:
-            processo = subprocess.run(
-                comando, capture_output=True, timeout=60, stdin=subprocess.DEVNULL, check=False
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            return {"disponivel": False, "motivo": f"FFmpeg não decodificou: {exc}"}
-        bruto = processo.stdout or b""
-        if processo.returncode != 0 or len(bruto) < 8192:
-            continue
-        amostras = struct.unpack(f"<{len(bruto) // 2}h", bruto[: len(bruto) // 2 * 2])
-        segundos += len(amostras) / taxa
-        trecho = list(amostras[:tamanho])
-        trecho.extend([0] * (tamanho - len(trecho)))
-        janela = [
-            complex(amostra * (0.5 - 0.5 * math.cos(2 * math.pi * i / (tamanho - 1))), 0)
-            for i, amostra in enumerate(trecho)
-        ]
-        espectro = _fft(janela)
-        for i in range(tamanho // 2):
-            magnitudes[i] += abs(espectro[i])
-        janelas += 1
-    if not janelas:
+    """Média espectral, corte, bandas e veredito (sync e async)."""
+    if not janelas_magnitudes:
         return {"disponivel": False, "motivo": "áudio curto demais ou decode vazio"}
-    magnitudes = [valor / janelas for valor in magnitudes]
+    janelas = len(janelas_magnitudes)
+    segundos = sum(seg for _mag, seg in janelas_magnitudes)
+    magnitudes = [sum(mag[i] for mag, _seg in janelas_magnitudes) / janelas for i in range(tamanho // 2)]
     pico_i = max(range(1, len(magnitudes)), key=lambda i: magnitudes[i])
     pico_hz = pico_i * taxa / tamanho
     # Suaviza em blocos p/ o corte não depender de um bin isolado.
@@ -693,6 +715,90 @@ def espectro_detalhado(
             [round(hz), round(20 * math.log10(max(valor, 1e-9) / referencia), 1)] for hz, valor in curva[::2]
         ],
     }
+
+
+def _inicios_janelas(duracao: float) -> list[float]:
+    if duracao > 20:
+        return [duracao * fracao for fracao in (0.08, 0.35, 0.62, 0.88)]
+    return [0.0]
+
+
+def espectro_detalhado(
+    caminho: str, dados: dict[str, object] | None = None, *, ffmpeg_location: str = ""
+) -> dict[str, object]:
+    """Autenticidade espectral na taxa nativa (sem reamostrar p/ 44,1).
+
+    Quatro janelas espalhadas, FFT com Hann, média espectral; corte
+    onde a energia cai e fica no piso. Veredito é heurística honesta:
+    conteúdo acústico pode não ter agudos sem ser falso.
+    """
+    dados = dados or inspecionar(caminho)
+    taxa = int(float(str(dados.get("sample_rate") or 44100)))
+    duracao = float(str(dados.get("duracao") or 0))
+    ffmpeg, _motivo = _descobrir_ffmpeg(ffmpeg_location)
+    if not ffmpeg:
+        return {"disponivel": False, "motivo": "FFmpeg não encontrado (espectro opcional)"}
+    tamanho = 16384
+    janelas: list[tuple[list[float], float]] = []
+    for inicio in _inicios_janelas(duracao):
+        comando = _comando_janela(ffmpeg, caminho, inicio, taxa, tamanho)
+        try:
+            processo = subprocess.run(
+                comando, capture_output=True, timeout=60, stdin=subprocess.DEVNULL, check=False
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"disponivel": False, "motivo": f"FFmpeg não decodificou: {exc}"}
+        if processo.returncode != 0:
+            continue
+        janela = _magnitudes_janela(processo.stdout or b"", taxa, tamanho)
+        if janela is not None:
+            janelas.append(janela)
+    return _montar_espectro(dados, taxa, tamanho, janelas)
+
+
+async def espectro_detalhado_async(
+    caminho: str, dados: dict[str, object] | None = None, *, ffmpeg_location: str = ""
+) -> dict[str, object]:
+    """``espectro_detalhado`` sem bloquear o laço (mesmo contrato).
+
+    Janelas decodificam em paralelo (subprocesso async fora do
+    iOS; no iOS/a-Shell, ``subprocess.run`` interceptado no pool
+    ``cpu``) e a FFT pura roda no pool ``cpu``. A ordem das
+    janelas é a mesma do síncrono: média idêntica.
+    """
+    if dados is None:
+        dados = await rodar("scan", inspecionar, caminho)
+    taxa = int(float(str(dados.get("sample_rate") or 44100)))
+    duracao = float(str(dados.get("duracao") or 0))
+    ffmpeg, _motivo = await rodar("disco", _descobrir_ffmpeg, ffmpeg_location)
+    if not ffmpeg:
+        return {"disponivel": False, "motivo": "FFmpeg não encontrado (espectro opcional)"}
+    tamanho = 16384
+
+    async def _decodificar(inicio: float) -> tuple[int, bytes]:
+        comando = _comando_janela(ffmpeg, caminho, inicio, taxa, tamanho)
+        if sem_subprocesso():
+            processo = await rodar(
+                "cpu",
+                lambda: subprocess.run(
+                    comando, capture_output=True, timeout=60, stdin=subprocess.DEVNULL, check=False
+                ),
+            )
+            return int(processo.returncode or 0), processo.stdout or b""
+        resultado = await executar_processo(comando, prazo_s=60)
+        return resultado.returncode, resultado.stdout
+
+    try:
+        decodificadas = await agrupar(*(_decodificar(inicio) for inicio in _inicios_janelas(duracao)))
+    except (OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
+        return {"disponivel": False, "motivo": f"FFmpeg não decodificou: {exc}"}
+    brutos = [bruto for codigo, bruto in decodificadas if codigo == 0]
+    janelas = [
+        janela
+        for janela in await mapear("cpu", lambda bruto: _magnitudes_janela(bruto, taxa, tamanho), brutos)
+        if janela is not None
+    ]
+    return _montar_espectro(dados, taxa, tamanho, janelas)
 
 
 def grafico_espectro_html(caminho: str, espectro: dict[str, object]) -> str:

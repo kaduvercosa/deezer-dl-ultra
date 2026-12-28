@@ -35,6 +35,8 @@ import time
 
 from ultra_core.atalho import etapa_letra, tela_etapa_escalonada
 
+from deezer_dl.nucleo.executores import rodar, thread_isolada
+
 INTERVALO_S = 1.0
 BATIDA_S = 5.0
 TITULO_MAX = 32
@@ -300,26 +302,39 @@ class Emissor:
         self._prefixo = _prefixo_sessao()
 
     # -- progress do a-Shell (só iOS) ----------------------------------
+    # O fio de exibição e o delay de 1 s/tela são desenho aprovado
+    # e ficam como estão: título/anel/--done precisam sair em
+    # sequência, na ordem exibida -- pool aqui reordenaria o
+    # banner. E ``progress`` é comando nativo do a-Shell, que só
+    # existe pelo ``subprocess.run`` interceptado (não há exec no
+    # iOS): o caminho síncrono é o único no aparelho. A variante
+    # async abaixo é para chamador com laço fora do fio de
+    # exibição; no iOS ela roda o mesmo ``subprocess.run`` no pool
+    # ``disco`` em vez de fingir um exec que não existe.
     @staticmethod
-    def _progress_titulo(tela: str) -> None:
+    def _executar_progress(argumentos: list[str]) -> None:
         if sys.platform != "ios":
             return
         try:
-            subprocess.run(["progress", "--title", tela], timeout=5, check=False)
+            subprocess.run(["progress", *argumentos], timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def _progress_anel(self) -> None:
-        if sys.platform != "ios" or not self._anel_total:
+    @staticmethod
+    async def executar_progress_async(argumentos: list[str]) -> None:
+        """``progress`` sem bloquear o laço (ordem é do chamador)."""
+        if sys.platform != "ios":
             return
-        try:
-            subprocess.run(
-                ["progress", f"{self._anel_feito}/{self._anel_total}"],
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass
+        await rodar("disco", Emissor._executar_progress, argumentos)
+
+    @staticmethod
+    def _progress_titulo(tela: str) -> None:
+        Emissor._executar_progress(["--title", tela])
+
+    def _progress_anel(self) -> None:
+        if not self._anel_total:
+            return
+        self._executar_progress([f"{self._anel_feito}/{self._anel_total}"])
 
     # -- entrada de eventos ---------------------------------------------
     def registrar_plano(self, total: int) -> int:
@@ -469,7 +484,7 @@ class Emissor:
     def _iniciar_locked(self) -> None:
         if self._thread is not None:
             return
-        self._thread = threading.Thread(target=self._rodar, name="dzdl-atalho", daemon=True)
+        self._thread = thread_isolada(self._rodar, nome="dzdl-atalho", daemon=True)
         self._thread.start()
 
     def _proxima_tela_locked(self) -> tuple[str, bool] | None:
@@ -580,11 +595,7 @@ class Emissor:
             if self._anel_total:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
-        if sys.platform == "ios":
-            try:
-                subprocess.run(["progress", "--done"], timeout=5, check=False)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        self._executar_progress(["--done"])
 
     def reiniciar(self) -> None:
         """Nova sessão/comando: zera buffer, anel e telas."""

@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any, cast
 
 from deezer_dl.biblioteca.local import EXTENSOES
+from deezer_dl.nucleo.orquestracao import em_fio
 from deezer_dl.ui.apresentacao import comando as _comando_texto
 from deezer_dl.ui.apresentacao import linha as _linha_pasta
 
@@ -301,3 +302,16 @@ def pasta_inicial_inspect(configurada: str = "") -> str:
         if candidata and os.path.isdir(candidata):
             return candidata
     return casa
+
+
+# --- fronteira async: TUI prompt_toolkit fora do laço -------------
+
+
+async def navegar_async(diretorio_inicial: str, *, accent: str = "") -> str | None:
+    """``navegar`` fora do laço (Application tem laço próprio)."""
+    return await em_fio(navegar, diretorio_inicial, accent=accent, categoria="isolado")
+
+
+async def listar_entradas_async(diretorio: str) -> list[Entrada]:
+    """Varredura da pasta fora do laço, mesma ordem da tela."""
+    return await em_fio(listar_entradas, diretorio)

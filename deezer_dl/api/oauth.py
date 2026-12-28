@@ -62,7 +62,18 @@ def trocar_codigo(
                 },
             )
     except httpx.HTTPError as exc:
-        raise AuthError(f"falha de rede na troca do código OAuth: {exc}") from exc
+        raise AuthError(f"falha de rede na troca do código OAuth: {type(exc).__name__}") from exc
+    token = _token_da_resposta(resposta)
+    if not token:
+        raise AuthError(
+            "o Deezer recusou a troca do código (HTTP "
+            f"{resposta.status_code}); confira app_id, secret e "
+            "redirect_uri do seu aplicativo e tente o login de novo"
+        )
+    return token
+
+
+def _token_da_resposta(resposta: Any) -> str:
     dados: Any = None
     try:
         dados = resposta.json()
@@ -73,6 +84,34 @@ def trocar_codigo(
         token = str(dados.get("access_token") or "")
     if not token and "access_token=" in resposta.text:
         token = parse_qs(resposta.text).get("access_token", [""])[0]
+    return token
+
+
+async def trocar_codigo_async(
+    app_id: str,
+    secret: str,
+    codigo: str,
+    *,
+    transporte: httpx.AsyncBaseTransport | None = None,
+) -> str:
+    """``trocar_codigo`` com cliente async, sem bloquear o laço.
+
+    Mesmo contrato/erro, sem ecoar segredo; cancelamento propaga.
+    """
+    try:
+        async with httpx.AsyncClient(transport=transporte, timeout=30) as cliente:
+            resposta = await cliente.get(
+                "https://connect.deezer.com/oauth/access_token.php",
+                params={
+                    "app_id": app_id,
+                    "secret": secret,
+                    "code": codigo,
+                    "output": "json",
+                },
+            )
+    except httpx.HTTPError as exc:
+        raise AuthError(f"falha de rede na troca do código OAuth: {type(exc).__name__}") from exc
+    token = _token_da_resposta(resposta)
     if not token:
         raise AuthError(
             "o Deezer recusou a troca do código (HTTP "

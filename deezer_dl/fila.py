@@ -23,6 +23,8 @@ from __future__ import annotations
 import sys
 import threading
 
+from deezer_dl.nucleo.orquestracao import chamar_metodo_async, em_fio, rodar_na_borda
+
 _ULTIMO_ERRO = ""
 _TRAVA = threading.Lock()
 
@@ -81,10 +83,83 @@ def buscar_nome(link: str, timeout: float = 4.0, **_kwargs: object) -> str | Non
     return nome
 
 
+_BUSCAR_NOME_ORIGINAL = buscar_nome
+
+
+async def buscar_nome_async(link: str, timeout: float | None = None, **kwargs: object) -> str | None:
+    """``buscar_nome`` pelo cliente async, mesmo contrato e prazo.
+
+    ``timeout`` é teto de parede da consulta inteira (padrão da
+    porta síncrona: 4 s); vencido, degrada com motivo como lá.
+    """
+    import asyncio
+
+    if globals().get("buscar_nome") is not _BUSCAR_NOME_ORIGINAL:
+        # Seam síncrono substituído (teste/legado) continua mandando.
+        if timeout is None:
+            return await em_fio(buscar_nome, link, categoria="rede", **kwargs)
+        return await em_fio(buscar_nome, link, timeout, categoria="rede", **kwargs)
+    prazo = 4.0 if timeout is None else float(timeout)
+    _registrar_erro("")
+    if prazo <= 0:
+        _registrar_erro("tempo esgotado ao consultar o Deezer")
+        return None
+    from deezer_dl.api.cliente import ClienteDeezer
+    from deezer_dl.api.referencia import eh_link_curto, parse_referencia
+
+    try:
+        from deezer_dl.api.auth import ler_sessao
+
+        sessao = await em_fio(ler_sessao, categoria="scan")
+        cliente = ClienteDeezer(sessao.access_token, arl=sessao.arl)
+    except Exception:
+        cliente = ClienteDeezer()
+
+    async def _consultar() -> str:
+        alvo = (
+            await chamar_metodo_async(cliente, "resolver_link_curto", link) if eh_link_curto(link) else link
+        )
+        ref = parse_referencia(alvo)
+        if ref.tipo == "track" or ref.track_id:
+            faixa = await chamar_metodo_async(cliente, "faixa", ref.track_id or ref.id)
+            return f"{faixa.artista} — {faixa.titulo}".strip(" —")
+        if ref.tipo == "album":
+            album = await chamar_metodo_async(cliente, "album", ref.id)
+            return f"{album.artista} — {album.titulo}".strip(" —")
+        if ref.tipo == "playlist":
+            return (await chamar_metodo_async(cliente, "playlist", ref.id)).titulo
+        if ref.tipo == "artist":
+            bruto = await chamar_metodo_async(cliente, "artista", ref.id)
+            return str(bruto.get("name") or "")
+        faixa = await chamar_metodo_async(cliente, "faixa", ref.id)
+        return f"{faixa.artista} — {faixa.titulo}".strip(" —")
+
+    try:
+        nome = await asyncio.wait_for(_consultar(), timeout=prazo)
+    except (asyncio.TimeoutError, TimeoutError):
+        _registrar_erro("tempo esgotado ao consultar o Deezer")
+        return None
+    except Exception as exc:  # nome é extra: degrada
+        _registrar_erro(f"não deu para consultar o Deezer: {exc}"[:160])
+        return None
+    finally:
+        fechar = getattr(cliente, "fechar_async", None)
+        if fechar is not None:
+            try:
+                await fechar()
+            except Exception:
+                pass
+    nome = " ".join(nome.split())
+    if not nome or nome.isdecimal():
+        _registrar_erro("o Deezer não devolveu nome para este link")
+        return None
+    return nome
+
+
 ACOES = ("adicionar", "add", "listar", "nome", "repetir", "retry", "baixar", "limpar", "remover")
 
 
-def _comando_nome(links: list[str]) -> int:
+async def _comando_nome_async(links: list[str]) -> int:
     """``[ DEEZER · ÁLBUM ] Artista — Título`` por link, texto puro.
 
     Sem nome degrada p/ tipo+id com ``Sem o nome: <motivo>`` e
@@ -103,7 +178,7 @@ def _comando_nome(links: list[str]) -> int:
             try:
                 from deezer_dl.api.cliente import ClienteDeezer
 
-                alvo = ClienteDeezer().resolver_link_curto(link)
+                alvo = await chamar_metodo_async(ClienteDeezer(), "resolver_link_curto", link)
             except Exception as exc:
                 print(f"Link não reconhecido: {link} ({exc})", file=sys.stderr)
                 codigo = 1
@@ -114,7 +189,7 @@ def _comando_nome(links: list[str]) -> int:
             print(f"Link não reconhecido: {link} ({exc})", file=sys.stderr)
             codigo = 1
             continue
-        nome = buscar_nome(alvo)
+        nome = await buscar_nome_async(alvo)
         rotulo = tipos.get(ref.tipo, ref.tipo.upper() or "LINK")
         print(f"[ DEEZER · {rotulo} ] {nome or ref.track_id or ref.id}")
         if not nome and ultimo_erro():
@@ -133,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) >= 2 and args[0] == "nome":
         links = [arg for arg in args[1:] if arg != "--atalho"]
         if links:
-            return _comando_nome(links)
+            return rodar_na_borda(_comando_nome_async(links))
     if args and args[0] in ACOES and args[0] != "nome":
         # Import tardio: adicionar/listar/baixar são o próprio
         # `dzdl fila` (mesma ordem global e delegação), sem duplicar
