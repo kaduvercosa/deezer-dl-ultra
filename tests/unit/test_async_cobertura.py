@@ -265,7 +265,7 @@ def test_cliente_async_gateway_e_publica():
 def test_verificacao_async_sem_ffprobe(tmp_path, monkeypatch):
     arquivo = tmp_path / "faixa.flac"
     arquivo.write_bytes(b"fLaC" + b"\0" * 100)
-    monkeypatch.setattr("shutil.which", lambda _nome: None)
+    monkeypatch.setattr("shutil.which", lambda *_a, **_k: None)
 
     async def rodar():
         dados, _msg = await verificacao.sondar_ffprobe_async(str(arquivo))

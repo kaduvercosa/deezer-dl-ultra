@@ -2395,7 +2395,7 @@ class ClienteDeezer:
                             "TRACK_TOKEN": faixa.fallback_token,
                         }
                 else:
-                    track_data = gw.get_track(faixa.id)
+                    track_data = await gw.get_track_async(faixa.id)
                 resolvido = await gw.resolve_stream_url_async(
                     track_data,
                     qualidade,
