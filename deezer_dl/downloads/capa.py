@@ -38,6 +38,7 @@ from ultra_core.demora import vigiar, vigiar_async
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.transferencia import PRAZO_BUSCA_CAPA_APPLE_S, PRAZO_ESPERA_CAPA_S
+from deezer_dl.nucleo.executores import abandonar, submeter, thread_isolada
 
 # Enriquecer total/UPC na API pública é só prova p/ a Apple: se a
 # consulta demorar, a busca segue sem ela em vez de segurar a capa
@@ -325,7 +326,7 @@ def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> by
 
 
 def _baixar_capa_com_prazo(cliente: Any, url: str, cancelar: threading.Event | None, prazo_s: float) -> bytes:
-    """Bytes da capa com teto de parede, abandonável em fio daemon.
+    """Bytes da capa com teto de parede, abandonável no pool ``rede``.
 
     O evento de prazo só interrompe entre blocos: leitura HTTP
     bloqueada (ou cliente sem ``cancelar``) segurava o chamador
@@ -333,27 +334,24 @@ def _baixar_capa_com_prazo(cliente: Any, url: str, cancelar: threading.Event | N
     quem chama segue (próxima fonte) e o resultado tardio é
     descartado; fio daemon não prende a saída do processo.
     """
-    resultado: dict[str, Any] = {}
-
-    def _rodar() -> None:
-        try:
-            resultado["conteudo"] = _baixar_capa(cliente, url, cancelar)
-        except BaseException as exc:  # repassado a quem chama
-            resultado["erro"] = exc
-
-    fio = threading.Thread(target=_rodar, name="dzdl-capa-bytes", daemon=True)
-    fio.start()
-    fio.join(max(0.0, float(prazo_s)))
-    if fio.is_alive():
-        # Sinaliza antes de abandonar: leitura que voltar a
-        # responder para no próximo ponto de cancelamento, sem
-        # continuar gastando rede/retentativas (devin PR #47).
+    # Pool ``rede`` (fios daemon, teto 4): prazo/abandono iguais
+    # aos do fio daemon próprio de antes, sem criar fio por capa.
+    # A orquestração do álbum fica FORA do pool: ela espera estas
+    # buscas, e esperar de dentro do mesmo pool travaria a fila.
+    futuro = submeter("rede", _baixar_capa, cliente, url, cancelar)
+    try:
+        return futuro.result(timeout=max(0.0, float(prazo_s))) or b""
+    except Exception as exc:
+        if futuro.done() and not futuro.cancelled():
+            raise  # erro real da transferência, repassado como antes
+        # Prazo vencido (na fila ou rodando): cancela o que ainda
+        # não começou e sinaliza antes de abandonar -- leitura que
+        # voltar a responder para no próximo ponto de cancelamento,
+        # sem continuar gastando rede/retentativas (devin PR #47).
+        abandonar("rede", futuro)
         if cancelar is not None:
             cancelar.set()
-        raise TimeoutError("transferência da capa sem resposta no prazo")
-    if "erro" in resultado:
-        raise resultado["erro"]
-    return resultado.get("conteudo") or b""
+        raise TimeoutError("transferência da capa sem resposta no prazo") from exc
 
 
 def _capa_apple_com_prazo(
@@ -365,19 +363,19 @@ def _capa_apple_com_prazo(
     record_type: str,
     prazo_s: float,
 ) -> tuple[str, str, str]:
-    """Busca Apple com teto total, abandonável em fio daemon.
+    """Busca Apple com teto total, abandonável no pool ``rede``.
 
     O ``wait_for`` de ``_capa_apple`` cancela a espera, mas a busca
     do núcleo é blindada (``shield``/dedup) e pode seguir por
-    dentro; rodar em fio daemon com ``join`` no prazo garante que
-    o fallback Deezer começa no teto mesmo se o cancelamento
-    demorar a fazer efeito -- e nunca segura a saída do processo.
+    dentro; rodar no pool ``rede`` (fios daemon) esperando só até
+    o prazo garante que o fallback Deezer começa no teto mesmo se
+    o cancelamento demorar a fazer efeito -- e nunca segura a
+    saída do processo.
     """
     if prazo_s <= 0:
         return "", "", f"Apple sem resposta em {max(0.0, float(prazo_s)):g}s"
-    resultado: list[tuple[str, str, str]] = []
 
-    def _rodar() -> None:
+    def _rodar() -> tuple[str, str, str]:
         try:
             parametros: dict[str, inspect.Parameter] = dict(inspect.signature(_capa_apple).parameters)
         except (TypeError, ValueError):
@@ -388,16 +386,16 @@ def _capa_apple_com_prazo(
             else _capa_apple(settings, faixa, faixas_album, total_album, upc, record_type)
         )
         try:
-            resultado.append(asyncio.run(coro))
+            return asyncio.run(coro)
         except Exception as exc:  # capa é extra: motivo, nunca exceção
-            resultado.append(("", "", f"erro na busca Apple ({type(exc).__name__})"))
+            return "", "", f"erro na busca Apple ({type(exc).__name__})"
 
-    fio = threading.Thread(target=_rodar, name="dzdl-capa-apple", daemon=True)
-    fio.start()
-    fio.join(timeout=prazo_s)
-    if fio.is_alive() or not resultado:
+    futuro = submeter("rede", _rodar)
+    try:
+        return futuro.result(timeout=prazo_s)
+    except Exception:
+        abandonar("rede", futuro)  # na fila nem começa; rodando, repõe o fio
         return "", "", f"Apple sem resposta em {prazo_s:g}s"
-    return resultado[0]
 
 
 def _enriquecer_com_prazo(
@@ -410,20 +408,19 @@ def _enriquecer_com_prazo(
     """Enriquecimento com teto: lento demais, segue sem ele."""
     if prazo_s <= 0 or (upc and total_album and total_album >= 4):
         return total_album, upc, ""
-    resultado: list[tuple[int | None, str, str]] = []
 
-    def _rodar() -> None:
+    def _rodar() -> tuple[int | None, str, str]:
         try:
-            resultado.append(_enriquecer_album(cliente, faixas_album, total_album, upc))
+            return _enriquecer_album(cliente, faixas_album, total_album, upc)
         except Exception:
-            resultado.append((total_album, upc, ""))
+            return total_album, upc, ""
 
-    fio = threading.Thread(target=_rodar, name="dzdl-capa-dados", daemon=True)
-    fio.start()
-    fio.join(timeout=prazo_s)
-    if fio.is_alive() or not resultado:
+    futuro = submeter("rede", _rodar)
+    try:
+        return futuro.result(timeout=prazo_s)
+    except Exception:
+        abandonar("rede", futuro)
         return total_album, upc, ""
-    return resultado[0]
 
 
 def _evento_prazo(
@@ -446,7 +443,7 @@ def _evento_prazo(
                 return
             parar.wait(0.05)
 
-    threading.Thread(target=_vigiar, name="dzdl-capa-prazo", daemon=True).start()
+    thread_isolada(_vigiar, nome="dzdl-capa-prazo", daemon=True).start()
     return evento, parar
 
 
@@ -641,7 +638,10 @@ def buscar_capas_album(
     com leitura HTTP bloqueada: o retroativo ``tags --covers-only``
     esperava além dos 45 s porque o evento de prazo não interrompe
     chamada síncrona (devin PR #47). Resultado tardio é descartado;
-    fio daemon não prende a saída do processo.
+    fio daemon não prende a saída do processo. A orquestração fica
+    em fio próprio, fora do pool ``rede``: ela espera as buscas do
+    pool, e esperar de dentro dele travaria a fila limitada -- as
+    buscas em si (Apple/enriquecer/bytes) já rodam no pool.
     """
     if not faixas_album or not (settings.embed_art or settings.save_cover_file):
         return None, None, ""
@@ -664,7 +664,7 @@ def buscar_capas_album(
         except BaseException as exc:  # repassado a quem chama
             resultado["erro"] = exc
 
-    fio = threading.Thread(target=_rodar, name="dzdl-capa-album", daemon=True)
+    fio = thread_isolada(_rodar, nome="dzdl-capa-album", daemon=True)
     fio.start()
     fim = time.monotonic() + max(0.0, float(prazo_s)) + 0.2
     while fio.is_alive():
@@ -740,9 +740,10 @@ def capas_do_plano(
     Prazo total ``prazo_s`` (o mesmo teto de espera do lote): vencido
     ou cancelado, devolve o que já chegou e abandona o resto em fios
     daemon -- capa pendurada nunca segura o lote nem a saída do
-    processo (executor comum tem fios não-daemon e o ``atexit`` do
-    ``concurrent.futures`` os espera no fim, mesmo com
-    ``shutdown(wait=False)``). O abandono avisa em ``avisos``, uma
+    processo. Os trabalhadores do lote são fios daemon próprios
+    pelo mesmo motivo da orquestração de ``buscar_capas_album``:
+    esperam buscas do pool ``rede`` e não podem morar nele. O
+    abandono avisa em ``avisos``, uma
     vez, conciso; silêncio não é opção.
     """
     por_album: dict[str, list[Faixa]] = {}
@@ -794,7 +795,7 @@ def capas_do_plano(
             with trava:
                 resultados[aid] = achada
 
-    fios = [threading.Thread(target=_trabalhar, name=f"dzdl-capa-{i}", daemon=True) for i in range(limite)]
+    fios = [thread_isolada(_trabalhar, nome=f"dzdl-capa-{i}", daemon=True) for i in range(limite)]
     for fio in fios:
         fio.start()
     abandonou = False

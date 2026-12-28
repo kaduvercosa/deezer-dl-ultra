@@ -22,8 +22,10 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from typing import Any, TypeVar, cast
+
+from deezer_dl.nucleo.executores import esta_no_pool, executor, tetos
 
 _T = TypeVar("_T")
 _R = TypeVar("_R")
@@ -147,13 +149,52 @@ def _contador_casefold(nomes: list[str]) -> list[tuple[str, int]]:
     return sorted(saida, key=lambda item: (-item[1], item[0].casefold()))
 
 
-def _paralelo(itens: list[_T], funcao: Callable[[_T], _R], workers: int = 1) -> list[_R]:
-    """Mapa com workers reais, ordem preservada (1 = sequencial)."""
-    limite = max(1, min(int(workers or 1), 16, len(itens) or 1))
-    if limite == 1:
+def _paralelo(
+    itens: list[_T],
+    funcao: Callable[[_T], _R],
+    workers: int = 1,
+    *,
+    categoria: str = "scan",
+) -> list[_R]:
+    """Mapa com workers reais no pool dedicado, ordem preservada.
+
+    ``workers`` é o pedido de quem chama (``--max-workers``); o
+    teto da categoria manda por cima (scan 4, cpu 2, escrita 8 --
+    desenho dos irmãos p/ o a-Shell), e a janela de submissão
+    respeita os dois sem materializar um futuro por item do lote
+    inteiro. Exceção de item só propaga depois que o lote inteiro
+    assentou (como no ``ThreadPoolExecutor`` próprio de antes:
+    escrita já entregue não fica pela metade atrás do erro).
+    Chamado de dentro do mesmo pool, roda sequencial no próprio
+    fio: esperar a fila limitada de dentro dela travaria o lote.
+    """
+    limite = max(1, min(int(workers or 1), tetos()[categoria], len(itens) or 1))
+    if limite == 1 or esta_no_pool(categoria):
         return [funcao(item) for item in itens]
-    with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-local") as pool:
-        return list(pool.map(funcao, itens))
+    pool = executor(categoria)
+    resultados: list[Any] = [None] * len(itens)
+    erros: dict[int, BaseException] = {}
+    pendentes: dict[Future[_R], int] = {}
+    proximo = 0
+    try:
+        while proximo < len(itens) or pendentes:
+            while proximo < len(itens) and len(pendentes) < limite:
+                pendentes[pool.submit(funcao, itens[proximo])] = proximo
+                proximo += 1
+            concluidos, _ = wait(pendentes, return_when=FIRST_COMPLETED)
+            for futuro in concluidos:
+                indice = pendentes.pop(futuro)
+                try:
+                    resultados[indice] = futuro.result()
+                except BaseException as exc:  # lote assenta antes de propagar
+                    erros[indice] = exc
+    except BaseException:
+        for futuro in pendentes:
+            futuro.cancel()
+        raise
+    if erros:
+        raise erros[min(erros)]
+    return resultados
 
 
 def _limitar(arquivos: list[str], limite: int | None) -> list[str]:
@@ -239,7 +280,7 @@ def duplicatas(
         return h.hexdigest(), caminho
 
     por_hash: dict[str, list[str]] = defaultdict(list)
-    for chave, caminho in _paralelo(arquivos, chave_hash, workers):
+    for chave, caminho in _paralelo(arquivos, chave_hash, workers, categoria="cpu"):
         if chave:
             por_hash[chave].append(caminho)
     return {h: limpos for h, cs in sorted(por_hash.items()) if len(limpos := _sem_mesmo_inode(cs)) > 1}
@@ -1788,7 +1829,7 @@ def retag_agrupado(
             ao_processar(caminho, False)  # type: ignore[operator]
         return grupo, caminho, mudou, "", diffs
 
-    resultados = _paralelo(tarefas, executar, workers)
+    resultados = _paralelo(tarefas, executar, workers, categoria="escrita")
     alterados = 0
     erros: list[str] = []
     por_grupo: dict[str, int] = {}
@@ -2090,3 +2131,10 @@ def espectro_arquivo(caminho: str, *, ffmpeg_location: str = "") -> dict[str, ob
     from deezer_dl.biblioteca.inspect_detalhe import espectro_detalhado
 
     return espectro_detalhado(caminho, ffmpeg_location=ffmpeg_location)
+
+
+async def espectro_arquivo_async(caminho: str, *, ffmpeg_location: str = "") -> dict[str, object]:
+    """``espectro_arquivo`` sem bloquear o laço (ver inspect_detalhe)."""
+    from deezer_dl.biblioteca.inspect_detalhe import espectro_detalhado_async
+
+    return await espectro_detalhado_async(caminho, ffmpeg_location=ffmpeg_location)

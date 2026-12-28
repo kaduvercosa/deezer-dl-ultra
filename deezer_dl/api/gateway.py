@@ -13,6 +13,8 @@ clientes de plataforma do ``tidal-dl-ultra`` / ``qobuz-dl-ultra``:
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import random
 import re
 import threading
@@ -22,16 +24,23 @@ from typing import Any
 
 import httpx
 from ultra_core.demora import vigiar
-from ultra_core.http_cliente import make_sync_client
+from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.downloads.transferencia import TransferenciaCancelada, retry_after_segundos
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
+from deezer_dl.nucleo.executores import rodar
 
 GW_URL = "https://www.deezer.com/ajax/gw-light.php"
 # Timeout por fase (antes escalar 30 s p/ tudo): conectar 10 s, ler
 # sem dados 20 s -- resolução do stream não fica muda meio minuto.
 _TIMEOUT_GATEWAY = httpx.Timeout(20.0, connect=10.0, read=20.0, write=10.0, pool=10.0)
+_TENTATIVAS_STREAM_ASYNC: contextvars.ContextVar[list[dict[str, str]] | None] = contextvars.ContextVar(
+    "dzdl_tentativas_stream_async", default=None
+)
+_RESOLUCAO_STREAM_ASYNC: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "dzdl_resolucao_stream_async", default=None
+)
 
 
 def _timeout_no_prazo(prazo_s: float | None) -> httpx.Timeout:
@@ -97,6 +106,18 @@ def _executar_no_prazo(funcao: Any, prazo_s: float | None, padrao: Any) -> Any:
     if "erro" in caixa:
         raise caixa["erro"]
     return caixa.get("resultado", padrao)
+
+
+async def _executar_no_prazo_async(funcao: Any, prazo_s: float | None, padrao: Any) -> Any:
+    """Prazo absoluto async: cancela a consulta, sem fio órfão."""
+    if prazo_s is None:
+        return await funcao()
+    if prazo_s <= 0:
+        return padrao
+    try:
+        return await asyncio.wait_for(funcao(), timeout=float(prazo_s))
+    except TimeoutError:
+        return padrao
 
 
 _STATUS_MEDIA_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
@@ -1268,6 +1289,807 @@ class ClienteGateway:
         desejado = FORMATOS_POR_QUALIDADE[qualidade]
         pedido = ROTULOS_QUALIDADE[qualidade]
         tentativas = self.ultimas_tentativas_stream
+        resumo_tentativas = "; ".join(
+            dict.fromkeys(f"{t['formato']} [{t['categoria']}] {t['erro']}".strip() for t in tentativas)
+        )
+        # Contexto de entitlement: prova ou ausência de prova, nunca
+        # causa afirmada sem a resposta dizer isso.
+        if desejado == "FLAC" and usuario.can_stream_lossless is False:
+            contexto = "entitlement provado: a conta não tem lossless confirmado (can_stream_lossless=false)"
+        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
+            contexto = "entitlement: lossless não confirmado na sessão (confira com `dzdl auth`)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is False:
+            contexto = "entitlement provado: a conta não tem HQ confirmado (can_stream_hq=false)"
+        elif desejado == "MP3_320" and usuario.can_stream_hq is None:
+            contexto = "entitlement: HQ não confirmado na sessão (confira com `dzdl auth`)"
+        else:
+            contexto = ""
+        if usuario.country:
+            contexto = f"{contexto}; país da licença: {usuario.country}".strip("; ")
+        if allow_fallback and len(formatos) > 1:
+            ordem = " -> ".join(f[0] for f in formatos)
+            fallback_txt = f"Fallback permitido foi tentado ({ordem}) e também recusado."
+        elif not allow_fallback:
+            fallback_txt = "Fallback desligado (--no-fallback): formato menor não foi tentado."
+        else:
+            fallback_txt = "Sem formato menor para tentar nesta qualidade."
+        partes = [f"{pedido}: o Deezer não liberou stream para a faixa {sng_id or '?'} em {desejado}."]
+        if resumo_tentativas:
+            partes.append(f"Tentativas recusadas: {resumo_tentativas}.")
+        partes.append(fallback_txt)
+        if contexto:
+            partes.append(contexto + ".")
+        partes.append("Nada foi baixado nem gravado nesta faixa.")
+        raise DeezerUltraError(" ".join(partes))
+
+    async def _esperar_limitador_async(self) -> None:
+        if self._limitador is None:
+            return
+        esperar_async = getattr(self._limitador, "esperar_async", None)
+        if esperar_async is not None:
+            await esperar_async()
+        else:
+            await rodar("rede", self._limitador.esperar)
+
+    async def _gw_call_async(
+        self,
+        metodo: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        permitir_renovar_token: bool = True,
+        prazo_s: float | None = None,
+    ) -> Any:
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
+        with self._lock:
+            token_usado = self._api_token
+            token = token_usado if (metodo != "deezer.getUserData" and token_usado) else "null"
+            cookies_snapshot = dict(self._cookies)
+        if self._limitador is not None:
+            await self._esperar_limitador_async()
+        if prazo_s is not None and (_restante() or 0.0) <= 0:
+            raise TimeoutError("prazo da fonte esgotado antes da chamada ao gateway")
+
+        try:
+            async with make_async_client(
+                transport=self._transporte,
+                proxy=self._proxy,
+                timeout=_timeout_no_prazo(_restante()),
+                follow_redirects=True,
+                cookies=cookies_snapshot,
+            ) as cliente:
+                resposta = await cliente.post(
+                    GW_URL,
+                    params={
+                        "api_version": "1.0",
+                        "api_token": token,
+                        "input": "3",
+                        "method": metodo,
+                    },
+                    headers=self._headers(),
+                    json=payload if payload is not None else {},
+                )
+                resposta.raise_for_status()
+                dados = resposta.json()
+                with self._lock:
+                    for cookie in cliente.cookies.jar:
+                        if cookie.name != "arl" and cookie.value:
+                            self._cookies[cookie.name] = cookie.value
+                    self._cookies["arl"] = self._arl
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                raise TimeoutError("prazo da fonte esgotado durante a chamada ao gateway")
+        except TimeoutError:
+            raise
+        except httpx.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status:
+                categoria = classificar_erro_stream("", http_status=int(status))
+                raise DeezerUltraError(
+                    f"API Gateway do Deezer ({metodo}) respondeu HTTP {status} [{categoria}]"
+                ) from exc
+            raise DeezerUltraError(
+                f"falha de rede na API Gateway do Deezer ({metodo}): {type(exc).__name__}"
+            ) from exc
+        except ValueError as exc:
+            raise DeezerUltraError(f"resposta JSON inválida do Deezer ({metodo})") from exc
+
+        if not isinstance(dados, dict):
+            raise DeezerUltraError(f"resposta inesperada do Deezer ({metodo})")
+
+        erro_raw = dados.get("error")
+        erro_msg = _erro_gateway(erro_raw)
+        if erro_msg:
+            if (
+                permitir_renovar_token
+                and metodo != "deezer.getUserData"
+                and ("VALID_TOKEN_REQUIRED" in erro_msg or "TOKEN" in erro_msg.upper())
+            ):
+                with self._lock:
+                    if self._api_token == token_usado:
+                        self._api_token = None
+                        self._cookies = {"arl": self._arl}
+                        if prazo_s is not None and (_restante() or 0.0) <= 0:
+                            raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
+                        await self.get_user_data_async(prazo_s=_restante())
+                return await self._gw_call_async(
+                    metodo, payload, permitir_renovar_token=False, prazo_s=_restante()
+                )
+            if "NOT_LOGGED" in erro_msg.upper() or "INVALID_USER" in erro_msg.upper():
+                raise AuthError("sessão/token: sessão ARL inválida ou expirada; rode `dzdl login` de novo")
+            categoria = classificar_erro_stream(erro_msg)
+            raise DeezerUltraError(
+                f"API Gateway Deezer ({metodo}) [{categoria}]: {_sanitizar_erro_servidor(erro_msg)}"
+            )
+
+        return dados.get("results")
+
+    # -- autenticação -------------------------------------------------------
+    async def get_user_data_async(self, *, prazo_s: float | None = None) -> UsuarioGateway:
+        resultados = await self._gw_call_async("deezer.getUserData", {}, prazo_s=prazo_s)
+        if not isinstance(resultados, dict):
+            raise AuthError("resposta inesperada ao validar sessão Deezer")
+        check_form = resultados.get("checkForm")
+        if check_form not in (None, ""):
+            self._api_token = str(check_form)
+        usuario = resultados.get("USER")
+        if not isinstance(usuario, dict):
+            raise AuthError("o Deezer não reconheceu a sessão ARL")
+        usuario_id = _texto(usuario.get("USER_ID"))
+        if not usuario_id or usuario_id == "0":
+            raise AuthError("sessão ARL inválida ou expirada")
+        opcoes_raw = usuario.get("OPTIONS")
+        opcoes: dict[str, Any] = opcoes_raw if isinstance(opcoes_raw, dict) else {}
+        info = UsuarioGateway(
+            id=usuario_id,
+            name=_texto(usuario.get("BLOG_NAME")) or _texto(usuario.get("NAME")) or usuario_id,
+            license_token=_texto(opcoes.get("license_token")),
+            can_stream_hq=_entitlement(opcoes, "hq", "high"),
+            can_stream_lossless=_entitlement(opcoes, "lossless", "lossless"),
+            country=_texto(opcoes.get("license_country")),
+            loved_tracks_id=_texto(usuario.get("LOVEDTRACKS_ID")),
+            # OFFER_ID/OFFER_NAME vêm no nível de results (e em algumas
+            # respostas dentro de USER); nome da oferta não prova tier.
+            offer_id=_texto(resultados.get("OFFER_ID")) or _texto(usuario.get("OFFER_ID")),
+            offer_name=_texto(resultados.get("OFFER_NAME")) or _texto(usuario.get("OFFER_NAME")),
+        )
+        self._usuario = info
+        return info
+
+    async def _garantir_usuario_async(self, *, prazo_s: float | None = None) -> UsuarioGateway:
+        if self._usuario is None or not self._api_token:
+            return await self.get_user_data_async(prazo_s=prazo_s)
+        return self._usuario
+
+    # -- catálogo / metadados -----------------------------------------------
+    async def get_track_async(self, sng_id: str) -> dict[str, Any]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("song.getData", {"SNG_ID": str(sng_id)})
+        if not isinstance(res, dict):
+            raise DeezerUltraError(f"faixa {sng_id} não retornada pelo gateway Deezer")
+        return res
+
+    async def search_async(self, query: str, *, start: int = 0, nb: int = 50) -> dict[str, Any]:
+        """Busca do player web (``deezer.pageSearch``), por tipo."""
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async(
+            "deezer.pageSearch",
+            {"query": str(query), "start": max(0, int(start)), "nb": max(1, int(nb))},
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def get_album_page_async(self, alb_id: str) -> dict[str, Any]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async(
+            "deezer.pageAlbum",
+            {"alb_id": str(alb_id), "header": True, "lang": "en"},
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def get_artist_page_async(self, art_id: str) -> dict[str, Any]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("deezer.pageArtist", {"art_id": str(art_id), "lang": "en"})
+        return res if isinstance(res, dict) else {}
+
+    async def get_profile_tab_async(self, tab: str, *, limite: int = 100) -> list[dict[str, Any]]:
+        usuario = await self._garantir_usuario_async()
+        res = await self._gw_call_async(
+            "deezer.pageProfile",
+            {
+                "USER_ID": int(usuario.id) if usuario.id.isdecimal() else usuario.id,
+                "tab": str(tab),
+                "nb": max(1, int(limite)),
+            },
+        )
+        if not isinstance(res, dict):
+            return []
+        pagina = res.get("TAB")
+        secao = pagina.get(tab) if isinstance(pagina, dict) else None
+        dados = secao.get("data") if isinstance(secao, dict) else None
+        return [item for item in dados if isinstance(item, dict)] if isinstance(dados, list) else []
+
+    async def get_tracks_by_ids_async(self, ids: list[str], *, lote: int = 50) -> list[dict[str, Any]]:
+        await self._garantir_usuario_async()
+        saida: list[dict[str, Any]] = []
+        for i in range(0, len(ids), max(1, lote)):
+            fatia = [int(x) if str(x).isdecimal() else x for x in ids[i : i + lote]]
+            res = await self._gw_call_async("song.getListData", {"SNG_IDS": fatia})
+            if isinstance(res, dict) and isinstance(res.get("data"), list):
+                saida.extend(item for item in res["data"] if isinstance(item, dict))
+        return saida
+
+    async def get_album_tracks_async(self, alb_id: str) -> list[dict[str, Any]]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("song.getListByAlbum", {"ALB_ID": str(alb_id), "nb": -1})
+        if isinstance(res, dict) and isinstance(res.get("data"), list):
+            return [item for item in res["data"] if isinstance(item, dict)]
+        return []
+
+    async def get_playlist_info_async(self, playlist_id: str) -> dict[str, Any]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async(
+            "deezer.pagePlaylist",
+            {"PLAYLIST_ID": str(playlist_id), "lang": "en", "header": True, "tab": 0},
+        )
+        return res if isinstance(res, dict) else {}
+
+    async def get_playlist_tracks_async(self, playlist_id: str) -> list[dict[str, Any]]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("playlist.getSongs", {"PLAYLIST_ID": str(playlist_id), "nb": -1})
+        if isinstance(res, dict) and isinstance(res.get("data"), list):
+            return [item for item in res["data"] if isinstance(item, dict)]
+        return []
+
+    async def get_user_playlists_async(
+        self, user_id: str | None = None, *, limite: int = 100
+    ) -> list[dict[str, Any]]:
+        usuario = await self._garantir_usuario_async()
+        alvo = str(user_id or usuario.id)
+        res = await self._gw_call_async(
+            "deezer.pageProfile",
+            {"USER_ID": int(alvo) if alvo.isdecimal() else alvo, "tab": "playlists", "nb": limite},
+        )
+        if not isinstance(res, dict):
+            return []
+        tab = res.get("TAB")
+        playlists = tab.get("playlists") if isinstance(tab, dict) else None
+        dados = playlists.get("data") if isinstance(playlists, dict) else None
+        return [p for p in dados if isinstance(p, dict)] if isinstance(dados, list) else []
+
+    async def get_favorite_track_ids_async(self, *, limite: int = 100000) -> list[str]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("song.getFavoriteIds", {"nb": limite, "start": 0})
+        if not isinstance(res, dict) or not isinstance(res.get("data"), list):
+            return []
+        return [
+            _texto(item.get("SNG_ID"))
+            for item in res["data"]
+            if isinstance(item, dict) and item.get("SNG_ID")
+        ]
+
+    async def get_artist_info_async(self, art_id: str) -> dict[str, Any]:
+        await self._garantir_usuario_async()
+        res = await self._gw_call_async("artist.getData", {"ART_ID": str(art_id)})
+        return res if isinstance(res, dict) else {}
+
+    async def get_artist_discography_async(
+        self, art_id: str, *, limite_pagina: int = 100
+    ) -> list[dict[str, Any]]:
+        await self._garantir_usuario_async()
+        albuns: list[dict[str, Any]] = []
+        inicio = 0
+        while True:
+            res = await self._gw_call_async(
+                "album.getDiscography",
+                {
+                    "ART_ID": str(art_id),
+                    "discography_mode": "all",
+                    "nb": limite_pagina,
+                    "nb_songs": 0,
+                    "start": inicio,
+                },
+            )
+            if not isinstance(res, dict):
+                break
+            pagina = res.get("data")
+            if not isinstance(pagina, list) or not pagina:
+                break
+            albuns.extend(item for item in pagina if isinstance(item, dict))
+            total = _inteiro(res.get("total")) or 0
+            inicio += len(pagina)
+            if inicio >= total:
+                break
+        return albuns
+
+    async def _jwt_do_arl_async(self, *, forcar: bool = False, prazo_s: float | None = None) -> str:
+        """JWT curto do pipe derivado do ARL; só memória, nunca log/disco."""
+        inicio = time.monotonic()
+        # Sem segurar trava de thread durante o await: leitura/escrita do cache são curtas.
+        restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
+        if restante is not None and restante <= 0:
+            return ""
+        if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
+            return self._jwt_pipe
+        try:
+            async with make_async_client(
+                transport=self._transporte,
+                proxy=self._proxy,
+                timeout=_timeout_no_prazo(restante),
+                follow_redirects=True,
+                cookies=self._cookies,
+            ) as cliente:
+                resposta = await cliente.post(
+                    AUTH_ARL_URL,
+                    headers={"User-Agent": _USER_AGENT},
+                )
+            dados = resposta.json() if resposta.status_code < 400 else {}
+        except (httpx.HTTPError, ValueError):
+            dados = {}
+        jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
+        if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
+            return ""
+        self._jwt_pipe = jwt
+        # Curto por desenho; 401 renova uma vez na consulta.
+        self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
+        return jwt
+
+    async def get_lyrics_graphql_async(
+        self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        return await _executar_no_prazo_async(
+            lambda: self._get_lyrics_graphql_async(sng_id, idioma=idioma, prazo_s=prazo_s),
+            prazo_s,
+            ("", False, False, ()),
+        )
+
+    async def _get_lyrics_graphql_async(
+        self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        """(LRC intercalado, sincronizada, bilíngue, pares) do pipe.
+
+        Pares ``(inicio_ms, original, tradução)`` preservam a
+        separação p/ TTML/campo de tradução (devin PR #42).
+
+        ``lineTranslated`` é a tradução humana da conta: entra no
+        mesmo timestamp da linha original (formato bilíngue dos
+        irmãos), provedor primeiro -- Google só traduz vencedora
+        sem humana, no motor. O ``Accept-Language`` leva o idioma
+        alvo (``lyrics_translation_lang``, padrão pt-BR): sem ele
+        a tradução dependia do locale da conta/sessão e vinha
+        vazia. JWT + consulta dividem ``prazo_s`` (teto da fonte).
+        Falha/401 renovado sem sucesso devolve vazio p/ o fallback
+        gw-light, sem ecoar segredo.
+        """
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
+        for tentativa in (1, 2):
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            jwt = await self._jwt_do_arl_async(forcar=tentativa == 2, prazo_s=_restante())
+            if not jwt:
+                return "", False, False, ()
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            try:
+                async with make_async_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_timeout_no_prazo(_restante()),
+                    follow_redirects=True,
+                ) as cliente:
+                    cabecalhos = {
+                        "User-Agent": _USER_AGENT,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "Authorization": f"Bearer {jwt}",
+                    }
+                    aceito = _accept_language(idioma)
+                    if aceito:
+                        cabecalhos["Accept-Language"] = aceito
+                    resposta = await cliente.post(
+                        PIPE_URL,
+                        headers=cabecalhos,
+                        json={"query": _QUERY_LETRA, "variables": {"trackId": str(sng_id)}},
+                    )
+            except httpx.HTTPError:
+                return "", False, False, ()
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            if resposta.status_code == 401 and tentativa == 1:
+                continue
+            if resposta.status_code >= 400:
+                return "", False, False, ()
+            try:
+                dados = resposta.json()
+            except ValueError:
+                return "", False, False, ()
+            break
+        else:
+            return "", False, False, ()
+        track = ((dados.get("data") or {}).get("track") or {}) if isinstance(dados, dict) else {}
+        letra = track.get("lyrics") if isinstance(track, dict) else None
+        if not isinstance(letra, dict):
+            return "", False, False, ()
+        linhas: list[str] = []
+        pares: list[tuple[int | None, str, str]] = []
+        bilingue = False
+        sincronizadas = letra.get("synchronizedLines")
+        if isinstance(sincronizadas, list):
+            for item in sincronizadas:
+                if not isinstance(item, dict):
+                    continue
+                ts = _texto(item.get("lrcTimestamp"))
+                if not ts:
+                    ms = item.get("milliseconds")
+                    if isinstance(ms, (int, float)) and ms >= 0:
+                        total_s = int(ms) // 1000
+                        ts = f"[{total_s // 60:02d}:{total_s % 60:02d}.{int(ms) % 1000 // 10:02d}]"
+                if not ts:
+                    continue
+                if not ts.startswith("["):
+                    ts = f"[{ts}]"
+                linha = _texto(item.get("line"))
+                # Idioma vazio = tradução não pedida: nem entrega
+                # lineTranslated se o servidor mandar mesmo assim.
+                traduzida = _texto(item.get("lineTranslated")) if str(idioma or "").strip() else ""
+                ms_item = item.get("milliseconds")
+                if not (isinstance(ms_item, (int, float)) and ms_item >= 0):
+                    # Tempo só no lrcTimestamp também vira ms do
+                    # par estruturado (TTML/campo tradução).
+                    marcador = re.match(r"\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?\]", ts)
+                    if marcador:
+                        frac = (marcador.group(3) or "0").ljust(3, "0")
+                        ms_item = int(marcador.group(1)) * 60000 + int(marcador.group(2)) * 1000 + int(frac)
+                pares.append(
+                    (
+                        int(ms_item) if isinstance(ms_item, (int, float)) and ms_item >= 0 else None,
+                        linha,
+                        traduzida if traduzida != linha else "",
+                    )
+                )
+                linhas.append(f"{ts}{linha}")
+                if traduzida and traduzida != linha:
+                    linhas.append(f"{ts}{traduzida}")
+                    bilingue = True
+        if linhas:
+            return "\n".join(linhas), True, bilingue, tuple(pares)
+        texto = _texto(letra.get("text"))
+        return (texto, False, False, ()) if texto else ("", False, False, ())
+
+    async def get_lyrics_async(self, sng_id: str, *, prazo_s: float | None = None) -> tuple[str, bool]:
+        return await _executar_no_prazo_async(
+            lambda: self._get_lyrics_async(sng_id, prazo_s=prazo_s), prazo_s, ("", False)
+        )
+
+    async def _get_lyrics_async(self, sng_id: str, *, prazo_s: float | None = None) -> tuple[str, bool]:
+        """Retorna ``(texto_letra, eh_sincronizada)`` do gateway, ou ``("", False)``.
+
+        Fallback sincronizado SEM tradução: só entra quando o
+        GraphQL não entrega, dentro do mesmo teto da fonte.
+        """
+        inicio = time.monotonic()
+        await self._garantir_usuario_async(prazo_s=prazo_s)
+        restante = None if prazo_s is None else max(0.0, prazo_s - (time.monotonic() - inicio))
+        if restante is not None and restante <= 0:
+            return "", False
+        res = await self._gw_call_async("song.getLyrics", {"SNG_ID": str(sng_id)}, prazo_s=restante)
+        if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
+            return "", False
+        if not isinstance(res, dict):
+            return "", False
+        sincronizadas = res.get("LYRICS_SYNC_JSON")
+        if isinstance(sincronizadas, list):
+            linhas: list[str] = []
+            for item in sincronizadas:
+                if not isinstance(item, dict):
+                    continue
+                lrc_ts = _texto(item.get("lrc_timestamp"))
+                texto = _texto(item.get("line"))
+                if lrc_ts:
+                    linhas.append(f"{lrc_ts}{texto}")
+            if linhas:
+                return "\n".join(linhas), True
+        texto_plano = _texto(res.get("LYRICS_TEXT"))
+        if texto_plano:
+            return texto_plano, False
+        return "", False
+
+    # -- mídia --------------------------------------------------------------
+    # -- tentativas do stream (motivo real, por thread) --------------------
+    async def ultimas_tentativas_stream_async(self) -> list[dict[str, str]]:
+        """Tentativas recusadas da resolução nesta thread (cópia)."""
+        return [dict(item) for item in (_TENTATIVAS_STREAM_ASYNC.get() or [])]
+
+    async def ultima_resolucao_stream_async(self) -> dict[str, Any]:
+        """Resolução que deu certo nesta thread (formato/faixa/motivos)."""
+        resolucao = _RESOLUCAO_STREAM_ASYNC.get()
+        return dict(resolucao) if isinstance(resolucao, dict) else {}
+
+    async def _registrar_tentativa_async(
+        self, formato: str, erro: str, *, categoria: str = "", faixa_id: str = ""
+    ) -> None:
+        tentativas = _TENTATIVAS_STREAM_ASYNC.get()
+        if tentativas is None:
+            tentativas = []
+            _TENTATIVAS_STREAM_ASYNC.set(tentativas)
+        tentativas.append(
+            {
+                "formato": formato,
+                "faixa_id": faixa_id,
+                "categoria": categoria or classificar_erro_stream(erro),
+                "erro": _sanitizar_erro_servidor(erro),
+            }
+        )
+
+    async def _esperar_cooldown_media_async(self, cancelar: threading.Event | asyncio.Event | None) -> None:
+        # Relê o prazo compartilhado após cada espera: outra faixa em
+        # paralelo pode estender o cooldown enquanto esta aguarda
+        # (devin PR #22); só sai quando o prazo vigente passou.
+        while True:
+            with self._media_cooldown_trava:
+                espera = self._media_cooldown_ate - time.monotonic()
+            if espera <= 0:
+                return
+            espera = min(espera, 30.0)
+            if espera >= 4:
+                with vigiar(
+                    "aguardando a Media API do Deezer",
+                    servico="Deezer",
+                    espera_conhecida=espera,
+                    motivo="cooldown",
+                ):
+                    await self._dormir_cancelavel_async(espera, cancelar)
+            else:
+                await self._dormir_cancelavel_async(espera, cancelar)
+
+    @staticmethod
+    async def _dormir_cancelavel_async(
+        segundos: float, cancelar: threading.Event | asyncio.Event | None
+    ) -> None:
+        restante = max(0.0, segundos)
+        while restante > 0:
+            if cancelar is not None and cancelar.is_set():
+                raise TransferenciaCancelada(
+                    "download cancelado; nada foi gravado nesta faixa",
+                    categoria="cancelado",
+                )
+            fatia = min(restante, 0.25)
+            await asyncio.sleep(fatia)
+            restante -= fatia
+        if cancelar is not None and cancelar.is_set():
+            raise TransferenciaCancelada(
+                "download cancelado; nada foi gravado nesta faixa",
+                categoria="cancelado",
+            )
+
+    async def get_track_url_async(
+        self,
+        track_token: str,
+        formato: str,
+        *,
+        faixa_id: str = "",
+        cancelar: threading.Event | asyncio.Event | None = None,
+    ) -> str | None:
+        """Obtém URL de stream assinada via ``media.deezer.com/v1/get_url``.
+
+        Recusa da Media API (``errors`` no corpo, HTTP de erro, rede)
+        não some: fica registrada em ``ultimas_tentativas_stream``
+        com categoria (entitlement/formato/DRM/região/sessão/...) e
+        devolve ``None`` p/ o fallback tentar o próximo formato.
+        Só sessão sem ``license_token`` levanta de imediato.
+        """
+        usuario = await self._garantir_usuario_async()
+        if not usuario.license_token:
+            raise AuthError(
+                "entitlement/sessão: conta sem license_token no Deezer; faça login novamente com `dzdl login`"
+            )
+        if not track_token:
+            await self._registrar_tentativa_async(
+                formato,
+                "catálogo não devolveu TRACK_TOKEN para esta faixa "
+                "(pode ser região/direitos ou catálogo; a resposta não diz)",
+                categoria="formato indisponível para a faixa",
+                faixa_id=faixa_id,
+            )
+            return None
+        # Transitório (rede/429/5xx) repete o MESMO formato com
+        # backoff + Retry-After antes de degradar p/ o formato menor:
+        # um 503 passageiro não vira fallback silencioso de qualidade.
+        corpo: Any = None
+        for tentativa in range(3):
+            espera: float | None = None
+            await self._esperar_cooldown_media_async(cancelar)
+            if cancelar is not None and cancelar.is_set():
+                raise TransferenciaCancelada(
+                    "download cancelado; nada foi gravado nesta faixa",
+                    categoria="cancelado",
+                )
+            try:
+                async with make_async_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_TIMEOUT_GATEWAY,
+                    follow_redirects=True,
+                ) as cliente:
+                    resposta = await cliente.post(
+                        MEDIA_URL,
+                        headers={"User-Agent": _USER_AGENT},
+                        json={
+                            "license_token": usuario.license_token,
+                            "media": [
+                                {
+                                    "type": "FULL",
+                                    "formats": [{"cipher": "BF_CBC_STRIPE", "format": formato}],
+                                }
+                            ],
+                            "track_tokens": [track_token],
+                        },
+                    )
+                    status = resposta.status_code
+                    if status in _STATUS_MEDIA_RETENTAVEIS:
+                        # Retry-After (segundos ou data) vira cooldown
+                        # da próxima requisição, mesmo se este formato
+                        # esgotar e o seguinte for consultado.
+                        pausa = retry_after_segundos(resposta.headers, 30.0)
+                        if pausa is not None:
+                            with self._media_cooldown_trava:
+                                self._media_cooldown_ate = max(
+                                    self._media_cooldown_ate, time.monotonic() + pausa
+                                )
+                            espera = pausa
+                    if status in _STATUS_MEDIA_RETENTAVEIS and tentativa < 2:
+                        pass  # espera/cooldown tratados abaixo
+                    elif status >= 400:
+                        await self._registrar_tentativa_async(
+                            formato,
+                            f"Media API respondeu HTTP {status} para {formato}",
+                            categoria=classificar_erro_stream("", http_status=status),
+                            faixa_id=faixa_id,
+                        )
+                        return None
+                    else:
+                        corpo = resposta.json()
+            except httpx.HTTPError as exc:
+                if tentativa < 2 and isinstance(
+                    exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
+                ):
+                    espera = None
+                else:
+                    await self._registrar_tentativa_async(
+                        formato,
+                        f"falha de rede na Media API do Deezer ({type(exc).__name__})",
+                        categoria="rede",
+                        faixa_id=faixa_id,
+                    )
+                    return None
+            except ValueError:
+                await self._registrar_tentativa_async(
+                    formato,
+                    "resposta JSON inválida da Media API do Deezer",
+                    categoria="resposta inválida do Deezer",
+                    faixa_id=faixa_id,
+                )
+                return None
+            if corpo is not None:
+                break
+            if espera is None:
+                # Sem Retry-After: backoff próprio, cancelável. Com
+                # Retry-After o cooldown registrado é esperado no
+                # topo da próxima tentativa (ou do próximo formato).
+                base = min(8.0, 0.5 * (2**tentativa))
+                await self._dormir_cancelavel_async(base + random.uniform(0.0, base * 0.2), cancelar)
+
+        if not isinstance(corpo, dict) or not isinstance(corpo.get("data"), list):
+            await self._registrar_tentativa_async(
+                formato,
+                "resposta da Media API sem lista de mídias",
+                categoria="resposta inválida do Deezer",
+                faixa_id=faixa_id,
+            )
+            return None
+        for item in corpo["data"]:
+            if not isinstance(item, dict):
+                continue
+            erros = _extrair_erros_midia(item)
+            if erros:
+                for erro in erros:
+                    await self._registrar_tentativa_async(formato, erro, faixa_id=faixa_id)
+                continue
+            midias = item.get("media")
+            if not isinstance(midias, list) or not midias:
+                continue
+            fontes = midias[0].get("sources") if isinstance(midias[0], dict) else None
+            if not isinstance(fontes, list) or not fontes:
+                continue
+            url = _texto(fontes[0].get("url")) if isinstance(fontes[0], dict) else ""
+            if url:
+                return url
+        if not any(
+            tentativa["formato"] == formato and tentativa["faixa_id"] == faixa_id
+            for tentativa in self.ultimas_tentativas_stream
+        ):
+            await self._registrar_tentativa_async(
+                formato,
+                "Media API não devolveu fonte de stream nem erro explicativo",
+                categoria="causa não classificada pela resposta do Deezer",
+                faixa_id=faixa_id,
+            )
+        return None
+
+    async def resolve_stream_url_async(
+        self,
+        track_data: dict[str, Any],
+        qualidade: int,
+        *,
+        allow_fallback: bool = True,
+        cancelar: threading.Event | asyncio.Event | None = None,
+    ) -> tuple[str, str, str, str, str]:
+        """Resolve ``(url, formato_api, extensao, rotulo_qualidade, track_id_efetivo)``.
+
+        Tenta o formato pedido e, se ``allow_fallback=True``, degrada até
+        ``MP3_128`` conforme o plano da conta. Se a faixa principal não
+        estiver disponível e houver ``FALLBACK.TRACK_TOKEN``, tenta a faixa
+        substituta indicada pelo próprio Deezer -- e registra a troca em
+        ``ultima_resolucao_stream`` p/ o aviso nunca fingir que veio a
+        faixa original. Falha total levanta com cada tentativa recusada
+        e sua categoria; entitlement só é afirmado com prova/resposta.
+        """
+        formatos = _formatos_candidatos(qualidade, allow_fallback=allow_fallback)
+        _TENTATIVAS_STREAM_ASYNC.set([])
+        _RESOLUCAO_STREAM_ASYNC.set({})
+        sng_id = _texto(track_data.get("SNG_ID"))
+        candidatos_faixa: list[tuple[str, str]] = []
+        token_principal = _texto(track_data.get("TRACK_TOKEN"))
+        if token_principal:
+            candidatos_faixa.append((sng_id, token_principal))
+        fallback = track_data.get("FALLBACK")
+        if isinstance(fallback, dict):
+            fb_id = _texto(fallback.get("SNG_ID")) or sng_id
+            fb_token = _texto(fallback.get("TRACK_TOKEN"))
+            if fb_token and fb_id != sng_id:
+                candidatos_faixa.append((fb_id, fb_token))
+        if not candidatos_faixa:
+            await self._registrar_tentativa_async(
+                formatos[0][0],
+                "catálogo não devolveu TRACK_TOKEN nem faixa substituta "
+                "(pode ser região/direitos ou catálogo; a resposta não diz)",
+                categoria="formato indisponível para a faixa",
+                faixa_id=sng_id,
+            )
+
+        for id_faixa, track_token in candidatos_faixa:
+            for formato_api, extensao, rotulo in formatos:
+                url = await self.get_track_url_async(
+                    track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar
+                )
+                if url:
+                    _RESOLUCAO_STREAM_ASYNC.set(
+                        {
+                            "qualidade_pedida": qualidade,
+                            "formato_pedido": formatos[0][0],
+                            "formato_entregue": formato_api,
+                            "faixa_original": sng_id,
+                            "faixa_efetiva": id_faixa,
+                            "faixa_substituta": id_faixa != sng_id,
+                            "allow_fallback": allow_fallback,
+                            "tentativas_recusadas": await self.ultimas_tentativas_stream_async(),
+                        }
+                    )
+                    return url, formato_api, extensao, rotulo, id_faixa
+
+        usuario = await self._garantir_usuario_async()
+        desejado = FORMATOS_POR_QUALIDADE[qualidade]
+        pedido = ROTULOS_QUALIDADE[qualidade]
+        tentativas = await self.ultimas_tentativas_stream_async()
         resumo_tentativas = "; ".join(
             dict.fromkeys(f"{t['formato']} [{t['categoria']}] {t['erro']}".strip() for t in tentativas)
         )

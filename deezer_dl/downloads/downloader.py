@@ -65,6 +65,7 @@ from deezer_dl.downloads.transferencia import (
     formatar_progresso,
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
+from deezer_dl.nucleo.executores import rodar, rodar_isolado, thread_isolada
 from deezer_dl.tags import escrita as tags_escrita
 
 _EXTENSOES_CONHECIDAS = (".mp3", ".flac", ".opus", ".m4a", ".mp4")
@@ -1248,7 +1249,7 @@ def _completar_letra(
     force: bool = False,
     engine: Any = None,
     prefetch: dict[str, Any] | None = None,
-    cancelar: threading.Event | None = None,
+    cancelar: threading.Event | asyncio.Event | None = None,
 ) -> str:
     """Letra completa na matriz formato x local, nova ou existente.
 
@@ -1458,6 +1459,30 @@ def ids_musicbrainz(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
         return None
 
 
+async def ids_musicbrainz_async(settings: Settings, faixa: Faixa) -> dict[str, Any] | None:
+    """``ids_musicbrainz`` no laço, igual aos irmãos (sem ``asyncio.run``).
+
+    A consulta do núcleo já é async e o limitador dele vive neste
+    laço; qualquer falha devolve ``None`` e nunca levanta.
+    """
+    if not getattr(settings, "musicbrainz", False) or not faixa.isrc:
+        return None
+    try:
+        from ultra_core.musicbrainz import lookup_matching
+
+        return await lookup_matching(
+            isrc=faixa.isrc,
+            title=faixa.titulo,
+            album=faixa.album,
+            artists=tuple(faixa.artistas or [faixa.artista]),
+            artist_text=faixa.artista,
+            upc=faixa.upc,
+            duration=faixa.duracao_segundos,
+        )
+    except Exception:
+        return None
+
+
 def _completar_existente(
     settings: Settings,
     cliente: Any,
@@ -1472,7 +1497,7 @@ def _completar_existente(
     etapa: Callable[[str], None] | None,
     engine: Any = None,
     prefetch: Any = None,
-    cancelar: threading.Event | None = None,
+    cancelar: threading.Event | asyncio.Event | None = None,
 ) -> tuple[ResultadoItem | None, str]:
     """Audita e completa o existente; ``(None, motivo)`` = rebaixar.
 
@@ -1796,7 +1821,7 @@ def _chamar_com_progresso(
     funcao: Callable[..., Any],
     *args: Any,
     progresso: Callable[[ProgressoTransferencia], None] | None,
-    cancelar: threading.Event | None,
+    cancelar: threading.Event | asyncio.Event | None,
     **kwargs: Any,
 ) -> Any:
     """Chama o cliente passando progresso/cancelar só se ele aceita.
@@ -2264,6 +2289,588 @@ def baixar_faixa(
             restante.append(f"capa mantida sem prova Apple ({capa_final})")
         if settings.lyrics:
             letra_aud = auditar_letra(settings, destino)
+            if letra_aud.estado == "ausente":
+                restante.append(
+                    "sem letra sincronizada nos provedores (sem sincronia é descartada)"
+                    if settings.only_synced_lyrics
+                    else "sem letra nos provedores (pode ser instrumental)"
+                )
+            elif letra_aud.estado == "sem_sincronia" and (
+                settings.only_synced_lyrics or settings.synced_lyrics
+            ):
+                restante.append("letra sem sincronia (nenhum provedor sincronizado)")
+            if not letra_origem:
+                letra_origem = letra_aud.origem
+        estado = "existente incompleto" if restante else "existente completado"
+        origem_motivo = motivo_rebaixar or "--force"
+        completado = ["áudio rebaixado", "tags/COMMENT pela config atual"]
+        if capa_final:
+            completado.append(f"capa {capa_final}")
+        if letra_origem:
+            completado.append(
+                (
+                    f"letra sincronizada mantida ({letra_origem}; rebusca sem sincronizada)"
+                    if letra_sync_antiga.get("sincronizada")
+                    else f"letra anterior mantida ({letra_origem}; rebusca sem sincronizada)"
+                )
+                if letra_restaurada
+                else f"letra {letra_origem}"
+            )
+        detalhe_estado = f"{origem_motivo}; completado " + ", ".join(completado)
+        if restante:
+            detalhe_estado += "; restante " + "; ".join(restante)
+    return ResultadoItem(
+        faixa=faixa,
+        caminho=destino,
+        qualidade_real=qualidade_real,
+        tier=QUALITY_NAMES[settings.quality],
+        codec=codec,
+        aviso="" if settings.preview else _aviso_entrega(settings, cliente, faixa, qualidade_real, codec),
+        capa_origem=capa_origem if capa and settings.embed_art else "",
+        letra_origem=letra_origem,
+        estado=estado,
+        detalhe_estado=detalhe_estado,
+        letra_tentada=bool(motivo_rebaixar or forcar),
+        tamanho_bytes=len(conteudo),
+        tempo_download_s=max(0.0, time.monotonic() - inicio_transferencia),
+    )
+
+
+def _escrever_bytes_fd(fd: int, conteudo: bytes) -> None:
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(conteudo)
+
+
+def _escrever_bytes_caminho(caminho: str, conteudo: bytes) -> None:
+    with open(caminho, "wb") as fh:
+        fh.write(conteudo)
+
+
+async def _chamar_com_progresso_async(
+    cliente: Any,
+    nome: str,
+    *args: Any,
+    progresso: Callable[[ProgressoTransferencia], None] | None,
+    cancelar: threading.Event | asyncio.Event | None,
+    **kwargs: Any,
+) -> Any:
+    """Cliente async quando existe; dublê/legado sync fora do laço.
+
+    Quem sobrescreve só o método síncrono (dublê/subclasse legada)
+    continua mandando: o ``*_async`` herdado/delegado não contorna
+    a sobrescrita -- senão a falha simulada sumia e o download
+    real acontecia por baixo.
+    """
+    funcao_async = getattr(cliente, f"{nome}_async", None)
+    if funcao_async is not None:
+        mro = type(cliente).__mro__
+        dono_sync = next((c for c in mro if nome in c.__dict__), None)
+        dono_async = next((c for c in mro if f"{nome}_async" in c.__dict__), None)
+        if dono_sync is not None and (dono_async is None or mro.index(dono_sync) < mro.index(dono_async)):
+            funcao_async = None
+    if funcao_async is not None:
+        try:
+            parametros = dict(inspect.signature(funcao_async).parameters)
+        except (TypeError, ValueError):
+            parametros = {}
+        aceita_tudo = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values())
+        if progresso is not None and (aceita_tudo or "progresso" in parametros):
+            kwargs["progresso"] = progresso
+        if cancelar is not None and (aceita_tudo or "cancelar" in parametros):
+            kwargs["cancelar"] = cancelar
+        return await funcao_async(*args, **kwargs)
+    return await rodar(
+        "rede",
+        _chamar_com_progresso,
+        getattr(cliente, nome),
+        *args,
+        progresso=progresso,
+        cancelar=cancelar,
+        **kwargs,
+    )
+
+
+async def baixar_faixa_async(
+    settings: Settings,
+    cliente: Any,
+    faixa: Faixa,
+    pasta: str,
+    *,
+    capa: bytes | None = None,
+    destino_reservado: str = "",
+    capa_origem: str = "",
+    apple_faixa: str = "",
+    apple_album: str = "",
+    etapa: Callable[[str], None] | None = None,
+    letra_no_worker: bool = True,
+    capa_pendente: Callable[[], tuple[bytes | None, str]] | None = None,
+    forcar: bool = False,
+    progresso_download: Callable[[ProgressoTransferencia], None] | None = None,
+    cancelar: threading.Event | asyncio.Event | None = None,
+    motor_letra: Any = None,
+    obter_prefetch_letra: Callable[[], dict[str, Any] | None] | None = None,
+) -> ResultadoItem:
+    # Pipeline: com letra_no_worker=False a letra é estágio próprio do
+    # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
+    # download) só na hora de gravar as tags. Existente é auditado e
+    # completado no worker (letra inclusive) p/ o estado sair certo
+    # sem o pipeline rebuscar; ``forcar`` (dl --force) rebaixa e
+    # sobrescreve pela config atual, sem prompt.
+    ext_padrao = _extensao_padrao(settings)
+    motivo_rebaixar = ""
+    substituir_antigo = ""
+    forcar_existente = False
+    letra_sync_antiga: dict[str, Any] = {}
+    letra_restaurada = False
+    comentario_antigo = ""
+    tags_antigas: dict[str, list[str]] = {}
+
+    def _etapa(texto: str) -> None:
+        if etapa is not None:
+            try:
+                etapa(texto)
+            except Exception:
+                pass  # progresso nunca derruba o download
+
+    def _prefetch() -> dict[str, Any] | None:
+        if obter_prefetch_letra is None:
+            return None
+        try:
+            return obter_prefetch_letra()
+        except Exception:
+            return None
+
+    async def _prefetch_async() -> dict[str, Any] | None:
+        # Nunca ``_prefetch()`` direto no laço: ele espera o evento
+        # da captura e a tarefa de pré-busca precisa do laço para
+        # andar -- deadlock até o teto de 60 s (Heartbreaker).
+        if obter_prefetch_letra is None:
+            return None
+        caixa = getattr(obter_prefetch_letra, "caixa", None)
+        if caixa is None:
+            return await rodar_isolado(_prefetch)
+        limite = time.monotonic() + 60
+        while not caixa["pronta"].is_set():
+            if time.monotonic() >= limite:
+                return None
+            await asyncio.sleep(0.05)
+        captura = caixa.get("captura")
+        return captura if isinstance(captura, dict) and captura else None
+
+    async def _letra(destino_letra: str, qualidade_letra: str) -> str:
+        if letra_no_worker or motivo_rebaixar or forcar:
+            return await rodar(
+                "letras",
+                _completar_letra,
+                settings,
+                cliente,
+                faixa,
+                destino_letra,
+                qualidade_letra,
+                capa,
+                capa_origem,
+                apple_faixa,
+                apple_album,
+                etapa,
+                force=forcar,
+                engine=motor_letra,
+                prefetch=await _prefetch_async(),
+                cancelar=cancelar,
+            )
+        return ""
+
+    def _existente(destino_existente: str) -> ResultadoItem | None:
+        """Completa o existente ou marca rebaixar (None)."""
+        nonlocal motivo_rebaixar, substituir_antigo, forcar_existente, letra_sync_antiga
+        nonlocal comentario_antigo, tags_antigas
+        if os.path.isfile(destino_existente):
+            # Force/reparo não apaga nota 08 nem tag local que o
+            # catálogo não fornece (review devin PR #23).
+            try:
+                from deezer_dl.biblioteca.local import _tags as _tags_snapshot
+
+                comentario_antigo = tags_escrita.ler_comentario(destino_existente)
+                tags_antigas = {
+                    str(k): [str(v) for v in valores]
+                    for k, valores in _tags_snapshot(destino_existente).items()
+                }
+            except Exception:
+                comentario_antigo, tags_antigas = "", {}
+        if settings.lyrics and os.path.isfile(destino_existente):
+            # Sincronizada nunca regride, nem com --force: se a
+            # rebusca não entregar sincronizada, a antiga volta.
+            try:
+                from deezer_dl.biblioteca.local import _tags as _tags_antigas
+                from deezer_dl.biblioteca.local import letra_embutida as _letra_antiga
+                from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_antiga
+
+                auditoria_antiga = _auditar_letra_antiga(settings, destino_existente)
+                if auditoria_antiga.estado != "ausente":
+                    tags_antigas = _tags_antigas(destino_existente)
+                    base_antiga = os.path.splitext(destino_existente)[0]
+                    letra_sync_antiga = {
+                        "sincronizada": auditoria_antiga.estado == "sincronizada",
+                        "origem": auditoria_antiga.origem,
+                        "lyrics": [_letra_antiga(destino_existente)]
+                        if _letra_antiga(destino_existente)
+                        else list(tags_antigas.get("lyrics") or []),
+                        "lyrics_ttml": list(tags_antigas.get("lyrics_ttml") or []),
+                        "sidecars": {
+                            ext: open(base_antiga + ext, "rb").read()
+                            for ext in (".lrc", ".ttml")
+                            if os.path.isfile(base_antiga + ext)
+                        },
+                    }
+            except Exception:
+                letra_sync_antiga = {}
+        if forcar:
+            forcar_existente = True
+            substituir_antigo = destino_existente
+            return None
+        resultado, motivo = _completar_existente(
+            settings,
+            cliente,
+            faixa,
+            destino_existente,
+            capa=capa,
+            capa_origem=capa_origem,
+            capa_pendente=capa_pendente,
+            apple_faixa=apple_faixa,
+            apple_album=apple_album,
+            etapa=etapa,
+            engine=motor_letra,
+            prefetch=_prefetch,
+            cancelar=cancelar,
+        )
+        if resultado is None:
+            motivo_rebaixar = motivo
+            substituir_antigo = destino_existente
+        return resultado
+
+    if destino_reservado:
+        destino = destino_reservado
+        pasta = os.path.dirname(destino) or pasta
+        if os.path.isfile(destino) and (
+            (await rodar("scan", id_da_tag, destino)) not in ("", faixa.id)
+            or (not forcar and not await rodar("scan", _reutilizavel, settings, destino))
+        ):
+            # Reservado ocupado por outra faixa, prévia ou MP3 de
+            # fallback que não satisfaz o pedido: destino novo, sem
+            # pular a transferência nem sobrescrever o existente.
+            # Com --force, prévia/fallback da mesma faixa é o alvo.
+            destino = await rodar(
+                "scan",
+                _destino_livre,
+                pasta,
+                nome_arquivo(settings, faixa),
+                faixa.id,
+                set(),
+                extensao=ext_padrao,
+                reutilizavel=lambda c: _reutilizavel(settings, c),
+            )
+            pasta = os.path.dirname(destino) or pasta
+        if os.path.isfile(destino) and (await rodar("scan", id_da_tag, destino)) in ("", faixa.id):
+            resultado_existente = await rodar("escrita", _existente, destino)
+            if resultado_existente is not None:
+                return resultado_existente
+    else:
+        nome = nome_arquivo(settings, faixa)
+        destino = await rodar(
+            "scan",
+            _destino_livre,
+            pasta,
+            nome,
+            faixa.id,
+            set(),
+            extensao=ext_padrao,
+            reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
+        )
+        if os.path.isfile(destino) and (forcar or await rodar("scan", _reutilizavel, settings, destino)):
+            resultado_existente = await rodar("escrita", _existente, destino)
+            if resultado_existente is not None:
+                return resultado_existente
+
+    _etapa("download")
+    inicio_transferencia = time.monotonic()
+    if settings.preview:
+        item_preview = f"{faixa.artista} — {faixa.titulo}".strip(" —")
+        with vigiar(
+            "baixando prévia oficial",
+            servico="Deezer",
+            item=item_preview,
+        ) as espera_preview:
+
+            def _progresso_preview(prog: ProgressoTransferencia) -> None:
+                espera_preview.atualizar(
+                    item=f"{item_preview} · {formatar_progresso(prog)}",
+                    motivo="limite" if "HTTP 429" in prog.motivo else "rede",
+                    tentativa=prog.tentativa,
+                    total_tentativas=prog.total_tentativas,
+                )
+                if progresso_download is not None:
+                    progresso_download(prog)
+
+            try:
+                conteudo = await _chamar_com_progresso_async(
+                    cliente,
+                    "baixar_preview",
+                    faixa,
+                    progresso=_progresso_preview,
+                    cancelar=cancelar,
+                )
+            except Exception as exc:
+                if motivo_rebaixar or forcar_existente:
+                    raise DownloadError(
+                        f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
+                        "arquivo original mantido"
+                    ) from exc
+                raise
+        if not conteudo:
+            raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
+        qualidade_real = QUALIDADE_PREVIEW
+        extensao = ".mp3"
+        codec = "MP3"
+        letra = ""
+    elif getattr(cliente, "tem_arl", False):
+        try:
+            conteudo, qualidade_real, extensao, codec = await _chamar_com_progresso_async(
+                cliente,
+                "baixar_stream_completo",
+                faixa,
+                progresso=progresso_download,
+                cancelar=cancelar,
+                qualidade=settings.quality,
+                allow_fallback=settings.allow_quality_fallback,
+            )
+        except Exception as exc:
+            if motivo_rebaixar or forcar_existente:
+                raise DownloadError(
+                    f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
+                    "arquivo original mantido"
+                ) from exc
+            raise
+        if not conteudo:
+            raise DownloadError(f"{faixa.titulo or faixa.id}: stream vazio")
+        destino = await rodar("scan", _ajustar_extensao, destino, extensao, pasta, settings, faixa)
+        if (
+            not motivo_rebaixar
+            and not forcar
+            and os.path.isfile(destino)
+            and (await rodar("scan", id_da_tag, destino)) == faixa.id
+            and await rodar("scan", _reutilizavel, settings, destino)
+        ):
+            resultado_existente = await rodar("escrita", _existente, destino)
+            if resultado_existente is not None:
+                return resultado_existente
+            # Truncado/corrompido na extensão entregue: o conteúdo já
+            # baixado substitui esse arquivo na gravação abaixo.
+        letra = ""
+    else:
+        raise StreamProtegidoError(
+            (f"{motivo_rebaixar}; arquivo original mantido; " if motivo_rebaixar else "")
+            + f"{faixa.titulo or faixa.id}: stream completo do Deezer é protegido; "
+            "faça login com ARL (`dzdl login` ou `dzdl login --browser`) para baixar a faixa completa, "
+            "ou use --preview para a prévia oficial de 30s"
+        )
+
+    if not settings.preview:
+        marcadores_drm = await rodar(
+            "cpu", detectar_drm, conteudo, getattr(cliente, "ultimos_headers_stream", None)
+        )
+        if marcadores_drm:
+            raise DownloadError(
+                f"{faixa.titulo or faixa.id}: DRM/proteção -- DRM detectado na entrega ("
+                + ", ".join(marcadores_drm)
+                + "); nada foi gravado e nenhum contorno é tentado"
+            )
+    if not await rodar("cpu", formato_entregue_confere, conteudo, codec):
+        raise DownloadError(
+            f"{faixa.titulo or faixa.id}: formato entregue não confere "
+            f"(esperado {codec}, assinatura {assinatura_audio(conteudo)}); "
+            "nada foi gravado e a entrega não conta como sucesso"
+        )
+    await rodar("disco", os.makedirs, pasta, exist_ok=True)
+    fd, temporario = tempfile.mkstemp(dir=pasta, prefix=".dzdl-", suffix=extensao)
+    try:
+        await rodar("escrita", _escrever_bytes_fd, fd, conteudo)
+        if settings.preview:
+            qualidade_real = await rodar("scan", sondar_preview, temporario)
+        else:
+            qualidade_real = await rodar("scan", _formatar_qualidade_real, temporario, qualidade_real)
+        if settings.verify_after_download:
+            from deezer_dl.downloads.verificacao import verificar_audio_async
+
+            ok, motivo = await verificar_audio_async(temporario, ffmpeg_location=settings.ffmpeg_location)
+            if not ok:
+                raise DownloadError(
+                    f"{faixa.titulo or faixa.id}: verificação pós-download falhou "
+                    f"({motivo}; nada foi gravado no destino)"
+                )
+        if settings.embed_art or settings.save_cover_file:
+            _etapa("capa")
+        if capa_pendente is not None and capa is None:
+            try:
+                capa, capa_origem = await rodar_isolado(capa_pendente)
+            except Exception:
+                capa, capa_origem = None, ""  # capa é extra
+        if motivo_rebaixar or forcar_existente:
+            # Substituto também é auditado antes de descartar o
+            # original: download curto reproduzível não conta como
+            # reparo (review devin PR #23).
+            from deezer_dl.downloads.existente import auditar_audio as _auditar_substituto
+
+            auditoria_substituto = await rodar("scan", _auditar_substituto, settings, faixa, temporario)
+            if auditoria_substituto.rebaixar:
+                raise DownloadError(
+                    f"{motivo_rebaixar or 'existente com --force'}; substituto também "
+                    f"incompleto ({auditoria_substituto.estado}: {auditoria_substituto.motivo}); "
+                    "arquivo original mantido"
+                )
+        ids_mb_novos = await ids_musicbrainz_async(settings, faixa)
+        await rodar(
+            "escrita",
+            tags_escrita.gravar,
+            temporario,
+            faixa,
+            multi=settings.multi_value_tags,
+            qualidade_real=qualidade_real,
+            capa=capa if settings.embed_art else None,
+            letra=letra,
+            capa_origem=capa_origem if capa and settings.embed_art else "",
+            apple_faixa=apple_faixa,
+            apple_album=apple_album,
+            omitir=tags_escrita.toggles_ligados(settings),
+            musicbrainz_ids=ids_mb_novos,
+            comentario_anterior=comentario_antigo if (motivo_rebaixar or forcar_existente) else "",
+        )
+        if (motivo_rebaixar or forcar_existente) and tags_antigas:
+            # Tag local que o catálogo/config atual não fornece
+            # volta p/ o substituto (sem ressuscitar omitida).
+            omitidas = tags_escrita.chaves_removidas(tags_escrita.toggles_ligados(settings))
+            fornecidas = tags_escrita.montar_tags(
+                faixa,
+                multi=settings.multi_value_tags,
+                qualidade_real=qualidade_real,
+                musicbrainz_ids=ids_mb_novos,
+            )
+            preservar = {
+                chave.upper(): valores
+                for chave, valores in tags_antigas.items()
+                if chave.upper() not in fornecidas
+                and chave.upper() not in omitidas
+                and chave.lower()
+                not in (
+                    "comment",
+                    "description",
+                    "lyrics",
+                    "unsyncedlyrics",
+                    "tracknumber",
+                    "discnumber",
+                )
+                and valores
+                # Catálogo afirma não explícita: marcação antiga
+                # não volta; MusicBrainz ligado: ID conferido manda.
+                and not (
+                    faixa.explicita is False and chave.upper() in ("EXPLICIT", "ITUNESADVISORY", "RATING")
+                )
+                and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
+            }
+            # Total local de faixa/disco (MP3 lê "3/16" junto) fica
+            # quando o catálogo só fornece o número.
+            for chave_par, chave_numero, chave_total in (
+                ("tracknumber", "TRACKNUMBER", "TRACKTOTAL"),
+                ("discnumber", "DISCNUMBER", "DISCTOTAL"),
+            ):
+                antigo_par = (tags_antigas.get(chave_par) or [""])[0]
+                numero_antigo, _, total_antigo = antigo_par.partition("/")
+                if (
+                    numero_antigo.strip().isdecimal()
+                    and chave_numero not in fornecidas
+                    and chave_numero not in omitidas
+                ):
+                    preservar[chave_numero] = [numero_antigo.strip()]
+                if (
+                    total_antigo.strip().isdecimal()
+                    and chave_total not in fornecidas
+                    and chave_total not in omitidas
+                ):
+                    preservar[chave_total] = [total_antigo.strip()]
+            if preservar:
+                await rodar("escrita", tags_escrita.gravar_valores, temporario, preservar)
+        await rodar("escrita", os.replace, temporario, destino)
+        temporario = ""
+        if not settings.lyrics:
+            _etapa("tags")
+    finally:
+        if temporario and os.path.exists(temporario):
+            await rodar("escrita", os.remove, temporario)
+    if (
+        substituir_antigo
+        and os.path.abspath(substituir_antigo) != os.path.abspath(destino)
+        and os.path.isfile(substituir_antigo)
+        and (await rodar("scan", id_da_tag, substituir_antigo)) in ("", faixa.id)
+    ):
+        # Extensão mudou (prévia/truncado .mp3 -> FLAC): o antigo
+        # provado incompleto sai só depois do novo íntegro gravado.
+        try:
+            await rodar("escrita", os.remove, substituir_antigo)
+        except OSError:
+            pass
+    letra_origem = await _letra(destino, qualidade_real)
+    if letra_sync_antiga and settings.lyrics:
+        from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_nova
+
+        estado_novo = (await rodar("scan", _auditar_letra_nova, settings, destino)).estado
+        # Sincronizada antiga volta se a nova não for sincronizada;
+        # sem-sincronia antiga volta se a rebusca não gravou nada
+        # (ex.: dl --force sob only_synced rejeitou a nativa plana):
+        # substituir o áudio nunca apaga a letra que já existia.
+        if estado_novo == "ausente" or (
+            letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada"
+        ):
+            valores_restaurar: dict[str, list[str]] = {}
+            if letra_sync_antiga.get("lyrics"):
+                valores_restaurar["LYRICS"] = list(letra_sync_antiga["lyrics"])
+            if letra_sync_antiga.get("lyrics_ttml"):
+                valores_restaurar["LYRICS_TTML"] = list(letra_sync_antiga["lyrics_ttml"])
+            if valores_restaurar:
+                await rodar("escrita", tags_escrita.gravar_valores, destino, valores_restaurar)
+            base_nova = os.path.splitext(destino)[0]
+            if settings.lyrics_location in ("arquivo", "ambos"):
+                for ext, conteudo_sidecar in dict(letra_sync_antiga.get("sidecars") or {}).items():
+                    try:
+                        await rodar("escrita", _escrever_bytes_caminho, base_nova + ext, conteudo_sidecar)
+                    except OSError:
+                        pass  # sidecar somente leitura não derruba o re-download
+            if letra_sync_antiga.get("origem"):
+                await rodar(
+                    "escrita",
+                    tags_escrita.atualizar_slot_comentario,
+                    destino,
+                    "letra",
+                    str(letra_sync_antiga["origem"]),
+                )
+                letra_origem = str(letra_sync_antiga["origem"])
+            elif not letra_origem:
+                letra_origem = "anterior · sem sincronização"
+            letra_restaurada = True
+    estado = ""
+    detalhe_estado = ""
+    if motivo_rebaixar or forcar_existente:
+        from deezer_dl.downloads.existente import auditar_letra
+
+        restante: list[str] = []
+        capa_final = capa_origem if capa and settings.embed_art else ""
+        if settings.embed_art and not capa_final:
+            restante.append("sem capa encontrada")
+        elif (
+            capa_final
+            and not capa_final.lower().startswith("apple")
+            and str(settings.cover_priority).startswith("apple")
+        ):
+            restante.append(f"capa mantida sem prova Apple ({capa_final})")
+        if settings.lyrics:
+            letra_aud = await rodar("scan", auditar_letra, settings, destino)
             if letra_aud.estado == "ausente":
                 restante.append(
                     "sem letra sincronizada nos provedores (sem sincronia é descartada)"
@@ -2919,7 +3526,7 @@ def _completar_letra_com_qualidade(
     *,
     engine: Any = None,
     prefetch: dict[str, Any] | None = None,
-    cancelar: threading.Event | None = None,
+    cancelar: threading.Event | asyncio.Event | None = None,
 ) -> str:
     """Entrega da letra inteira fora do laço, qualidade da tag inclusa.
 
@@ -2965,7 +3572,7 @@ async def baixar_plano(
     inicio: Callable[[int, Faixa], None] | None = None,
     progresso_download: Callable[[int, Faixa, ProgressoTransferencia], None] | None = None,
     tick_progresso: Callable[[], None] | None = None,
-    cancelar: threading.Event | None = None,
+    cancelar: threading.Event | asyncio.Event | None = None,
     prazo_capa_s: float = PRAZO_ESPERA_CAPA_S,
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
@@ -3003,7 +3610,7 @@ async def baixar_plano(
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
     # Reserva varre a pasta e lê tags (mutagen) por faixa: fora do
     # laço, igual ao download -- lote grande não congela o tick.
-    await asyncio.to_thread(reservar_destinos, settings, plano)
+    await rodar("scan", reservar_destinos, settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     # Pipeline de entrega da letra só no paralelo: no sequencial a
     # faixa fecha inteira (áudio -> letra -> Concluído) antes da
@@ -3038,7 +3645,7 @@ async def baixar_plano(
                 if not futuro_capas.done():
                     futuro_capas.set_result(capas or {})
 
-        threading.Thread(target=_buscar_capas_daemon, name="dzdl-capas", daemon=True).start()
+        thread_isolada(_buscar_capas_daemon, nome="dzdl-capas", daemon=True).start()
 
     def _avisar_capa_abandonada() -> None:
         nonlocal capa_abandonada
@@ -3148,7 +3755,7 @@ async def baixar_plano(
             # do laço; cancelado no meio, o motor que nascer tarde é
             # fechado pelo callback -- sessão nunca vaza aberta.
             tarefa_motor = asyncio.ensure_future(
-                asyncio.to_thread(_servico_letra.criar_motor, settings, cliente)
+                rodar("letras", _servico_letra.criar_motor, settings, cliente)
             )
             try:
                 motor_letra, sessao_letra = await asyncio.shield(tarefa_motor)
@@ -3216,7 +3823,7 @@ async def baixar_plano(
                 # pré-busca congelava o tick da linha viva.
                 precisa = not evento_cancelar.is_set() and not caixa["abandonar"].is_set()
                 if precisa:
-                    precisa = await asyncio.to_thread(_precisa_prefetch, indice, faixa)
+                    precisa = await rodar("scan", _precisa_prefetch, indice, faixa)
                 if not precisa:
                     caixa["consulta"].set()
                     return
@@ -3232,7 +3839,8 @@ async def baixar_plano(
                 from deezer_dl.letras import servico as _servico_letra
 
                 teto = _servico_letra.TEMPO_MAXIMO_LETRA_S
-                caixa["captura"] = await asyncio.to_thread(
+                caixa["captura"] = await rodar(
+                    "letras",
                     _servico_letra.prebuscar_letra,
                     settings,
                     faixa,
@@ -3322,7 +3930,8 @@ async def baixar_plano(
     ) -> None:
         faixa = resultado.faixa
         async with semaforo_entrega:
-            resultado.letra_origem = await asyncio.to_thread(
+            resultado.letra_origem = await rodar(
+                "letras",
                 _completar_letra_com_qualidade,
                 settings,
                 cliente,
@@ -3360,8 +3969,7 @@ async def baixar_plano(
                     inicio(indice, faixa)
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
-                resultado = await asyncio.to_thread(
-                    baixar_faixa,
+                resultado = await baixar_faixa_async(
                     settings,
                     cliente,
                     faixa,
@@ -3486,8 +4094,8 @@ async def baixar_plano(
         _vai_baixar_audio = False
         if futuro_capas is not None and not futuro_capas.done() and not dry_run:
             try:
-                _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await asyncio.to_thread(
-                    lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
+                _vai_baixar_audio = bool(getattr(plano, "forcar", False)) or await rodar(
+                    "scan", lambda: any(_precisa_audio(i) for i in range(len(plano.faixas)))
                 )
             except asyncio.CancelledError:
                 evento_cancelar.set()
@@ -3526,7 +4134,7 @@ async def baixar_plano(
             try:
                 # Preparação grava cover.jpg/booklet (disco): fora
                 # do laço, aguardada na mesma ordem de antes.
-                await asyncio.to_thread(antes_do_audio)
+                await rodar("disco", antes_do_audio)
             except asyncio.CancelledError:
                 evento_cancelar.set()
                 raise
@@ -3588,7 +4196,7 @@ async def baixar_plano(
             # Sondar cada arquivo e renomear/mover a pasta é disco
             # em série: fora do laço (cancelar aqui não interrompe
             # a movimentação no meio -- ela termina na thread).
-            await asyncio.to_thread(_pasta_qualidade_real, settings, plano, saida)
+            await rodar("disco", _pasta_qualidade_real, settings, plano, saida)
         return saida
     finally:
         if manipulador_anterior is not None:
@@ -3631,6 +4239,6 @@ async def baixar_plano(
                 # Ctrl+C do fecho e o CLI seguia p/ relatórios e
                 # hooks como se o lote tivesse terminado bem
                 # (devin PR #53).
-                await asyncio.shield(asyncio.to_thread(fechar_motor, motor_letra, sessao_letra))
+                await asyncio.shield(rodar("letras", fechar_motor, motor_letra, sessao_letra))
             except Exception:
                 pass

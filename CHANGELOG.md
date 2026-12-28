@@ -2,6 +2,42 @@
 
 ## Em desenvolvimento
 
+- Arquitetura async completa, igual qobuz/tidal (sem lançamento):
+  rede/download/comandos de ponta a ponta sem bloquear o laço.
+  Cliente/gateway com `httpx.AsyncClient` (catálogo gateway/
+  pública, conta, letra GraphQL/gw-light, capa/prévia/stream),
+  transferência async com Range/retomada/retry/`Retry-After`/
+  stall/limite de taxa, `baixar_faixa_async` orquestrando no
+  laço (disco/tags/auditoria nos pools, descriptografia no pool
+  `cpu`, MusicBrainz async) e `baixar_plano` sem mandar a faixa
+  inteira para thread. Pools dedicados limitados por categoria
+  em `deezer_dl/nucleo/executores.py` (escrita 8, disco 4, scan
+  4, cpu 2, letras 3, rede 4 -- tetos dos irmãos/núcleo p/ o
+  a-Shell; letras/rede daemon abandonáveis com reposição de
+  capacidade), `rodar` preservando `contextvars`, grupo com
+  `TaskGroup` no Python 3.11+ e reserva manual no 3.10, ponte
+  síncrona e subprocesso async com prazo/kill do grupo/
+  cancelamento em `deezer_dl/nucleo/processos.py`. Comandos fora
+  do download por corrotina com fronteira dual
+  (`deezer_dl/nucleo/orquestracao.py`, `asyncio.run` só na borda
+  da CLI): `input`/TUI/login/assistente em fio isolado, disco/
+  tags/scan nos pools, delegação da fila/update/hooks/espectro
+  em subprocesso async, retroativos sequenciais por desenho com
+  pool por arquivo. Hooks/webhook/ntfy/rescan, ffprobe/decode/
+  espectro/integridade, biblioteca local, relatório do catálogo
+  e capa (pool `rede`, prazo/abandono e orquestração fora do
+  pool) async; OAuth/referência/link curto async. Caminhos
+  síncronos preservados p/ compatibilidade; sobrescrita sync de
+  dublê/subclasse continua mandando sobre o `*_async` herdado.
+  `progress`/`openurl` do a-Shell seguem pelo `subprocess.run`
+  nativo (sem exec no iOS), com variante async no pool; motor
+  de letras do núcleo e orquestração da capa seguem em fio com
+  prazo/abandono de propósito. Sem mudança visual; progresso,
+  Atalho, JSON e quiet iguais. Testes em
+  `tests/unit/test_async_rede_deezer.py`,
+  `tests/unit/test_async_pools_subprocessos.py` e
+  `tests/unit/test_async_orquestracao_retroativos.py`.
+
 - `asyncio.to_thread` em tudo que bloqueia (sem lançamento): o
   laço de `baixar_plano` não executa mais disco/tags em série --
   reserva de destinos, criação/fechamento do motor de letras,

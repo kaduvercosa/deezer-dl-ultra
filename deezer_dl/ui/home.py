@@ -13,7 +13,6 @@ sem tocar a rede. Regra do Eduardo: só comandos e rótulos antes de
 from __future__ import annotations
 
 import os
-import threading
 from collections.abc import Callable
 
 from deezer_dl import __version__
@@ -375,9 +374,8 @@ def probe_update(timeout: float = 1.2) -> Callable[[], str]:
     """
     if os.environ.get("DEEZER_DL_NO_UPDATE_CHECK", "").strip().lower() not in ("", "0", "false"):
         return lambda: ""
-    achado: list[str] = []
 
-    def _consultar() -> None:
+    def _consultar() -> str:
         try:
             import json
             import urllib.request
@@ -389,17 +387,22 @@ def probe_update(timeout: float = 1.2) -> Callable[[], str]:
             with urllib.request.urlopen(pedido, timeout=timeout) as resposta:
                 dados = json.load(resposta)
             ultima = str(dados.get("info", {}).get("version", "")).lstrip("vV")
-            if ultima and _versao_maior(ultima, __version__):
-                achado.append(ultima)
+            return ultima if ultima and _versao_maior(ultima, __version__) else ""
         except Exception:
-            pass  # probe é extra: home nunca quebra por rede
+            return ""  # probe é extra: home nunca quebra por rede
 
-    worker = threading.Thread(target=_consultar, daemon=True, name="dzdl-update-probe")
-    worker.start()
+    # Pool ``rede`` (fio daemon): probe pendurado abandona sem
+    # prender a saída, igual ao fio daemon próprio de antes.
+    from deezer_dl.nucleo.executores import abandonar, submeter
+
+    futuro = submeter("rede", _consultar)
 
     def _esperar() -> str:
-        worker.join(timeout + 0.3)
-        return achado[0] if achado else ""
+        try:
+            return futuro.result(timeout=timeout + 0.3) or ""
+        except Exception:
+            abandonar("rede", futuro)
+            return ""
 
     return _esperar
 

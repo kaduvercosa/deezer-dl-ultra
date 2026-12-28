@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from typing import Any
 
 from ultra_core.ui.cor import escolher_accent
 
@@ -21,6 +22,7 @@ from deezer_dl.cli import login as login_mod
 from deezer_dl.configuracao import settings as settings_mod
 from deezer_dl.configuracao.constants import QUALITY_LABELS, QUALITY_NAMES
 from deezer_dl.nucleo.exceptions import ConfigError
+from deezer_dl.nucleo.orquestracao import em_fio
 from deezer_dl.ui.apresentacao import apresentacao, emitir_aviso, emitir_linha, prompt, terminal
 
 ETAPAS = ["Cor de destaque", "Login", "Pasta", "Qualidade", "Nomes", "Preferências"]
@@ -306,3 +308,28 @@ def executar(
     settings_mod.salvar(settings, pasta)
     emitir_linha("Próximos passos: dzdl doctor, depois dzdl search <termo>")
     return 0
+
+
+async def executar_async(
+    pasta: str | None = None,
+    *,
+    perguntar: Perguntar = _perguntar,
+    oculto: Callable[[str], str] | None = None,
+    reiniciar: bool = False,
+) -> int:
+    """Assistente fora do laço: perguntas/login/disco em fio.
+
+    O fluxo interativo inteiro (``input``, seletor de cor, login
+    guiado) é sequencial por desenho; a corrotina espera em fio e
+    o laço do comando fica livre, sem mudar etapa nem tela.
+    """
+    # Só passa o que difere do padrão: seam síncrono substituído
+    # com assinatura curta (``executar(pasta)``) continua valendo.
+    kwargs: dict[str, Any] = {}
+    if perguntar is not _perguntar:
+        kwargs["perguntar"] = perguntar
+    if oculto is not None:
+        kwargs["oculto"] = oculto
+    if reiniciar:
+        kwargs["reiniciar"] = reiniciar
+    return await em_fio(executar, pasta, categoria="isolado", **kwargs)

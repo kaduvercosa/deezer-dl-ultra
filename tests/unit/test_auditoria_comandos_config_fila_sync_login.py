@@ -429,12 +429,15 @@ def test_update_clone_404_force_git_pull(cfg, monkeypatch, capsys):
     monkeypatch.setattr(urllib.request, "urlopen", _404)
     comandos = []
 
-    def subprocess_fake(cmd, **k):
+    async def subprocess_fake(cmd, **k):
+        # Update roda git via create_subprocess_exec (async).
+        from deezer_dl.nucleo.orquestracao import ResultadoSubprocesso
+
         comandos.append(cmd)
         saida_fake = "" if "status" in cmd else "Already up to date."
-        return SimpleNamespace(returncode=0, stdout=saida_fake, stderr="")
+        return ResultadoSubprocesso(returncode=0, stdout=saida_fake.encode(), stderr=b"")
 
-    monkeypatch.setattr("subprocess.run", subprocess_fake)
+    monkeypatch.setattr("deezer_dl.cli.executar_subprocesso", subprocess_fake)
     assert cli.main(["update", "--force", "--json"]) == 0
     dados = json.loads(capsys.readouterr().out)
     assert dados["aplicado"] is True

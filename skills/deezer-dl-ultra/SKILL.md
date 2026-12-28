@@ -153,6 +153,26 @@ Atalho/JSON/quiet sem viva; compatível ultra-core 0.10.6.
   fio daemon com prazo/abandono de propósito (cancelar `await`
   não mata thread), callbacks de terminal no laço na ordem.
   Teste por thread: `tests/unit/test_asyncio_to_thread_deezer.py`.
+- **Async completa** (2026-12-28): cliente/gateway/transferência
+  com `AsyncClient` (Range/retry/cancelamento),
+  `baixar_faixa_async` orquestrando no laço e comandos por
+  corrotina com fronteira dual (`nucleo/orquestracao.py`,
+  `asyncio.run` só na borda; seam sync antigo vale via
+  `chamar`, sobrescrita sync vence `*_async` herdado via
+  `chamar_metodo_async`). Infra em `nucleo/executores.py`
+  (escrita 8/disco 4/scan 4/cpu 2/letras 3/rede 4; letras/rede
+  daemon abandonáveis com reposição via `abandonar`, `rodar`
+  preserva contextvars e submit isola, `rodar_isolado` p/
+  orquestração/interativo, `grupo_tarefas` = TaskGroup
+  3.11+/reserva 3.10, `executar_sync` ponte) e
+  `nucleo/processos.py` (prazo, kill do grupo, cancelamento;
+  iOS sem exec -- `progress`/`openurl` no `subprocess.run`
+  nativo, variante async no pool). Orquestração da capa fora
+  do pool `rede` (esperar de dentro travaria a fila); motor de
+  letras do núcleo segue sync em fio do pool `letras` com
+  prazo/abandono. Testes: `test_async_rede_deezer.py`,
+  `test_async_pools_subprocessos.py`,
+  `test_async_orquestracao_retroativos.py`.
 
 ## Ao entregar
 

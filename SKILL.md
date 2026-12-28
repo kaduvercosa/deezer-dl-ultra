@@ -377,3 +377,19 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   propósito, callbacks de terminal no laço na ordem. Teste por
   thread em `tests/unit/test_asyncio_to_thread_deezer.py`. Sem
   publicar/tag/wiki; validar no aparelho após Pull.
+
+- 2026-12-28: arquitetura async completa igual qobuz/tidal --
+  cliente/gateway/transferência com `AsyncClient`,
+  `baixar_faixa_async` no laço, pools por categoria
+  (escrita/disco/scan/cpu/letras/rede, letras/rede daemon
+  abandonáveis com reposição), `rodar` com contextvars,
+  TaskGroup 3.11+/reserva 3.10, subprocesso async com
+  prazo/kill do grupo/cancelamento, comandos por corrotina com
+  fronteira dual (`asyncio.run` só na borda), automação/
+  inspect/biblioteca/catálogo/capa async, atalho/login
+  preservando o caminho nativo do a-Shell. Sync preservado p/
+  compatibilidade; sobrescrita sync vence `*_async` herdado.
+  Sem publicar/tag/wiki; testes em
+  `tests/unit/test_async_rede_deezer.py`,
+  `tests/unit/test_async_pools_subprocessos.py` e
+  `tests/unit/test_async_orquestracao_retroativos.py`.

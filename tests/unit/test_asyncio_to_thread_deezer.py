@@ -80,13 +80,12 @@ def test_bloqueios_do_plano_fora_do_laco(tmp_path, monkeypatch):
     monkeypatch.setattr(downloader, "_completar_letra", completar_fake)
     monkeypatch.setattr(downloader, "_pasta_qualidade_real", pasta_fake)
 
-    def baixar_faixa_fake(settings, cliente, faixa, pasta, **kw):
-        # Existente pulado: a auditoria do arquivo é de outra fatia;
-        # aqui o objeto é a thread de cada bloqueio da orquestração.
-        registrar("baixar_faixa")
+    async def baixar_faixa_fake(settings, cliente, faixa, pasta, **kw):
+        # Orquestração async no laço; bloqueios internos fora dele.
+        registrar("baixar_faixa_async")
         return ResultadoItem(faixa=faixa, caminho=kw["destino_reservado"], pulada=True)
 
-    monkeypatch.setattr(downloader, "baixar_faixa", baixar_faixa_fake)
+    monkeypatch.setattr(downloader, "baixar_faixa_async", baixar_faixa_fake)
     monkeypatch.setattr(servico, "criar_motor", criar_motor_fake)
     monkeypatch.setattr(servico, "fechar_motor", fechar_motor_fake)
     monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
@@ -168,13 +167,11 @@ def test_ctrl_c_no_fechamento_do_motor_propaga(tmp_path, monkeypatch):
         "_completar_letra",
         lambda *a, **kw: "Deezer sincronizada bilíngue",
     )
-    monkeypatch.setattr(
-        downloader,
-        "baixar_faixa",
-        lambda settings, cliente, faixa, pasta, **kw: ResultadoItem(
-            faixa=faixa, caminho=kw["destino_reservado"], pulada=True
-        ),
-    )
+
+    async def baixar_faixa_fake(settings, cliente, faixa, pasta, **kw):
+        return ResultadoItem(faixa=faixa, caminho=kw["destino_reservado"], pulada=True)
+
+    monkeypatch.setattr(downloader, "baixar_faixa_async", baixar_faixa_fake)
 
     class ClienteFake:
         tem_arl = False

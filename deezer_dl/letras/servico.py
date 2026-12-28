@@ -36,6 +36,7 @@ from ultra_core.letras.provedores import OpcoesLetra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+from deezer_dl.nucleo.executores import rodar
 
 # Teto TOTAL da letra por faixa (cascata + fallback nativo): sem
 # ele, cooldown de 429 por fonte somava minutos e travava o lote
@@ -2995,3 +2996,18 @@ def completar_letra(
         # (devin PR #39); motor do chamador nunca é fechado aqui.
         if motor_proprio is not None:
             fechar_motor(motor_proprio, sessao_propria)
+
+
+async def prebuscar_letra_async(*args: Any, **kwargs: Any) -> dict[str, Any] | None:
+    """Pré-busca fora do laço; cascata/prioridade/prazos intactos."""
+    return await rodar("letras", prebuscar_letra, *args, **kwargs)
+
+
+async def buscar_e_gravar_async(*args: Any, **kwargs: Any) -> Any:
+    """Busca/entrega retroativa fora do laço, mesma prioridade."""
+    return await rodar("letras", buscar_e_gravar, *args, **kwargs)
+
+
+async def completar_letra_async(*args: Any, **kwargs: Any) -> Any:
+    """Completa letra fora do laço, sem rebaixar existente."""
+    return await rodar("letras", completar_letra, *args, **kwargs)

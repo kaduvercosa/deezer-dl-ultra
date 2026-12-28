@@ -31,7 +31,7 @@ from deezer_dl import selecao as selecao_mod
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
 from deezer_dl.api.models import Faixa, ResultadoBusca
-from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia
+from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia, resolver_referencia_async
 from deezer_dl.biblioteca.local import (
     anexar_journal,
     artistas,
@@ -81,6 +81,18 @@ from deezer_dl.downloads.transferencia import (
     ProgressoTransferencia,
 )
 from deezer_dl.nucleo.exceptions import DeezerUltraError
+from deezer_dl.nucleo.orquestracao import (
+    chamar,
+    chamar_metodo_async,
+    em_fio,
+    executar_subprocesso,
+    fronteira_comando,
+    grupo_tarefas,
+    mapa_em_fio,
+    mapa_limitado,
+    perguntar,
+    rodar_na_borda,
+)
 from deezer_dl.ui.apresentacao import (
     Apresentacao,
     apresentacao,
@@ -2529,6 +2541,15 @@ def _gatilho_lixeira(
     )
 
 
+async def _gatilho_lixeira_async(args: argparse.Namespace, **kwargs: Any):
+    """Varredura da lixeira fora do laço (pode ser recursiva/grande).
+
+    Resolve ``_gatilho_lixeira`` na chamada: seam de teste que o
+    substitui continua valendo, rodando em fio.
+    """
+    return await em_fio(_gatilho_lixeira, args, **kwargs)
+
+
 def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> ClienteDeezer:
     sessao = auth.ler_sessao(_pasta_perfil(args))
     return ClienteDeezer(
@@ -2574,7 +2595,8 @@ def _nome_musica_artista(caminho: str) -> str:
     return nome[:53].rstrip() + "…" if len(nome) > 54 else nome
 
 
-def _escolher_modo_tags(args: argparse.Namespace) -> None:
+@fronteira_comando
+async def _escolher_modo_tags(args: argparse.Namespace) -> None:
     """Pergunta só tags/só capas/ambos igual qobuz/tidal (só terminal).
 
     Com --tags-only/--covers-only/--both, --offline, --json ou
@@ -2607,7 +2629,7 @@ def _escolher_modo_tags(args: argparse.Namespace) -> None:
     _linha("3) só capas (nenhuma tag é regravada)", recuo=2)
     # Ctrl+C/EOF cancelam de verdade (CLI retorna 130); Enter é
     # a única resposta vazia que escolhe o padrão.
-    resposta = input(_prompt_texto("Escolha [1-3, Enter = 1]")).strip()
+    resposta = (await perguntar(_prompt_texto("Escolha [1-3, Enter = 1]"))).strip()
     if resposta == "2":
         args.tags_only = True
     elif resposta == "3":
@@ -3392,7 +3414,8 @@ def _aviso_capa_busca(
     return ""
 
 
-def _executar_plano(
+@fronteira_comando
+async def _executar_plano(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -4072,22 +4095,21 @@ def _executar_plano(
     global _LINHA_ETAPAS_ATUAL
     _LINHA_ETAPAS_ATUAL = linha_viva if mostrar_linha_viva else None
     try:
-        resultados = asyncio.run(
-            baixar_plano(
-                settings,
-                cliente,
-                plano,
-                capa=capa,
-                dry_run=dry_run,
-                progresso=progresso,
-                concluido=concluido,
-                etapa=etapa,
-                buscar_capas=buscar_capas,
-                antes_do_audio=antes_do_audio,
-                inicio=inicio,
-                progresso_download=progresso_download,
-                tick_progresso=tick_progresso,
-            )
+        resultados = await chamar(
+            baixar_plano,
+            settings,
+            cliente,
+            plano,
+            capa=capa,
+            dry_run=dry_run,
+            progresso=progresso,
+            concluido=concluido,
+            etapa=etapa,
+            buscar_capas=buscar_capas,
+            antes_do_audio=antes_do_audio,
+            inicio=inicio,
+            progresso_download=progresso_download,
+            tick_progresso=tick_progresso,
         )
     except BaseException:
         _parar_relogio_viva()
@@ -4135,7 +4157,8 @@ def _executar_plano(
     if plano.capas and capa is None:
         capa, plano.capa_origem = next(iter(plano.capas.values()))
     if not dry_run:
-        gravar_capa_e_sentinela(
+        await em_fio(
+            gravar_capa_e_sentinela,
             settings,
             plano,
             resultados,
@@ -4149,12 +4172,18 @@ def _executar_plano(
         # nunca muda o resultado (aviso conciso na superfície certa).
         from deezer_dl.biblioteca.catalogo import gravar_relatorios_download, registrar_historico
 
-        aviso_relatorio = gravar_relatorios_download(
-            settings, plano, resultados, titulo=titulo, subtitulo=subtitulo
+        aviso_relatorio = await chamar(
+            gravar_relatorios_download,
+            settings,
+            plano,
+            resultados,
+            titulo=titulo,
+            subtitulo=subtitulo,
         )
         if aviso_relatorio and not atalho and not quiet:
             _aviso(aviso_relatorio)
-        registrar_historico(
+        await em_fio(
+            registrar_historico,
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(),
             "download",
             pasta=plano.pasta,
@@ -4165,8 +4194,8 @@ def _executar_plano(
             ),
         )
         if playlist and not getattr(args, "no_m3u", False) and not settings.no_m3u:
-            _gravar_m3u(plano, resultados, settings)
-        _eventos_e_hooks(args, settings, plano, resultados, titulo=titulo, subtitulo=subtitulo)
+            await em_fio(_gravar_m3u, plano, resultados, settings)
+        await chamar(_eventos_e_hooks, args, settings, plano, resultados, titulo=titulo, subtitulo=subtitulo)
     if atalho:
         atalho_mod.registrar(resultados)
     else:
@@ -4187,7 +4216,7 @@ def _executar_plano(
                 decorrido=time.monotonic() - comecou,
             )
     if not dry_run and not atalho:
-        _apos_download(args, settings, plano.pasta)
+        await chamar(_apos_download, args, settings, plano.pasta)
     # Incompleto/corrompido sem erro de transferência também não é
     # sucesso: código 1 mantém o item na fila p/ retry (devin).
     incompletos = any(
@@ -4196,7 +4225,8 @@ def _executar_plano(
     return 1 if any(r.erro for r in resultados) or (incompletos and not dry_run) else 0
 
 
-def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pasta: str) -> None:
+@fronteira_comando
+async def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pasta: str) -> None:
     """``--abrir-pasta``/``--notificar`` (opt-in) ao fim do download.
 
     Notificação também liga com ``notificar=true`` no config.ini.
@@ -4204,21 +4234,21 @@ def _apos_download(args: argparse.Namespace, settings: settings_mod.Settings, pa
     iOS/a-Shell não há rota e o aviso diz a pasta, conciso.
     """
     if getattr(args, "abrir_pasta", False):
-        if not _abrir_pasta(pasta):
+        if not await chamar(_abrir_pasta, pasta):
             _aviso(f"Pasta: não consegui abrir neste sistema; ela é {pasta}")
     if getattr(args, "notificar", False) or settings.notificar:
         try:
             from ultra_core.plataforma import notificar
 
-            notificar("deezer-dl-ultra", "Download concluído.", habilitado=True)
+            await em_fio(notificar, "deezer-dl-ultra", "Download concluído.", habilitado=True)
         except Exception:
             pass
 
 
-def _abrir_pasta(pasta: str) -> bool:
+@fronteira_comando
+async def _abrir_pasta(pasta: str) -> bool:
     """Abre a pasta no gerenciador do sistema; False sem rota (iOS)."""
     import shutil
-    import subprocess
 
     if paths_mod.eh_ios():
         return False
@@ -4233,9 +4263,9 @@ def _abrir_pasta(pasta: str) -> bool:
     else:
         return False
     try:
-        subprocess.run(comando, timeout=10, check=False, capture_output=True)
+        await executar_subprocesso(comando, timeout=10)
         return True
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, asyncio.TimeoutError, TimeoutError):
         return False
 
 
@@ -4317,16 +4347,29 @@ def _sessao_automacao(
     return _SESSAO_AUTOMACAO, cfg
 
 
-def _fechar_sessao_automacao(ok: bool = True) -> None:
+def _retirar_sessao_automacao() -> tuple[automacao_mod.Sessao | None, bool]:
     global _SESSAO_AUTOMACAO, _SESSAO_OK
     _AVISOS_AUTOMACAO.clear()
     sessao, _SESSAO_AUTOMACAO = _SESSAO_AUTOMACAO, None
     ok_final, _SESSAO_OK = _SESSAO_OK, True
+    return sessao, ok_final
+
+
+def _fechar_sessao_automacao(ok: bool = True) -> None:
+    sessao, ok_final = _retirar_sessao_automacao()
     if sessao is not None:
         sessao.finalizar(ok and ok_final)
 
 
-def _eventos_e_hooks(
+async def _fechar_sessao_automacao_async(ok: bool = True) -> None:
+    """Fecha hooks uma vez, sem bloquear o laço (main async)."""
+    sessao, ok_final = _retirar_sessao_automacao()
+    if sessao is not None:
+        await chamar_metodo_async(sessao, "finalizar", ok and ok_final)
+
+
+@fronteira_comando
+async def _eventos_e_hooks(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     plano: PlanoLote,
@@ -4359,10 +4402,14 @@ def _eventos_e_hooks(
         for resultado in resultados
     ]
     if arquivo_eventos and arquivo_eventos != "-":
-        try:
+
+        def _gravar_eventos() -> None:
             with open(os.path.expanduser(arquivo_eventos), "a", encoding="utf-8") as fh:
                 for linha_evento in linhas_eventos:
                     fh.write(linha_evento + "\n")
+
+        try:
+            await em_fio(_gravar_eventos)
         except OSError as exc:
             _avisar_hook(f"Eventos NDJSON não gravados em {arquivo_eventos}: {exc}")
     elif arquivo_eventos == "-" and not atalho_mod.ativo():
@@ -4370,7 +4417,7 @@ def _eventos_e_hooks(
         # vazaria p/ o resultado em texto puro.
         for linha_evento in linhas_eventos:
             print(linha_evento, file=sys.stderr)
-    sessao_cfg = _sessao_automacao(args, settings)
+    sessao_cfg = await em_fio(_sessao_automacao, args, settings)
     if sessao_cfg is None:
         return
     sessao, cfg_lancamento = sessao_cfg
@@ -4385,7 +4432,9 @@ def _eventos_e_hooks(
         _SESSAO_OK = False
     primeira = plano.faixas[0] if plano.faixas else None
     qualidades = sorted({r.qualidade_real for r in resultados if r.qualidade_real and not r.erro})
-    sessao.registrar_lancamento(
+    await chamar_metodo_async(
+        sessao,
+        "registrar_lancamento",
         cfg=cfg_lancamento,
         ev={
             "evento": "lancamento_concluido",
@@ -4466,6 +4515,22 @@ def _paralelo_limite(itens: list, funcao, trabalhadores: int, ao_concluir=None) 
     return resultados
 
 
+async def _paralelo_limite_async(itens: list, funcao, trabalhadores: int, ao_concluir=None) -> list:
+    """``_paralelo_limite`` no laço: itens em fio, ordem preservada.
+
+    ``ao_concluir`` roda no laço na ordem de conclusão (checkpoint
+    dos retroativos), sem esperar o lote inteiro recolher.
+    """
+    return await mapa_em_fio(itens, funcao, trabalhadores, ao_concluir=ao_concluir)
+
+
+async def _filtrar_blacklist_async(
+    args: argparse.Namespace, settings: settings_mod.Settings, faixas: list[Faixa]
+) -> list[Faixa]:
+    """Blacklist (arquivo) fora do laço, avisos na mesma ordem."""
+    return await em_fio(_filtrar_blacklist, args, settings, faixas)
+
+
 def _cache_catalogo(args: argparse.Namespace) -> dict:
     cache = getattr(args, "_cache_catalogo", None)
     if cache is None:
@@ -4495,7 +4560,36 @@ def _buscar_catalogo(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str
     return valor
 
 
-def _prefetch_alvos(
+_BUSCAR_CATALOGO_ORIGINAL = _buscar_catalogo
+
+
+async def _buscar_catalogo_async(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str):
+    """``_buscar_catalogo`` pelo cliente async, sem bloquear o laço.
+
+    Cache é lido/gravado no laço (sem corrida); a chamada usa o
+    ``*_async`` do cliente (sobrescrita sync legada continua
+    mandando, fora do laço).
+    """
+    cache = _cache_catalogo(args)
+    chave = (tipo, item_id)
+    if chave in cache:
+        valor = cache[chave]
+        if isinstance(valor, Exception):
+            raise valor
+        return valor
+    if globals().get("_buscar_catalogo") is not _BUSCAR_CATALOGO_ORIGINAL:
+        # Seam síncrono substituído (teste/legado) continua mandando.
+        valor = await em_fio(_buscar_catalogo, args, cliente, tipo, item_id, categoria="rede")
+        cache[chave] = valor
+        return valor
+    nome = {"track": "faixa", "album": "album"}.get(tipo, "playlist")
+    valor = await chamar_metodo_async(cliente, nome, item_id)
+    cache[chave] = valor
+    return valor
+
+
+@fronteira_comando
+async def _prefetch_alvos(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -4510,7 +4604,7 @@ def _prefetch_alvos(
     refs: list[Referencia] = []
     for alvo in alvos:
         try:
-            refs.append(resolver_referencia(alvo, proxy=settings.proxy))
+            refs.append(await resolver_referencia_async(alvo, proxy=settings.proxy))
         except DeezerUltraError:
             continue  # o loop principal reporta no turno do alvo
     pedidos = list(
@@ -4522,18 +4616,15 @@ def _prefetch_alvos(
         return
     cache = _cache_catalogo(args)
 
-    def buscar(pedido: tuple[str, str]) -> tuple[tuple[str, str], object]:
+    async def buscar(pedido: tuple[str, str]) -> tuple[tuple[str, str], object]:
         tipo, item_id = pedido
         try:
-            if tipo == "track":
-                return pedido, cliente.faixa(item_id)
-            if tipo == "album":
-                return pedido, cliente.album(item_id)
-            return pedido, cliente.playlist(item_id)
+            nome = {"track": "faixa", "album": "album"}.get(tipo, "playlist")
+            return pedido, await chamar_metodo_async(cliente, nome, item_id)
         except Exception as exc:  # guardado p/ o turno do alvo
             return pedido, exc
 
-    for pedido, valor in _paralelo_limite(pedidos, buscar, settings.max_workers):
+    for pedido, valor in await mapa_limitado(pedidos, buscar, settings.max_workers):
         cache.setdefault(pedido, valor)
 
 
@@ -4573,6 +4664,68 @@ def _rotulo_modo(settings: settings_mod.Settings, total: int | None) -> str:
     return f"Paralelo (até {settings.max_workers} workers{adaptativo})"
 
 
+def _pares_do_item(tipo: str, item: Any) -> list[tuple[str, str]]:
+    """Pares reais do painel a partir do item já buscado (puro)."""
+    pares: list[tuple[str, str]] = []
+
+    def juntar(rotulo: str, valor: object) -> None:
+        texto = str(valor or "").strip()
+        if texto:
+            pares.append((rotulo, texto))
+
+    if tipo == "album":
+        juntar("Título", item.titulo)
+        juntar("Artista", item.artista)
+        juntar("Tipo", {"album": "Álbum", "ep": "EP", "single": "Single"}.get(item.record_type, ""))
+        juntar("Ano", _ano_texto(item.ano, item.data))
+        juntar("Gravadora", item.gravadora)
+        juntar("Gênero", item.genero or ", ".join(item.generos))
+        total = item.total_faixas or len(item.faixas)
+        discos = max((f.total_discos or 1) for f in item.faixas) if item.faixas else 1
+        juntar("Faixas", f"{total} · {discos} discos" if total and discos > 1 else total or "")
+        duracao = item.duracao_segundos or sum(f.duracao_segundos or 0 for f in item.faixas)
+        juntar("Duração", _duracao_texto(duracao))
+    elif tipo == "track":
+        juntar("Título", item.titulo)
+        juntar("Artista", item.artista)
+        juntar("Álbum", item.album)
+        if item.numero:
+            juntar(
+                "Faixa",
+                f"{item.numero} de {item.total_faixas}" if item.total_faixas else item.numero,
+            )
+        juntar("Ano", _ano_texto(item.ano, item.data))
+        juntar("Duração", _duracao_texto(item.duracao_segundos))
+        juntar("Gênero", item.genero or ", ".join(item.generos))
+        juntar("Gravadora", item.gravadora)
+        juntar("ISRC", item.isrc)
+    else:  # playlist
+        juntar("Nome", item.titulo)
+        juntar("Criador", item.curador)
+        juntar("Faixas", item.total_faixas or len(item.faixas) or "")
+        juntar("Duração", _duracao_texto(sum(f.duracao_segundos or 0 for f in item.faixas)))
+    return pares
+
+
+def _tipos_conteudo(ref: Referencia) -> list[str]:
+    return (
+        [ref.tipo]
+        if ref.tipo in ("track", "album", "playlist", "artist")
+        else ["track", "album", "playlist", "artist"]
+    )
+
+
+def _pares_artista(bruto: dict, ref_id: str) -> list[tuple[str, str]]:
+    nome = str(bruto.get("name") or "")
+    if not nome:
+        raise DeezerUltraError(f"artista {ref_id}: catálogo não devolveu o nome")
+    pares = [("Nome", nome)]
+    lancamentos = bruto.get("nb_album")
+    if lancamentos:
+        pares.append(("Lançamentos", str(lancamentos)))
+    return pares
+
+
 def _pares_conteudo(
     args: argparse.Namespace, cliente: ClienteDeezer, ref: Referencia
 ) -> tuple[Referencia, list[tuple[str, str]]]:
@@ -4583,78 +4736,43 @@ def _pares_conteudo(
     pela primeira busca que responder, mesma ordem do download.
     Falha levanta: painel só com ID é enganoso, o erro sai normal.
     """
-    tipos = (
-        [ref.tipo]
-        if ref.tipo in ("track", "album", "playlist", "artist")
-        else [
-            "track",
-            "album",
-            "playlist",
-            "artist",
-        ]
-    )
     ultimo: Exception | None = None
-    for tipo in tipos:
+    for tipo in _tipos_conteudo(ref):
         try:
             if tipo == "artist":
-                bruto = cliente.artista(ref.id)
-                nome = str(bruto.get("name") or "")
-                if not nome:
-                    raise DeezerUltraError(f"artista {ref.id}: catálogo não devolveu o nome")
-                pares_artista = [("Nome", nome)]
-                lancamentos = bruto.get("nb_album")
-                if lancamentos:
-                    pares_artista.append(("Lançamentos", str(lancamentos)))
-                return Referencia(tipo="artist", id=ref.id), pares_artista
+                return Referencia(tipo="artist", id=ref.id), _pares_artista(cliente.artista(ref.id), ref.id)
             item = _buscar_catalogo(args, cliente, tipo, ref.track_id or ref.id)
         except Exception as exc:  # ID pelado tenta o próximo tipo
             ultimo = exc
             if ref.tipo:
                 raise
             continue
-        pares: list[tuple[str, str]] = []
-
-        def juntar(rotulo: str, valor: object, destino: list = pares) -> None:
-            texto = str(valor or "").strip()
-            if texto:
-                destino.append((rotulo, texto))
-
-        if tipo == "album":
-            juntar("Título", item.titulo)
-            juntar("Artista", item.artista)
-            juntar("Tipo", {"album": "Álbum", "ep": "EP", "single": "Single"}.get(item.record_type, ""))
-            juntar("Ano", _ano_texto(item.ano, item.data))
-            juntar("Gravadora", item.gravadora)
-            juntar("Gênero", item.genero or ", ".join(item.generos))
-            total = item.total_faixas or len(item.faixas)
-            discos = max((f.total_discos or 1) for f in item.faixas) if item.faixas else 1
-            juntar("Faixas", f"{total} · {discos} discos" if total and discos > 1 else total or "")
-            duracao = item.duracao_segundos or sum(f.duracao_segundos or 0 for f in item.faixas)
-            juntar("Duração", _duracao_texto(duracao))
-        elif tipo == "track":
-            juntar("Título", item.titulo)
-            juntar("Artista", item.artista)
-            juntar("Álbum", item.album)
-            if item.numero:
-                juntar(
-                    "Faixa",
-                    f"{item.numero} de {item.total_faixas}" if item.total_faixas else item.numero,
-                )
-            juntar("Ano", _ano_texto(item.ano, item.data))
-            juntar("Duração", _duracao_texto(item.duracao_segundos))
-            juntar("Gênero", item.genero or ", ".join(item.generos))
-            juntar("Gravadora", item.gravadora)
-            juntar("ISRC", item.isrc)
-        else:  # playlist
-            juntar("Nome", item.titulo)
-            juntar("Criador", item.curador)
-            juntar("Faixas", item.total_faixas or len(item.faixas) or "")
-            juntar("Duração", _duracao_texto(sum(f.duracao_segundos or 0 for f in item.faixas)))
-        return Referencia(tipo=tipo, id=ref.id, track_id=ref.track_id), pares
+        return Referencia(tipo=tipo, id=ref.id, track_id=ref.track_id), _pares_do_item(tipo, item)
     raise DeezerUltraError(f"ID {ref.id} não encontrado no catálogo") from ultimo
 
 
-def _emitir_painel_conteudo(
+async def _pares_conteudo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, ref: Referencia
+) -> tuple[Referencia, list[tuple[str, str]]]:
+    """``_pares_conteudo`` pelo cliente async, mesma ordem/falha."""
+    ultimo: Exception | None = None
+    for tipo in _tipos_conteudo(ref):
+        try:
+            if tipo == "artist":
+                bruto = await chamar_metodo_async(cliente, "artista", ref.id)
+                return Referencia(tipo="artist", id=ref.id), _pares_artista(bruto, ref.id)
+            item = await _buscar_catalogo_async(args, cliente, tipo, ref.track_id or ref.id)
+        except Exception as exc:  # ID pelado tenta o próximo tipo
+            ultimo = exc
+            if ref.tipo:
+                raise
+            continue
+        return Referencia(tipo=tipo, id=ref.id, track_id=ref.track_id), _pares_do_item(tipo, item)
+    raise DeezerUltraError(f"ID {ref.id} não encontrado no catálogo") from ultimo
+
+
+@fronteira_comando
+async def _emitir_painel_conteudo(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -4680,8 +4798,9 @@ def _emitir_painel_conteudo(
         return ref
     try:
         # Mesmo sem emitir (Atalho/JSON/quiet/tag-only), o ID pelado
-        # precisa do tipo resolvido para a rota funcionar.
-        ref, pares = _pares_conteudo(args, cliente, ref)
+        # precisa do tipo resolvido para a rota funcionar. A busca
+        # do conteúdo usa o cliente async, sem bloquear o laço.
+        ref, pares = await _pares_conteudo_async(args, cliente, ref)
     except Exception:
         return ref
     if not emitir or not pares:
@@ -4699,7 +4818,7 @@ def _emitir_painel_conteudo(
         ("Modo", _rotulo_modo(settings, total_conteudo)),
         ("Destino", destino_curto(settings.directory)),
     ]
-    aviso = verificar_espaco(settings)
+    aviso = await em_fio(verificar_espaco, settings)
     if aviso:
         pares.append(("Espaço livre", aviso))
     ap = _apresentacao(settings)
@@ -4718,7 +4837,8 @@ def _emitir_painel_conteudo(
     return ref
 
 
-def _baixar_ref(
+@fronteira_comando
+async def _baixar_ref(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -4726,30 +4846,33 @@ def _baixar_ref(
 ) -> int:
     if settings.albums_only and ref.tipo == "track":
         raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
-    ref = _emitir_painel_conteudo(args, settings, cliente, ref)
+    ref = await chamar(_emitir_painel_conteudo, args, settings, cliente, ref)
     if settings.albums_only and ref.tipo == "track":
         # ID pelado só vira faixa na resolução: revalidar (devin PR #34).
         raise DeezerUltraError("albums_only ligado: faixa avulsa recusada (baixe o álbum inteiro)")
     if ref.tipo == "artist":
-        return _baixar_artista(args, settings, cliente, ref)
+        return await chamar(_baixar_artista, args, settings, cliente, ref)
     if ref.tipo == "playlist":
-        playlist = _buscar_catalogo(args, cliente, "playlist", ref.id)
+        playlist = await _buscar_catalogo_async(args, cliente, "playlist", ref.id)
         if getattr(args, "playlist_as_albums", False) or settings.playlist_as_albums:
             albuns = sorted({f.album_id for f in playlist.faixas if f.album_id})
             # Planejamento paralelo: álbuns buscados de uma vez,
             # downloads na ordem com o pool de cada plano.
-            _prefetch_alvos(
+            await chamar(
+                _prefetch_alvos,
                 args,
                 settings,
                 cliente,
                 [f"https://www.deezer.com/album/{album_id}" for album_id in albuns],
             )
-            codigos_albuns = [
-                _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=album_id))
-                for album_id in albuns
-            ]
+            # Álbuns na ordem, um plano por vez (pool é do plano).
+            codigos_albuns = []
+            for album_id in albuns:
+                codigos_albuns.append(
+                    await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo="album", id=album_id))
+                )
             return _combinar_codigos(*codigos_albuns)
-        faixas = _filtrar_blacklist(args, settings, playlist.faixas)
+        faixas = await _filtrar_blacklist_async(args, settings, playlist.faixas)
         if settings.since_date or settings.before_date:
             # A resposta resumida da playlist não traz a data:
             # enriquece quem não tem pela faixa do catálogo antes de
@@ -4765,7 +4888,7 @@ def _baixar_ref(
                         pass  # sem prova, o filtro corta e avisa
                     return faixa
 
-                _paralelo_limite(sem_data, _enriquecer, settings.max_workers)
+                await _paralelo_limite_async(sem_data, _enriquecer, settings.max_workers)
             antes = len(faixas)
             faixas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
             if len(faixas) < antes:
@@ -4775,8 +4898,11 @@ def _baixar_ref(
             # Bloqueio total é decisão permanente (0); filtro de
             # data é temporário, a fila mantém o link (3).
             return 3 if (settings.since_date or settings.before_date) else 0
-        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id))
-        return _executar_plano(
+        plano = await em_fio(
+            planejar_playlist, settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id)
+        )
+        return await chamar(
+            _executar_plano,
             args,
             settings,
             cliente,
@@ -4788,23 +4914,24 @@ def _baixar_ref(
             contexto=f"playlist-id:{playlist.id}:{playlist.titulo}",
         )
     if ref.tipo == "track" or ref.track_id:
-        faixa = _buscar_catalogo(args, cliente, "track", ref.track_id or ref.id)
+        faixa = await _buscar_catalogo_async(args, cliente, "track", ref.track_id or ref.id)
         if not _data_no_intervalo(faixa.data, faixa.ano, settings):
             _linha(f"Faixa: fora do intervalo de datas ({faixa.data or 'sem data'}); nada a baixar")
             return 3  # filtrado: fila mantém o link
         if settings.filter_label and not faixa.gravadora and faixa.album_id:
             try:
-                faixa.gravadora = cliente.album_info(faixa.album_id).gravadora
+                faixa.gravadora = (await chamar_metodo_async(cliente, "album_info", faixa.album_id)).gravadora
             except Exception:
                 pass
         if not _gravadora_confere(faixa.gravadora, settings):
             _linha(f"Faixa: fora da gravadora {settings.filter_label}; nada a baixar")
             return 3  # filtrado: fila mantém o link
-        if not _filtrar_blacklist(args, settings, [faixa]):
+        if not await _filtrar_blacklist_async(args, settings, [faixa]):
             return 0
         # Faixa avulsa: pedido parcial, não desmembra álbum etiquetado.
-        plano = planejar_album(settings, cliente, [faixa], completo=False)
-        return _executar_plano(
+        plano = await em_fio(planejar_album, settings, cliente, [faixa], completo=False)
+        return await chamar(
+            _executar_plano,
             args,
             settings,
             cliente,
@@ -4815,7 +4942,7 @@ def _baixar_ref(
             contexto=f"track:{faixa.id}",
         )
     if ref.tipo == "album":
-        album = _buscar_catalogo(args, cliente, "album", ref.id)
+        album = await _buscar_catalogo_async(args, cliente, "album", ref.id)
         if not _data_no_intervalo(album.data, album.ano, settings):
             _linha(f"Álbum: fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar")
             return 3  # filtrado: fila mantém o link
@@ -4827,15 +4954,20 @@ def _baixar_ref(
             return 3  # filtrado: fila mantém o link
         if not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
-        faixas_album = _filtrar_blacklist(args, settings, album.faixas)
+        faixas_album = await _filtrar_blacklist_async(args, settings, album.faixas)
         if not faixas_album:
             _linha(f"Álbum: {album.titulo} — todas as faixas na blacklist; nada a baixar")
             return 0
-        plano = planejar_album(
-            settings, cliente, faixas_album, completo=len(faixas_album) == len(album.faixas)
+        plano = await em_fio(
+            planejar_album,
+            settings,
+            cliente,
+            faixas_album,
+            completo=len(faixas_album) == len(album.faixas),
         )
         plano.ordem_completa = True  # álbum inteiro substitui a ordem
-        return _executar_plano(
+        return await chamar(
+            _executar_plano,
             args,
             settings,
             cliente,
@@ -4849,7 +4981,7 @@ def _baixar_ref(
     ultimo: Exception | None = None
     for tipo in ("track", "album", "playlist", "artist"):
         try:
-            return _baixar_ref(args, settings, cliente, Referencia(tipo=tipo, id=ref.id))
+            return await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo=tipo, id=ref.id))
         except DeezerUltraError as exc:
             ultimo = exc
     raise DeezerUltraError(f"ID {ref.id} não encontrado no catálogo") from ultimo
@@ -4952,28 +5084,34 @@ def _filtrar_discografia(albuns: list, settings: settings_mod.Settings, nome_art
     return albuns
 
 
-def _baixar_artista(
+@fronteira_comando
+async def _baixar_artista(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
     ref: Referencia,
 ) -> int:
-    bruto = cliente.artista(ref.id)
+    bruto = await chamar_metodo_async(cliente, "artista", ref.id)
     nome = str(bruto.get("name") or "")
     if not nome:
         raise DeezerUltraError(f"artista {ref.id}: catálogo não devolveu o nome")
     # Teto da discografia = default_limit do config (500), não 100
     # fixo: artista com mais de 100 lançamentos perdia o resto em
     # silêncio. A API pagina por dentro (cliente.artista_albuns).
-    albuns = cliente.artista_albuns(ref.id, max(1, int(settings.default_limit or 500)))
+    albuns = await chamar_metodo_async(
+        cliente, "artista_albuns", ref.id, max(1, int(settings.default_limit or 500))
+    )
     if settings.filter_label and albuns and not any(a.gravadora for a in albuns):
         # A listagem do artista nem sempre traz a gravadora: enriquece
         # uma vez por álbum pela API pública, sem inventar valor.
-        for album in albuns:
+        def _enriquecer_gravadora(album):
             try:
                 album.gravadora = cliente.album_info(album.id).gravadora
             except Exception:
                 pass  # sem prova, o filtro corta e avisa a contagem
+            return album
+
+        await _paralelo_limite_async(albuns, _enriquecer_gravadora, settings.max_workers)
     albuns = _filtrar_discografia(albuns, settings, nome)
     palavras = _palavras_blacklist(args, settings)
     if palavras:
@@ -4989,28 +5127,30 @@ def _baixar_artista(
     if not albuns:
         raise DeezerUltraError(f"nenhum lançamento de {nome} após os filtros da discografia")
     _linha(f"Artista: {nome} — {len(albuns)} álbum(ns)")
-    _prefetch_alvos(
+    await chamar(
+        _prefetch_alvos,
         args,
         settings,
         cliente,
         [f"https://www.deezer.com/album/{resultado.id}" for resultado in albuns],
     )
-    return _combinar_codigos(
-        *(
-            _baixar_ref(args, settings, cliente, Referencia(tipo="album", id=resultado.id))
-            for resultado in albuns
+    codigos_artista = []
+    for resultado in albuns:
+        codigos_artista.append(
+            await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo="album", id=resultado.id))
         )
-    )
+    return _combinar_codigos(*codigos_artista)
 
 
-def _cmd_dl(
+@fronteira_comando
+async def _cmd_dl(
     args: argparse.Namespace,
     alvos: list[str] | None = None,
     codigos_por_alvo: dict[str, int] | None = None,
 ) -> int:
     dry_run = bool(getattr(args, "dry_run", False))
 
-    def _registrar_item_fila(item: dict[str, object] | None, codigo_item: int) -> None:
+    async def _registrar_item_fila(item: dict[str, object] | None, codigo_item: int) -> None:
         # @fila registra igual a `fila baixar`; dry-run não grava e
         # item legado em memória (sem caminho) não tem onde gravar.
         # Código 3 = filtrado (data/gravadora/eps): não baixou, o
@@ -5021,11 +5161,13 @@ def _cmd_dl(
             return
         if codigo_item == 0:
             try:
-                os.remove(str(item["caminho"]))
+                await em_fio(os.remove, str(item["caminho"]))
             except OSError:
                 pass
         else:
-            _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
+            await em_fio(
+                _mover_item_fila, item, "falhou", erro="download não concluído; rode dzdl fila retry"
+            )
 
     brutos = alvos if alvos is not None else args.alvos
     if "@fila" in brutos and alvos is None:
@@ -5033,12 +5175,12 @@ def _cmd_dl(
         # (deezer nativo, qobuz/tidal delegados), igual a
         # `fila baixar` -- nunca só os itens do Deezer.
         diretos = [b for b in brutos if b != "@fila"]
-        codigo_diretos = _cmd_dl(args, diretos, codigos_por_alvo) if diretos else 0
+        codigo_diretos = await chamar(_cmd_dl, args, diretos, codigos_por_alvo) if diretos else 0
         args_fila = argparse.Namespace(**vars(args))
         args_fila.acao = "baixar"
         args_fila.numero = None
         args_fila.simular = False
-        codigo_fila = _cmd_fila(args_fila)
+        codigo_fila = await chamar(_cmd_fila, args_fila)
         codigos = ([codigo_diretos] if diretos else []) + [codigo_fila]
         return _combinar_codigos(*codigos)
     # (alvo, perfil, item): alvo direto usa o perfil do comando; item
@@ -5050,7 +5192,7 @@ def _cmd_dl(
     ]
     if "@fila" in brutos:
         # Simulação não grava nada: nem a migração da fila antiga.
-        for item in _itens_fila(migrar=not dry_run):
+        for item in await em_fio(_itens_fila, migrar=not dry_run):
             if item["estado"] == "pendente" and item["programa"] == "deezer":
                 alvos_perfil.append(
                     (
@@ -5059,10 +5201,10 @@ def _cmd_dl(
                         item,
                     )
                 )
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
     ap = _apresentacao(settings)
-    cliente = _cliente(args, settings)
+    cliente = await em_fio(_cliente, args, settings)
     perfil_atual = getattr(args, "perfil", "") or ""
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     if settings.preview and not atalho:
@@ -5078,25 +5220,25 @@ def _cmd_dl(
         expandidos_prefetch: list[str] = []
         for bruto in diretos:
             try:
-                expandidos_prefetch.extend(_expandir_alvos([bruto]))
+                expandidos_prefetch.extend(await em_fio(_expandir_alvos, [bruto]))
             except (DeezerUltraError, OSError):
                 continue
         if len(expandidos_prefetch) > 1:
-            _prefetch_alvos(args, settings, cliente, expandidos_prefetch)
+            await chamar(_prefetch_alvos, args, settings, cliente, expandidos_prefetch)
     codigos_lote: list[int] = []
     for bruto, perfil, item_fila in alvos_perfil:
         if perfil != perfil_atual:
             args_perfil = argparse.Namespace(**vars(args))
             args_perfil.perfil = perfil
-            settings = _settings(args_perfil)
+            settings = await em_fio(_settings, args_perfil)
             _aplicar_flags(args, settings)
             ap = _apresentacao(settings)
-            cliente = _cliente(args_perfil, settings)
+            cliente = await em_fio(_cliente, args_perfil, settings)
             perfil_atual = perfil
         # Falha de um alvo (link inválido, lista @ ausente) é do item,
         # nunca do lote: a fila registra e os seguintes continuam.
         try:
-            expandidos = _expandir_alvos([bruto])
+            expandidos = await em_fio(_expandir_alvos, [bruto])
         except (DeezerUltraError, OSError) as exc:
             if atalho:
                 atalho_mod.registrar_falha(bruto, str(exc))
@@ -5104,13 +5246,13 @@ def _cmd_dl(
                 _aviso(exc, erro=True)
             if codigos_por_alvo is not None:
                 codigos_por_alvo[bruto] = 1
-            _registrar_item_fila(item_fila, 1)
+            await _registrar_item_fila(item_fila, 1)
             codigos_lote.append(1)
             continue
         codigos_bruto: list[int] = []
         for alvo in expandidos:
             try:
-                ref = resolver_referencia(alvo, proxy=settings.proxy)
+                ref = await resolver_referencia_async(alvo, proxy=settings.proxy)
             except DeezerUltraError as exc:
                 if atalho:
                     atalho_mod.registrar_falha(alvo, str(exc))
@@ -5124,16 +5266,16 @@ def _cmd_dl(
                 )
             try:
                 if getattr(args, "tag_only", False):
-                    codigo_alvo = _retag_ref(args, settings, cliente, ref)
+                    codigo_alvo = await chamar(_retag_ref, args, settings, cliente, ref)
                 else:
-                    codigo_alvo = _baixar_ref(args, settings, cliente, ref)
+                    codigo_alvo = await chamar(_baixar_ref, args, settings, cliente, ref)
             except DeezerUltraError as exc:
                 if atalho:
                     # Erro antes do plano (catálogo/login): nome real
                     # quando der, senão o link -- resumo nunca 0 de 0.
                     nome_erro = ""
                     try:
-                        nome_erro, _motivo = _nome_link_fila(alvo, "deezer")
+                        nome_erro, _motivo = await em_fio(_nome_link_fila, alvo, "deezer")
                     except Exception:
                         nome_erro = ""
                     atalho_mod.registrar_falha(nome_erro or alvo, str(exc))
@@ -5144,12 +5286,13 @@ def _cmd_dl(
         codigo_bruto = _combinar_codigos(*codigos_bruto)
         if codigos_por_alvo is not None:
             codigos_por_alvo[bruto] = codigo_bruto
-        _registrar_item_fila(item_fila, codigo_bruto)
+        await _registrar_item_fila(item_fila, codigo_bruto)
         codigos_lote.append(codigo_bruto)
     return _combinar_codigos(*codigos_lote)
 
 
-def _retag_ref(
+@fronteira_comando
+async def _retag_ref(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -5159,15 +5302,17 @@ def _retag_ref(
     from deezer_dl.tags import escrita as tags_escrita
 
     if ref.tipo == "playlist":
-        playlist = cliente.playlist(ref.id)
+        playlist = await chamar_metodo_async(cliente, "playlist", ref.id)
         faixas = playlist.faixas
-        plano = planejar_playlist(settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id))
+        plano = await em_fio(
+            planejar_playlist, settings, cliente, playlist.titulo, faixas, playlist_id=str(playlist.id)
+        )
     elif ref.tipo == "track" or ref.track_id:
-        faixas = [cliente.faixa(ref.track_id or ref.id)]
-        plano = planejar_album(settings, cliente, faixas, completo=False)
+        faixas = [await chamar_metodo_async(cliente, "faixa", ref.track_id or ref.id)]
+        plano = await em_fio(planejar_album, settings, cliente, faixas, completo=False)
     elif ref.tipo == "album":
-        faixas = cliente.album(ref.id).faixas
-        plano = planejar_album(settings, cliente, faixas)
+        faixas = (await chamar_metodo_async(cliente, "album", ref.id)).faixas
+        plano = await em_fio(planejar_album, settings, cliente, faixas)
     else:
         raise DeezerUltraError(
             f"--tag-only pede faixa, álbum ou playlist (veio {ref.tipo or 'id sem tipo'}); "
@@ -5178,22 +5323,26 @@ def _retag_ref(
     # e procurar só na pasta sem etiqueta retagava zero arquivos
     # com sucesso (review devin PR #8). Identidade por DEEZER_ID na
     # variante; nome igual de outra faixa nunca é sobrescrito.
-    achados, raizes = localizar_arquivos_existentes(settings, plano)
+    achados, raizes = await em_fio(localizar_arquivos_existentes, settings, plano)
     alterados = 0
     for faixa in faixas:
         caminho = achados.get(faixa.id, "")
         if not caminho:
             continue
-        from deezer_dl.downloads.downloader import ids_musicbrainz
+        from deezer_dl.downloads.downloader import ids_musicbrainz_async
 
-        if tags_escrita.gravar(
+        musicbrainz_ids = (
+            None if getattr(args, "dry_run", False) else await ids_musicbrainz_async(settings, faixa)
+        )
+        if await em_fio(
+            tags_escrita.gravar,
             caminho,
             faixa,
             multi=settings.multi_value_tags,
             qualidade_real="",  # sem download: COMMENT real preservado
             dry_run=bool(getattr(args, "dry_run", False)),
             omitir=tags_escrita.toggles_ligados(settings),
-            musicbrainz_ids=None if getattr(args, "dry_run", False) else ids_musicbrainz(settings, faixa),
+            musicbrainz_ids=musicbrainz_ids,
         ):
             alterados += 1
     verbo = "seriam retagados" if getattr(args, "dry_run", False) else "retagado(s)"
@@ -5205,7 +5354,8 @@ def _retag_ref(
     return 0
 
 
-def _perguntar_qualidade(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
+@fronteira_comando
+async def _perguntar_qualidade(args: argparse.Namespace, settings: settings_mod.Settings) -> None:
     """Qualidade no fim da seleção (``-sq``/config pula a pergunta).
 
     Sem TTY não pergunta: usa -q/config. Resposta: 0/1/2/3 ou ``p``
@@ -5222,7 +5372,7 @@ def _perguntar_qualidade(args: argparse.Namespace, settings: settings_mod.Settin
         f"3=FLAC Hi-Res (teto 24/192) · p=prévia 30s [atual: {QUALITY_NAMES[settings.quality]}]"
     )
     try:
-        resposta = input(_prompt_texto("Escolha")).strip().lower()
+        resposta = (await perguntar(_prompt_texto("Escolha"))).strip().lower()
     except EOFError:
         return
     if resposta in ("0", "1", "2", "3"):
@@ -5250,7 +5400,8 @@ def _nome_resultado(item: ResultadoBusca) -> str:
     return nome_faixa(item.titulo, item.artista, item.explicita)
 
 
-def _menu_texto(titulo: str, opcoes: list[str]) -> int | None:
+@fronteira_comando
+async def _menu_texto(titulo: str, opcoes: list[str]) -> int | None:
     """Menu numerado conciso; devolve o índice ou None (cancelar/EOF)."""
     if not quiet_ativo():
         print(titulo)
@@ -5259,7 +5410,7 @@ def _menu_texto(titulo: str, opcoes: list[str]) -> int | None:
         print("  [0] Cancelar")
     while True:
         try:
-            resposta = input(f"Escolha (0-{len(opcoes)}): ").strip()
+            resposta = (await perguntar(f"Escolha (0-{len(opcoes)}): ")).strip()
         except (EOFError, KeyboardInterrupt):
             return None
         if resposta == "0":
@@ -5301,7 +5452,49 @@ def _favoritos_resultados(
     return cliente.minhas_playlists(limite), "playlist", "Minhas playlists"
 
 
-def _cmd_search(args: argparse.Namespace) -> int:
+async def _favoritos_resultados_async(
+    cliente: ClienteDeezer, subtipo: str, limite: int
+) -> tuple[list[ResultadoBusca], str, str]:
+    """``_favoritos_resultados`` pelo cliente async."""
+    if subtipo == "track":
+        faixas = await chamar_metodo_async(cliente, "favoritos_faixas", limite)
+        resultados = [
+            ResultadoBusca(
+                id=faixa.id,
+                tipo="track",
+                titulo=faixa.titulo,
+                artista=faixa.artista,
+                artista_id=faixa.artista_id,
+                album=faixa.album,
+                album_id=faixa.album_id,
+                duracao_segundos=faixa.duracao_segundos,
+                ano=faixa.ano,
+                data=faixa.data,
+                explicita=faixa.explicita,
+                capa_url=faixa.capa_url,
+                link=faixa.link,
+                isrc=faixa.isrc,
+            )
+            for faixa in faixas
+        ]
+        return resultados, "track", "Favoritos: faixas"
+    if subtipo == "album":
+        return (
+            await chamar_metodo_async(cliente, "favoritos_albuns", limite),
+            "album",
+            "Favoritos: álbuns",
+        )
+    if subtipo == "artist":
+        return (
+            await chamar_metodo_async(cliente, "favoritos_artistas", limite),
+            "artist",
+            "Favoritos: artistas",
+        )
+    return await chamar_metodo_async(cliente, "minhas_playlists", limite), "playlist", "Minhas playlists"
+
+
+@fronteira_comando
+async def _cmd_search(args: argparse.Namespace) -> int:
     """Busca interativa real (seletor do núcleo) com fallback textual.
 
     Sem termo e sem ``-t`` abre o menu dos irmãos (faixas/álbuns/
@@ -5317,9 +5510,9 @@ def _cmd_search(args: argparse.Namespace) -> int:
     """
     from deezer_dl.cli import busca as busca_mod
 
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings, validar_letra=not getattr(args, "listar", False))
-    cliente = _cliente(args, settings)
+    cliente = await em_fio(_cliente, args, settings)
     pasta_config = _pasta_perfil(args) or settings_mod.pasta_config_padrao()
     termo = " ".join(getattr(args, "termo", []) or []).strip()
     tipo = getattr(args, "tipo", None) or getattr(args, "type", None)
@@ -5342,7 +5535,9 @@ def _cmd_search(args: argparse.Namespace) -> int:
                     "uso: dzdl search <termo> [-t track|album|artist|playlist] "
                     "(sem termo, o menu pede terminal ou --interativo)"
                 )
-            escolha = _menu_texto("O que buscar?", ["Faixas", "Álbuns", "Artistas", "Playlists", "Favoritos"])
+            escolha = await chamar(
+                _menu_texto, "O que buscar?", ["Faixas", "Álbuns", "Artistas", "Playlists", "Favoritos"]
+            )
             if escolha is None:
                 return 0
             tipo = ["track", "album", "artist", "playlist", "favorites"][escolha]
@@ -5352,30 +5547,34 @@ def _cmd_search(args: argparse.Namespace) -> int:
             else:
                 if not (_terminal_interativo() or getattr(args, "interativo", False)):
                     raise DeezerUltraError("favoritos pedem terminal ou --interativo p/ escolher o tipo")
-                escolha_fav = _menu_texto(
+                escolha_fav = await chamar(
+                    _menu_texto,
                     "Quais favoritos?",
                     ["Faixas", "Álbuns", "Artistas", "Minhas playlists"],
                 )
                 if escolha_fav is None:
                     return 0
                 subtipo = ["track", "album", "artist", "playlist"][escolha_fav]
-            resultados, tipo, titulo_lista = _favoritos_resultados(cliente, subtipo, limite)
+            resultados, tipo, titulo_lista = await _favoritos_resultados_async(cliente, subtipo, limite)
             termo = titulo_lista
     if resultados is None:
         tipo = tipo or "track"
         if not termo:
             if not (busca_mod.eh_interativo() or getattr(args, "interativo", False)):
                 raise DeezerUltraError("uso: dzdl search <termo> [-t track|album|artist|playlist]")
-            termo = busca_mod.perguntar_termo(
-                tipo, busca_mod.carregar_historico(pasta_config), settings.accent_color
+            termo = await chamar(
+                busca_mod.perguntar_termo_async,
+                tipo,
+                await chamar(busca_mod.carregar_historico_async, pasta_config),
+                settings.accent_color,
             )
             if not termo:
                 return 0
         if not dry_run and not atalho:
             # Simulação/Atalho não gravam nada: nem o termo no
             # histórico (review devin PR #7).
-            busca_mod.salvar_historico(pasta_config, termo)
-        resultados = cliente.buscar(termo, tipo, limite, indice=indice)
+            await chamar(busca_mod.salvar_historico_async, pasta_config, termo)
+        resultados = await chamar_metodo_async(cliente, "buscar", termo, tipo, limite, indice=indice)
         titulo_lista = f"Busca: {termo}"
         tipo_busca: str = tipo
 
@@ -5413,7 +5612,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
             if dry_run:
                 atalho_mod.registrar_aviso(_nome_resultado(item), "dry-run: iria p/ a fila")
                 return 0
-            _gravar_item_deezer(
+            await em_fio(
+                _gravar_item_deezer,
                 link,
                 perfil=getattr(args, "perfil", "") or "",
                 nome=item.rotulo(),
@@ -5422,7 +5622,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
             atalho_mod.registrar_aviso(_nome_resultado(item), "na fila")
             return 0
         try:
-            return _baixar_ref(args, settings, cliente, Referencia(tipo=item.tipo, id=item.id))
+            return await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo=item.tipo, id=item.id))
         except DeezerUltraError as exc:
             atalho_mod.registrar_aviso(_nome_resultado(item), f"falha: {exc}")
             return 1
@@ -5460,7 +5660,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
     pilha.append((estado_raiz(), paginar_raiz))
     while pilha:
         estado, paginar = pilha[-1]
-        acao, selecionados = busca_mod.selecionar(
+        acao, selecionados = await chamar(
+            busca_mod.selecionar_async,
             estado,
             preferencia=layout,
             accent=settings.accent_color,
@@ -5472,13 +5673,13 @@ def _cmd_search(args: argparse.Namespace) -> int:
             pilha.pop()
             continue
         if acao == "mais":
-            if paginar is None or not paginar(estado):
+            if paginar is None or not await em_fio(paginar, estado):
                 _linha("Busca: sem mais resultados")
             continue
         if acao == "abrir" and selecionados:
             alvo = selecionados[0]
             if alvo.tipo == "artist":
-                albuns = cliente.artista_albuns(alvo.id, limite)
+                albuns = await chamar_metodo_async(cliente, "artista_albuns", alvo.id, limite)
                 for album in albuns:
                     if not album.artista:
                         album.artista = alvo.titulo
@@ -5499,7 +5700,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
                     )
                 )
             elif alvo.tipo == "album":
-                faixas = cliente.album_faixas(alvo.id)
+                faixas = await chamar_metodo_async(cliente, "album_faixas", alvo.id)
                 for faixa in faixas:
                     faixa.album = faixa.album or alvo.titulo
                     faixa.album_id = faixa.album_id or alvo.id
@@ -5516,7 +5717,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
                     )
                 )
             elif alvo.tipo == "playlist":
-                faixas = cliente.playlist_faixas(alvo.id)
+                faixas = await chamar_metodo_async(cliente, "playlist_faixas", alvo.id)
                 pilha.append(
                     (
                         busca_mod.EstadoBusca(
@@ -5543,7 +5744,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
                             f"[ DEEZER · {item.tipo.upper()} ] {_nome_resultado(item)}"
                         )
                         continue
-                    _gravar_item_deezer(
+                    await em_fio(
+                        _gravar_item_deezer,
                         link,
                         perfil=getattr(args, "perfil", "") or "",
                         nome=item.rotulo(),
@@ -5551,7 +5753,7 @@ def _cmd_search(args: argparse.Namespace) -> int:
                     )
                     _linha(f"Fila: adicionado [ DEEZER · {item.tipo.upper()} ] {_nome_resultado(item)}")
                 return 0
-            _perguntar_qualidade(args, settings)
+            await chamar(_perguntar_qualidade, args, settings)
             for atributo in ("tag_only", "no_sentinel", "atalho", "atalho_json"):
                 if not hasattr(args, atributo):
                     setattr(args, atributo, False)
@@ -5563,7 +5765,9 @@ def _cmd_search(args: argparse.Namespace) -> int:
                 _linha(f"{indice_texto(posicao, total_sel)} Baixando: {_nome_resultado(item)}")
                 try:
                     codigos_sel.append(
-                        _baixar_ref(args, settings, cliente, Referencia(tipo=item.tipo, id=item.id))
+                        await chamar(
+                            _baixar_ref, args, settings, cliente, Referencia(tipo=item.tipo, id=item.id)
+                        )
                     )
                 except DeezerUltraError as exc:
                     _aviso(exc, erro=True)
@@ -5572,7 +5776,8 @@ def _cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_lucky(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_lucky(args: argparse.Namespace) -> int:
     """Baixa os N primeiros resultados (``-n``), igual aos irmãos.
 
     Antes baixava o N-ésimo. ``-n`` mínimo 1 (parser), teto de 100
@@ -5581,7 +5786,7 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
     """
     from deezer_dl.cli.colecoes import indice_texto
 
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
     termo = " ".join(args.termo)
     tipo = getattr(args, "tipo", None) or getattr(args, "type", "track") or "track"
@@ -5593,8 +5798,8 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
         else:
             _linha(f"Lucky: -n {numero} acima do teto de 100; baixando os 100 primeiros")
         numero = 100
-    cliente = _cliente(args, settings)
-    resultados = cliente.buscar(termo, tipo, numero)
+    cliente = await em_fio(_cliente, args, settings)
+    resultados = await chamar_metodo_async(cliente, "buscar", termo, tipo, numero)
     if not resultados:
         if atalho:
             atalho_mod.registrar_aviso(termo, "nada encontrado")
@@ -5614,7 +5819,9 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
         if not atalho:
             _linha(f"{indice_texto(posicao, len(escolhidos))} {_nome_resultado(item)}")
         try:
-            codigos_lucky.append(_baixar_ref(args, settings, cliente, Referencia(tipo=tipo, id=item.id)))
+            codigos_lucky.append(
+                await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo=tipo, id=item.id))
+            )
         except DeezerUltraError as exc:
             if atalho:
                 atalho_mod.registrar_aviso(_nome_resultado(item), f"falha: {exc}")
@@ -5624,20 +5831,8 @@ def _cmd_lucky(args: argparse.Namespace) -> int:
     return _combinar_codigos(*codigos_lucky)
 
 
-def _cmd_retry(args: argparse.Namespace) -> int:
-    """Retoma os .missing.txt na pasta da sentinela, do jeito original.
-
-    Destino é a pasta onde a sentinela mora (não o padrão atual do
-    perfil), o modo --preview gravado na sentinela vale de novo, a
-    posição/nome de cada faixa é o do lote original e o M3U é
-    regenerado da ordem completa. Sentinela antiga, sem metadados,
-    retoma na mesma pasta com o preview do perfil/flag.
-    """
-    import dataclasses
-
-    settings = _settings(args)
-    _aplicar_flags(args, settings)
-    raiz = os.path.expanduser(getattr(args, "pasta", "") or settings.directory)
+def _ler_grupos_retry(raiz: str) -> list[dict[str, object]]:
+    """Sentinelas ``.missing.txt`` sob a raiz (disco; roda em fio)."""
     grupos: list[dict[str, object]] = []
     if os.path.isdir(raiz):
         for pasta, _sub, arquivos in os.walk(raiz):
@@ -5677,13 +5872,32 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                             "ids": ids,
                         }
                     )
+    return grupos
+
+
+@fronteira_comando
+async def _cmd_retry(args: argparse.Namespace) -> int:
+    """Retoma os .missing.txt na pasta da sentinela, do jeito original.
+
+    Destino é a pasta onde a sentinela mora (não o padrão atual do
+    perfil), o modo --preview gravado na sentinela vale de novo, a
+    posição/nome de cada faixa é o do lote original e o M3U é
+    regenerado da ordem completa. Sentinela antiga, sem metadados,
+    retoma na mesma pasta com o preview do perfil/flag.
+    """
+    import dataclasses
+
+    settings = await em_fio(_settings, args)
+    _aplicar_flags(args, settings)
+    raiz = os.path.expanduser(getattr(args, "pasta", "") or settings.directory)
+    grupos = await em_fio(_ler_grupos_retry, raiz)
     if not grupos:
         args.comando = "retry"
-        return _cmd_local(args)
+        return await chamar(_cmd_local, args)
     for atributo in ("tag_only", "no_sentinel", "playlist_as_albums", "no_m3u", "dry_run"):
         if not hasattr(args, atributo):
             setattr(args, atributo, False)
-    cliente = _cliente(args, settings)
+    cliente = await em_fio(_cliente, args, settings)
     codigos_retry: list[int] = []
     for grupo in grupos:
         pasta = str(grupo["pasta"])
@@ -5712,7 +5926,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 return exc
 
         # Planejamento do retry em paralelo (ordem da sentinela fica).
-        buscadas = _paralelo_limite(ids_grupo, _faixa_retry, settings.max_workers)
+        buscadas = await _paralelo_limite_async(ids_grupo, _faixa_retry, settings.max_workers)
         for fid, buscada in zip(ids_grupo, buscadas, strict=True):
             if isinstance(buscada, Exception):
                 if atalho_mod.ativo() or getattr(args, "atalho", False):
@@ -5722,7 +5936,7 @@ def _cmd_retry(args: argparse.Namespace) -> int:
                 codigos_retry.append(1)
                 continue
             faixa = buscada
-            if not _filtrar_blacklist(args, settings, [faixa]):
+            if not await _filtrar_blacklist_async(args, settings, [faixa]):
                 codigos_retry.append(3)  # filtrado: continua pendente
                 continue
             numero, total, nome = por_id.get(fid, ("", "", ""))
@@ -5738,14 +5952,16 @@ def _cmd_retry(args: argparse.Namespace) -> int:
         if not faixas:
             continue
         m3u_ordem = [nome for _fid, _numero, _total, nome in ordem_grupo]
-        if not m3u_ordem:
-            m3u_existente = os.path.join(pasta, "playlist.m3u")
-            if os.path.isfile(m3u_existente):
-                with open(m3u_existente, encoding="utf-8", errors="replace") as fh:
-                    m3u_ordem = [linha.strip() for linha in fh if linha.strip() and not linha.startswith("#")]
-        eh_playlist = contexto.startswith(("playlist:", "playlist-id:")) or (
-            not contexto and os.path.isfile(os.path.join(pasta, "playlist.m3u"))
-        )
+        m3u_existente = os.path.join(pasta, "playlist.m3u")
+        tem_m3u = await em_fio(os.path.isfile, m3u_existente)
+        if not m3u_ordem and tem_m3u:
+
+            def _ler_m3u(caminho_m3u: str = m3u_existente) -> list[str]:
+                with open(caminho_m3u, encoding="utf-8", errors="replace") as fh:
+                    return [linha.strip() for linha in fh if linha.strip() and not linha.startswith("#")]
+
+            m3u_ordem = await em_fio(_ler_m3u)
+        eh_playlist = contexto.startswith(("playlist:", "playlist-id:")) or (not contexto and tem_m3u)
         plano = PlanoLote(
             faixas=faixas,
             pasta=pasta,
@@ -5768,7 +5984,8 @@ def _cmd_retry(args: argparse.Namespace) -> int:
         else:
             subtitulo = pasta
         codigos_retry.append(
-            _executar_plano(
+            await chamar(
+                _executar_plano,
                 args,
                 settings_grupo,
                 cliente,
@@ -5784,10 +6001,11 @@ def _cmd_retry(args: argparse.Namespace) -> int:
     return _combinar_codigos(*codigos_retry)
 
 
-def _cmd_login(args: argparse.Namespace) -> int:
-    settings = _settings(args)
+@fronteira_comando
+async def _cmd_login(args: argparse.Namespace) -> int:
+    settings = await em_fio(_settings, args)
     if getattr(args, "status", False):
-        return _cmd_auth(args)
+        return await chamar(_cmd_auth, args)
     navegador = "auto"
     if getattr(args, "browser", ""):
         metodo = "browser"
@@ -5811,7 +6029,8 @@ def _cmd_login(args: argparse.Namespace) -> int:
         or getattr(args, "oauth", False)
         or getattr(args, "arl", False)
     )
-    guardou, app_id = login_mod.executar_login(
+    guardou, app_id = await chamar(
+        login_mod.executar_login_async,
         _pasta_perfil(args),
         accent=settings.accent_color,
         app_id_atual=settings.app_id,
@@ -5825,7 +6044,7 @@ def _cmd_login(args: argparse.Namespace) -> int:
     )
     if app_id and app_id != settings.app_id:
         # Cirúrgico: só app_id muda, comentários/segredos ficam.
-        settings_mod.definir("app_id", app_id, _pasta_perfil(args))
+        await em_fio(settings_mod.definir, "app_id", app_id, _pasta_perfil(args))
     if explicito and not guardou:
         _aviso("Login: nada foi guardado (sessão anterior mantida)", erro=True)
         return 1
@@ -5888,10 +6107,15 @@ def _estado_conta_atualizado(
     return auth.estado_login(pasta), "entitlement confirmado agora na API do Deezer"
 
 
-def _cmd_auth(args: argparse.Namespace) -> int:
-    settings = _settings(args)
-    estado, nota_validacao = _estado_conta_atualizado(
-        _pasta_perfil(args), settings, somente_leitura=bool(getattr(args, "json", False))
+@fronteira_comando
+async def _cmd_auth(args: argparse.Namespace) -> int:
+    settings = await em_fio(_settings, args)
+    # Estado da conta pode reconfirmar entitlement na rede: em fio.
+    estado, nota_validacao = await em_fio(
+        _estado_conta_atualizado,
+        _pasta_perfil(args),
+        settings,
+        somente_leitura=bool(getattr(args, "json", False)),
     )
     if getattr(args, "json", False):
         if nota_validacao:
@@ -5958,7 +6182,8 @@ def _cmd_auth(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_config(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_config(args: argparse.Namespace) -> int:
     pasta = _pasta_perfil(args)
     quer_json = bool(getattr(args, "json", False))
     dry = bool(getattr(args, "dry_run", False))
@@ -5968,15 +6193,15 @@ def _cmd_config(args: argparse.Namespace) -> int:
         # padrão atual (com backup); sem confirmação e sem terminal,
         # erro conciso nomeando a flag. Com terminal, assistente.
         if dry:
-            destino = settings_mod.backup_config("", pasta, dry_run=True)
+            destino = await em_fio(settings_mod.backup_config, "", pasta, dry_run=True)
             if quer_json:
                 print(json.dumps({"acao": "reset", "dry_run": True, "backup": destino}, ensure_ascii=False))
             else:
                 _linha(f"Config: reset (simulação), backup em {destino_curto(destino)}; nada gravado")
             return 0
         if forcar:
-            destino = settings_mod.backup_config("", pasta)
-            settings_mod.salvar(settings_mod.Settings(), pasta, limpar=True)
+            destino = await em_fio(settings_mod.backup_config, "", pasta)
+            await em_fio(settings_mod.salvar, settings_mod.Settings(), pasta, limpar=True)
             if quer_json:
                 print(json.dumps({"acao": "reset", "backup": destino, "gravado": True}, ensure_ascii=False))
             else:
@@ -5986,14 +6211,14 @@ def _cmd_config(args: argparse.Namespace) -> int:
             raise DeezerUltraError(
                 "config reset sem terminal não pergunta: use -y/--force (com backup) ou --dry-run"
             )
-        return assistente.executar(pasta, reiniciar=True)
+        return await chamar(assistente.executar_async, pasta, reiniciar=True)
     if args.acao in ("backup", "exportar", "importar", "validar"):
         if args.acao == "validar":
-            faltantes = settings_mod.chaves_faltantes(pasta)
-            desconhecidas = settings_mod.chaves_desconhecidas(pasta)
+            faltantes = await em_fio(settings_mod.chaves_faltantes, pasta)
+            desconhecidas = await em_fio(settings_mod.chaves_desconhecidas, pasta)
             invalidas: list[str] = []
             try:
-                settings_mod.carregar(pasta)
+                await em_fio(settings_mod.carregar, pasta)
             except Exception as exc:
                 invalidas.append(str(exc))
             valido = not (faltantes or desconhecidas or invalidas)
@@ -6029,14 +6254,16 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     _aviso(f"Config inválida: {item_v}", erro=True)
             return 0 if valido else 1
         if args.acao == "backup":
-            destino = settings_mod.backup_config(getattr(args, "saida", "") or args.chave, pasta, dry_run=dry)
+            destino = await em_fio(
+                settings_mod.backup_config, getattr(args, "saida", "") or args.chave, pasta, dry_run=dry
+            )
             if quer_json:
                 print(json.dumps({"backup": destino, "dry_run": dry}, ensure_ascii=False))
             else:
                 _linha(f"Config: backup{' (simulação)' if dry else ''} em {destino_curto(destino)}")
             return 0
         if args.acao == "exportar":
-            dados_export = settings_mod.exportar_config(pasta)
+            dados_export = await em_fio(settings_mod.exportar_config, pasta)
             destino_export = getattr(args, "saida", "") or args.chave
             if destino_export and not dry:
                 caminho_export = os.path.expanduser(destino_export)
@@ -6044,10 +6271,14 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     raise DeezerUltraError(
                         f"destino já existe: {caminho_export} (use --force p/ sobrescrever)"
                     )
-                os.makedirs(os.path.dirname(os.path.abspath(caminho_export)), exist_ok=True)
-                with open(caminho_export, "w", encoding="utf-8") as fh:
-                    json.dump(dados_export, fh, ensure_ascii=False, indent=2)
-                    fh.write("\n")
+
+                def _gravar_export() -> None:
+                    os.makedirs(os.path.dirname(os.path.abspath(caminho_export)), exist_ok=True)
+                    with open(caminho_export, "w", encoding="utf-8") as fh:
+                        json.dump(dados_export, fh, ensure_ascii=False, indent=2)
+                        fh.write("\n")
+
+                await em_fio(_gravar_export)
                 if quer_json:
                     print(json.dumps({"exportado": caminho_export}, ensure_ascii=False))
                 else:
@@ -6066,7 +6297,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             raise DeezerUltraError("uso: dzdl config importar <arquivo.ini|.json> [-y|--force|--dry-run]")
         if not dry and not forcar:
             if sys.stdin.isatty() and sys.stdout.isatty():
-                resposta = input(
+                resposta = await perguntar(
                     _prompt_texto("Importar sobrescreve a config atual (backup antes). Continuar? [s/N]")
                 )
                 if resposta.strip().lower() not in ("s", "sim", "y", "yes"):
@@ -6077,11 +6308,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
                     "config importar sem terminal não pergunta: use -y/--force ou --dry-run"
                 )
         # Prévia valida sem gravar; importação real faz backup antes.
-        chaves_import = settings_mod.importar_config(args.chave, pasta, dry_run=True)
+        chaves_import = await em_fio(settings_mod.importar_config, args.chave, pasta, dry_run=True)
         backup_import = ""
         if not dry:
-            backup_import = settings_mod.backup_config("", pasta)
-            chaves_import = settings_mod.importar_config(args.chave, pasta)
+            backup_import = await em_fio(settings_mod.backup_config, "", pasta)
+            chaves_import = await em_fio(settings_mod.importar_config, args.chave, pasta)
         if quer_json:
             print(
                 json.dumps(
@@ -6101,7 +6332,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
         if quer_json:
             print(json.dumps({"arquivo": settings_mod.caminho_config(pasta)}, ensure_ascii=False))
             return 0
-        settings_path = _settings(args)
+        settings_path = await em_fio(_settings, args)
         ap_path = _apresentacao(settings_path)
         from deezer_dl.ui import retroativos as _retro
 
@@ -6115,11 +6346,11 @@ def _cmd_config(args: argparse.Namespace) -> int:
         )
         return 0
     if args.acao == "perfis":
-        return _cmd_perfis(args)
+        return await chamar(_cmd_perfis, args)
     if args.acao == "completar":
         # --force idempotente: completar de novo não duplica nada;
         # --dry-run lista as faltantes sem gravar; --json é puro.
-        acrescentadas = settings_mod.completar(pasta, dry_run=dry)
+        acrescentadas = await em_fio(settings_mod.completar, pasta, dry_run=dry)
         if getattr(args, "atalho", False):
             if not acrescentadas:
                 print("Config: completa; nenhuma chave faltante")
@@ -6138,7 +6369,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
                 )
             )
             return 0
-        settings_comp = _settings(args)
+        settings_comp = await em_fio(_settings, args)
         ap_comp = _apresentacao(settings_comp)
         from deezer_dl.ui import retroativos as _retro
 
@@ -6161,7 +6392,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             raise DeezerUltraError("config preferencias é interativo: sem --dry-run/--json")
         if not (sys.stdin.isatty() and sys.stdout.isatty()):
             raise DeezerUltraError("config preferencias precisa de terminal (use config set <chave> <valor>)")
-        return assistente.executar(pasta)
+        return await chamar(assistente.executar_async, pasta)
     if args.acao == "set":
         # Set não carrega as preferências antes: valor inválido já no
         # arquivo (ex.: cover_priority duplicado) não pode bloquear
@@ -6173,9 +6404,9 @@ def _cmd_config(args: argparse.Namespace) -> int:
         args.chave = chave_set
         antigo_valor = ""
         try:
-            antigo_valor = str(getattr(_settings(args), chave_set, ""))
+            antigo_valor = str(getattr(await em_fio(_settings, args), chave_set, ""))
         except Exception:
-            antigo_valor = settings_mod.valor_cru_config(pasta, chave_set) or ""
+            antigo_valor = str(await em_fio(settings_mod.valor_cru_config, pasta, chave_set) or "")
         if chave_set in ("app_id", "webhook_url", "ntfy_topic"):
             antigo_exibido = "<redacted>" if antigo_valor else ""
             depois_exibido = "<redacted>" if args.valor else ""
@@ -6187,8 +6418,12 @@ def _cmd_config(args: argparse.Namespace) -> int:
         if dry:
             # Prévia valida de verdade (tipo/mínimo/escolha/domínio),
             # sem gravar.
-            settings_mod.validar_definicao(
-                chave_set, args.valor, pasta, nova=bool(getattr(args, "nova", False))
+            await em_fio(
+                settings_mod.validar_definicao,
+                chave_set,
+                args.valor,
+                pasta,
+                nova=bool(getattr(args, "nova", False)),
             )
             if quer_json:
                 print(
@@ -6207,7 +6442,9 @@ def _cmd_config(args: argparse.Namespace) -> int:
             else:
                 _linha(f"Config: set (simulação), {chave_set} {antigo_exibido!r} -> {depois_exibido!r}")
             return 0
-        novo = settings_mod.definir(chave_set, args.valor, pasta, nova=bool(getattr(args, "nova", False)))
+        novo = await em_fio(
+            settings_mod.definir, chave_set, args.valor, pasta, nova=bool(getattr(args, "nova", False))
+        )
         novo_valor = str(getattr(novo, chave_set, args.valor))
         if chave_set in ("app_id", "webhook_url", "ntfy_topic"):
             novo_exibido = "<redacted>" if novo_valor else ""
@@ -6238,7 +6475,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             ),
         )
         return 0
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     if args.acao == "get":
         if not args.chave:
             raise DeezerUltraError("uso: dzdl config get <chave>")
@@ -6249,8 +6486,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
         if chave_get == "app_id" or chave_get in _cfg_core.CHAVES_SENSIVEIS:
             presente = bool(
                 getattr(settings, chave_get, "")
-                or settings_mod.ler_segredos_automacao(pasta).get(chave_get)
-                or settings_mod.valor_cru_config(pasta, chave_get)
+                or (await em_fio(settings_mod.ler_segredos_automacao, pasta)).get(chave_get)
+                or await em_fio(settings_mod.valor_cru_config, pasta, chave_get)
             )
             valor_get = "<redacted>" if presente else ""
         elif hasattr(settings, chave_get):
@@ -6258,7 +6495,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
             if chave_get in ("proxy", "subsonic_url", "plex_url", "jellyfin_url"):
                 valor_get = settings_mod.redigir_url(str(valor_get or ""))
         else:
-            cru = settings_mod.valor_cru_config(pasta, chave_get)
+            cru = await em_fio(settings_mod.valor_cru_config, pasta, chave_get)
             if cru is None:
                 raise DeezerUltraError(f"chave desconhecida e ausente no arquivo: {chave_get}")
             sensivel = any(
@@ -6282,8 +6519,8 @@ def _cmd_config(args: argparse.Namespace) -> int:
         if dados.get(nome_url):
             dados[nome_url] = settings_mod.redigir_url(str(dados[nome_url]))
     desconhecidas_show: dict[str, str] = {}
-    for nome_desc in settings_mod.chaves_desconhecidas(pasta):
-        cru_desc = settings_mod.valor_cru_config(pasta, nome_desc) or ""
+    for nome_desc in await em_fio(settings_mod.chaves_desconhecidas, pasta):
+        cru_desc = await em_fio(settings_mod.valor_cru_config, pasta, nome_desc) or ""
         sensivel_desc = any(
             parte in nome_desc for parte in ("token", "secret", "password", "senha", "webhook", "ntfy", "arl")
         )
@@ -6347,17 +6584,17 @@ def _item_catalogo_doctor(pasta: str | None, settings: settings_mod.Settings) ->
     return ("aviso", "Catálogo", "API pública sem login; com ARL, gateway primeiro (fim anunciado p/ 2027)")
 
 
-def _cmd_doctor(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_doctor(args: argparse.Namespace) -> int:
     pasta = _pasta_perfil(args)
     erro_config_doctor = ""
     try:
-        settings = _settings(args)
+        settings = await em_fio(_settings, args)
     except Exception as exc:
         # Config inválida vira item do relatório, não exceção antes dele.
         erro_config_doctor = str(exc)
         settings = settings_mod.Settings()
     somente_leitura = bool(getattr(args, "dry_run", False) or getattr(args, "json", False))
-    estado, _nota = _estado_conta_atualizado(pasta, settings, somente_leitura=somente_leitura)
     try:
         import ultra_core
 
@@ -6367,26 +6604,36 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     correcoes_doctor: list[str] = []
     if getattr(args, "fix", False) or getattr(args, "force", False):
         # --force = --fix sem prompt (idempotente); --dry-run só lista.
-        faltantes_doctor = settings_mod.chaves_faltantes(pasta)
+        faltantes_doctor = await em_fio(settings_mod.chaves_faltantes, pasta)
         if not os.path.isdir(settings.directory):
             correcoes_doctor.append(f"criar pasta {settings.directory}")
         if faltantes_doctor:
             correcoes_doctor.append(f"completar {len(faltantes_doctor)} chave(s) do config")
         if not getattr(args, "dry_run", False):
-            os.makedirs(settings.directory, exist_ok=True)
-            settings_mod.completar(pasta)
+            await em_fio(os.makedirs, settings.directory, exist_ok=True)
+            await em_fio(settings_mod.completar, pasta)
     # Lixeira do iOS: automática com throttle; --fix/--force força
     # o throttle (nunca atropela desligada/env=0); --dry-run nunca
     # apaga e reporta o que liberaria, vencendo o --fix. --json
     # limpa igual, sem linha solta, e devolve o objeto trash.
     from deezer_dl.biblioteca import lixeira as lixeira_mod
 
-    resultado_lixeira = _gatilho_lixeira(
-        args,
-        forcar=bool(getattr(args, "fix", False) or getattr(args, "force", False)),
-        dry_run=bool(getattr(args, "dry_run", False)),
-        medir_restantes=True,  # doctor detalha tamanho/teto sempre
-    )
+    # Estado da conta (rede) e varredura da lixeira (disco) são
+    # independentes: rodam juntos, resultados na mesma ordem.
+    async with grupo_tarefas() as grupo:
+        tarefa_estado = grupo.criar_task(
+            em_fio(_estado_conta_atualizado, pasta, settings, somente_leitura=somente_leitura)
+        )
+        tarefa_lixeira = grupo.criar_task(
+            _gatilho_lixeira_async(
+                args,
+                forcar=bool(getattr(args, "fix", False) or getattr(args, "force", False)),
+                dry_run=bool(getattr(args, "dry_run", False)),
+                medir_restantes=True,  # doctor detalha tamanho/teto sempre
+            )
+        )
+        estado, _nota = await tarefa_estado
+        resultado_lixeira = await tarefa_lixeira
     # _gatilho lê settings de novo; detalhe usa o do doctor.
     _hab_lix, _ret_lix, _teto_lix = lixeira_mod._config(settings)
     nivel_lixeira = (
@@ -6407,9 +6654,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from deezer_dl.api import browser_login
     from deezer_dl.downloads import criptografia
 
-    backend_bf = criptografia.backend_disponivel()
-    tem_pw = browser_login.playwright_disponivel()
-    tem_bc3 = browser_login.browser_cookie3_disponivel()
+    backend_bf = await em_fio(criptografia.backend_disponivel)
+    tem_pw = await em_fio(browser_login.playwright_disponivel)
+    tem_bc3 = await em_fio(browser_login.browser_cookie3_disponivel)
     itens: list[tuple[str, str, str]] = [
         ("ok", "Versão", f"deezer-dl-ultra {__version__}"),
         ("ok", "Python", f"{platform.python_version()} ({sys.platform})"),
@@ -6477,13 +6724,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             if settings.lyrics
             else "desligadas (lyrics=false)",
         ),
-        _item_catalogo_doctor(pasta, settings),
+        await em_fio(_item_catalogo_doctor, pasta, settings),
         item_lixeira,
     ]
     from deezer_dl.configuracao.origem import origem_instalacao
 
-    origem_dzdl = origem_instalacao()
-    origem_core = origem_instalacao("ultra_core", "ultra-core")
+    origem_dzdl = await em_fio(origem_instalacao)
+    origem_core = await em_fio(origem_instalacao, "ultra_core", "ultra-core")
     itens.append(("ok", "Instalação", f"{origem_dzdl.modo}: {origem_dzdl.detalhe}"))
     itens.append(
         (
@@ -6510,7 +6757,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
     )
     try:
-        livre = _shutil.disk_usage(ancestral or ".").free
+        livre = (await em_fio(_shutil.disk_usage, ancestral or ".")).free
         itens.append(
             (
                 "ok" if livre >= 500 * 1024 * 1024 else "aviso",
@@ -6548,7 +6795,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         )
     except Exception:
         itens.append(("aviso", "Pin ultra-core", "metadados do pacote indisponíveis (clone/editável?)"))
-    faltantes_cfg = settings_mod.chaves_faltantes(pasta)
+    faltantes_cfg = await em_fio(settings_mod.chaves_faltantes, pasta)
     if faltantes_cfg:
         itens.append(
             (
@@ -6573,8 +6820,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     try:
         from ultra_core.ffmpeg import descobrir_ffmpeg, sondar_ffmpeg
 
-        descoberta = descobrir_ffmpeg(settings.ffmpeg_location or None)
-        sonda = sondar_ffmpeg(descoberta, ffmpeg_location=settings.ffmpeg_location or None)
+        descoberta = await em_fio(descobrir_ffmpeg, settings.ffmpeg_location or None)
+        sonda = await em_fio(sondar_ffmpeg, descoberta, ffmpeg_location=settings.ffmpeg_location or None)
         detalhe_ffmpeg = (
             f"{descoberta.ffmpeg} ({descoberta.origem})"
             + (f" · versão {sonda.versao}" if getattr(sonda, "versao", "") else "")
@@ -6588,7 +6835,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         itens.append(("aviso", "FFmpeg", f"sonda indisponível: {exc}"))
     # accent_color inválido não bloqueia nada (cai na cor padrão com
     # aviso), mas o doctor aponta; nome válido não é aviso.
-    aviso_accent = settings_mod.aviso_accent(pasta)
+    aviso_accent = await em_fio(settings_mod.aviso_accent, pasta)
     if aviso_accent:
         itens.append(("aviso", "accent_color", aviso_accent))
     canario = None
@@ -6608,8 +6855,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 "motivo": 'informe a faixa: dzdl doctor --canario-qualidade "<URL ou ID da faixa>"',
             }
         else:
-            canario = canario_mod.executar_canario(
-                _cliente(args, settings), estado, referencia_canario, proxy=settings.proxy
+            canario = await em_fio(
+                canario_mod.executar_canario,
+                await em_fio(_cliente, args, settings),
+                estado,
+                referencia_canario,
+                proxy=settings.proxy,
             )
     if getattr(args, "json", False):
         falhas_json = sum(1 for nivel, _n, _d in itens if nivel == "FALHA")
@@ -6676,8 +6927,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 1 if falhas_doctor else 0
 
 
-def _cmd_perfis(args: argparse.Namespace) -> int:
-    nomes = ["padrão", *settings_mod.listar_perfis()]
+@fronteira_comando
+async def _cmd_perfis(args: argparse.Namespace) -> int:
+    nomes = ["padrão", *await em_fio(settings_mod.listar_perfis)]
     atual = getattr(args, "perfil", "") or "padrão"
     if getattr(args, "json", False):
         print(
@@ -6687,7 +6939,7 @@ def _cmd_perfis(args: argparse.Namespace) -> int:
             )
         )
         return 0
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     ap = _apresentacao(settings)
     from deezer_dl.ui import retroativos as _retro
 
@@ -6715,9 +6967,10 @@ def _cmd_perfis(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_perfil(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_perfil(args: argparse.Namespace) -> int:
     if not args.nome:
-        return _cmd_perfis(args)
+        return await chamar(_cmd_perfis, args)
     nome = settings_mod.validar_nome_perfil(args.nome)
     pasta = settings_mod.pasta_perfil(nome)
     existe = os.path.isfile(settings_mod.caminho_config(pasta))
@@ -6737,7 +6990,7 @@ def _cmd_perfil(args: argparse.Namespace) -> int:
             )
         )
         return 0
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     ap = _apresentacao(settings)
     from deezer_dl.ui import retroativos as _retro
 
@@ -6759,10 +7012,10 @@ def _cmd_perfil(args: argparse.Namespace) -> int:
         return 0
     backup_perfil = ""
     if existe and forcar:
-        backup_perfil = settings_mod.backup_config("", pasta)
+        backup_perfil = await em_fio(settings_mod.backup_config, "", pasta)
     # Perfil novo/recriado nasce do padrão limpo, nunca copia a
     # config atual/default (segredo e preferência não vazam).
-    settings_mod.salvar(settings_mod.Settings(), pasta, limpar=True)
+    await em_fio(settings_mod.salvar, settings_mod.Settings(), pasta, limpar=True)
     if getattr(args, "json", False):
         print(
             json.dumps(
@@ -6850,7 +7103,9 @@ def _mapa_completion() -> dict[str, _EntradaCompletion]:
     return mapa
 
 
-def _cmd_completion(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_completion(args: argparse.Namespace) -> int:
+    # Geração do parser é CPU curta e pura: fica no laço.
     mapa = _mapa_completion()
     comandos = sorted(k for k in mapa if k and " " not in k)
     aliases = {a: k for k in comandos for a in mapa[k]["aliases"]}
@@ -7559,7 +7814,8 @@ def _args_item_deezer(
     return args_item
 
 
-def _delegar_item_fila(
+@fronteira_comando
+async def _delegar_item_fila(
     args: argparse.Namespace,
     item: dict[str, object],
     *,
@@ -7576,8 +7832,6 @@ def _delegar_item_fila(
     entra no resumo total único. Programa ausente/quebrado vira
     falha nomeada do item e os demais seguem.
     """
-    import subprocess
-
     dono = str(item["programa"])
     link = str(item["link"])
     nome_item = str(item.get("nome") or "")
@@ -7585,26 +7839,31 @@ def _delegar_item_fila(
     # nenhum ramo deles grava estado na fila (nem programa ausente).
     simulacao = "--dry-run" in (flags_rodada or [])
     so_tags = bool(getattr(args, "tag_only", False))
-    comando: list[str] | None = None
-    motivo_ausente = ""
-    try:
-        from ultra_core.orquestrador import programas
-        from ultra_core.orquestrador.config import ler_config
 
-        config = ler_config(str(item.get("perfil") or ""))
-        comando = programas.resolver(dono, config)
-        if comando is None:
-            motivo_ausente = programas.motivo_ausente(dono, config)
-    except Exception:
-        comando = None
-    if comando is None:
-        import shutil
+    def _resolver_programa() -> tuple[list[str] | None, str]:
+        comando_local: list[str] | None = None
+        motivo_local = ""
+        try:
+            from ultra_core.orquestrador import programas
+            from ultra_core.orquestrador.config import ler_config
 
-        for candidato in {"qobuz": ("qdl", "qobuz-dl"), "tidal": ("tdl", "tidal-dl")}.get(dono, ()):
-            achado = shutil.which(candidato)
-            if achado:
-                comando = [achado]
-                break
+            config = ler_config(str(item.get("perfil") or ""))
+            comando_local = programas.resolver(dono, config)
+            if comando_local is None:
+                motivo_local = programas.motivo_ausente(dono, config)
+        except Exception:
+            comando_local = None
+        if comando_local is None:
+            import shutil
+
+            for candidato in {"qobuz": ("qdl", "qobuz-dl"), "tidal": ("tdl", "tidal-dl")}.get(dono, ()):
+                achado = shutil.which(candidato)
+                if achado:
+                    comando_local = [achado]
+                    break
+        return comando_local, motivo_local
+
+    comando, motivo_ausente = await em_fio(_resolver_programa)
     if comando is None:
         motivo = motivo_ausente or f"{dono}-dl-ultra não instalado neste dispositivo"
         if atalho:
@@ -7612,7 +7871,7 @@ def _delegar_item_fila(
         else:
             _aviso(f"Fila: {nome_item or link} — {motivo}", erro=True)
         if not simulacao and not so_tags:
-            _mover_item_fila(item, "falhou", erro=motivo)
+            await em_fio(_mover_item_fila, item, "falhou", erro=motivo)
         return 1
     argv = [
         *comando,
@@ -7638,14 +7897,12 @@ def _delegar_item_fila(
     ambiente["ULTRA_DL_FILA_MODO"] = "fila"
     ambiente["ULTRA_DL_FILA_ANEL"] = f"{atalho_mod.EMISSOR._anel_feito}/{atalho_mod.EMISSOR._anel_total}"
     try:
-        if atalho:
-            processo = subprocess.run(
-                argv, env=ambiente, capture_output=True, text=True, encoding="utf-8", errors="replace"
-            )
-            saida, erro_texto, codigo = processo.stdout or "", processo.stderr or "", processo.returncode
-        else:
-            codigo = subprocess.run(argv, env=ambiente).returncode
-            saida, erro_texto = "", ""
+        # Atalho captura p/ o resumo único; terminal herda as telas
+        # do dono ao vivo. Cancelar mata o filho delegado.
+        processo = await executar_subprocesso(argv, env=ambiente, capturar=atalho)
+        codigo = processo.returncode
+        saida = processo.stdout.decode("utf-8", "replace") if atalho else ""
+        erro_texto = processo.stderr.decode("utf-8", "replace") if atalho else ""
     except OSError as exc:
         motivo = f"não consegui executar o {dono}-dl-ultra: {exc}"
         if atalho:
@@ -7653,7 +7910,7 @@ def _delegar_item_fila(
         else:
             _aviso(f"Fila: {nome_item or link} — {motivo}", erro=True)
         if not simulacao and not so_tags:
-            _mover_item_fila(item, "falhou", erro=motivo)
+            await em_fio(_mover_item_fila, item, "falhou", erro=motivo)
         return 1
     if atalho:
         _registrar_delegado_atalho(dono, item, saida, erro_texto, codigo)
@@ -7661,11 +7918,11 @@ def _delegar_item_fila(
         return codigo
     if codigo == 0:
         try:
-            os.remove(str(item["caminho"]))
+            await em_fio(os.remove, str(item["caminho"]))
         except OSError:
             pass
     elif codigo != 3:  # filtrado: continua pendente
-        _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
+        await em_fio(_mover_item_fila, item, "falhou", erro="download não concluído; rode dzdl fila retry")
     return codigo
 
 
@@ -7735,7 +7992,8 @@ def _registrar_delegado_atalho(
             atalho_mod.registrar_falha(nome_item, "download não concluído", programa=dono)
 
 
-def _confirmar_destrutivo(args: argparse.Namespace, pergunta: str) -> bool:
+@fronteira_comando
+async def _confirmar_destrutivo(args: argparse.Namespace, pergunta: str) -> bool:
     """Confirmação de ação destrutiva: -y/--force, terminal, ou recusa.
 
     Sem TTY (script/cron/Atalho) nunca executa em silêncio: nomeia a
@@ -7745,7 +8003,7 @@ def _confirmar_destrutivo(args: argparse.Namespace, pergunta: str) -> bool:
         return True
     if _terminal_interativo():
         try:
-            resposta = input(_prompt_texto(pergunta + " [s/N]")).strip().lower()
+            resposta = (await perguntar(_prompt_texto(pergunta + " [s/N]"))).strip().lower()
         except (EOFError, KeyboardInterrupt):
             resposta = ""
         return resposta in ("s", "sim", "y", "yes")
@@ -7753,25 +8011,26 @@ def _confirmar_destrutivo(args: argparse.Namespace, pergunta: str) -> bool:
     return False
 
 
-def _cmd_fila(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_fila(args: argparse.Namespace) -> int:
     acao = getattr(args, "acao", None) or "listar"
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     if acao == "nome":
         links_nome = getattr(args, "links", None) or [getattr(args, "link", "")]
         try:
-            links_nome = _expandir_alvos(list(links_nome))
+            links_nome = await em_fio(_expandir_alvos, list(links_nome))
         except (DeezerUltraError, OSError) as exc:
             _aviso(exc, erro=True)
             return 1
         codigo_nome = 0
         for link in links_nome:
             try:
-                dono, tipo, ident = _dono_e_tipo_link(link, args)
+                dono, tipo, ident = await em_fio(_dono_e_tipo_link, link, args)
             except DeezerUltraError as exc:
                 _aviso(exc, erro=True)
                 codigo_nome = 1
                 continue
-            nome, motivo = _nome_link_fila(link, dono)
+            nome, motivo = await em_fio(_nome_link_fila, link, dono)
             if not nome:
                 codigo_nome = 1
             rotulo_nome = _rotulo_link_fila(dono, tipo, ident, nome)
@@ -7787,7 +8046,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         return codigo_nome
     if acao == "adicionar":
         try:
-            links = _expandir_alvos(list(args.links))
+            links = await em_fio(_expandir_alvos, list(args.links))
         except (DeezerUltraError, OSError) as exc:
             _aviso(exc, erro=True)
             return 1
@@ -7802,12 +8061,12 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 # Link curto compartilhado resolve antes do parse,
                 # igual ao dl; o item guarda o link como veio e o
                 # download resolve de novo.
-                dono, tipo, ident = _dono_e_tipo_link(link, args)
+                dono, tipo, ident = await em_fio(_dono_e_tipo_link, link, args)
             except DeezerUltraError as exc:
                 _aviso(exc, erro=True)
                 falhas_adicao += 1
                 continue
-            nome, motivo = _nome_link_fila(link, dono)
+            nome, motivo = await em_fio(_nome_link_fila, link, dono)
             rotulo = _rotulo_link_fila(dono, tipo, ident, nome)
             if simular:
                 _linha(f"Simulação: entraria na fila única: {rotulo}")
@@ -7828,16 +8087,17 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                         str(i["perfil"] or ""),
                         tuple(_flags_do_item(i)),
                     )
-                    for i in _itens_fila(migrar=not simular)
+                    for i in await em_fio(_itens_fila, migrar=not simular)
                     if i["estado"] == "pendente" and i["programa"] == "deezer"
                 }
                 if (link, perfil, tuple(flags)) in existentes:
                     repetido = True
                 else:
-                    _gravar_item_deezer(link, perfil=perfil, nome=nome, flags=flags)
+                    await em_fio(_gravar_item_deezer, link, perfil=perfil, nome=nome, flags=flags)
             else:
                 fila_core = _fila_compartilhada()
-                resultado = fila_core.FilaCompartilhada().adicionar(
+                resultado = await em_fio(
+                    fila_core.FilaCompartilhada().adicionar,
                     link,
                     programa=dono,
                     perfil=perfil,
@@ -7854,8 +8114,10 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                     chave = fila_core.chave_do_link(link)
                     if chave:
                         try:
-                            fila_core.FilaCompartilhada().guardar_nome(
-                                f"{chave[0]}:{chave[1]}:{chave[2]}", nome
+                            await em_fio(
+                                fila_core.FilaCompartilhada().guardar_nome,
+                                f"{chave[0]}:{chave[1]}:{chave[2]}",
+                                nome,
                             )
                         except Exception:
                             pass
@@ -7874,7 +8136,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
     somente_leitura = acao == "listar" or (
         acao in ("baixar", "retry") and (getattr(args, "dry_run", False) or getattr(args, "simular", False))
     )
-    itens = _itens_fila(migrar=not somente_leitura)
+    itens = await em_fio(_itens_fila, migrar=not somente_leitura)
     if acao == "limpar":
         alvos_limpar = [
             item
@@ -7882,13 +8144,15 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             if item["estado"] != "andamento"
             and not (getattr(args, "falhados", False) and item["estado"] != "falhou")
         ]
-        if alvos_limpar and not _confirmar_destrutivo(args, f"Apagar {len(alvos_limpar)} link(s) da fila?"):
+        if alvos_limpar and not await chamar(
+            _confirmar_destrutivo, args, f"Apagar {len(alvos_limpar)} link(s) da fila?"
+        ):
             return 1
         removidos = 0
         falhas_remover = 0
         for item in alvos_limpar:
             try:
-                os.remove(str(item["caminho"]))
+                await em_fio(os.remove, str(item["caminho"]))
                 removidos += 1
             except OSError as exc:
                 falhas_remover += 1
@@ -7896,7 +8160,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         if atalho:
             print(f"fila: {removidos} link(s) removido(s)")
         else:
-            ap_limpar = _apresentacao(_settings(args))
+            ap_limpar = _apresentacao(await em_fio(_settings, args))
             from deezer_dl.ui import retroativos as _retro
 
             _retro.emitir(
@@ -7914,13 +8178,13 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         item_remover = itens[args.numero - 1]
         if item_remover["estado"] == "andamento":
             raise DeezerUltraError("fila: item em andamento não é removido (espere o download acabar)")
-        if not _confirmar_destrutivo(args, f"Remover o item {args.numero} da fila?"):
+        if not await chamar(_confirmar_destrutivo, args, f"Remover o item {args.numero} da fila?"):
             return 1
-        os.remove(str(item_remover["caminho"]))
+        await em_fio(os.remove, str(item_remover["caminho"]))
         if atalho:
             print(f"fila: item {args.numero} removido")
         else:
-            ap_remover = _apresentacao(_settings(args))
+            ap_remover = _apresentacao(await em_fio(_settings, args))
             from deezer_dl.ui import retroativos as _retro
 
             _retro.emitir(
@@ -7935,12 +8199,12 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         voltaram = 0
         for item in itens:
             if item["estado"] == "falhou":
-                _mover_item_fila(item, "pendente")
+                await em_fio(_mover_item_fila, item, "pendente")
                 voltaram += 1
         if atalho:
             print(f"fila: {voltaram} falho(s) de volta a pendente (baixar: dzdl fila baixar)")
         else:
-            ap_repetir = _apresentacao(_settings(args))
+            ap_repetir = _apresentacao(await em_fio(_settings, args))
             from deezer_dl.ui import retroativos as _retro
 
             _retro.emitir(
@@ -7990,10 +8254,10 @@ def _cmd_fila(args: argparse.Namespace) -> int:
                 nome = str(item.get("nome") or "")
                 if not nome:
                     try:
-                        nome = (
-                            _fila_compartilhada()
-                            .FilaCompartilhada()
-                            .nome_cache(str(item["link"]), str(item["programa"]))
+                        nome = await em_fio(
+                            _fila_compartilhada().FilaCompartilhada().nome_cache,
+                            str(item["link"]),
+                            str(item["programa"]),
                         )
                     except Exception:
                         nome = ""
@@ -8015,8 +8279,14 @@ def _cmd_fila(args: argparse.Namespace) -> int:
         codigos_fila: list[int] = []
         for indice, item in enumerate(alvos, start=1):
             if item["programa"] != "deezer":
-                codigo_item = _delegar_item_fila(
-                    args, item, indice=indice, total=len(alvos), atalho=atalho, flags_rodada=flags_rodada
+                codigo_item = await chamar(
+                    _delegar_item_fila,
+                    args,
+                    item,
+                    indice=indice,
+                    total=len(alvos),
+                    atalho=atalho,
+                    flags_rodada=flags_rodada,
                 )
                 codigos_fila.append(codigo_item)
                 continue
@@ -8025,7 +8295,7 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             # Cada item baixa com perfil e flags gravados nele;
             # flags da rodada vêm depois e vencem as guardadas.
             args_item = _args_item_deezer(args, item, flags_rodada)
-            codigo_item = _cmd_dl(args_item, [link], codigos)
+            codigo_item = await chamar(_cmd_dl, args_item, [link], codigos)
             # --tag-only não baixa: item continua pendente/falho.
             # Código 3 = filtrado: continua pendente, sem virar
             # falha nem apagar falhas anteriores do lote.
@@ -8034,11 +8304,16 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             elif not getattr(args_item, "dry_run", False) and not getattr(args_item, "tag_only", False):
                 if codigo_item == 0:
                     try:
-                        os.remove(str(item["caminho"]))
+                        await em_fio(os.remove, str(item["caminho"]))
                     except OSError:
                         pass
                 else:
-                    _mover_item_fila(item, "falhou", erro="download não concluído; rode dzdl fila retry")
+                    await em_fio(
+                        _mover_item_fila,
+                        item,
+                        "falhou",
+                        erro="download não concluído; rode dzdl fila retry",
+                    )
             codigos_fila.append(codigo_item)
         return _combinar_codigos(*codigos_fila)
     if atalho:
@@ -8049,17 +8324,17 @@ def _cmd_fila(args: argparse.Namespace) -> int:
             nome_fila = str(item.get("nome") or "")
             if not nome_fila:
                 try:
-                    nome_fila = (
-                        _fila_compartilhada()
-                        .FilaCompartilhada()
-                        .nome_cache(str(item["link"]), str(item["programa"]))
+                    nome_fila = await em_fio(
+                        _fila_compartilhada().FilaCompartilhada().nome_cache,
+                        str(item["link"]),
+                        str(item["programa"]),
                     )
                 except Exception:
                     nome_fila = ""
             estado = "falhou" if item["estado"] == "falhou" else "pendente"
             print(f"{numero_fila}. [{str(item['programa']).upper()}] {nome_fila or item['link']} · {estado}")
         return 0
-    settings_fila = _settings(args)
+    settings_fila = await em_fio(_settings, args)
     ap_fila = _apresentacao(settings_fila)
     from deezer_dl.ui import retroativos as _retro
 
@@ -8208,7 +8483,8 @@ def _dono_pasta_sync(pasta: str, args: argparse.Namespace) -> str:
     return ""
 
 
-def _sync_colecao(
+@fronteira_comando
+async def _sync_colecao(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     cliente: ClienteDeezer,
@@ -8251,18 +8527,23 @@ def _sync_colecao(
         faixa.numero = posicao
         faixa.total_faixas = len(colecao)
     _pid = contexto.split(":", 2)[1] if contexto.startswith("playlist-id:") else ""
-    plano_vazio = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao, playlist_id=_pid)
+    plano_vazio = await em_fio(
+        planejar_playlist, settings, cliente, nome, [], colecao_completa=colecao, playlist_id=_pid
+    )
     pasta = plano_vazio.pasta
     from deezer_dl.downloads.downloader import _reutilizavel
 
-    locais = col.escanear_pasta(pasta)
-    diff = col.diff_sync(colecao, locais, satisfaz=lambda caminho: _reutilizavel(settings, caminho))
-    estado_sync = _ler_estado_sync(args)
+    locais = await chamar(col.escanear_pasta_async, pasta)
+    # Diff lê tags/disco via _reutilizavel: corpo em fio.
+    diff = await em_fio(
+        col.diff_sync, colecao, locais, satisfaz=lambda caminho: _reutilizavel(settings, caminho)
+    )
+    estado_sync = await em_fio(_ler_estado_sync, args)
     anteriores = estado_sync.get(chave_estado, [])
     # Pasta homônima de outra coleção nunca é mexida; pasta legada
     # sem dono comprovado preserva órfãs na 1ª sync (adota e grava
     # a associação; da 2ª em diante move). Lista truncada idem.
-    dono = _dono_pasta_sync(pasta, args)
+    dono = await em_fio(_dono_pasta_sync, pasta, args)
     colisao = bool(dono and dono != chave_estado)
     dono_desconhecido = bool(not dono and locais and diff.orfas and chave_estado not in estado_sync)
     orfas_bloqueadas = bool(diff.orfas and (colisao or dono_desconhecido or not lista_completa))
@@ -8281,7 +8562,7 @@ def _sync_colecao(
     quer_missing = bool(getattr(args, "download_missing", False))
     # Blacklist só tira do download: faixa ignorada continua na
     # coleção (arquivo local dela nunca vira órfã).
-    selecionadas = _filtrar_blacklist(args, settings, list(diff.a_baixar))
+    selecionadas = await _filtrar_blacklist_async(args, settings, list(diff.a_baixar))
     filtradas_blacklist = len(diff.a_baixar) - len(selecionadas)
     if quer_new and not quer_missing:
         selecionadas = [f for f in selecionadas if f.id not in anteriores]
@@ -8398,7 +8679,9 @@ def _sync_colecao(
                 _aviso(mensagem, erro=True)
             return 1
         try:
-            resposta = input(_prompt_texto("Prosseguir com a sincronização? [s/N]")).strip().lower()
+            resposta = (
+                (await perguntar(_prompt_texto("Prosseguir com a sincronização? [s/N]"))).strip().lower()
+            )
         except (EOFError, KeyboardInterrupt):
             resposta = ""
         if resposta not in ("s", "sim", "y", "yes"):
@@ -8407,14 +8690,21 @@ def _sync_colecao(
         args.yes = True  # --every não repergunta a cada rodada
     codigo = 0
     if selecionadas:
-        plano = planejar_playlist(
-            settings, cliente, nome, selecionadas, colecao_completa=colecao, playlist_id=_pid
+        plano = await em_fio(
+            planejar_playlist,
+            settings,
+            cliente,
+            nome,
+            selecionadas,
+            colecao_completa=colecao,
+            playlist_id=_pid,
         )
         plano.pasta = pasta  # pasta resolvida uma vez na sync
         plano.caminhos_colecao = {
             faixa_id: os.path.relpath(caminho, pasta) for faixa_id, caminho in diff.reconhecidas.items()
         }
-        codigo = _executar_plano(
+        codigo = await chamar(
+            _executar_plano,
             args,
             settings,
             cliente,
@@ -8438,9 +8728,9 @@ def _sync_colecao(
         else:
             _linha(f"{rotulo}: remoções canceladas (download incompleto); órfãs intactas")
     elif orfas_a_mover:
-        ocupados = col.ocupados_removidas(pasta)
+        ocupados = await em_fio(col.ocupados_removidas, pasta)
         for orfa in orfas_a_mover:
-            if col.mover_orfa(pasta, orfa.caminho, ocupados):
+            if await chamar(col.mover_orfa_async, pasta, orfa.caminho, ocupados):
                 removidas += 1
                 if atalho:
                     atalho_mod.registrar_aviso(orfa.nome(), f"movida p/ {col.PASTA_REMOVIDAS}/")
@@ -8450,15 +8740,23 @@ def _sync_colecao(
                     atalho_mod.registrar_aviso(orfa.nome(), "falha ao mover órfã")
                 else:
                     print(f"[!] {rotulo}: falha ao mover órfã {orfa.nome()}", file=sys.stderr)
-        col.limpar_pastas_vazias(pasta)
+        await chamar(col.limpar_pastas_vazias_async, pasta)
     if not selecionadas or removidas:
         # M3U/sentinela reconciliam com a coleção final (órfã fora,
         # reconhecida dentro), mesmo sem lote novo.
-        _reconciliar_colecao_sync(
-            args, settings, cliente, nome, colecao, contexto, reconhecidas=diff.reconhecidas, pasta=pasta
+        await em_fio(
+            _reconciliar_colecao_sync,
+            args,
+            settings,
+            cliente,
+            nome,
+            colecao,
+            contexto,
+            reconhecidas=diff.reconhecidas,
+            pasta=pasta,
         )
     if codigo == 0:
-        _gravar_estado_sync(args, chave_estado, [f.id for f in colecao], pasta)
+        await em_fio(_gravar_estado_sync, args, chave_estado, [f.id for f in colecao], pasta)
         if not selecionadas and not orfas_a_mover:
             if atalho:
                 atalho_mod.registrar_aviso(nome, "já sincronizada")
@@ -8471,21 +8769,26 @@ def _sync_colecao(
     return codigo
 
 
-def _repetir_every(args: argparse.Namespace, rotulo: str, executar: Callable[[], int]) -> int:
-    """``--every MIN`` honrado: repete até Ctrl+C (130 no main)."""
+@fronteira_comando
+async def _repetir_every(args: argparse.Namespace, rotulo: str, executar: Callable[[], Any]) -> int:
+    """``--every MIN`` honrado: repete até Ctrl+C (130 no main).
+
+    Espera com ``asyncio.sleep`` (cancelável, laço livre); a rodada
+    pode ser síncrona (teste) ou corrotina (comando dual).
+    """
     minutos = getattr(args, "every", None)
-    codigo = executar()
+    codigo = await chamar(executar)
     if not minutos or getattr(args, "dry_run", False):
         # Prévia é uma varredura só: repetir --dry-run p/ sempre
         # não mostra nada novo e prende o terminal.
         return codigo
     _linha(f"{rotulo}: repetindo a cada {minutos} min (Ctrl+C para parar)")
     while True:
-        time.sleep(max(1, int(minutos)) * 60)
+        await asyncio.sleep(max(1, int(minutos)) * 60)
         # Rodada nova busca catálogo novo: cache da rodada anterior
         # escondia faixa adicionada/removida da playlist (devin).
         args._cache_catalogo = {}
-        codigo = executar()
+        codigo = await chamar(executar)
 
 
 def _reconciliar_colecao_sync(
@@ -8528,18 +8831,20 @@ def _reconciliar_colecao_sync(
         _gravar_m3u(plano, [], settings)
 
 
-def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
-    settings = _settings(args)
+@fronteira_comando
+async def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
-    cliente = _cliente(args, settings)
+    cliente = await em_fio(_cliente, args, settings)
     # Sync decide remoção pela lista: pede a completa (gateway já
     # aceita 100 mil), não o teto de exibição de 1.000. Se vier
     # exatamente o teto, pode estar truncada e órfã não move.
     limite_favoritos = 100000
-    faixas = cliente.favoritos_faixas(limite_favoritos)
+    faixas = await chamar_metodo_async(cliente, "favoritos_faixas", limite_favoritos)
     # Vazio também espelha: órfã local move p/ _removidas/ com a
     # mesma confirmação/proteções de qualquer sync.
-    return _sync_colecao(
+    return await chamar(
+        _sync_colecao,
         args,
         settings,
         cliente,
@@ -8552,24 +8857,27 @@ def _sync_favoritos_uma_vez(args: argparse.Namespace) -> int:
     )
 
 
-def _cmd_favoritos(args: argparse.Namespace) -> int:
-    return _repetir_every(args, "Favoritos", lambda: _sync_favoritos_uma_vez(args))
+@fronteira_comando
+async def _cmd_favoritos(args: argparse.Namespace) -> int:
+    return await chamar(_repetir_every, args, "Favoritos", lambda: _sync_favoritos_uma_vez(args))
 
 
-def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
     if not getattr(args, "alvo", ""):
         raise DeezerUltraError("uso: dzdl sync-playlist <url da playlist>")
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
-    cliente = _cliente(args, settings)
-    ref = resolver_referencia(args.alvo, proxy=settings.proxy)
+    cliente = await em_fio(_cliente, args, settings)
+    ref = await resolver_referencia_async(args.alvo, proxy=settings.proxy)
     if ref.tipo != "playlist":
         raise DeezerUltraError(f"sync-playlist pede URL de playlist (veio {ref.tipo or 'id sem tipo'})")
     # Sync sempre consulta a playlist atual, nunca o cache de
     # planejamento (rodada --every precisa ver mudança na conta).
-    playlist = cliente.playlist(ref.id)
+    playlist = await chamar_metodo_async(cliente, "playlist", ref.id)
     # Vazia também espelha, com confirmação/proteções do sync.
-    return _sync_colecao(
+    return await chamar(
+        _sync_colecao,
         args,
         settings,
         cliente,
@@ -8582,11 +8890,13 @@ def _sync_playlist_uma_vez(args: argparse.Namespace) -> int:
     )
 
 
-def _cmd_sync_playlist(args: argparse.Namespace) -> int:
-    return _repetir_every(args, "Playlist", lambda: _sync_playlist_uma_vez(args))
+@fronteira_comando
+async def _cmd_sync_playlist(args: argparse.Namespace) -> int:
+    return await chamar(_repetir_every, args, "Playlist", lambda: _sync_playlist_uma_vez(args))
 
 
-def _cmd_watch(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_watch(args: argparse.Namespace) -> int:
     """Observa a pasta e completa letras de áudios novos/alterados.
 
     Varre a pasta (``alvo`` ou a de download), processa quem está
@@ -8596,13 +8906,13 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     exceção de um arquivo não derruba a observação, cada rodada
     grava lote de undo e ``--undo`` desfaz o último. Ctrl+C 130.
     """
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
     pasta = os.path.abspath(os.path.expanduser(getattr(args, "alvo", "") or settings.directory))
     if not os.path.isdir(pasta):
         raise DeezerUltraError(f"watch: pasta não encontrada: {pasta}")
     if getattr(args, "undo", False):
-        return _desfazer_retroativo(args, pasta, "lyrics", settings)
+        return await em_fio(_desfazer_retroativo, args, pasta, "lyrics", settings)
     _validar_provedores_letra(settings)
     intervalo = float(getattr(args, "intervalo", 5.0) or 5.0)
     if getattr(args, "every", None):
@@ -8622,7 +8932,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             return 1
         try:
             resposta = (
-                input(_prompt_texto(f"Observar {destino_curto(pasta)} e gravar letras? [s/N]"))
+                (await perguntar(_prompt_texto(f"Observar {destino_curto(pasta)} e gravar letras? [s/N]")))
                 .strip()
                 .lower()
             )
@@ -8642,14 +8952,21 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     codigo_watch = 0
     primeira = True
     while True:
-        todos_watch, erros_varredura_watch = listar_audio_com_erros(pasta)
-        atuais: dict[str, tuple[float, int]] = {}
-        for caminho in todos_watch:
-            try:
-                info = os.stat(caminho)
-            except OSError:
-                continue
-            atuais[caminho] = (info.st_mtime, info.st_size)
+        todos_watch, erros_varredura_watch = await em_fio(listar_audio_com_erros, pasta)
+
+        def _assinaturas(
+            caminhos: list[str] = todos_watch,
+        ) -> dict[str, tuple[float, int]]:
+            atuais_local: dict[str, tuple[float, int]] = {}
+            for caminho in caminhos:
+                try:
+                    info = os.stat(caminho)
+                except OSError:
+                    continue
+                atuais_local[caminho] = (info.st_mtime, info.st_size)
+            return atuais_local
+
+        atuais = await em_fio(_assinaturas)
         agora = time.monotonic()
         candidatos = [
             caminho
@@ -8670,11 +8987,14 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             if not dry_watch:
                 from deezer_dl.biblioteca import desfazer as _desfazer_watch
 
-                snapshot_watch = _desfazer_watch.snapshot_arquivos(alvos)
-                fechar_watch = _desfazer_watch.registrar_fechamento(
-                    _diario_undo(args, "lyrics"), pasta, snapshot_watch
+                snapshot_watch = await em_fio(_desfazer_watch.snapshot_arquivos, alvos)
+                fechar_watch = await em_fio(
+                    _desfazer_watch.registrar_fechamento,
+                    _diario_undo(args, "lyrics"),
+                    pasta,
+                    snapshot_watch,
                 )
-            resultados = _paralelo_limite(
+            resultados = await _paralelo_limite_async(
                 alvos,
                 lambda caminho: (
                     caminho,
@@ -8690,8 +9010,9 @@ def _cmd_watch(args: argparse.Namespace) -> int:
             )
             if fechar_watch is not None:
                 # Parcial também gravou: entra no diário p/ --undo (devin #45).
-                undo_watch = fechar_watch(
-                    apenas={c for c, estado, _f in resultados if estado in ("gravada", "parcial")}
+                undo_watch = await em_fio(
+                    fechar_watch,
+                    apenas={c for c, estado, _f in resultados if estado in ("gravada", "parcial")},
                 )
             posicoes_watch = {c: i + 1 for i, c in enumerate(todos_watch)}
             largura_watch = max(2, len(str(len(todos_watch) or 1)))
@@ -8711,7 +9032,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                     # (``BILINGUAL · sincronizadas · via X``), não a
                     # origem longa do COMMENT nem só o provedor.
                     detalhe = (
-                        _meta_letra_arquivo(settings, caminho, fonte)
+                        await em_fio(_meta_letra_arquivo, settings, caminho, fonte)
                         or _meta_letra_retroativa(settings, fonte)
                         or fonte
                         if estado in ("gravada", "existente")
@@ -8781,10 +9102,11 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         if getattr(args, "uma_vez", False) or dry_watch:
             return codigo_watch
         _linha(f"Watch: observando {destino_curto(pasta)} a cada {intervalo:g}s (Ctrl+C para parar)")
-        time.sleep(max(0.1, intervalo))
+        await asyncio.sleep(max(0.1, intervalo))
 
 
-def _filtrar_importacao(
+@fronteira_comando
+async def _filtrar_importacao(
     cliente: ClienteDeezer, settings: settings_mod.Settings, faixas: list[Faixa]
 ) -> tuple[list[Faixa], int]:
     """Filtros do perfil na importação, igual ao ``dl`` de faixa.
@@ -8808,7 +9130,7 @@ def _filtrar_importacao(
                     pass
                 return faixa
 
-            _paralelo_limite(sem_data, _enriquecer_data, settings.max_workers)
+            await _paralelo_limite_async(sem_data, _enriquecer_data, settings.max_workers)
         mantidas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
     else:
         mantidas = list(faixas)
@@ -8823,12 +9145,13 @@ def _filtrar_importacao(
                     pass
                 return faixa
 
-            _paralelo_limite(sem_gravadora, _enriquecer_gravadora, settings.max_workers)
+            await _paralelo_limite_async(sem_gravadora, _enriquecer_gravadora, settings.max_workers)
         mantidas = [f for f in mantidas if _gravadora_confere(f.gravadora, settings)]
     return mantidas, len(faixas) - len(mantidas)
 
 
-def _cmd_import_playlist(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_import_playlist(args: argparse.Namespace) -> int:
     """Importa TXT/CSV/JSON/manifesto v1 p/ a pasta da playlist.
 
     Matching igual aos irmãos: ID do Deezer direto, ISRC exato,
@@ -8845,15 +9168,15 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
     from deezer_dl.ui import retroativos as _retro
 
     caminho = os.path.expanduser(args.arquivo)
-    leitura = col.ler_playlist_import(caminho)
+    leitura = await chamar(col.ler_playlist_import_async, caminho)
     nome = (getattr(args, "name", "") or "").strip() or leitura.nome
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
-    cliente = _cliente(args, settings)
+    cliente = await em_fio(_cliente, args, settings)
     atalho = _eh_atalho(args)
     dry_run = bool(getattr(args, "dry_run", False))
     auto = bool(getattr(args, "auto", False))
-    plano_previa = planejar_playlist(settings, cliente, nome, [], colecao_completa=[])
+    plano_previa = await em_fio(planejar_playlist, settings, cliente, nome, [], colecao_completa=[])
     if not atalho:
         _resolver_ui_layout(args, settings)
         ap = _apresentacao(settings)
@@ -8880,7 +9203,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         if linhas_menu:
             while True:
                 try:
-                    escolha = input("Escolha (0-1): ").strip()
+                    escolha = (await perguntar("Escolha (0-1): ")).strip()
                 except (EOFError, KeyboardInterrupt):
                     escolha = "0"
                 if escolha in ("0", "1"):
@@ -8889,9 +9212,15 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
             if escolha == "0":
                 _linha("import-playlist: cancelado; nada baixado")
                 return 0
-    matches: list[col.MatchImport] = []
+    # Matching em paralelo limitado (rede síncrona em fio), ordem
+    # da origem preservada; dúvida pergunta depois, na ordem.
+    matches = await mapa_limitado(
+        list(enumerate(leitura.entradas, 1)),
+        lambda par: chamar(col.casar_entrada_async, cliente, par[1], par[0]),
+        settings.max_workers,
+    )
     for posicao, entrada in enumerate(leitura.entradas, 1):
-        match = col.casar_entrada(cliente, entrada, posicao)
+        match = matches[posicao - 1]
         if match.via == "duvida":
             if auto:
                 match.via = "fuzzy"
@@ -8901,7 +9230,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
                     f"Dúvida ({match.score * 100:.0f}%): {entrada.nome()} → {match.nome_resultado()}"
                 )
                 try:
-                    resposta = input("Baixar esta faixa mesmo assim? [s/N]: ").strip().lower()
+                    resposta = (await perguntar("Baixar esta faixa mesmo assim? [s/N]: ")).strip().lower()
                 except (EOFError, KeyboardInterrupt):
                     resposta = ""
                 match.via = "fuzzy" if resposta in ("s", "sim", "y", "yes") else "sem-match"
@@ -8911,7 +9240,6 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
                 # Sem terminal/Atalho/dry-run: dúvida não baixa em
                 # silêncio; --auto é quem aceita 60-75%.
                 match.via = "duvida"
-        matches.append(match)
     casadas = [m for m in matches if m.casada and m.via != "duvida"]
     duvidas = [m for m in matches if m.via == "duvida"]
     sem_match = [m for m in matches if not m.casada]
@@ -8978,21 +9306,19 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
     if dry_run:
         # Prévia honesta: blacklist/filtros do perfil entram na
         # conta e dúvida/sem-match não viram sucesso.
-        faixas_previa: list[Faixa] = []
-        indisponiveis_previa = 0
-        for match in casadas:
-            faixa_previa = match.faixa
-            if faixa_previa is None:
-                try:
-                    faixa_previa = cliente.faixa(match.deezer_id())
-                except Exception:
-                    faixa_previa = None
-            if faixa_previa is not None:
-                faixas_previa.append(faixa_previa)
-            else:
-                indisponiveis_previa += 1
-        mantidas_previa = _filtrar_blacklist(args, settings, faixas_previa)
-        mantidas_previa, _cortadas = _filtrar_importacao(cliente, settings, mantidas_previa)
+        def _faixa_previa(match: col.MatchImport) -> Faixa | None:
+            if match.faixa is not None:
+                return match.faixa
+            try:
+                return cliente.faixa(match.deezer_id())
+            except Exception:
+                return None
+
+        buscadas_previa = await _paralelo_limite_async(casadas, _faixa_previa, settings.max_workers)
+        faixas_previa = [f for f in buscadas_previa if f is not None]
+        indisponiveis_previa = len(buscadas_previa) - len(faixas_previa)
+        mantidas_previa = await _filtrar_blacklist_async(args, settings, faixas_previa)
+        mantidas_previa, _cortadas = await chamar(_filtrar_importacao, cliente, settings, mantidas_previa)
         filtradas_previa = len(faixas_previa) - len(mantidas_previa)
         mantidas_total = len(mantidas_previa) + indisponiveis_previa
         if filtradas_previa:
@@ -9027,7 +9353,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         except Exception as exc:
             return exc
 
-    buscadas = _paralelo_limite(casadas, _faixa_import, settings.max_workers)
+    buscadas = await _paralelo_limite_async(casadas, _faixa_import, settings.max_workers)
     faixas: list[Faixa] = []
     ids_vistos: set[str] = set()
     codigos_import: list[int] = []
@@ -9051,7 +9377,7 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
         faixas.append(buscada)
     if not faixas:
         return 1
-    faixas, cortadas_filtro = _filtrar_importacao(cliente, settings, faixas)
+    faixas, cortadas_filtro = await chamar(_filtrar_importacao, cliente, settings, faixas)
     if cortadas_filtro:
         motivo_filtro = (
             "albums_only ligado: faixa avulsa recusada"
@@ -9066,16 +9392,17 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
     if not faixas:
         return _combinar_codigos(*codigos_import) or 3
     antes_blacklist = len(faixas)
-    faixas = _filtrar_blacklist(args, settings, faixas)
+    faixas = await _filtrar_blacklist_async(args, settings, faixas)
     if len(faixas) < antes_blacklist:
         codigos_import.append(3)
     if not faixas:
         if atalho:
             atalho_mod.registrar_aviso(nome, "todas as faixas na blacklist")
         return _combinar_codigos(*codigos_import) or 3
-    plano = planejar_playlist(settings, cliente, nome, faixas, colecao_completa=faixas)
+    plano = await em_fio(planejar_playlist, settings, cliente, nome, faixas, colecao_completa=faixas)
     codigos_import.append(
-        _executar_plano(
+        await chamar(
+            _executar_plano,
             args,
             settings,
             cliente,
@@ -9092,7 +9419,8 @@ def _cmd_import_playlist(args: argparse.Namespace) -> int:
     return _combinar_codigos(*codigos_import)
 
 
-def _cmd_export_playlist(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_export_playlist(args: argparse.Namespace) -> int:
     """Manifesto Ultra Playlist v1 (igual qobuz/tidal), só metadados.
 
     ``--force`` sobrescreve o manifesto atual sem prompt e repetir
@@ -9126,17 +9454,18 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
                 "album": str(item.get("album") or ""),
                 "isrc": str(item.get("isrc") or ""),
             }
-            for item in indice_local(pasta)
+            for item in await em_fio(indice_local, pasta)
             if not _arquivada(item)
         ]
     else:
-        settings = _settings(args)
-        ref = resolver_referencia(args.alvo, proxy=settings.proxy)
+        settings = await em_fio(_settings, args)
+        ref = await resolver_referencia_async(args.alvo, proxy=settings.proxy)
         if ref.tipo != "playlist":
             raise DeezerUltraError(
                 f"export-playlist pede URL de playlist ou pasta local (veio {ref.tipo or 'id sem tipo'})"
             )
-        playlist = _cliente(args, settings).playlist(ref.id)
+        cliente_export = await em_fio(_cliente, args, settings)
+        playlist = await em_fio(cliente_export.playlist, ref.id)
         nome = playlist.titulo
         faixas = [
             {"title": f.titulo, "artist": f.artista, "album": f.album, "isrc": f.isrc}
@@ -9155,21 +9484,26 @@ def _cmd_export_playlist(args: argparse.Namespace) -> int:
             f"p/ {destino}; nada gravado"
         )
         return 0
-    col.gravar_manifesto(destino, payload, force=bool(getattr(args, "force", False)))
+    await chamar(col.gravar_manifesto_async, destino, payload, force=bool(getattr(args, "force", False)))
     _linha(f"export-playlist: {len(payload['tracks'])} faixa(s) em {destino}")
     return 0
 
 
-def _cmd_hooks(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_hooks(args: argparse.Namespace) -> int:
     """Eventos/hooks configurados, sem executar nada (paridade irmãos).
 
     Segredo nunca aparece: webhook/ntfy mostram só ligado/desligado
     (o tópico/URL pode carregar token).
     """
-    settings = _settings(args)
+    settings = await em_fio(_settings, args)
     _resolver_ui_layout(args, settings)
-    cfg, avisos = automacao_mod.carregar(
-        settings, args, segredos_ini=settings_mod.ler_segredos_automacao(_pasta_perfil(args))
+    cfg, avisos = await em_fio(
+        lambda: automacao_mod.carregar(
+            settings,
+            args,
+            segredos_ini=settings_mod.ler_segredos_automacao(_pasta_perfil(args)),
+        )
     )
     ap = _apresentacao(settings)
     pares = [
@@ -9228,7 +9562,8 @@ def _cmd_hooks(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_update(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_update(args: argparse.Namespace) -> int:
     """Verifica/aplica conforme a origem; --force aplica sem prompt.
 
     pip: ``pip install -U`` quando há versão nova. Clone/editável:
@@ -9236,44 +9571,32 @@ def _cmd_update(args: argparse.Namespace) -> int:
     sem versão nova no PyPI -- o clone anda pelo git. ``--check`` só
     verifica (10 se houver nova); ``--dry-run`` é prévia do comando.
     """
-    import subprocess
     import urllib.error
     import urllib.request
 
     from deezer_dl.configuracao.origem import comando_atualizacao, origem_instalacao
     from deezer_dl.ui.home import _versao_maior
 
-    origem = origem_instalacao()
+    origem = await em_fio(origem_instalacao)
     comando = comando_atualizacao(origem)
     aplicar = bool(getattr(args, "yes", False) or getattr(args, "force", False))
     dry = bool(getattr(args, "dry_run", False))
     verificar = bool(getattr(args, "check", False))
 
-    def _aplicar_clone() -> tuple[int, str]:
+    async def _aplicar_clone() -> tuple[int, str]:
         if not origem.raiz:
             raise DeezerUltraError(
                 "clone/editável sem raiz identificada: update não roda git no diretório atual; "
                 "atualize manualmente na pasta do clone"
             )
-        sujo = subprocess.run(
-            ["git", "-C", origem.raiz, "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
-        if sujo.stdout.strip():
+        sujo = await executar_subprocesso(["git", "-C", origem.raiz, "status", "--porcelain"], timeout=30)
+        if sujo.stdout.decode("utf-8", "replace").strip():
             raise DeezerUltraError("clone com alterações locais: git pull não executado")
-        processo = subprocess.run(
-            ["git", "-C", origem.raiz, "pull", "--ff-only"],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            check=False,
-        )
-        return processo.returncode, (processo.stdout or processo.stderr or "").strip()[-300:]
+        processo = await executar_subprocesso(["git", "-C", origem.raiz, "pull", "--ff-only"], timeout=300)
+        saida = processo.stdout.decode("utf-8", "replace") or processo.stderr.decode("utf-8", "replace")
+        return processo.returncode, saida.strip()[-300:]
 
-    def _emitir(ultima: str | None, nova: bool, estado: str, codigo: int, resultado: str) -> int:
+    async def _emitir(ultima: str | None, nova: bool, estado: str, codigo: int, resultado: str) -> int:
         if args.json:
             print(
                 json.dumps(
@@ -9293,7 +9616,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
                 )
             )
         else:
-            settings_up = _settings(args)
+            settings_up = await em_fio(_settings, args)
             ap_up = _apresentacao(settings_up)
             from deezer_dl.ui import retroativos as _retro
 
@@ -9328,10 +9651,14 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
     ultima: str | None = ""
     estado = ""
-    try:
+
+    def _consultar_pypi() -> str:
         with urllib.request.urlopen("https://pypi.org/pypi/deezer-dl-ultra/json", timeout=5) as resposta:
             dados = json.load(resposta)
-        ultima = str(dados.get("info", {}).get("version", ""))
+        return str(dados.get("info", {}).get("version", ""))
+
+    try:
+        ultima = await em_fio(_consultar_pypi)
     except urllib.error.HTTPError as exc:
         if exc.code != 404:
             raise DeezerUltraError(f"não foi possível verificar atualização: HTTP {exc.code}") from exc
@@ -9349,23 +9676,22 @@ def _cmd_update(args: argparse.Namespace) -> int:
     resultado_aplicacao = ""
     if aplicar and not dry and not verificar:
         if origem.editavel_ou_clone:
-            codigo_aplicacao, resultado_aplicacao = _aplicar_clone()
+            codigo_aplicacao, resultado_aplicacao = await _aplicar_clone()
             estado = "clone atualizado pelo git" if codigo_aplicacao == 0 else "git pull falhou"
         elif nova:
-            processo = subprocess.run(
+            processo = await executar_subprocesso(
                 [sys.executable, "-m", "pip", "install", "-U", "deezer-dl-ultra"],
-                capture_output=True,
-                text=True,
                 timeout=600,
-                check=False,
             )
             codigo_aplicacao = processo.returncode
-            resultado_aplicacao = (processo.stdout or processo.stderr or "").strip()[-300:]
+            resultado_aplicacao = (
+                processo.stdout.decode("utf-8", "replace") or processo.stderr.decode("utf-8", "replace")
+            ).strip()[-300:]
             estado = "atualizado pelo pip" if codigo_aplicacao == 0 else "pip falhou"
         elif ultima is None:
             estado = "ainda não publicado no PyPI; nada p/ aplicar pelo pip"
-            return _emitir(ultima, nova, estado, 1, "")
-    return _emitir(ultima, nova, estado, codigo_aplicacao, resultado_aplicacao)
+            return await _emitir(ultima, nova, estado, 1, "")
+    return await _emitir(ultima, nova, estado, codigo_aplicacao, resultado_aplicacao)
 
 
 _ACOES_LIBRARY = (
@@ -10499,7 +10825,7 @@ def _rotulo_truncado(total: int, examinados: int, limite: int | None) -> str:
     return f"{examinados} de {total}"
 
 
-def _cmd_library_catalogo(
+def _cmd_library_catalogo_corpo(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
     pasta: str,
@@ -10726,7 +11052,29 @@ def _cmd_library_catalogo(
     )
 
 
-def _cmd_local(args: argparse.Namespace) -> int:
+@fronteira_comando
+async def _cmd_library_catalogo(
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    pasta: str,
+    ap: Apresentacao,
+    *,
+    trabalhadores: int,
+    limite_local: int | None,
+) -> int:
+    """Fronteira async do catálogo local: corpo (disco/scan) em fio."""
+    return await em_fio(
+        _cmd_library_catalogo_corpo,
+        args,
+        settings,
+        pasta,
+        ap,
+        trabalhadores=trabalhadores,
+        limite_local=limite_local,
+    )
+
+
+def _cmd_local_corpo(args: argparse.Namespace) -> int:
     if args.comando == "tags" and (getattr(args, "suggest_names", False) or getattr(args, "report", "")):
         # Só leitura desde o início: nem config/checkpoint grava.
         args.dry_run = True
@@ -14313,12 +14661,51 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
             _erro(f"uso: config {acao} aceita um destino só")
 
 
-def _main_interno(argv: list[str] | None = None) -> int:
+@fronteira_comando
+async def _cmd_local(args: argparse.Namespace) -> int:
+    """Comandos locais/retroativos na fronteira async.
+
+    O corpo retroativo é sequencial por desenho (ordem, índices
+    ``[03/16]``, progresso/checkpoint, resumo/JSON/quiet) e já
+    paraleliza por arquivo com ``workers``/``_paralelo_limite``
+    dentro das operações; ele roda em fio p/ não bloquear o laço,
+    sem mudar tela nem ordem. O navegador do ``inspect``
+    interativo (prompt_toolkit, laço próprio) roda fora do laço
+    antes, e o cancelamento mantém ``Inspect: cancelado``/0.
+    """
+    if (
+        args.comando == "inspect"
+        and not getattr(args, "json", False)
+        and not getattr(args, "resumo", False)
+        and not getattr(args, "auditar", False)
+        and not getattr(args, "comparar", False)
+        and not getattr(args, "abrir", "")
+        and not getattr(args, "comparar_com", "")
+    ):
+        from deezer_dl.cli.busca import eh_interativo
+
+        alvo_inspect = os.path.expanduser(getattr(args, "pasta", "") or "")
+        if eh_interativo() and (not alvo_inspect or os.path.isdir(alvo_inspect)):
+            from deezer_dl.cli import navegador as navegador_mod
+
+            settings = await em_fio(_settings, args)
+            _resolver_ui_layout(args, settings)
+            inicial = alvo_inspect or navegador_mod.pasta_inicial_inspect(settings.directory)
+            escolhido = await chamar(navegador_mod.navegar_async, inicial, accent=settings.accent_color)
+            if not escolhido:
+                _linha("Inspect: cancelado")
+                return 0
+            args.pasta = escolhido
+    return await em_fio(_cmd_local_corpo, args)
+
+
+@fronteira_comando
+async def _main_interno(argv: list[str] | None = None) -> int:
     bruto = list(sys.argv[1:] if argv is None else argv)
     atalho_json = "--atalho-json" in bruto
     if "--atalho" in bruto or atalho_json:
         os.environ["DEEZER_DL_ATALHO"] = "1"
-    ajuda = _interceptar_ajuda(bruto)
+    ajuda = await em_fio(_interceptar_ajuda, bruto)  # disco/probe fora do laço
     if ajuda is not None:
         return ajuda
     parser = _parser()
@@ -14371,13 +14758,13 @@ def _main_interno(argv: list[str] | None = None) -> int:
         return 2
     try:
         if args.reset:
-            return assistente.executar(_pasta_perfil(args), reiniciar=True)
+            return await chamar(assistente.executar_async, _pasta_perfil(args), reiniciar=True)
         if getattr(args, "purge", False):
             destino = os.path.join(
                 _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "catalogo-local.json"
             )
             if os.path.isfile(destino):
-                os.remove(destino)
+                await em_fio(os.remove, destino)
                 _linha(
                     f"Purge: índice local apagado ({destino_curto(destino)}); rode dzdl sync-db p/ recriar"
                 )
@@ -14386,15 +14773,15 @@ def _main_interno(argv: list[str] | None = None) -> int:
             return 0
         if args.show_config:
             args.acao, args.chave, args.valor, args.json = "show", "", "", False
-            return _cmd_config(args)
+            return await chamar(_cmd_config, args)
         if args.sync_db is not None:
             args.comando, args.pasta = "sync-db", args.sync_db
             args.dry_run, args.json = False, False
-            return _cmd_local(args)
+            return await chamar(_cmd_local, args)
         if args.find_duplicates is not None:
             args.comando, args.pasta = "duplicates", args.find_duplicates
             args.dry_run, args.json, args.por_isrc = False, False, False
-            return _cmd_local(args)
+            return await chamar(_cmd_local, args)
         if args.watch is not None:
             args.comando, args.alvo = "watch", args.watch
             args.every, args.intervalo, args.uma_vez, args.force = None, 5.0, False, False
@@ -14402,10 +14789,10 @@ def _main_interno(argv: list[str] | None = None) -> int:
             comando = "watch"
         if not args.comando:
             config_existe = os.path.isfile(settings_mod.caminho_config(_pasta_perfil(args)))
-            incompleto = bool(config_existe and _settings(args).assistente_incompleto)
+            incompleto = bool(config_existe and (await em_fio(_settings, args)).assistente_incompleto)
             if (not config_existe or incompleto) and sys.stdin.isatty() and sys.stdout.isatty():
-                return assistente.executar(_pasta_perfil(args))
-            settings = _settings(args)
+                return await chamar(assistente.executar_async, _pasta_perfil(args))
+            settings = await em_fio(_settings, args)
             _resolver_ui_layout(args, settings)
             esperar_update = probe_update()
             if quiet_ativo():
@@ -14415,26 +14802,26 @@ def _main_interno(argv: list[str] | None = None) -> int:
                     settings.accent_color,
                     ui_density=settings.ui_density,
                     layout=settings.interactive_layout,
-                    logado=auth.tem_login(_pasta_perfil(args)),
+                    logado=await em_fio(auth.tem_login, _pasta_perfil(args)),
                     pasta=settings.directory,
                     qualidade=f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
-                    nova_versao=esperar_update(),
+                    nova_versao=await em_fio(esperar_update),
                 )
             )
             return 0
         if comando == "dl":
-            _gatilho_lixeira(args)
-            return _cmd_dl(args)
+            await _gatilho_lixeira_async(args)
+            return await chamar(_cmd_dl, args)
         if comando == "config":
-            return _cmd_config(args)
+            return await chamar(_cmd_config, args)
         if comando == "doctor":
-            return _cmd_doctor(args)
+            return await chamar(_cmd_doctor, args)
         if comando == "login":
-            return _cmd_login(args)
+            return await chamar(_cmd_login, args)
         if comando == "auth":
-            return _cmd_auth(args)
+            return await chamar(_cmd_auth, args)
         if comando == "logout":
-            if auth.tem_login(_pasta_perfil(args)) and not (
+            if await em_fio(auth.tem_login, _pasta_perfil(args)) and not (
                 getattr(args, "yes", False) or getattr(args, "force", False)
             ):
                 if not _terminal_interativo():
@@ -14443,19 +14830,19 @@ def _main_interno(argv: list[str] | None = None) -> int:
                         erro=True,
                     )
                     return 1
-                resposta = input(_prompt_texto("Apagar a sessão guardada? [s/N]")).strip().lower()
+                resposta = (await perguntar(_prompt_texto("Apagar a sessão guardada? [s/N]"))).strip().lower()
                 if resposta not in ("s", "sim", "y", "yes"):
                     _linha("Logout: cancelado; sessão mantida")
                     return 0
             _linha(
                 "Logout: sessão removida"
-                if auth.logout(_pasta_perfil(args))
+                if await em_fio(auth.logout, _pasta_perfil(args))
                 else "Logout: sem sessão guardada"
             )
             return 0
         if comando == "retry":
-            _gatilho_lixeira(args)
-            return _cmd_retry(args)
+            await _gatilho_lixeira_async(args)
+            return await chamar(_cmd_retry, args)
         if comando in (
             "stats",
             "library",
@@ -14470,34 +14857,34 @@ def _main_interno(argv: list[str] | None = None) -> int:
             "retry",
             "sync-db",
         ):
-            return _cmd_local(args)
+            return await chamar(_cmd_local, args)
         if comando == "fila":
             if getattr(args, "acao", "") in ("baixar", "retry"):
-                _gatilho_lixeira(args)
-            return _cmd_fila(args)
+                await _gatilho_lixeira_async(args)
+            return await chamar(_cmd_fila, args)
         if comando == "import-playlist":
-            return _cmd_import_playlist(args)
+            return await chamar(_cmd_import_playlist, args)
         if comando == "export-playlist":
-            return _cmd_export_playlist(args)
+            return await chamar(_cmd_export_playlist, args)
         if comando == "hooks":
-            return _cmd_hooks(args)
+            return await chamar(_cmd_hooks, args)
         if comando == "update":
-            return _cmd_update(args)
+            return await chamar(_cmd_update, args)
         if comando == "search":
-            return _cmd_search(args)
+            return await chamar(_cmd_search, args)
         if comando == "lucky":
-            return _cmd_lucky(args)
+            return await chamar(_cmd_lucky, args)
         if comando == "sync-playlist":
-            return _cmd_sync_playlist(args)
+            return await chamar(_cmd_sync_playlist, args)
         if comando == "sync-favorites":
-            return _cmd_favoritos(args)
+            return await chamar(_cmd_favoritos, args)
         if comando == "watch":
-            return _cmd_watch(args)
+            return await chamar(_cmd_watch, args)
         if comando == "completion":
-            return _cmd_completion(args)
+            return await chamar(_cmd_completion, args)
         if comando == "adicionar":
             args.acao = "adicionar"
-            return _cmd_fila(args)
+            return await chamar(_cmd_fila, args)
         if comando == "atalho":
             _linha("Atalho: iOS (a-Shell, Long Command)")
             _linha("dzdl adicionar --atalho <url> (confirma com Artista — Título)", recuo=2)
@@ -14508,9 +14895,9 @@ def _main_interno(argv: list[str] | None = None) -> int:
             _linha("Resumo: no fim sai só o total, em texto puro.")
             return 0
         if comando == "perfis":
-            return _cmd_perfis(args)
+            return await chamar(_cmd_perfis, args)
         if comando == "perfil":
-            return _cmd_perfil(args)
+            return await chamar(_cmd_perfil, args)
         raise DeezerUltraError(f"comando desconhecido: {comando}")
     except KeyboardInterrupt:
         return 130
@@ -14716,11 +15103,17 @@ def main(argv: list[str] | None = None) -> int:
         # Resumo/anel são da rodada deste comando, nunca de comando
         # anterior no mesmo processo (testes, delegação).
         atalho_mod.reiniciar()
-    try:
-        codigo = _main_interno(bruto)
-    finally:
-        # --on-finish/ntfy/rescan: uma vez só, no fim da sessão.
-        _fechar_sessao_automacao(True)
+
+    async def _na_borda() -> int:
+        try:
+            return await chamar(_main_interno, bruto)
+        finally:
+            # --on-finish/ntfy/rescan: uma vez só, no fim da sessão,
+            # ainda dentro do laço (hooks async sem bloquear).
+            await asyncio.shield(_fechar_sessao_automacao_async(True))
+
+    # Único asyncio.run do caminho principal: a borda da CLI.
+    codigo = rodar_na_borda(_na_borda())
     if atalho:
         # Resumo total só em comando de download; adicionar/listar/
         # config já imprimiram a confirmação em texto puro e um

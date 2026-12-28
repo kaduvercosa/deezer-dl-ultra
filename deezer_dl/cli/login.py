@@ -347,6 +347,20 @@ def abrir_login_deezer() -> bool:
         return False
 
 
+async def abrir_login_deezer_async() -> bool:
+    """``abrir_login_deezer`` sem bloquear o laço.
+
+    No a-Shell, ``openurl`` é comando nativo que só existe pelo
+    ``subprocess.run`` interceptado (não há exec no iOS): roda o
+    mesmo caminho síncrono no pool ``disco``. Fora do iOS,
+    ``webbrowser.open`` também vai para o pool -- abrir navegador
+    pode demorar e não é trabalho do laço.
+    """
+    from deezer_dl.nucleo.executores import rodar
+
+    return bool(await rodar("disco", abrir_login_deezer))
+
+
 def instrucoes_oauth(ashell: bool = False) -> list[str]:
     if ashell:
         return [
@@ -589,3 +603,52 @@ def executar_login(
     sessao = _validar_e_guardar(token, app_id, pasta, "oauth")
     emitir_linha(f"Login: guardado para {sessao.nome or sessao.usuario_id}", accent)
     return True, app_id
+
+
+# --- fronteira async: leitura oculta/fluxo fora do laço -----------
+# ARL/OAuth/Playwright/página local são fluxos bloqueantes por
+# desenho (termios cru, sync API, servidor local): a corrotina
+# espera em fio isolado, sem tocar no mecanismo do dono nem
+# ocupar pool limitado com espera de gente.
+
+
+async def oculto_padrao_async(prompt: str) -> str:
+    """Leitura oculta fora do laço (termios/getpass em fio)."""
+    from deezer_dl.nucleo.executores import rodar_isolado
+
+    return await rodar_isolado(oculto_padrao, prompt)
+
+
+async def executar_login_async(
+    pasta: str | None = None,
+    *,
+    accent: str = "",
+    app_id_atual: str = "",
+    permitir_pular: bool = False,
+    confirmar_troca: bool = True,
+    metodo: str = "arl",
+    navegador: str = "auto",
+    porta: int = 11113,
+    abrir_navegador: bool = True,
+    perguntar: Perguntar | None = None,
+    oculto: Oculto | None = None,
+    abrir_url: Callable[[], bool] | None = None,
+) -> tuple[bool, str]:
+    """``executar_login`` fora do laço, fluxo e telas idênticos."""
+    from deezer_dl.nucleo.executores import rodar_isolado
+
+    return await rodar_isolado(
+        executar_login,
+        pasta,
+        accent=accent,
+        app_id_atual=app_id_atual,
+        permitir_pular=permitir_pular,
+        confirmar_troca=confirmar_troca,
+        metodo=metodo,
+        navegador=navegador,
+        porta=porta,
+        abrir_navegador=abrir_navegador,
+        perguntar=perguntar,
+        oculto=oculto,
+        abrir_url=abrir_url,
+    )

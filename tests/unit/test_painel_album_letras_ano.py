@@ -296,12 +296,12 @@ def test_every_limpa_cache_catalogo_entre_rodadas(monkeypatch):
 
     dormidas = {"n": 0}
 
-    def dormir(segundos):
+    async def dormir(segundos):
         dormidas["n"] += 1
         if dormidas["n"] > 1:
             raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli.time, "sleep", dormir)
+    monkeypatch.setattr(cli.asyncio, "sleep", dormir)
     try:
         cli._repetir_every(args, "sync-playlist", executar)
     except KeyboardInterrupt:

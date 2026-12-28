@@ -15,7 +15,6 @@ import html
 import json
 import os
 import re
-import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -26,6 +25,7 @@ from deezer_dl.biblioteca.local import (
     gravar_json_atomico,
     pendencias_retry,
 )
+from deezer_dl.nucleo.executores import executar_sync, rodar
 
 _PASTAS_ARQUIVADAS = {"_duplicatas", "_removidas", "_quarentena"}
 
@@ -301,19 +301,23 @@ def relatorio_review_csv(dados: dict[str, Any]) -> str:
 # -- relatórios do download -------------------------------------------------
 
 
-def gravar_relatorios_download(
+async def gravar_relatorios_download_async(
     settings: Any,
     plano: Any,
     resultados: list[Any],
     *,
     titulo: str,
     subtitulo: str = "",
+    prazo_s: float = 30.0,
 ) -> str:
     """``.report.json`` + ``report.html`` na pasta e índice da coleção.
 
     Mesmo formato do núcleo que o qobuz grava. Extra: qualquer falha
     vira aviso conciso devolvido, nunca muda o resultado do download.
-    ``no_database`` desliga só o ``collection_index.jsonl``.
+    ``no_database`` desliga só o ``collection_index.jsonl``. O teto
+    de parede vale para o relatório inteiro: relatório pendurado
+    não segura o lote (antes só o chamador async tinha teto, via
+    ``join`` de fio próprio).
     """
     if not resultados or not plano.pasta:
         return ""
@@ -401,36 +405,62 @@ def gravar_relatorios_download(
             )
             await _rel.finalize_report(plano.pasta, completo=completo)
 
+        def _fechar() -> None:
+            # Leitura/render/escrita do HTML e índice são disco:
+            # fora do laço, no pool dedicado, contexto preservado.
+            report = _rel.ler_relatorio(os.path.join(plano.pasta, _rel.REPORT_FILENAME))
+            if report:
+                with open(os.path.join(plano.pasta, "report.html"), "w", encoding="utf-8") as fh:
+                    fh.write(renderizar_html(report))
+            if not getattr(settings, "no_database", False) and tipo == "album" and primeira is not None:
+                qualidade = next((r.qualidade_real for r in resultados if r.qualidade_real), "")
+                formato = qualidade.split()[0] if qualidade else ""
+                _rel.generate_index_entry(
+                    os.path.join(settings.directory, "collection_index.jsonl"),
+                    primeira.album_id or "",
+                    titulo_colecao,
+                    artista_colecao,
+                    plano.pasta,
+                    formato,
+                    None,
+                    None,
+                    primeira.data or (str(primeira.ano) if primeira.ano else ""),
+                    f"https://www.deezer.com/album/{primeira.album_id}" if primeira.album_id else "",
+                )
+
+        async def _tudo() -> None:
+            await _gravar()
+            await rodar("disco", _fechar)
+
         try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            asyncio.run(_gravar())
-        else:  # chamador async: fio próprio com laço próprio
-            fio = threading.Thread(target=lambda: asyncio.run(_gravar()), daemon=True)
-            fio.start()
-            fio.join(timeout=30)
-        report = _rel.ler_relatorio(os.path.join(plano.pasta, _rel.REPORT_FILENAME))
-        if report:
-            with open(os.path.join(plano.pasta, "report.html"), "w", encoding="utf-8") as fh:
-                fh.write(renderizar_html(report))
-        if not getattr(settings, "no_database", False) and tipo == "album" and primeira is not None:
-            qualidade = next((r.qualidade_real for r in resultados if r.qualidade_real), "")
-            formato = qualidade.split()[0] if qualidade else ""
-            _rel.generate_index_entry(
-                os.path.join(settings.directory, "collection_index.jsonl"),
-                primeira.album_id or "",
-                titulo_colecao,
-                artista_colecao,
-                plano.pasta,
-                formato,
-                None,
-                None,
-                primeira.data or (str(primeira.ano) if primeira.ano else ""),
-                f"https://www.deezer.com/album/{primeira.album_id}" if primeira.album_id else "",
-            )
+            await asyncio.wait_for(_tudo(), timeout=max(0.0, float(prazo_s)))
+        except (asyncio.TimeoutError, TimeoutError):
+            return f"relatório do download não gravado: passou do prazo ({prazo_s:g}s)"
         return ""
     except Exception as exc:  # relatório é extra
         return f"relatório do download não gravado: {exc}"
+
+
+def gravar_relatorios_download(
+    settings: Any,
+    plano: Any,
+    resultados: list[Any],
+    *,
+    titulo: str,
+    subtitulo: str = "",
+) -> str:
+    """Ponte síncrona de :func:`gravar_relatorios_download_async`.
+
+    Sem laço rodando, ``asyncio.run``; com laço rodando (chamador
+    async chamando a API legada), fio daemon com laço próprio via
+    ``executar_sync`` -- nunca bloqueia nem reentra no laço de
+    quem chama, e o contexto é preservado nos dois caminhos.
+    """
+    return executar_sync(
+        lambda: gravar_relatorios_download_async(
+            settings, plano, resultados, titulo=titulo, subtitulo=subtitulo
+        )
+    )
 
 
 __all__ = [
@@ -438,6 +468,7 @@ __all__ = [
     "estado_checklist",
     "exportar_checklist",
     "gravar_relatorios_download",
+    "gravar_relatorios_download_async",
     "importar_checklist",
     "ler_historico",
     "pendencias_retry",
