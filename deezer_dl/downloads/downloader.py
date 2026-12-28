@@ -3598,10 +3598,20 @@ async def baixar_plano(
                 pass
         if tarefa_demora is not None:
             tarefa_demora.cancel()
+            tarefa_atual = asyncio.current_task()
+            # ``cancelling()`` é 3.11+; no 3.10 o Ctrl+C chega
+            # como KeyboardInterrupt pelo manipulador, não aqui.
+            contar_cancelamentos = getattr(tarefa_atual, "cancelling", None)
+            cancelamentos_antes = contar_cancelamentos() if contar_cancelamentos else 0
             try:
                 await tarefa_demora
             except asyncio.CancelledError:
-                pass
+                # Só o cancelamento do próprio tick é esperado;
+                # Ctrl+C novo nesta espera propaga (devin PR #53:
+                # suprimir devolvia o lote como se nada fosse e o
+                # CLI rodava relatórios/hooks pós-download).
+                if contar_cancelamentos and contar_cancelamentos() > cancelamentos_antes:
+                    raise
         if motor_letra is not None:
             # Pré-buscas órfãs (faixa que falhou/existente completo)
             # não seguram a saída: cancela a espera e fecha o motor
@@ -3615,10 +3625,12 @@ async def baixar_plano(
                 from deezer_dl.letras.servico import fechar_motor
 
                 # Fechar a sessão pode esperar o pool de conexões:
-                # fora do laço e blindado -- no cancelamento a
-                # thread termina o fechamento mesmo com o laço
-                # saindo, sem mascarar o CancelledError original.
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(asyncio.to_thread(fechar_motor, motor_letra, sessao_letra))
+                # fora do laço e blindado -- a thread termina o
+                # fechamento mesmo se o laço sair, mas o
+                # cancelamento propaga: suprimir aqui engolia o
+                # Ctrl+C do fecho e o CLI seguia p/ relatórios e
+                # hooks como se o lote tivesse terminado bem
+                # (devin PR #53).
+                await asyncio.shield(asyncio.to_thread(fechar_motor, motor_letra, sessao_letra))
             except Exception:
                 pass

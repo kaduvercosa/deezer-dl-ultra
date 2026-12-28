@@ -134,3 +134,64 @@ def test_bloqueios_do_plano_fora_do_laco(tmp_path, monkeypatch):
     ):
         assert fios.get(nome), f"{nome} nunca foi chamado"
         assert all(fio != fio_laco for fio in fios[nome]), f"{nome} rodou no laço de eventos"
+
+
+def test_ctrl_c_no_fechamento_do_motor_propaga(tmp_path, monkeypatch):
+    """Ctrl+C enquanto a sessão de letras fecha não é engolido.
+
+    O fechamento blindado com ``suppress(CancelledError)`` devolvia
+    os resultados do lote e o CLI gravava relatórios/rodava hooks
+    pós-download com código 0 (devin PR #53). A thread termina o
+    fechamento, mas quem chama recebe o cancelamento.
+    """
+    import pytest
+
+    fechar_iniciou = threading.Event()
+    liberar_fechar = threading.Event()
+    fechar_terminou = threading.Event()
+
+    def fechar_fake(motor, sessao=None):
+        fechar_iniciou.set()
+        liberar_fechar.wait(timeout=10)
+        fechar_terminou.set()
+
+    def prebuscar_fake(settings, faixa, **kw):
+        if kw.get("terminou") is not None:
+            kw["terminou"].set()
+        return {"tipo": "entrega", "faixa": faixa.id}
+
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (object(), None))
+    monkeypatch.setattr(servico, "fechar_motor", fechar_fake)
+    monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(
+        downloader,
+        "_completar_letra",
+        lambda *a, **kw: "Deezer sincronizada bilíngue",
+    )
+    monkeypatch.setattr(
+        downloader,
+        "baixar_faixa",
+        lambda settings, cliente, faixa, pasta, **kw: ResultadoItem(
+            faixa=faixa, caminho=kw["destino_reservado"], pulada=True
+        ),
+    )
+
+    class ClienteFake:
+        tem_arl = False
+
+    faixa = Faixa(id="1", titulo="T1", artista="A", album="Al", album_id="9", numero=1, duracao_segundos=200)
+    settings = Settings(directory=str(tmp_path), preview=True, max_workers=1, lyrics=True)
+    plano = PlanoLote(faixas=[faixa], pasta=str(tmp_path / "album"))
+
+    async def cenario():
+        tarefa = asyncio.ensure_future(baixar_plano(settings, ClienteFake(), plano))
+        while not fechar_iniciou.is_set():
+            await asyncio.sleep(0.01)
+        tarefa.cancel()
+        liberar_fechar.set()
+        with pytest.raises(asyncio.CancelledError):
+            await tarefa
+
+    asyncio.run(asyncio.wait_for(cenario(), timeout=15))
+    # A thread blindada termina o fechamento mesmo com o laço fora.
+    assert fechar_terminou.wait(timeout=5)
