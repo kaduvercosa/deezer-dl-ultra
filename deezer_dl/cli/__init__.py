@@ -13349,8 +13349,23 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Tradução automática",
-                        "Google, só sem tradução humana (linhas enviadas ao Google; "
+                        "ligada: Google, só sem tradução humana (linhas enviadas ao Google; "
                         "desligue com --sem-traducao-automatica)",
+                    )
+                )
+            else:
+                # Nunca silêncio: desligada diz o motivo e o efeito
+                # (sem idioma alvo, nem a humana é buscada).
+                _pares_letra.append(
+                    (
+                        "Tradução automática",
+                        "desligada no config: Google não entra"
+                        + (
+                            " e sem idioma alvo a tradução humana também não é buscada"
+                            if not str(settings.lyrics_translation_lang or "").strip()
+                            else " (tradução humana ainda é buscada)"
+                        )
+                        + "; ligue com --traducao-automatica",
                     )
                 )
             _pares_letra.append(

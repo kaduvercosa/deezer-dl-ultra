@@ -79,7 +79,12 @@ instalado conhece.
   **ligada por padrão neste programa**
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não
-  documentar como opt-in/desligada.
+  documentar como opt-in/desligada. Nativa GraphQL com
+  `Accept-Language` do idioma alvo (padrão pt-BR) e teto de
+  15s da fonte (JWT+GraphQL+gw-light); idioma vazio com
+  automática ligada vale `pt` no motor (config antiga não pode
+  entregar nativa sem tradução em silêncio) e o painel do
+  `lyrics` mostra automática ligada/desligada com motivo.
 - **Instalação**: sem PyPI ainda, é pelo clone; desktop
   `pip install -e ".[crypto]"`, a-Shell via Working Copy +
   `python3 -m pip install -e .` (nunca `--no-deps`, que deixa o

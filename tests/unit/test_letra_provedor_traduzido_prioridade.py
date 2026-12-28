@@ -762,3 +762,201 @@ def test_lyrics_parcial_entra_no_undo(tmp_path, monkeypatch, capsys):
     assert letra_embutida(caminho) == DEEZER_BILINGUE
     assert cli.main(["lyrics", str(raiz), "--undo"]) == 0
     assert letra_embutida(caminho) == SYNC_SEM
+
+
+# -- Integração laço real do núcleo, config padrão (2026-12-27) ----
+# Regressão do aparelho: ``lyrics --force`` gravava sempre a nativa
+# Deezer sem tradução. Provedores vazios = todos, como no uso real.
+
+
+def _motor_todos(real, settings, lrcred):
+    """Motor real com todos os provedores; externos sem rede."""
+    motor = real.MotorLetras(settings=real.opcoes(settings), session=httpx.Client(trust_env=False))
+    for nome in real.PROVEDORES_DEEZER:
+        if nome != "deezer":
+            setattr(motor, f"_provider_{nome}", lambda query: None)
+    motor._provider_lrcred = lambda query: lrcred
+    return motor
+
+
+def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings()  # padrão: provedores vazios = todos
+    assert settings.lyrics_providers == ""
+    origem_deezer = "Deezer · sincronizada · EN · lrc/embutida"
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem=origem_deezer)
+    motor = _motor_todos(real, settings, _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana"))
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    # --force sobrescreve a Deezer sem tradução pela humana externa.
+    assert resultado["alterada"] and resultado["source"] == "LrcRed"
+    assert resultado["bilingual"] and resultado["translation_kind"] == "humana"
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+
+def test_integracao_lang_vazio_auto_ligada_google_por_ultimo(tmp_path, monkeypatch):
+    """Config antiga (lang vazio, automática ligada): Google entra.
+
+    Sem o idioma alvo efetivo ``pt`` o núcleo nem chamava o Google
+    (destino vazio) e a nativa sem tradução entregava em silêncio.
+    """
+    real = importlib.reload(servico)
+    chamadas = []
+
+    def google_fake(self, candidata, budget=None):
+        chamadas.append((candidata.source, self.settings.lyrics_translation_lang))
+        if not self.settings.lyrics_auto_translation or not self.settings.lyrics_translation_lang:
+            return candidata  # mesmo portão do núcleo real
+        return _candidata(
+            "[00:01.00]Hello sem traducao\n[00:01.00]Olá google",
+            candidata.source,
+            bilingue=True,
+            tipo="automatica",
+        )
+
+    monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", google_fake)
+    settings = Settings(lyrics_translation_lang="")  # automática ligada (padrão)
+    assert real.idioma_alvo(settings) == "pt"
+    assert real.opcoes(settings).lyrics_translation_lang == "pt"
+    # Automática desligada + vazio segue vazio (config manda).
+    desligada = Settings(lyrics_translation_lang="", lyrics_auto_translation=False)
+    assert real.idioma_alvo(desligada) == ""
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem="Deezer · sincronizada · EN · lrc/embutida")
+    motor = _motor_todos(real, settings, _candidata(SYNC_SEM, "LrcRed"))
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    assert chamadas and chamadas[0][1] == "pt"  # Google chamado c/ destino
+    assert resultado["success"] and resultado["bilingual"]
+    assert resultado["translation_kind"] == "automatica"
+    assert "Olá google" in letra_embutida(caminho)
+
+
+def test_integracao_lrcred_bilingue_sem_marca_vence_reserva(tmp_path, monkeypatch):
+    """Bilíngue intercalada sem marca ``bilingual`` não perde p/ reserva."""
+    real = importlib.reload(servico)
+    chamadas_google = []
+    monkeypatch.setattr(
+        LyricsEngine,
+        "_com_traducao_automatica",
+        lambda self, c, b=None: chamadas_google.append(c.source) or c,
+    )
+    texto = "\n".join(f"[00:{i:02d}.00]Hello lrcred {i}\n[00:{i:02d}.00]Olá lrcred {i}" for i in range(1, 9))
+    settings = Settings()
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem="Deezer · sincronizada · EN · lrc/embutida")
+    motor = _motor_todos(real, settings, _candidata(texto, "LrcRed"))  # sem marca
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["source"] == "LrcRed" and resultado["bilingual"]
+    assert resultado["translation_kind"] == "humana"
+    assert letra_embutida(caminho) == texto
+    assert chamadas_google == []  # humana reconhecida: Google fora
+
+
+def test_integracao_force_nunca_rebaixa_existente_melhor(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings()
+    origem_lrcred = (
+        "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=LRCRED_BILINGUE, letra_origem=origem_lrcred)
+    motor = _motor_todos(real, settings, None)  # nenhum externo válido
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(SYNC_SEM, False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+
+def test_nativa_recebe_idioma_alvo_e_teto_da_fonte(tmp_path):
+    """GraphQL da nativa: idioma alvo + orçamento 15s/fonte."""
+    real = importlib.reload(servico)
+    chamadas = []
+
+    class Cliente:
+        pode_buscar_letra = True
+
+        def buscar_letra_detalhada(self, faixa_id, idioma=None, prazo_s=None):
+            chamadas.append((faixa_id, idioma, prazo_s))
+            return SYNC_SEM, True, False, ()
+
+        def buscar_letra(self, faixa_id):
+            return SYNC_SEM, True
+
+    settings = Settings()
+    caminho = _arquivo(tmp_path)
+    motor = _motor_todos(real, settings, None)
+    real.completar_letra(settings, _faixa(), caminho, cliente=Cliente(), engine=motor, force=True)
+    assert chamadas, "nativa não consultada"
+    _fid, idioma, prazo = chamadas[0]
+    assert idioma == "pt"  # lyrics_translation_lang padrão
+    assert prazo is not None and 0 < prazo <= 15.0  # teto da fonte
+
+
+def test_graphql_accept_language_e_prazo_no_timeout():
+    """``lineTranslated`` pede o idioma alvo; timeout cabe no prazo."""
+    from deezer_dl.api.gateway import ClienteGateway
+
+    pedidos = []
+
+    def handler(request):
+        pedidos.append(request)
+        if "auth.deezer.com" in str(request.url):
+            return httpx.Response(200, json={"jwt": "jwt-falso"})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "track": {
+                        "lyrics": {
+                            "text": "",
+                            "synchronizedLines": [
+                                {
+                                    "line": "Hello",
+                                    "lineTranslated": "Olá",
+                                    "lrcTimestamp": "[00:01.00]",
+                                    "milliseconds": 1000,
+                                    "duration": 2000,
+                                }
+                            ],
+                        }
+                    }
+                }
+            },
+        )
+
+    gw = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
+    texto, sincronizada, bilingue, _pares = gw.get_lyrics_graphql("123", idioma="pt", prazo_s=5.0)
+    assert sincronizada and bilingue and "Olá" in texto
+    pipe = [r for r in pedidos if "pipe.deezer.com" in str(r.url)][0]
+    assert pipe.headers["accept-language"] == "pt-BR"
+    timeout = pipe.extensions.get("timeout") or {}
+    assert timeout and max(v for v in timeout.values() if v) <= 5.0
+    # Idioma inválido do config não vira header arbitrário.
+    gw2 = ClienteGateway("arl-falso", transporte=httpx.MockTransport(handler))
+    gw2.get_lyrics_graphql("123", idioma="pt-BR\r\nX-Evil: 1", prazo_s=5.0)
+    pipe2 = [r for r in pedidos if "pipe.deezer.com" in str(r.url)][-1]
+    assert pipe2.headers["accept-language"] == "pt-BR"

@@ -146,6 +146,20 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   reconhecida), `sincronizadas · via X` sem; fecho sem origem
   preserva a tradução da etapa e o `lyrics` retroativo mostra
   esse rótulo em `Agora`/`Atual`, não só o nome do provedor.
+  Correção 2026-12-27 (`lyrics --force` sempre Deezer sem
+  tradução no aparelho): GraphQL da nativa com `Accept-Language`
+  do idioma alvo (`lyrics_translation_lang`, padrão pt-BR --
+  sem ele `lineTranslated` dependia do locale da conta) e teto
+  da fonte de verdade (JWT+GraphQL+gw-light dividem os 15s via
+  `prazo_s`, sem comer externos/Google dos 45s); idioma vazio
+  com automática ligada vale `pt` em `opcoes`/`idioma_alvo`
+  (config antiga: Google nem era chamado e a nativa sem
+  tradução entregava muda), painel do `lyrics` mostra
+  automática ligada/desligada+motivo; bilíngue intercalada de
+  provedor sem marca `bilingual` é reconhecida humana em
+  `_consultar_fonte` (`_texto_bilingue_intercalado`). Testes de
+  integração laço real/config padrão (provedores vazios=todos)
+  no mesmo arquivo de prioridade.
 - Linhas concisas/ajuda/`lyrics` (2026-12-27, sem publicar):
   demora/Estado/Letras/Qualidade/capa curtos sem repetir
   título/provedor/detalhe do COMMENT; toda flag do parser na

@@ -195,12 +195,27 @@ def _etapa_motor(
     return _emitir
 
 
+def idioma_alvo(settings: Settings) -> str:
+    """Idioma alvo efetivo da tradução.
+
+    Vazio com tradução automática ligada (config antiga preservada)
+    vale ``pt`` -- padrão deste programa: sem isso o núcleo nem
+    chamava o Google (destino vazio) e a nativa sem tradução
+    entregava em silêncio. Automática desligada + vazio segue
+    vazio (config manda; o painel do ``lyrics`` avisa o motivo).
+    """
+    idioma = str(settings.lyrics_translation_lang or "").strip()
+    if not idioma and settings.lyrics_auto_translation:
+        return "pt"
+    return idioma
+
+
 def opcoes(settings: Settings) -> OpcoesLetra:
     provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     campos: dict[str, Any] = {
         "lyrics_providers": provedores,
         "lyrics_word_sync": settings.lyrics_word_sync,
-        "lyrics_translation_lang": settings.lyrics_translation_lang,
+        "lyrics_translation_lang": idioma_alvo(settings),
         "lyrics_auto_translation": settings.lyrics_auto_translation,
         "lyrics_format": settings.lyrics_format,
         "lyrics_location": settings.lyrics_location,
@@ -215,6 +230,71 @@ def opcoes(settings: Settings) -> OpcoesLetra:
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
         campos["only_synced_lyrics"] = settings.only_synced_lyrics
     return OpcoesLetra(**campos)
+
+
+def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float | None) -> Any:
+    """Nativa detalhada com idioma alvo e teto da fonte.
+
+    Cliente antigo/dublê sem ``idioma``/``prazo_s`` segue chamado
+    só com o ID; o cliente real limita JWT+GraphQL+fallback ao
+    orçamento da fonte (15s), reservando externos/Google.
+    """
+    import inspect
+
+    detalhada = getattr(cliente, "buscar_letra_detalhada", None)
+    if not callable(detalhada):
+        texto, sincronizada = cliente.buscar_letra(faixa_id)
+        return texto, sincronizada, False
+    try:
+        parametros = inspect.signature(detalhada).parameters
+    except (TypeError, ValueError):
+        return detalhada(faixa_id)
+    kwargs: dict[str, Any] = {}
+    if "idioma" in parametros or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
+        kwargs["idioma"] = idioma
+    if "prazo_s" in parametros or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
+        kwargs["prazo_s"] = prazo_s
+    return detalhada(faixa_id, **kwargs)
+
+
+def _prazo_restante_fonte() -> float | None:
+    """Restante do ``http_budget`` da fonte (núcleo), se aberto.
+
+    O gateway usa httpx próprio e o orçamento do núcleo não o
+    limitava: quem passa o teto à nativa é este serviço.
+    """
+    try:
+        from ultra_core.http_resiliente import tempo_restante_orcamento
+
+        restante = tempo_restante_orcamento()
+    except Exception:
+        return None
+    if restante is None:
+        return None
+    return max(0.0, float(restante))
+
+
+def _texto_bilingue_intercalado(texto: str) -> bool:
+    """Texto já bilíngue (original+tradução no mesmo timestamp)?
+
+    Provedor externo pode entregar a tradução intercalada sem a
+    marca ``bilingual``: sem reconhecer, ela perdia p/ a reserva
+    nativa sem tradução e o Google traduzia por cima. Prova forte:
+    maioria dos timestamps com 2+ linhas distintas (refrão/dueto
+    isolado não conta).
+    """
+    import re
+    from collections import defaultdict
+
+    por_tempo: dict[str, set[str]] = defaultdict(set)
+    for linha in (texto or "").splitlines():
+        achado = re.match(r"^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", linha.strip())
+        if achado and achado.group(2).strip():
+            por_tempo[achado.group(1)].add(achado.group(2).strip())
+    if len(por_tempo) < 3:
+        return False
+    duplicados = sum(1 for linhas in por_tempo.values() if len(linhas) >= 2)
+    return duplicados >= 3 and duplicados * 5 >= len(por_tempo) * 3
 
 
 class MotorLetras(LyricsEngine):
@@ -290,6 +370,17 @@ class MotorLetras(LyricsEngine):
             raise
         if candidata is None and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
+        if (
+            candidata is not None
+            and provider_name != "_provider_deezer"
+            and not getattr(candidata, "bilingual", False)
+            and _texto_bilingue_intercalado(getattr(candidata, "text", "") or "")
+        ):
+            # Tradução intercalada sem marca do provedor: é humana
+            # bilíngue p/ prioridade/rótulo, e o Google não entra.
+            candidata.bilingual = True
+            if not str(getattr(candidata, "translation_kind", "") or "").strip():
+                candidata.translation_kind = "humana"
         return candidata
 
     def _acao_da_candidata(
@@ -370,12 +461,13 @@ class MotorLetras(LyricsEngine):
         cache = self.__dict__.setdefault("_cache_nativa", {})
         if faixa_id not in cache:
             try:
-                detalhada = getattr(cliente, "buscar_letra_detalhada", None)
-                if callable(detalhada):
-                    cache[faixa_id] = detalhada(faixa_id)
-                else:
-                    texto_cache, sinc_cache = cliente.buscar_letra(faixa_id)
-                    cache[faixa_id] = (texto_cache, sinc_cache, False)
+                # Idioma alvo no GraphQL (lineTranslated) e teto da
+                # fonte: nativa não come externos/Google dos 45s.
+                idioma = str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or "pt")
+                prazo = _prazo_restante_fonte()
+                if prazo is None:
+                    prazo = float(LYRICS_NETWORK_BUDGET)
+                cache[faixa_id] = _chamar_nativa(cliente, faixa_id, idioma=idioma, prazo_s=prazo)
             except Exception:
                 cache[faixa_id] = ("", False, False)
         texto, sincronizada, *resto = cache[faixa_id]
@@ -2113,11 +2205,18 @@ def completar_letra(
                     elif expirada:
                         # Prazo total já gasto: nada de nova rede.
                         caixa_nativa["resultado"] = ("", False)
-                    elif callable(getattr(cliente, "buscar_letra_detalhada", None)):
-                        # Pares p/ TTML não descaracterizar a tradução.
-                        caixa_nativa["resultado"] = cliente.buscar_letra_detalhada(faixa.id)
                     else:
-                        caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
+                        # Pares p/ TTML não descaracterizar a tradução;
+                        # idioma alvo + teto da fonte dentro do total.
+                        caixa_nativa["resultado"] = _chamar_nativa(
+                            cliente,
+                            faixa.id,
+                            idioma=idioma_alvo(settings) or "pt",
+                            prazo_s=min(
+                                float(LYRICS_NETWORK_BUDGET),
+                                max(0.0, prazo - time.monotonic()),
+                            ),
+                        )
                 except Exception:
                     caixa_nativa["resultado"] = ("", False)
 

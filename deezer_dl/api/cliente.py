@@ -45,6 +45,23 @@ _LIMITE_AUDIO = 300 * 1024 * 1024  # FLAC longo: teto defensivo de 300 MiB
 # a capa nunca abandona uma transferência ainda dentro do prazo.
 
 
+def _chamar_gateway_letra(funcao: Any, faixa_id: str, **kwargs: Any) -> Any:
+    """Chama o gateway da letra só com os kwargs que ele aceita.
+
+    Dublês/gateway antigo sem ``idioma``/``prazo_s`` seguem
+    funcionando; o gateway real recebe idioma alvo e teto.
+    """
+    import inspect
+
+    try:
+        parametros = inspect.signature(funcao).parameters
+    except (TypeError, ValueError):
+        return funcao(faixa_id)
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()):
+        return funcao(faixa_id, **kwargs)
+    return funcao(faixa_id, **{k: v for k, v in kwargs.items() if k in parametros})
+
+
 def _texto(valor: object) -> str:
     return str(valor) if valor not in (None, "") else ""
 
@@ -1130,16 +1147,27 @@ class ClienteDeezer:
         return texto, sincronizada
 
     def buscar_letra_detalhada(
-        self, faixa_id: str
+        self, faixa_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
     ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
         """Letra Deezer: GraphQL sincronizada traduzida, gw fallback.
 
         Identidade exata pelo ID da faixa (ISRC/UPC da cascata
-        identificam as demais fontes). Sem ARL/sem resultado:
+        identificam as demais fontes). ``idioma`` é o alvo da
+        tradução (``Accept-Language`` do GraphQL); ``prazo_s`` é o
+        teto da fonte na cascata: GraphQL e fallback gw-light
+        dividem o mesmo orçamento, sem comer o tempo dos
+        provedores externos/Google. Sem ARL/sem resultado:
         ``("", False, False)``; segredo nunca sai daqui.
         """
         if not self._arl or not faixa_id:
             return "", False, False, ()
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
         reserva_plana: tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]] = (
             "",
             False,
@@ -1147,7 +1175,9 @@ class ClienteDeezer:
             (),
         )
         try:
-            resultado = self.gateway.get_lyrics_graphql(faixa_id)
+            resultado = _chamar_gateway_letra(
+                self.gateway.get_lyrics_graphql, faixa_id, idioma=idioma, prazo_s=_restante()
+            )
             if resultado[0] and resultado[1]:
                 return resultado
             if resultado[0]:
@@ -1156,8 +1186,12 @@ class ClienteDeezer:
                 reserva_plana = resultado
         except Exception:
             pass  # GraphQL é extra: gw-light segue como antes
+        if prazo_s is not None and (_restante() or 0.0) <= 0:
+            return reserva_plana  # teto da fonte gasto: sem nova rede
         try:
-            texto, sincronizada = self.gateway.get_lyrics(faixa_id)
+            texto, sincronizada = _chamar_gateway_letra(
+                self.gateway.get_lyrics, faixa_id, prazo_s=_restante()
+            )
             if texto and (sincronizada or not reserva_plana[0]):
                 return texto, sincronizada, False, ()
         except DeezerUltraError:
