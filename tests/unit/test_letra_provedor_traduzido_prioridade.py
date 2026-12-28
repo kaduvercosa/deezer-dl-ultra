@@ -1144,3 +1144,79 @@ def test_prazo_absoluto_nativa_e_gateway_bloqueados():
     inicio = time.monotonic()
     assert gw2.get_lyrics("123", prazo_s=0.05) == ("", False)
     assert time.monotonic() - inicio < 0.2
+
+
+def test_cliente_nativa_prazo_absoluto_e_idioma_vazio_remove_traducao():
+    """Cliente respeita prazo e idioma vazio mesmo com gateway antigo."""
+    import time
+
+    from deezer_dl.api.cliente import ClienteDeezer
+
+    cliente = ClienteDeezer(arl="arl-teste")
+
+    class GatewayAntigo:
+        def get_lyrics_graphql(self, faixa_id):
+            return DEEZER_BILINGUE, True, True, ((1000, "Hello deezer", "Olá deezer"),)
+
+        def get_lyrics(self, faixa_id):
+            return SYNC_SEM, True
+
+    cliente._gateway = GatewayAntigo()  # type: ignore[assignment]
+    texto, sincronizada, bilingue, pares = cliente.buscar_letra_detalhada("42", idioma="", prazo_s=5.0)
+    assert sincronizada and not bilingue and "Olá" not in texto
+    assert pares == ((1000, "Hello deezer", ""),)
+    assert cliente.buscar_letra_detalhada("42", idioma="pt", prazo_s=0) == (
+        "",
+        False,
+        False,
+        (),
+    )
+
+    class GatewayLento:
+        def get_lyrics_graphql(self, faixa_id, idioma=None, prazo_s=None):
+            time.sleep(0.3)
+            return SYNC_SEM, True, False, ()
+
+        def get_lyrics(self, faixa_id, prazo_s=None):
+            return SYNC_SEM, True
+
+    cliente._gateway = GatewayLento()  # type: ignore[assignment]
+    inicio = time.monotonic()
+    assert cliente.buscar_letra_detalhada("42", idioma="pt", prazo_s=0.05) == (
+        "",
+        False,
+        False,
+        (),
+    )
+    assert time.monotonic() - inicio < 0.2
+
+
+def test_chamar_nativa_prazo_zero_erro_e_cliente_antigo():
+    real = importlib.reload(servico)
+    assert real._chamar_nativa(object(), "42", idioma="pt", prazo_s=0) == (
+        "",
+        False,
+        False,
+        (),
+    )
+
+    class Antigo:
+        def buscar_letra(self, faixa_id):
+            return SYNC_SEM, True
+
+    assert real._chamar_nativa(Antigo(), "42", idioma="", prazo_s=5.0) == (
+        SYNC_SEM,
+        True,
+        False,
+    )
+
+    class Quebrado:
+        def buscar_letra_detalhada(self, faixa_id, idioma=None, prazo_s=None):
+            raise RuntimeError("falha")
+
+    try:
+        real._chamar_nativa(Quebrado(), "42", idioma="pt", prazo_s=5.0)
+    except RuntimeError:
+        pass
+    else:  # pragma: no cover - o assert abaixo nomeia a falha
+        raise AssertionError("erro da nativa deveria propagar")

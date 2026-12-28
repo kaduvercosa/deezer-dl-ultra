@@ -2402,6 +2402,18 @@ def completar_letra(
                     texto, sincronizada, *resto_nativa = caixa_nativa.get("resultado", ("", False))
                     bilingue_nativa = bool(resto_nativa and resto_nativa[0])
                     pares_nativa = resto_nativa[1] if len(resto_nativa) > 1 else ()
+                    if not texto and time.monotonic() >= prazo and not resultado.get("success"):
+                        # Prazo absoluto da nativa devolve vazio no
+                        # vencimento (fio interno abandonado): o
+                        # resumo continua dizendo tempo esgotado.
+                        _etapa_unica(f"letra:timeout:Deezer:{restante_nativa:g}")
+                        resultado = {
+                            **resultado,
+                            "source": resultado.get("source") or "Deezer",
+                            "synchronized": False,
+                            "letra_tempo_esgotado": True,
+                            "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+                        }
             if texto and sincronizada and not (cancelar is not None and cancelar.is_set()):
                 # Nível nativo x existente DESTA combinação (origem
                 # original, saída presente sincronizada): pior não
