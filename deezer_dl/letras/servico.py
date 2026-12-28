@@ -681,7 +681,14 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             def _eh_romanizacao(original: str, traducao: str) -> bool:
                 leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
                 segunda = re.sub(r"[^a-z]", "", traducao.lower())
-                return bool(leitura) and leitura == segunda
+                if leitura and leitura == segunda:
+                    return True
+                # Kanji sem leitura conhecida: inconclusivo, não
+                # evidência de tradução. Se a parte em kana casa
+                # dentro da segunda linha (風のよう -> kaze no you,
+                # leitura "noyou"), é romanização.
+                tem_kanji = any("\u4e00" <= ch <= "\u9fff" for ch in original)
+                return tem_kanji and (not leitura or leitura in segunda)
 
             # "z" só prova romaji com correspondência à leitura do
             # original (gotta maze no you = ごったまぜのよう);

@@ -1609,3 +1609,19 @@ def test_traducao_you_amaze_me_nao_e_romanizacao():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual
+
+
+def test_romanizado_com_kanji_nao_vira_traducao():
+    """Devin PR #50: kaze/mizu no you é leitura de 風/水のよう."""
+    real = importlib.reload(servico)
+    pares = [("もういちどあえるよう", "mou ichido aeru you")] * 7 + [
+        ("風のよう", "kaze no you"),
+        ("水のよう", "mizu no you"),
+    ]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
