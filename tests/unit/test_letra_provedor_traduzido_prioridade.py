@@ -1498,3 +1498,17 @@ def test_romanizado_you_nao_vira_traducao_ingles():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_inglesa_curta_you_promove():
+    """Devin PR #50: You smile/shine/glow é tradução, não romaji."""
+    real = importlib.reload(servico)
+    japones = ["きみがわらう", "きみがひかる", "きみがかがやく"] * 3
+    ingles = ["You smile", "You shine", "You glow"] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(zip(japones, ingles, strict=True), 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual and candidata.language == "ja+en"

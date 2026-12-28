@@ -489,7 +489,37 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             if any(t in palavras_alvo and t not in ambiguas for t in re.findall(r"[^\W\d_]+", linha.lower()))
         )
         if len(distintas) < 2 and linhas_com_evidencia < 3:
-            return False
+            # Tradução curta real ("You smile/shine/glow") só tem
+            # "you" no vocabulário do detector, mas smile/glow não
+            # são romanização japonesa plausível (l/cluster/final
+            # impossível no romaji): se a maioria dos versos tem
+            # token impossível no romaji, é tradução, não leitura
+            # do original. Romaji de verdade (mou ichido aeru you)
+            # é todo plausível e continua rejeitado.
+            if idioma_original != "ja":
+                return False
+
+            def _romaji_plausivel(token: str) -> bool:
+                if any(letra in token for letra in "lvxq"):
+                    return False
+                resto = token
+                while resto:
+                    achado = re.match(
+                        r"^(?:ch|sh|ts|[bcdfghjkmnprstwy]y?)?[aiueo]|^n(?![aiueoy])",
+                        resto,
+                    )
+                    if not achado:
+                        return False
+                    resto = resto[achado.end() :]
+                return True
+
+            linhas_romaji = sum(
+                1
+                for linha in traducoes
+                if all(_romaji_plausivel(t) for t in re.findall(r"[^\W\d_]+", linha.lower()))
+            )
+            if linhas_romaji * 5 >= len(traducoes) * 4:
+                return False
     try:
         from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
 
