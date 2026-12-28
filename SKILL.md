@@ -368,3 +368,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   nomeando Heartbreaker em
   `tests/unit/test_letra_pipeline_motor.py`. Sem
   publicar/tag/wiki; validar no aparelho após Pull.
+
+- 2026-12-28: `asyncio.to_thread` em todo bloqueio do laço de
+  `baixar_plano` (reserva de destinos, motor de letras
+  criar/fechar, existente na pré-busca, qualidade da tag na
+  entrega, preparação do álbum, pasta pela qualidade real);
+  capa/letra seguem em fio daemon com prazo/abandono de
+  propósito, callbacks de terminal no laço na ordem. Teste por
+  thread em `tests/unit/test_asyncio_to_thread_deezer.py`. Sem
+  publicar/tag/wiki; validar no aparelho após Pull.

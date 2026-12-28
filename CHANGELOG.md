@@ -2,6 +2,21 @@
 
 ## Em desenvolvimento
 
+- `asyncio.to_thread` em tudo que bloqueia (sem lançamento): o
+  laço de `baixar_plano` não executa mais disco/tags em série --
+  reserva de destinos, criação/fechamento do motor de letras,
+  conferência de existente na pré-busca (`DEEZER_ID`/saídas de
+  letra), qualidade da tag na entrega (antes lida como argumento
+  do `to_thread`, ou seja, no laço), preparação do álbum
+  (cover.jpg/booklet) e pasta pela qualidade real (sonda +
+  renomear/mover) rodam fora do laço, igual aos irmãos. Capa e
+  letra mantêm os fios daemon com prazo/abandono (cancelar o
+  `await` não mata a thread, então `to_thread` ali perderia o
+  teto); callbacks de terminal seguem no laço, na ordem. Tick
+  da linha viva não espera mais leitura de tag nem varredura de
+  pasta. Teste por thread de cada chamada em
+  `tests/unit/test_asyncio_to_thread_deezer.py`.
+
 - Terminal travado no álbum "Heartbreaker" (sem lançamento):
   provedor de letra pendurado na faixa 1 segurava o semáforo de
   pré-busca para sempre -- a pré-busca da faixa 2 nunca largava
