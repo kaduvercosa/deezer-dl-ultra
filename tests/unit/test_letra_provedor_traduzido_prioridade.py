@@ -1529,3 +1529,20 @@ def test_romanizado_geminado_kitto_nao_vira_traducao():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_inglesa_you_gotta_promove():
+    """Devin PR #50: You gotta go/run/hide é inglês, não romaji."""
+    real = importlib.reload(servico)
+    pares = [
+        ("もういかなきゃ", "You gotta go"),
+        ("はしらなきゃ", "You gotta run"),
+        ("かくれなきゃ", "You gotta hide"),
+    ] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual and candidata.language == "ja+en"

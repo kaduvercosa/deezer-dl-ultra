@@ -524,7 +524,37 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                 for linha in traducoes
                 if all(_romaji_plausivel(t) for t in re.findall(r"[^\W\d_]+", linha.lower()))
             )
-            if linhas_romaji * 5 >= len(traducoes) * 4:
+            # Construção inglesa ("You gotta go/run/hide"): gotta/
+            # wanna/gonna e contrações são inglês, não romaji,
+            # mesmo com sílabas plausíveis (go+ta).
+            construcao_inglesa = bool(
+                {
+                    "gotta",
+                    "wanna",
+                    "gonna",
+                    "hafta",
+                    "aint",
+                    "dont",
+                    "cant",
+                    "wont",
+                    "isnt",
+                    "arent",
+                    "doesnt",
+                    "didnt",
+                    "couldnt",
+                    "wouldnt",
+                    "shouldnt",
+                    "im",
+                    "youre",
+                    "weve",
+                    "theyre",
+                    "lets",
+                    "thats",
+                    "whats",
+                }
+                & set(tokens)
+            )
+            if linhas_romaji * 5 >= len(traducoes) * 4 and not construcao_inglesa:
                 return False
     try:
         from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
