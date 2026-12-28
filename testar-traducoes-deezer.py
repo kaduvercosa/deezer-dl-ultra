@@ -137,22 +137,20 @@ def _normalizar_linhas(linhas: list) -> list[dict]:
 def _resumo_linhas(linhas: list) -> dict:
     normalizadas = _normalizar_linhas(linhas)
     traduzidas = sum(
-        1 for l in normalizadas if l["traducao"] and l["traducao"] != l["original"]
+        1 for linha in normalizadas if linha["traducao"] and linha["traducao"] != linha["original"]
     )
-    iguais = sum(
-        1 for l in normalizadas if l["traducao"] and l["traducao"] == l["original"]
-    )
-    vazias = sum(1 for l in normalizadas if not l["traducao"])
-    com_tempo = [l["ms"] for l in normalizadas if l["ms"] is not None]
+    iguais = sum(1 for linha in normalizadas if linha["traducao"] and linha["traducao"] == linha["original"])
+    vazias = sum(1 for linha in normalizadas if not linha["traducao"])
+    com_tempo = [linha["ms"] for linha in normalizadas if linha["ms"] is not None]
     return {
         "total": len(normalizadas),
         "traduzidas": traduzidas,
         "iguais": iguais,
         "traducao_vazia": vazias,
         "exemplos": [
-            (l["original"], l["traducao"])
-            for l in normalizadas
-            if l["traducao"] and l["traducao"] != l["original"]
+            (linha["original"], linha["traducao"])
+            for linha in normalizadas
+            if linha["traducao"] and linha["traducao"] != linha["original"]
         ][:10],
         "linhas": normalizadas,
         "primeiro_ms": min(com_tempo) if com_tempo else None,
@@ -222,9 +220,7 @@ def graphql_cru(cliente, faixa_id: str, idioma: str | None) -> dict:
     except ValueError:
         return {"erro": "resposta não-JSON", "gasto": gasto}
     if isinstance(dados, dict) and dados.get("errors"):
-        tipos = sorted(
-            {str(e.get("message") or "")[:60] for e in dados["errors"] if isinstance(e, dict)}
-        )
+        tipos = sorted({str(e.get("message") or "")[:60] for e in dados["errors"] if isinstance(e, dict)})
         return {"erro": "GraphQL: " + "; ".join(tipos), "gasto": gasto}
     track = ((dados.get("data") or {}).get("track") or {}) if isinstance(dados, dict) else {}
     letra = track.get("lyrics") if isinstance(track, dict) else None
@@ -247,7 +243,7 @@ def graphql_cru(cliente, faixa_id: str, idioma: str | None) -> dict:
     plana = str(letra.get("text") or "")
     resumo["gasto"] = gasto
     resumo["plana"] = bool(plana.strip())
-    resumo["plana_linhas"] = len([l for l in plana.splitlines() if l.strip()])
+    resumo["plana_linhas"] = len([linha for linha in plana.splitlines() if linha.strip()])
     resumo["plana_chars"] = len(plana)
     return resumo
 
@@ -283,7 +279,7 @@ def caminho_programa(cliente, faixa_id: str, idioma: str) -> dict:
         "bilingue": bool(bilingue),
         "pares": len(pares or ()),
         "pares_traduzidos": pares_traduzidos,
-        "linhas_texto": len([l for l in str(texto or "").splitlines() if l.strip()]),
+        "linhas_texto": len([linha for linha in str(texto or "").splitlines() if linha.strip()]),
         "chars_texto": len(str(texto or "")),
         "gasto": gasto,
     }
@@ -306,9 +302,7 @@ def _campos_seguros(obj) -> dict:
             if "://" in texto and ("token" in texto.lower() or "signature" in texto.lower()):
                 continue
             saida[str(chave)] = valor
-        elif isinstance(valor, (list, tuple)) and all(
-            isinstance(v, (str, int, float, bool)) for v in valor
-        ):
+        elif isinstance(valor, (list, tuple)) and all(isinstance(v, (str, int, float, bool)) for v in valor):
             saida[str(chave)] = list(valor)
     return saida
 
@@ -356,7 +350,7 @@ def cascata(settings, cliente, faixa) -> dict:
         "resultado": _campos_seguros(resultado),
         "candidata": _campos_seguros(candidata),
         "texto": texto,
-        "texto_linhas": len([l for l in texto.splitlines() if l.strip()]),
+        "texto_linhas": len([linha for linha in texto.splitlines() if linha.strip()]),
         "texto_chars": len(texto),
     }
 
@@ -391,8 +385,7 @@ def resolver_faixas(cliente, entradas: list[str], limite: int) -> list:
 
 def links_navegador(faixa) -> dict[str, str]:
     links = {
-        "Faixa no Deezer": getattr(faixa, "link", "")
-        or f"https://www.deezer.com/track/{faixa.id}",
+        "Faixa no Deezer": getattr(faixa, "link", "") or f"https://www.deezer.com/track/{faixa.id}",
     }
     if getattr(faixa, "album_id", ""):
         links["Álbum no Deezer"] = getattr(faixa, "album_link", "") or (
@@ -403,9 +396,7 @@ def links_navegador(faixa) -> dict[str, str]:
             f"https://www.deezer.com/artist/{faixa.artista_id}"
         )
     if getattr(faixa, "playlist_id", ""):
-        links["Playlist no Deezer"] = (
-            f"https://www.deezer.com/playlist/{faixa.playlist_id}"
-        )
+        links["Playlist no Deezer"] = f"https://www.deezer.com/playlist/{faixa.playlist_id}"
     return links
 
 
@@ -426,9 +417,7 @@ def metadados(faixa) -> list[tuple[str, str]]:
     if g("disco"):
         disco = str(g("disco")) + (f"/{g('total_discos')}" if g("total_discos") else "")
     creditos = "; ".join(
-        f"{papel}: {', '.join(nomes)}"
-        for papel, nomes in (g("creditos") or {}).items()
-        if nomes
+        f"{papel}: {', '.join(nomes)}" for papel, nomes in (g("creditos") or {}).items() if nomes
     )
     explicita = g("explicita", None)
     campos = [
@@ -476,9 +465,7 @@ def _nome_arquivo(texto: str) -> str:
 def _secao_html(titulo: str, linhas: list[tuple[str, str]]) -> str:
     if not linhas:
         return ""
-    itens = "".join(
-        f"<tr><th>{html.escape(r)}</th><td>{html.escape(v)}</td></tr>" for r, v in linhas
-    )
+    itens = "".join(f"<tr><th>{html.escape(r)}</th><td>{html.escape(v)}</td></tr>" for r, v in linhas)
     return f"<h3>{html.escape(titulo)}</h3><table>{itens}</table>"
 
 
@@ -499,8 +486,7 @@ def gerar_html(relatorios: list[dict], config: list[tuple[str, str]]) -> str:
         faixa = rel["faixa"]
         partes.append(f"<h2>{html.escape(faixa.artista)} -- {html.escape(faixa.titulo)}</h2>")
         links = "".join(
-            f"<li><a href='{html.escape(url, quote=True)}'>{html.escape(rotulo)}</a>: "
-            f"{html.escape(url)}</li>"
+            f"<li><a href='{html.escape(url, quote=True)}'>{html.escape(rotulo)}</a>: {html.escape(url)}</li>"
             for rotulo, url in rel["links"].items()
         )
         partes.append(f"<h3>Links pro navegador</h3><ul>{links}</ul>")
@@ -508,14 +494,10 @@ def gerar_html(relatorios: list[dict], config: list[tuple[str, str]]) -> str:
         partes.append(_secao_html("Resultado", rel["resultado"]))
         if rel.get("lrc"):
             partes.append(
-                "<h3>LRC bilíngue formado (Deezer GraphQL)</h3>"
-                f"<pre>{html.escape(rel['lrc'])}</pre>"
+                f"<h3>LRC bilíngue formado (Deezer GraphQL)</h3><pre>{html.escape(rel['lrc'])}</pre>"
             )
         if rel.get("lrc_vencedor"):
-            partes.append(
-                "<h3>LRC da cascata vencedora</h3>"
-                f"<pre>{html.escape(rel['lrc_vencedor'])}</pre>"
-            )
+            partes.append(f"<h3>LRC da cascata vencedora</h3><pre>{html.escape(rel['lrc_vencedor'])}</pre>")
     partes.append("</body></html>")
     return "\n".join(partes)
 
@@ -584,8 +566,7 @@ def main() -> int:
         ("lyrics_ttml", str(getattr(settings, "lyrics_ttml", "?"))),
         (
             "prioridade",
-            "Deezer traduzido > externo traduzido > Deezer sincronizada "
-            "> outros sincronizada > Google",
+            "Deezer traduzido > externo traduzido > Deezer sincronizada > outros sincronizada > Google",
         ),
     ]
     print("Config de letra na sua instalação:")
@@ -685,7 +666,7 @@ def main() -> int:
         lrc = ""
         if com.get("linhas"):
             lrc = montar_lrc_bilingue(faixa, com["linhas"], args.idioma)
-            total_lrc = len([l for l in lrc.splitlines() if l.strip()])
+            total_lrc = len([linha for linha in lrc.splitlines() if linha.strip()])
             _linha(
                 "LRC bilíngue formado",
                 f"{total_lrc} linhas · {com['traduzidas']} traduções no mesmo timestamp",
@@ -721,7 +702,9 @@ def main() -> int:
 
         tem_traducao_deezer = bool(com.get("traduzidas"))
         if tem_traducao_deezer and not prog.get("bilingue"):
-            veredito = "tradução EXISTE no Deezer, mas o programa não entrega bilíngue (instalação sem a correção?)"
+            veredito = (
+                "tradução EXISTE no Deezer, mas o programa não entrega bilíngue (instalação sem a correção?)"
+            )
         elif tem_traducao_deezer:
             veredito = "tradução do Deezer vindo e entregue bilíngue ✓"
         elif casc and casc.get("bilingue"):
