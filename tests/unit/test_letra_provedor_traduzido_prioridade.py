@@ -1220,3 +1220,47 @@ def test_chamar_nativa_prazo_zero_erro_e_cliente_antigo():
         pass
     else:  # pragma: no cover - o assert abaixo nomeia a falha
         raise AssertionError("erro da nativa deveria propagar")
+
+
+def test_bilingue_intercalado_offset_pausa_e_japones():
+    """Devin PR #50: offset não sintetiza, pausa fica, kana prova."""
+    from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+    real = importlib.reload(servico)
+    originais = [f"I love you and I need you tonight {i}" for i in range(1, 9)]
+    traducoes = [f"Eu te amo e eu preciso de você esta noite {i}" for i in range(1, 9)]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{traducao}"
+        for i, (original, traducao) in enumerate(zip(originais, traducoes, strict=True), 1)
+    )
+    com_offset = _candidata(f"[offset:+750]\n{texto}", "Unison")
+    assert not real._promover_bilingue_intercalado(com_offset, "pt")
+    assert not com_offset.bilingual and com_offset.estruturada is None
+
+    com_pausa = _candidata(f"{texto}\n[00:09.00]", "Unison")
+    com_pausa.estruturada = LetraEstruturada(
+        linhas=tuple(
+            [
+                LinhaLetra(texto=linha, inicio_ms=i * 1000)
+                for i, par in enumerate(zip(originais, traducoes, strict=True), 1)
+                for linha in par
+            ]
+            + [LinhaLetra(texto="", inicio_ms=9000)]
+        ),
+        idioma_original="en",
+    )
+    assert real._promover_bilingue_intercalado(com_pausa, "pt")
+    assert com_pausa.bilingual and com_pausa.estruturada is not None
+    assert any(not linha.texto and linha.inicio_ms == 9000 for linha in com_pausa.estruturada.linhas)
+    assert com_pausa.estruturada.linhas[0].traducao == traducoes[0]
+
+    japones = "\n".join(
+        f"[00:{i:02d}.00]きみをあいしているよ こんやもずっと {i}\n"
+        f"[00:{i:02d}.00]Eu te amo e eu preciso de você esta noite {i}"
+        for i in range(1, 9)
+    )
+    candidata_jp = _candidata(japones, "Unison")
+    assert real._promover_bilingue_intercalado(candidata_jp, "pt")
+    assert candidata_jp.bilingual and candidata_jp.language == "ja+pt"
+    assert candidata_jp.estruturada is not None
+    assert candidata_jp.estruturada.idioma_original == "ja"

@@ -328,7 +328,13 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         return False
     por_tempo: dict[int, list[str]] = {}
     ordem: list[int] = []
+    pausas: list[int] = []
     for bruta in str(getattr(candidata, "text", "") or "").splitlines():
+        deslocamento = re.match(r"^\[offset:\s*([+-]?\d+)\s*\]\s*$", bruta.strip(), re.IGNORECASE)
+        if deslocamento and int(deslocamento.group(1)) != 0:
+            # Igual ao analisador do núcleo: sem aplicar o offset,
+            # sintetizar TTML dos horários brutos dessincroniza.
+            return False
         achado = re.match(r"^\[(\d+):(\d{2})(?:\.(\d{1,3}))?\](.*)$", bruta.strip())
         if not achado:
             continue
@@ -341,6 +347,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         texto = re.sub(r"<\d+:\d{2}(?:\.\d{1,3})?>", "", achado.group(4)).strip()
         texto = " ".join(texto.split())
         if not texto:
+            pausas.append(ms)
             continue
         if ms not in por_tempo:
             por_tempo[ms] = []
@@ -364,13 +371,38 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         idioma_traducao, evidencia_traducao = detect_language(traducoes)
     except Exception:
         return False
-    if (
-        not idioma_original
-        or idioma_original == alvo
-        or idioma_traducao != alvo
-        or evidencia_original < MIN_EVIDENCIA_IDIOMA
-        or evidencia_traducao < MIN_EVIDENCIA_IDIOMA
-    ):
+    if idioma_traducao != alvo or evidencia_traducao < MIN_EVIDENCIA_IDIOMA:
+        return False
+    if not idioma_original or evidencia_original < MIN_EVIDENCIA_IDIOMA:
+        # Detector por vocabulário só cobre 6 idiomas: escrita
+        # forte (kana/hangul/han/cirílico etc.) prova o outro lado
+        # sem chutar idioma específico em escrita compartilhada.
+        import unicodedata
+
+        letras = [ch for texto in originais for ch in texto if ch.isalpha()]
+        if len(letras) < 12:
+            return False
+
+        def fracao(prefixos: tuple[str, ...]) -> float:
+            return sum(1 for ch in letras if unicodedata.name(ch, "").startswith(prefixos)) / len(letras)
+
+        kana = fracao(("HIRAGANA", "KATAKANA"))
+        han = fracao(("CJK",))
+        hangul = fracao(("HANGUL",))
+        outras = max(
+            fracao((prefixo,)) for prefixo in ("CYRILLIC", "ARABIC", "HEBREW", "GREEK", "THAI", "DEVANAGARI")
+        )
+        if kana >= 0.2 and kana + han >= 0.6:
+            idioma_original = "ja"
+        elif hangul >= 0.6:
+            idioma_original = "ko"
+        elif han >= 0.6:
+            idioma_original = "zh"
+        elif outras >= 0.85:
+            idioma_original = ""  # escrita compartilhada: sem chute
+        else:
+            return False
+    if idioma_original == alvo:
         return False
     try:
         from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
@@ -378,34 +410,51 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         if estruturada is not None:
             existentes = list(getattr(estruturada, "linhas", ()) or ())
             achatadas = [(ms, texto) for ms in ordem for texto in por_tempo[ms]]
-            if len(existentes) != len(achatadas) or any(
+            cantadas = [linha for linha in existentes if str(getattr(linha, "texto", "") or "").strip()]
+            if len(cantadas) != len(achatadas) or any(
                 getattr(linha, "inicio_ms", None) != ms
                 or " ".join(str(getattr(linha, "texto", "") or "").split()) != texto
-                for linha, (ms, texto) in zip(existentes, achatadas, strict=True)
+                for linha, (ms, texto) in zip(cantadas, achatadas, strict=True)
             ):
                 return False
             novas: list[Any] = []
             indice = 0
-            for ms in ordem:
-                primeira = existentes[indice]
+            consumidos: set[int] = set()
+            posicao = 0
+            while posicao < len(existentes):
+                linha = existentes[posicao]
+                posicao += 1
+                if not str(getattr(linha, "texto", "") or "").strip():
+                    novas.append(linha)  # pausa explícita fica
+                    continue
+                ms, texto = achatadas[indice]
                 indice += 1
-                if ms in pares:
-                    segunda = existentes[indice]
+                if ms in pares and ms not in consumidos and texto == por_tempo[ms][0]:
+                    consumidos.add(ms)
+                    # A tradução é a próxima linha cantada; pausas
+                    # entre original e tradução também ficam.
+                    entre: list[Any] = []
+                    while (
+                        posicao < len(existentes)
+                        and not str(getattr(existentes[posicao], "texto", "") or "").strip()
+                    ):
+                        entre.append(existentes[posicao])
+                        posicao += 1
+                    if posicao >= len(existentes):
+                        return False
+                    segunda = existentes[posicao]
+                    posicao += 1
                     indice += 1
                     novas.append(
                         dataclasses.replace(
-                            primeira,
+                            linha,
                             traducao=por_tempo[ms][1],
-                            fim_ms=getattr(primeira, "fim_ms", None) or getattr(segunda, "fim_ms", None),
+                            fim_ms=getattr(linha, "fim_ms", None) or getattr(segunda, "fim_ms", None),
                         )
                     )
+                    novas.extend(entre)
                 else:
-                    # Timestamp sem par inequívoco: mantém os versos
-                    # como originais, sem inventar tradução.
-                    novas.append(primeira)
-                    for _extra in por_tempo[ms][1:]:
-                        novas.append(existentes[indice])
-                        indice += 1
+                    novas.append(linha)
             candidata.estruturada = dataclasses.replace(
                 estruturada,
                 linhas=tuple(novas),
@@ -421,6 +470,8 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                     linhas.append(LinhaLetra(texto=por_tempo[ms][0], inicio_ms=ms, traducao=por_tempo[ms][1]))
                 else:
                     linhas.extend(LinhaLetra(texto=texto, inicio_ms=ms) for texto in por_tempo[ms])
+            linhas.extend(LinhaLetra(texto="", inicio_ms=ms) for ms in pausas)
+            linhas.sort(key=lambda linha: (linha.inicio_ms is None, linha.inicio_ms or 0))
             candidata.estruturada = LetraEstruturada(
                 linhas=tuple(linhas),
                 idioma_original=idioma_original,
@@ -432,7 +483,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         return False
     candidata.bilingual = True
     candidata.translation_kind = "humana"
-    candidata.language = f"{idioma_original}+{alvo}"
+    candidata.language = f"{idioma_original or 'und'}+{alvo}"
     return True
 
 

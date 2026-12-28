@@ -832,7 +832,11 @@ def capas_do_plano(
     # Busca que consome o prazo inteiro e volta vazia também é
     # abandono por demora, mesmo se o fio termina no teto antes
     # do vigia declarar (corrida vista no CI): aviso uma vez.
-    if avisos is not None and (abandonou or time.monotonic() >= prazo) and len(retorno) < len(por_album):
+    if (
+        avisos is not None
+        and (abandonou or time.monotonic() >= prazo - 0.05)
+        and len(retorno) < len(por_album)
+    ):
         avisos.append(
             "Capa: busca abandonada "
             + ("por cancelamento" if cancelar is not None and cancelar.is_set() else "por demora")
