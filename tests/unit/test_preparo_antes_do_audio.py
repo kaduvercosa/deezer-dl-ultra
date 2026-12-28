@@ -253,3 +253,10 @@ def test_no_credits_nao_apaga_provisorio_de_escopo_menor(tmp_path):
     ]
     dl.gravar_capa_e_sentinela(sem_creditos, album, resultados, None, sentinela=False)
     assert os.path.isfile(avulsa.booklet)
+    # Marca preservada: parcial não vira definitivo sem créditos.
+    assert "QUALIDADE : pedida " in open(avulsa.booklet, encoding="utf-8").read()
+    # Com créditos, o completo substitui o parcial e finaliza.
+    dl.gravar_capa_e_sentinela(settings, album, resultados, None, sentinela=False)
+    texto = open(avulsa.booklet, encoding="utf-8").read()
+    assert "[01] Um" in texto and "[02] Dois" in texto
+    assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto

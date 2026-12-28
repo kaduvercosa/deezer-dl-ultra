@@ -2396,6 +2396,19 @@ def _booklet_provisorio(plano: PlanoLote) -> str:
     return caminho if re.search(r"(?m)^QUALIDADE : pedida ", texto) else ""
 
 
+def _booklet_cobre_plano(plano: PlanoLote, texto: str) -> bool:
+    """O Tracklist lista todas as faixas do plano atual?"""
+    listadas: dict[str, int] = {}
+    for titulo in re.findall(r"(?m)^\[\d+(?:\.\d+)?\] (.+?)\s{2,}\[\d+:\d+\]\s*$", texto):
+        titulo = titulo.removesuffix(" [E]").strip()
+        listadas[titulo] = listadas.get(titulo, 0) + 1
+    for faixa in plano.faixas:
+        if not listadas.get(faixa.titulo, 0):
+            return False
+        listadas[faixa.titulo] -= 1
+    return True
+
+
 def _remover_provisorio_de_escopo_menor(settings: Settings, plano: PlanoLote) -> None:
     """Remove provisório que não lista faixas do plano atual.
 
@@ -2418,16 +2431,7 @@ def _remover_provisorio_de_escopo_menor(settings: Settings, plano: PlanoLote) ->
             texto = fh.read()
     except OSError:
         return
-    listadas: dict[str, int] = {}
-    for titulo in re.findall(r"(?m)^\[\d+(?:\.\d+)?\] (.+?)\s{2,}\[\d+:\d+\]\s*$", texto):
-        titulo = titulo.removesuffix(" [E]").strip()
-        listadas[titulo] = listadas.get(titulo, 0) + 1
-    for faixa in plano.faixas:
-        if listadas.get(faixa.titulo, 0):
-            listadas[faixa.titulo] -= 1
-        else:
-            break
-    else:
+    if _booklet_cobre_plano(plano, texto):
         return  # plano inteiro já listado: provisório serve
     try:
         os.remove(caminho)
@@ -2456,6 +2460,11 @@ def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem
         )
         if not trocas:
             return  # já corrigido/sem marca: não regrava à toa
+        if not _booklet_cobre_plano(plano, texto):
+            # Provisório parcial preservado (ex.: --no-credits sem
+            # substituto): manter a marca p/ execução com créditos
+            # regenerar o completo depois (devin PR #51).
+            return
         # Atômico igual ao gerador do núcleo: falha de escrita no
         # fecho não trunca o Tracklist existente (devin PR #51).
         from ultra_core.auxiliares.arquivos import atomic_writer
