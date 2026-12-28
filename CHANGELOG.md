@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- Sonda completa do download no a-Shell (sem lançamento):
+  existente não anuncia mais ``Baixando:`` antes de ``Pulando:``
+  (largada só depois da auditoria, igual ao qobuz; sem ARL/prévia
+  não há largada falsa); ``Capa salva``/booklet faltante saem
+  antes das faixas também na retomada/álbum existente (fallback
+  Deezer nunca rebaixa ``cover.jpg`` existente diferente). A fase
+  antes do primeiro byte não fica muda: resolver stream e
+  conectar anunciam progresso ``aguardando`` com motivo, a linha
+  viva aparece aos 5 s (motivo conhecido/timeout já) em vez de
+  30 s, e barra tqdm que falha não tenta de novo em silêncio --
+  a viva de etapas assume. Renovação de sessão e JWT do pipe são
+  single-flight sem segurar trava de thread durante a rede/await
+  (a trava segurada congelava o laço async e os fios sync de
+  letra/capa). Testes em
+  ``tests/unit/test_sonda_a_shell_design_qobuz.py``.
+
 - Download travado no a-Shell pelo `shutil.rmtree` em thread
   (sem lançamento): a limpeza da pasta temporária da letra
   (fecho da busca e limpeza tardia do fio abandonado) e a

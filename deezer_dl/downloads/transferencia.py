@@ -395,6 +395,7 @@ def baixar_url_controlado(
                     janela.clear()
                 chave_conteudo = chave_nova
         try:
+            emitir(tentativa, "aguardando", "conectando", forcar=True)
             _tentativa(
                 cliente,
                 url_atual,
@@ -863,6 +864,7 @@ async def baixar_url_controlado_async(
                     janela.clear()
                 chave_conteudo = chave_nova
         try:
+            emitir(tentativa, "aguardando", "conectando", forcar=True)
             await _tentativa_async(
                 cliente,
                 url_atual,

@@ -135,8 +135,10 @@ sequencial com barra tqdm desde a largada e ramos ao vivo na
 `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
 (Arquivo métricas/Origem/Letras/Qualidade, sem ramo Capa nem
 "Buscando letra" permanente). `Capa salva`/booklet antes das
-faixas; nenhuma espera na tela antes de 30 s (pausa conhecida
-não antecipa pelo total), depois só a linha viva transitória
+faixas (também na retomada/existente; existente só ``Pulando:``,
+sem ``Baixando:`` antes); espera curta não polui, a partir de
+5 s -- ou já, com motivo conhecido (resolvendo/conectando/retry);
+pausa conhecida não antecipa pelo total -- só a viva transitória
 (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
 ASCII), atualizando e só saindo substituída pela próxima
 permanente (repõe

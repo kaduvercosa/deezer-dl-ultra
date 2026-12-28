@@ -1861,6 +1861,7 @@ def baixar_faixa(
     cancelar: threading.Event | None = None,
     motor_letra: Any = None,
     obter_prefetch_letra: Callable[[], dict[str, Any] | None] | None = None,
+    inicio: Callable[[], None] | None = None,
 ) -> ResultadoItem:
     # Pipeline: com letra_no_worker=False a letra é estágio próprio do
     # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
@@ -1881,6 +1882,16 @@ def baixar_faixa(
         if etapa is not None:
             try:
                 etapa(texto)
+            except Exception:
+                pass  # progresso nunca derruba o download
+
+    def _inicio() -> None:
+        # Largada só depois da auditoria do existente, igual ao
+        # qobuz: existente sai só ``Pulando:`` (nunca ``Baixando:``
+        # antes), e sem ARL/prévia não há largada falsa.
+        if inicio is not None and (settings.preview or getattr(cliente, "tem_arl", False)):
+            try:
+                inicio()
             except Exception:
                 pass  # progresso nunca derruba o download
 
@@ -2018,6 +2029,7 @@ def baixar_faixa(
             if resultado_existente is not None:
                 return resultado_existente
 
+    _inicio()
     _etapa("download")
     inicio_transferencia = time.monotonic()
     if settings.preview:
@@ -2409,6 +2421,7 @@ async def baixar_faixa_async(
     cancelar: threading.Event | asyncio.Event | None = None,
     motor_letra: Any = None,
     obter_prefetch_letra: Callable[[], dict[str, Any] | None] | None = None,
+    inicio: Callable[[], None] | None = None,
 ) -> ResultadoItem:
     # Pipeline: com letra_no_worker=False a letra é estágio próprio do
     # baixar_plano; capa_pendente resolve a capa (busca sobreposta ao
@@ -2429,6 +2442,16 @@ async def baixar_faixa_async(
         if etapa is not None:
             try:
                 etapa(texto)
+            except Exception:
+                pass  # progresso nunca derruba o download
+
+    def _inicio() -> None:
+        # Largada só depois da auditoria do existente, igual ao
+        # qobuz: existente sai só ``Pulando:`` (nunca ``Baixando:``
+        # antes), e sem ARL/prévia não há largada falsa.
+        if inicio is not None and (settings.preview or getattr(cliente, "tem_arl", False)):
+            try:
+                inicio()
             except Exception:
                 pass  # progresso nunca derruba o download
 
@@ -2590,6 +2613,7 @@ async def baixar_faixa_async(
             if resultado_existente is not None:
                 return resultado_existente
 
+    _inicio()
     _etapa("download")
     inicio_transferencia = time.monotonic()
     if settings.preview:
@@ -2946,27 +2970,31 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     """Grava ``cover.jpg`` e o Tracklist antes do áudio (ordem do qobuz).
 
     Devolve ``(origem da capa salva, nome do booklet criado)``; vazio no
-    que não se aplica. Só álbum com áudio a baixar. A qualidade do
-    booklet nasce como a pedida e é corrigida no fecho.
+    que não se aplica. Informação da capa primeiro também na
+    retomada/álbum existente, igual ao qobuz: ``cover.jpg`` já igual
+    à capa provada anuncia a origem; Apple provada substitui;
+    fallback Deezer nunca rebaixa capa existente diferente. A
+    qualidade do booklet nasce como a pedida e é corrigida no fecho.
     """
-    if plano.tipo_destino != "album":
-        return "", ""
-    if all(os.path.isfile(d) for d in plano.destinos.values()):
-        # Álbum já no disco: nada a preparar, mas o Tracklist
-        # provisório de um cancelamento anterior ainda espera a
-        # qualidade real no fecho.
-        plano.booklet = plano.booklet or _booklet_provisorio(plano)
+    if plano.tipo_destino != "album" or not plano.faixas:
         return "", ""
     origem = ""
     capa, origem_capa = next(iter(plano.capas.values()), (None, ""))
     capa = next(iter(plano.capas_salvas.values()), None) or capa
     destino = os.path.join(plano.pasta, "cover.jpg")
-    if capa and settings.save_cover_file and not os.path.isfile(destino):
+    if capa and settings.save_cover_file:
         try:
-            os.makedirs(plano.pasta, exist_ok=True)
-            with open(destino, "wb") as fh:
-                fh.write(capa)
-            origem = origem_capa or "Deezer"
+            existente = b""
+            if os.path.isfile(destino):
+                with open(destino, "rb") as fh:
+                    existente = fh.read()
+            if existente == capa:
+                origem = origem_capa or "Deezer"
+            elif not existente or (origem_capa or "").lower().startswith("apple"):
+                os.makedirs(plano.pasta, exist_ok=True)
+                with open(destino, "wb") as fh:
+                    fh.write(capa)
+                origem = origem_capa or "Deezer"
         except OSError:
             pass
     # Provisório de escopo menor (faixa avulsa cancelada) não pode
@@ -3965,8 +3993,6 @@ async def baixar_plano(
                 # Pausa antes do "Baixando": anunciar e depois ficar
                 # mudo na pausa é demora sem motivo na tela.
                 await _esperar_delay(indice, faixa)
-                if inicio is not None:
-                    inicio(indice, faixa)
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await baixar_faixa_async(
@@ -3987,6 +4013,7 @@ async def baixar_plano(
                     cancelar=evento_cancelar,
                     motor_letra=motor_letra,
                     obter_prefetch_letra=_obter_prefetch(indice),
+                    inicio=(lambda: inicio(indice, faixa)) if inicio is not None else None,
                 )
             except TransferenciaCancelada as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))

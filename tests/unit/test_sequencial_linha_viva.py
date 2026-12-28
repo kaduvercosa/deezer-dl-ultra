@@ -1,7 +1,7 @@
 """Visual aprovado em vídeo: linha viva só quando parece travado.
 
-Desenho atual (organização do qobuz): nenhuma espera na tela antes
-de 30 s; depois, só a linha transitória. Os testes do desenho
+Desenho atual (organização do qobuz): espera curta não polui;
+a partir de 5 s (ou já, com motivo conhecido), só a transitória. Os testes do desenho
 constroem a viva com ``limiar_s=0`` p/ exercitar forma/quebra sem
 esperar o limiar (o limiar em si é testado no preparo).
 

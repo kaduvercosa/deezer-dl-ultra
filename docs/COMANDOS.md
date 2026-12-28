@@ -55,8 +55,9 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    atômico na ordem de conclusão (Arquivo com
    métricas/Origem/Letras/Qualidade, sem ramo Capa) e viva
    agregada única no fim; `Capa salva` e o booklet saem antes
-   das faixas. Nenhuma espera aparece antes de 30 s; depois, só
-   a viva transitória (capa Apple/letra/áudio nomeados,
+   das faixas (também na retomada/existente; existente sai só
+   ``Pulando:``). Espera curta não polui; a partir de 5 s -- ou
+   já, com motivo conhecido -- só a viva transitória (capa Apple/letra/áudio nomeados,
    provedor/tempo, spinner ASCII), que só sai substituída pela
    próxima permanente e volta embaixo
    se a etapa continua; `sem resposta` aos ~18s, timeout

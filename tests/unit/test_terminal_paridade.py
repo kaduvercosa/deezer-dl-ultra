@@ -105,7 +105,7 @@ def _executar(
             pares=[
                 ("ID", "a1"),
                 ("Destino", destino_curto(settings.directory)),
-                ("Modo", "Sequencial (1 worker)" if workers == 1 else f"Paralelo ({workers} workers)"),
+                ("Modo", "Sequencial" if workers == 1 else f"Paralelo ({workers} workers)"),
             ],
         )
     )
@@ -177,7 +177,7 @@ def test_render_album_playlist_sequencial_paralelo(
         # Álbum tem também o fecho do booklet, antes das faixas.
         assert saida.count("└─ Concluído:") == (3 if tipo == "album" else 2)
         if tipo == "album":
-            assert saida.index("Gerando booklet...") < saida.index("Baixando:")
+            assert saida.index("Gerando Digital Booklet...") < saida.index("Baixando:")
     elif largura >= 60:
         # Paralelo largo: bloco atômico com ramos rotulados do qobuz.
         assert "Arquivo" in saida and "Origem" in saida

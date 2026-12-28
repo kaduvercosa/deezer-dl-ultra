@@ -1424,6 +1424,13 @@ class ClienteDeezer:
                     progresso(prog)
 
             def _resolver() -> tuple[str, str, str, str, str]:
+                # Fase antes do primeiro byte nomeada já: token/
+                # Media API demorando não é ``Baixando`` mudo.
+                _progresso(
+                    ProgressoTransferencia(
+                        0, None, 0.0, None, 1, self.retries, "aguardando", "resolvendo stream"
+                    )
+                )
                 if faixa.track_token:
                     track_data: dict[str, Any] = {
                         "SNG_ID": faixa.id,
@@ -2384,6 +2391,11 @@ class ClienteDeezer:
                     progresso(prog)
 
             async def _resolver() -> tuple[str, str, str, str, str]:
+                _progresso(
+                    ProgressoTransferencia(
+                        0, None, 0.0, None, 1, self.retries, "aguardando", "resolvendo stream"
+                    )
+                )
                 if faixa.track_token:
                     track_data: dict[str, Any] = {
                         "SNG_ID": faixa.id,
@@ -2402,9 +2414,10 @@ class ClienteDeezer:
                     allow_fallback=allow_fallback,
                     cancelar=cancelar,
                 )
+                resolucao = await gw.ultima_resolucao_stream_async()
                 with self._entregas_trava:
                     self.ultimas_entregas_stream[faixa.id] = {
-                        **(await gw.ultima_resolucao_stream_async()),
+                        **resolucao,
                         "qualidade_pedida": qualidade,
                         "allow_fallback": allow_fallback,
                     }

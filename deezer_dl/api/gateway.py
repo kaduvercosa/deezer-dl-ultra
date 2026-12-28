@@ -518,6 +518,12 @@ class ClienteGateway:
         self._api_token: str | None = None
         self._usuario: UsuarioGateway | None = None
         self._lock = threading.RLock()
+        # Renovação de sessão single-flight sem segurar a trava de
+        # estado durante a rede: segurar ``_lock`` no await/rede
+        # congelava o laço async (snapshot da próxima faixa) e os
+        # fios sync de letra/capa atrás da renovação.
+        self._renovacao_em_curso = False
+        self._renovacao_cond = threading.Condition(self._lock)
         # Tentativas/resolução do stream por thread: downloads em
         # paralelo compartilham o cliente e o motivo de uma faixa
         # nunca pode colar no aviso de outra.
@@ -530,10 +536,73 @@ class ClienteGateway:
         self._jwt_pipe = ""
         self._jwt_pipe_expira = 0.0
         self._jwt_trava = threading.Lock()
+        self._jwt_em_curso = False
+        self._jwt_cond = threading.Condition(self._jwt_trava)
 
     def __repr__(self) -> str:
         logado = self._usuario is not None
         return f"ClienteGateway(autenticado={logado!r})"
+
+    def _sessao_pronta(self, token_usado: str | None) -> bool:
+        if token_usado is not None:
+            return bool(self._api_token and self._api_token != token_usado)
+        return self._usuario is not None and bool(self._api_token)
+
+    def _reservar_renovacao_sync(self, token_usado: str | None, prazo_s: float | None) -> bool:
+        limite = None if prazo_s is None else time.monotonic() + max(0.0, prazo_s)
+        with self._renovacao_cond:
+            while not self._sessao_pronta(token_usado):
+                if not self._renovacao_em_curso:
+                    self._renovacao_em_curso = True
+                    return True
+                restante = None if limite is None else limite - time.monotonic()
+                if restante is not None and restante <= 0:
+                    raise TimeoutError("prazo esgotado aguardando renovação da sessão")
+                self._renovacao_cond.wait(timeout=restante)
+            return False
+
+    async def _reservar_renovacao_async(self, token_usado: str | None, prazo_s: float | None) -> bool:
+        limite = None if prazo_s is None else time.monotonic() + max(0.0, prazo_s)
+        while True:
+            with self._lock:
+                if self._sessao_pronta(token_usado):
+                    return False
+                if not self._renovacao_em_curso:
+                    self._renovacao_em_curso = True
+                    return True
+            restante = None if limite is None else limite - time.monotonic()
+            if restante is not None and restante <= 0:
+                raise TimeoutError("prazo esgotado aguardando renovação da sessão")
+            await asyncio.sleep(0.05 if restante is None else min(0.05, restante))
+
+    def _liberar_renovacao(self) -> None:
+        with self._renovacao_cond:
+            self._renovacao_em_curso = False
+            self._renovacao_cond.notify_all()
+
+    def _renovar_sessao_sync(self, token_usado: str | None, prazo_s: float | None) -> None:
+        if not self._reservar_renovacao_sync(token_usado, prazo_s):
+            return
+        try:
+            with self._lock:
+                self._api_token = ""
+                if token_usado is not None:
+                    self._cookies = {"arl": self._arl}
+            self.get_user_data(prazo_s=prazo_s)
+        finally:
+            self._liberar_renovacao()
+
+    async def _renovar_sessao_async(self, token_usado: str | None, prazo_s: float | None) -> None:
+        if not await self._reservar_renovacao_async(token_usado, prazo_s):
+            return
+        try:
+            with self._lock:
+                self._api_token = ""
+                if token_usado is not None:
+                    self._cookies = {"arl": self._arl}
+            await self.get_user_data_async(prazo_s=prazo_s)
+        finally:
+            self._liberar_renovacao()
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -620,13 +689,9 @@ class ClienteGateway:
                 and metodo != "deezer.getUserData"
                 and ("VALID_TOKEN_REQUIRED" in erro_msg or "TOKEN" in erro_msg.upper())
             ):
-                with self._lock:
-                    if self._api_token == token_usado:
-                        self._api_token = None
-                        self._cookies = {"arl": self._arl}
-                        if prazo_s is not None and (_restante() or 0.0) <= 0:
-                            raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
-                        self.get_user_data(prazo_s=_restante())
+                if prazo_s is not None and (_restante() or 0.0) <= 0:
+                    raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
+                self._renovar_sessao_sync(token_usado, _restante())
                 return self._gw_call(metodo, payload, permitir_renovar_token=False, prazo_s=_restante())
             if "NOT_LOGGED" in erro_msg.upper() or "INVALID_USER" in erro_msg.upper():
                 raise AuthError("sessão/token: sessão ARL inválida ou expirada; rode `dzdl login` de novo")
@@ -644,7 +709,8 @@ class ClienteGateway:
             raise AuthError("resposta inesperada ao validar sessão Deezer")
         check_form = resultados.get("checkForm")
         if check_form not in (None, ""):
-            self._api_token = str(check_form)
+            with self._lock:
+                self._api_token = str(check_form)
         usuario = resultados.get("USER")
         if not isinstance(usuario, dict):
             raise AuthError("o Deezer não reconheceu a sessão ARL")
@@ -666,11 +732,14 @@ class ClienteGateway:
             offer_id=_texto(resultados.get("OFFER_ID")) or _texto(usuario.get("OFFER_ID")),
             offer_name=_texto(resultados.get("OFFER_NAME")) or _texto(usuario.get("OFFER_NAME")),
         )
-        self._usuario = info
+        with self._lock:
+            self._usuario = info
         return info
 
     def _garantir_usuario(self, *, prazo_s: float | None = None) -> UsuarioGateway:
         if self._usuario is None or not self._api_token:
+            self._renovar_sessao_sync(None, prazo_s)
+        if self._usuario is None:
             return self.get_user_data(prazo_s=prazo_s)
         return self._usuario
 
@@ -811,36 +880,52 @@ class ClienteGateway:
         return albuns
 
     def _jwt_do_arl(self, *, forcar: bool = False, prazo_s: float | None = None) -> str:
-        """JWT curto do pipe derivado do ARL; só memória, nunca log/disco."""
+        """JWT curto do pipe derivado do ARL; só memória, nunca log/disco.
+
+        Single-flight sem segurar a trava durante a rede: quem
+        espera divide o prazo da fonte e recebe o JWT renovado;
+        antes, a trava segurada no POST bloqueava os outros fios
+        de letra atrás desta consulta.
+        """
         inicio = time.monotonic()
-        with self._jwt_trava:
+        with self._jwt_cond:
+            while self._jwt_em_curso:
+                restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
+                if restante is not None and restante <= 0:
+                    return ""
+                self._jwt_cond.wait(timeout=restante)
             restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
             if restante is not None and restante <= 0:
                 return ""
             if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
                 return self._jwt_pipe
+            self._jwt_em_curso = True
+        try:
+            with self._lock:
+                cookies_snapshot = dict(self._cookies)
             try:
                 with make_sync_client(
                     transport=self._transporte,
                     proxy=self._proxy,
                     timeout=_timeout_no_prazo(restante),
                     follow_redirects=True,
-                    cookies=self._cookies,
+                    cookies=cookies_snapshot,
                 ) as cliente:
-                    resposta = cliente.post(
-                        AUTH_ARL_URL,
-                        headers={"User-Agent": _USER_AGENT},
-                    )
+                    resposta = cliente.post(AUTH_ARL_URL, headers={"User-Agent": _USER_AGENT})
                 dados = resposta.json() if resposta.status_code < 400 else {}
             except (httpx.HTTPError, ValueError):
                 dados = {}
             jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
             if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
                 return ""
-            self._jwt_pipe = jwt
-            # Curto por desenho; 401 renova uma vez na consulta.
-            self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
+            with self._jwt_trava:
+                self._jwt_pipe = jwt
+                self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
             return jwt
+        finally:
+            with self._jwt_cond:
+                self._jwt_em_curso = False
+                self._jwt_cond.notify_all()
 
     def get_lyrics_graphql(
         self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
@@ -1409,13 +1494,9 @@ class ClienteGateway:
                 and metodo != "deezer.getUserData"
                 and ("VALID_TOKEN_REQUIRED" in erro_msg or "TOKEN" in erro_msg.upper())
             ):
-                with self._lock:
-                    if self._api_token == token_usado:
-                        self._api_token = None
-                        self._cookies = {"arl": self._arl}
-                        if prazo_s is not None and (_restante() or 0.0) <= 0:
-                            raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
-                        await self.get_user_data_async(prazo_s=_restante())
+                if prazo_s is not None and (_restante() or 0.0) <= 0:
+                    raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
+                await self._renovar_sessao_async(token_usado, _restante())
                 return await self._gw_call_async(
                     metodo, payload, permitir_renovar_token=False, prazo_s=_restante()
                 )
@@ -1435,7 +1516,8 @@ class ClienteGateway:
             raise AuthError("resposta inesperada ao validar sessão Deezer")
         check_form = resultados.get("checkForm")
         if check_form not in (None, ""):
-            self._api_token = str(check_form)
+            with self._lock:
+                self._api_token = str(check_form)
         usuario = resultados.get("USER")
         if not isinstance(usuario, dict):
             raise AuthError("o Deezer não reconheceu a sessão ARL")
@@ -1457,11 +1539,14 @@ class ClienteGateway:
             offer_id=_texto(resultados.get("OFFER_ID")) or _texto(usuario.get("OFFER_ID")),
             offer_name=_texto(resultados.get("OFFER_NAME")) or _texto(usuario.get("OFFER_NAME")),
         )
-        self._usuario = info
+        with self._lock:
+            self._usuario = info
         return info
 
     async def _garantir_usuario_async(self, *, prazo_s: float | None = None) -> UsuarioGateway:
         if self._usuario is None or not self._api_token:
+            await self._renovar_sessao_async(None, prazo_s)
+        if self._usuario is None:
             return await self.get_user_data_async(prazo_s=prazo_s)
         return self._usuario
 
@@ -1606,36 +1691,50 @@ class ClienteGateway:
         return albuns
 
     async def _jwt_do_arl_async(self, *, forcar: bool = False, prazo_s: float | None = None) -> str:
-        """JWT curto do pipe derivado do ARL; só memória, nunca log/disco."""
+        """JWT curto do pipe; single-flight com o caminho sync.
+
+        Espera por renovação sync/async é polling curto no laço
+        (nunca trava de thread segurada no await), dentro do
+        prazo da fonte.
+        """
         inicio = time.monotonic()
-        # Sem segurar trava de thread durante o await: leitura/escrita do cache são curtas.
-        restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
-        if restante is not None and restante <= 0:
-            return ""
-        if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
-            return self._jwt_pipe
+        while True:
+            with self._jwt_trava:
+                restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
+                if restante is not None and restante <= 0:
+                    return ""
+                if not self._jwt_em_curso:
+                    if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
+                        return self._jwt_pipe
+                    self._jwt_em_curso = True
+                    break
+            await asyncio.sleep(0.05 if restante is None else min(0.05, restante))
         try:
-            async with make_async_client(
-                transport=self._transporte,
-                proxy=self._proxy,
-                timeout=_timeout_no_prazo(restante),
-                follow_redirects=True,
-                cookies=self._cookies,
-            ) as cliente:
-                resposta = await cliente.post(
-                    AUTH_ARL_URL,
-                    headers={"User-Agent": _USER_AGENT},
-                )
-            dados = resposta.json() if resposta.status_code < 400 else {}
-        except (httpx.HTTPError, ValueError):
-            dados = {}
-        jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
-        if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
-            return ""
-        self._jwt_pipe = jwt
-        # Curto por desenho; 401 renova uma vez na consulta.
-        self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
-        return jwt
+            with self._lock:
+                cookies_snapshot = dict(self._cookies)
+            try:
+                async with make_async_client(
+                    transport=self._transporte,
+                    proxy=self._proxy,
+                    timeout=_timeout_no_prazo(restante),
+                    follow_redirects=True,
+                    cookies=cookies_snapshot,
+                ) as cliente:
+                    resposta = await cliente.post(AUTH_ARL_URL, headers={"User-Agent": _USER_AGENT})
+                dados = resposta.json() if resposta.status_code < 400 else {}
+            except (httpx.HTTPError, ValueError):
+                dados = {}
+            jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
+            if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
+                return ""
+            with self._jwt_trava:
+                self._jwt_pipe = jwt
+                self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
+            return jwt
+        finally:
+            with self._jwt_cond:
+                self._jwt_em_curso = False
+                self._jwt_cond.notify_all()
 
     async def get_lyrics_graphql_async(
         self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None

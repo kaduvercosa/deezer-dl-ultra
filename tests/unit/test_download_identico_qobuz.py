@@ -236,10 +236,10 @@ def test_painel_inicial_header_qobuz(tmp_path, monkeypatch, capsys):
     assert all(len(linha) <= 48 for linha in saida.splitlines() if linha.strip())
 
 
-def test_no_progress_sem_linhas_intermediarias(tmp_path, monkeypatch, capsys):
+def test_no_progress_so_tira_barra_igual_qobuz(tmp_path, monkeypatch, capsys):
     _executar(tmp_path, monkeypatch, workers=1, settings_extra={"progress_bar": False})
     saida = _ANSI.sub("", capsys.readouterr().out)
-    assert "Baixando:" not in saida and "Procurando letras" not in saida
+    assert "Baixando: Faixa Um" in saida  # largada fica, igual ao qobuz
     assert "Concluído: Faixa Um" in saida and "RESUMO DO ÁLBUM" in saida
 
 
