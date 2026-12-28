@@ -36,6 +36,7 @@ from ultra_core.letras.provedores import OpcoesLetra
 
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
+from deezer_dl.nucleo.arquivos import apagar_arvore
 from deezer_dl.nucleo.executores import rodar
 
 # Teto TOTAL da letra por faixa (cascata + fallback nativo): sem
@@ -1552,7 +1553,7 @@ def _buscar_e_gravar_uma_vez(
                 fechar_motor(motor, sessao)
 
             def _remover_tmp() -> None:
-                shutil.rmtree(pasta_tmp, ignore_errors=True)
+                apagar_arvore(pasta_tmp, ignorar_erros=True)
 
             # Mesmo se o processo sair com o fio tardio vivo
             # (watch --uma-vez), a cópia não fica no disco.
@@ -1702,7 +1703,7 @@ def _buscar_e_gravar_uma_vez(
                         if os.path.exists(staging):
                             os.remove(staging)
         finally:
-            shutil.rmtree(pasta_tmp, ignore_errors=True)
+            apagar_arvore(pasta_tmp, ignorar_erros=True)
     except Exception as exc:  # letra é extra: nunca derruba o lote
         return {"success": False, "source": None, "error": str(exc)}
     finally:
