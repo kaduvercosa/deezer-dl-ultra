@@ -179,3 +179,52 @@ def test_delay_longo_nao_avisa_antes_de_30s(monkeypatch):
     agora[0] += 2.0
     vigia.tick()
     assert escritos and escritos[-1].startswith("\r")
+
+
+def test_provisorio_de_faixa_avulsa_nao_encolhe_album_inteiro(tmp_path):
+    """Devin PR #51: provisório menor é regenerado pelo álbum completo."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    avulsa = _plano(tmp_path)
+    dl.preparar_album(settings, avulsa)
+    assert "[01] Um" in open(avulsa.booklet, encoding="utf-8").read()
+
+    faixas = [
+        Faixa(id="1", titulo="Um", artista="Art", album="Disco", album_id="a1", numero=1, total_faixas=2),
+        Faixa(id="2", titulo="Dois", artista="Art", album="Disco", album_id="a1", numero=2, total_faixas=2),
+    ]
+    album = dl.PlanoLote(faixas=faixas, pasta=avulsa.pasta, tipo_destino="album")
+    album.destinos = {
+        0: os.path.join(album.pasta, "01. Um.flac"),
+        1: os.path.join(album.pasta, "02. Dois.flac"),
+    }
+    _origem, booklet = dl.preparar_album(settings, album)
+    assert booklet.endswith("Tracklist.txt")
+    texto = open(album.booklet, encoding="utf-8").read()
+    assert "[01] Um" in texto and "[02] Dois" in texto and "QUALIDADE : pedida " in texto
+
+
+def test_correcao_do_booklet_e_atomica_e_nao_regrava_corrigido(tmp_path, monkeypatch):
+    """Devin PR #51: falha de escrita não trunca o Tracklist existente."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    dl.preparar_album(settings, plano)
+    original = open(plano.booklet, encoding="utf-8").read()
+
+    import ultra_core.auxiliares.arquivos as arquivos
+
+    def falhar(*a, **k):
+        raise OSError("disco cheio")
+
+    monkeypatch.setattr(arquivos, "atomic_writer", falhar)
+    feito = dl.ResultadoItem(faixa=plano.faixas[0], qualidade_real="FLAC 16bit/44,1kHz")
+    dl._corrigir_qualidade_booklet(plano, [feito])
+    assert open(plano.booklet, encoding="utf-8").read() == original
+
+    monkeypatch.undo()
+    dl._corrigir_qualidade_booklet(plano, [feito])
+    corrigido = open(plano.booklet, encoding="utf-8").read()
+    assert "QUALIDADE : FLAC 16bit/44,1kHz" in corrigido
+    # Já corrigido: segunda chamada não regrava (mtime intacto).
+    mtime = os.stat(plano.booklet).st_mtime_ns
+    dl._corrigir_qualidade_booklet(plano, [feito])
+    assert os.stat(plano.booklet).st_mtime_ns == mtime

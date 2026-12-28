@@ -2351,6 +2351,10 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
             origem = origem_capa or "Deezer"
         except OSError:
             pass
+    # Provisório de escopo menor (faixa avulsa cancelada) não pode
+    # virar o Tracklist do álbum inteiro: sai p/ o gerador criar o
+    # do plano atual. Só arquivo com a marca ``pedida`` é removido.
+    _remover_provisorio_de_escopo_menor(plano)
     provisorios = [
         ResultadoItem(
             faixa=plano.faixas[0],
@@ -2392,6 +2396,45 @@ def _booklet_provisorio(plano: PlanoLote) -> str:
     return caminho if re.search(r"(?m)^QUALIDADE : pedida ", texto) else ""
 
 
+def _remover_provisorio_de_escopo_menor(plano: PlanoLote) -> None:
+    """Remove provisório que não lista faixas do plano atual.
+
+    Faixa avulsa cancelada deixa Tracklist só dela; baixar o álbum
+    inteiro na mesma pasta precisa gerar o completo, não só
+    corrigir a qualidade do menor (devin PR #51). Provisório com
+    faixas além do plano (álbum completo, pedido parcial agora)
+    fica: escopo menor nunca encolhe o maior. Sem a marca
+    ``pedida`` nada é removido.
+    """
+    if plano.tipo_destino != "album":
+        return
+    caminho = _booklet_provisorio(plano)
+    if not caminho:
+        return
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            texto = fh.read()
+    except OSError:
+        return
+    listadas: dict[str, int] = {}
+    for titulo in re.findall(r"(?m)^\[\d+(?:\.\d+)?\] (.+?)\s{2,}\[\d+:\d+\]\s*$", texto):
+        titulo = titulo.removesuffix(" [E]").strip()
+        listadas[titulo] = listadas.get(titulo, 0) + 1
+    for faixa in plano.faixas:
+        if listadas.get(faixa.titulo, 0):
+            listadas[faixa.titulo] -= 1
+        else:
+            break
+    else:
+        return  # plano inteiro já listado: provisório serve
+    try:
+        os.remove(caminho)
+    except OSError:
+        return
+    if plano.booklet == caminho:
+        plano.booklet = ""
+
+
 def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
     """Troca a qualidade pedida do booklet antecipado pela real."""
     real = next((r.qualidade_real for r in resultados if not r.erro and r.qualidade_real), "")
@@ -2406,10 +2449,18 @@ def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem
     try:
         with open(plano.booklet, encoding="utf-8") as fh:
             texto = fh.read()
-        texto = re.sub(r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto, count=1)
-        with open(plano.booklet, "w", encoding="utf-8") as fh:
+        texto, trocas = re.subn(
+            r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto, count=1
+        )
+        if not trocas:
+            return  # já corrigido/sem marca: não regrava à toa
+        # Atômico igual ao gerador do núcleo: falha de escrita no
+        # fecho não trunca o Tracklist existente (devin PR #51).
+        from ultra_core.auxiliares.arquivos import atomic_writer
+
+        with atomic_writer(plano.booklet, "w", encoding="utf-8") as fh:
             fh.write(texto)
-    except OSError:
+    except Exception:
         pass
 
 
@@ -2483,6 +2534,7 @@ def gravar_capa_e_sentinela(
                     fh.write(capa_salva)
         except OSError:
             pass
+    _remover_provisorio_de_escopo_menor(plano)
     _gerar_booklet(settings, plano, resultados)
     _corrigir_qualidade_booklet(plano, resultados)
     # Associação playlist->pasta sobrevive a --no-m3u/sentinela
