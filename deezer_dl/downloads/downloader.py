@@ -74,6 +74,12 @@ QUALIDADE_PREVIEW = "MP3 prévia 30s"
 # não segura as pré-buscas das faixas seguintes (terminal travado no
 # álbum "Heartbreaker": a faixa 2 esperava a vaga sem etapa/motivo).
 FOLGA_CONSULTA_PREFETCH_S = 5.0
+# Teto de consultas de letra órfãs vivas ao mesmo tempo: soltar a
+# vaga não pode acumular uma thread pendurada por faixa em playlist
+# longa (devin PR #52). No limite, a pré-busca nem abre -- captura
+# expirada encerra a letra da faixa sem bloquear o áudio nem abrir
+# outra consulta pelo fallback.
+LIMITE_CONSULTAS_LETRA_ORFAS = 4
 
 
 @dataclass
@@ -3099,6 +3105,7 @@ async def baixar_plano(
     # espera atrás das pré-buscas das faixas seguintes (devin #31).
     semaforo_prefetch = asyncio.Semaphore(max(1, min(4, trabalhadores)))
     semaforo_entrega = asyncio.Semaphore(max(1, min(4, trabalhadores)))
+    consultas_letra_vivas: list[threading.Event] = []
     # Janela: pré-busca só das próximas faixas do download, não do
     # lote inteiro enfileirado antes das entregas.
     janela_prefetch = max(2, trabalhadores * 2)
@@ -3147,6 +3154,15 @@ async def baixar_plano(
                 ):
                     caixa["consulta"].set()
                     return
+                consultas_letra_vivas[:] = [e for e in consultas_letra_vivas if not e.is_set()]
+                if len(consultas_letra_vivas) >= LIMITE_CONSULTAS_LETRA_ORFAS:
+                    # Órfãs no teto: não abre outra consulta (nem
+                    # pelo fallback da entrega -- captura expirada
+                    # encerra a letra desta faixa) e o áudio segue.
+                    caixa["captura"] = {"tipo": "expirada", "gasto_s": 0.0}
+                    caixa["consulta"].set()
+                    return
+                consultas_letra_vivas.append(caixa["consulta"])
                 from deezer_dl.letras import servico as _servico_letra
 
                 teto = _servico_letra.TEMPO_MAXIMO_LETRA_S

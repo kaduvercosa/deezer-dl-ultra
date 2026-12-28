@@ -574,12 +574,82 @@ def test_prebuscar_teto_zero_solta_quem_espera_consulta():
 
     importlib.reload(servico)  # conftest desliga a pré-busca
     terminou = threading.Event()
+
+    class MotorComPrefetch:
+        def buscar_prefetch(self, **kw):  # pragma: no cover
+            raise AssertionError("teto zero não consulta")
+
     captura = servico.prebuscar_letra(
         Settings(),
         _faixas(1)[0],
-        engine=object(),
+        engine=MotorComPrefetch(),
         tempo_maximo=0,
         terminou=terminou,
     )
     assert captura is None
     assert terminou.is_set()
+
+
+def test_heartbreaker_orfas_de_letra_tem_teto(tmp_path, monkeypatch):
+    """Soltar a vaga não acumula thread pendurada por faixa: no
+    teto de órfãs, a pré-busca nem abre (captura expirada encerra
+    a letra sem fallback) e o áudio do lote inteiro fecha."""
+    import importlib
+
+    import deezer_dl.downloads.downloader as downloader
+
+    importlib.reload(servico)  # conftest desliga a pré-busca
+    ordem: list[str] = []
+    entregas: list[tuple[str, object]] = []
+
+    class MotorSemprePendurado:
+        def buscar_prefetch(self, **kw):
+            ordem.append(kw.get("track"))
+            time.sleep(3)
+            return {"tipo": "entrega"}
+
+        def fetch_and_inject(self, *args, **kw):
+            return {"success": False}
+
+        def close(self):
+            pass
+
+    def letra_fake(settings, cliente, faixa, destino, qualidade, capa, origem, af, aa, etapa, **kw):
+        entregas.append((faixa.titulo, kw.get("prefetch")))
+        return ""
+
+    monkeypatch.setattr(servico, "TEMPO_MAXIMO_LETRA_S", 0.2)
+    monkeypatch.setattr(downloader, "FOLGA_CONSULTA_PREFETCH_S", 0.1)
+    monkeypatch.setattr(downloader, "LIMITE_CONSULTAS_LETRA_ORFAS", 2)
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (MotorSemprePendurado(), None))
+    monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
+
+    class ClienteFake:
+        tem_arl = False
+
+        def baixar_preview(self, faixa):
+            time.sleep(0.01)
+            return MP3
+
+    faixas = [
+        Faixa(
+            id=str(i),
+            titulo=f"Heartbreaker {i}",
+            artista="Artista",
+            album="Heartbreaker",
+            album_id="9",
+            numero=i,
+            duracao_segundos=200,
+        )
+        for i in range(1, 7)
+    ]
+    settings = Settings(directory=str(tmp_path), preview=True, max_workers=1, lyrics=True)
+    plano = PlanoLote(faixas=faixas, pasta=str(tmp_path / "album"))
+    inicio = time.monotonic()
+    resultados = asyncio.run(asyncio.wait_for(baixar_plano(settings, ClienteFake(), plano), timeout=10))
+    assert time.monotonic() - inicio < 2.5
+    assert all(not r.erro for r in resultados)
+    # Só as 2 consultas do teto abriram; as demais nem tentaram.
+    assert ordem == ["Heartbreaker 1", "Heartbreaker 2"]
+    assert len(entregas) == 6
+    assert all(captura and captura.get("tipo") == "expirada" for _t, captura in entregas)
