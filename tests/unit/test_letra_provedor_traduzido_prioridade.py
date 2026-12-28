@@ -1638,3 +1638,19 @@ def test_traducao_refrao_kanji_uma_letra_nao_e_romanizacao():
     candidata = _candidata(texto, "Unison")
     assert real._promover_bilingue_intercalado(candidata, "en")
     assert candidata.bilingual
+
+
+def test_romanizado_kanji_no_palavra_inteira_nao_vira_traducao():
+    """Devin PR #50: 風の様 -> kaze no you, の casa como palavra."""
+    real = importlib.reload(servico)
+    pares = [("もういちどあえるよう", "mou ichido aeru you")] * 7 + [
+        ("風の様", "kaze no you"),
+        ("水の様", "mizu no you"),
+    ]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
