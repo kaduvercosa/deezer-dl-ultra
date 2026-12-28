@@ -678,10 +678,19 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
                     resto = resto[achado.end() :]
                 return True
 
+            def _eh_romanizacao(original: str, traducao: str) -> bool:
+                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
+                segunda = re.sub(r"[^a-z]", "", traducao.lower())
+                return bool(leitura) and leitura == segunda
+
+            # "z" só prova romaji com correspondência à leitura do
+            # original (gotta maze no you = ごったまぜのよう);
+            # "You amaze me" segmenta a-ma-ze mas é inglês.
             linhas_romaji = sum(
                 1
-                for linha in traducoes
+                for original, linha in zip(originais, traducoes, strict=True)
                 if all(_romaji_plausivel(t) for t in re.findall(r"[^\W\d_]+", linha.lower()))
+                and ("z" not in linha.lower() or _eh_romanizacao(original, linha))
             )
             # Construção inglesa ("You gotta go/run/hide"): gotta/
             # wanna/gonna e contrações são inglês, não romaji,
@@ -714,11 +723,6 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             # Só alvo inglês, evidência por par e cobrindo fração
             # dos versos: um "gotta" copiado do original num par
             # só não desativa o filtro da letra romanizada inteira.
-            def _eh_romanizacao(original: str, traducao: str) -> bool:
-                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
-                segunda = re.sub(r"[^a-z]", "", traducao.lower())
-                return bool(leitura) and leitura == segunda
-
             linhas_construcao = sum(
                 1
                 for original, traducao in zip(originais, traducoes, strict=True)

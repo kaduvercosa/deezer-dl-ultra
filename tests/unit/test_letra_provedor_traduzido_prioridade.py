@@ -1596,3 +1596,16 @@ def test_romanizado_gotta_maze_nao_vira_traducao():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_you_amaze_me_nao_e_romanizacao():
+    """Devin PR #50: z em amaze não faz da tradução inglesa romaji."""
+    real = importlib.reload(servico)
+    pares = [("きみはすごい", "You amaze me")] * 6 + [("きみはたのしい", "You amuse me")] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual
