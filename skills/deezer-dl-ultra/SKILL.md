@@ -67,19 +67,27 @@ instalado conhece.
   `false` explícito aceita sem sincronia); existente sem sincronia
   sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
   fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz
-  (toda flag com descrição curta). Prioridade: provedor externo
-  sincronizado com tradução humana (ex.: LrcRed) > nativa Deezer
-  sincronizada traduzida > sincronizada sem tradução > Google por
-  último sem humana; `--force` sobrescreve nível igual/melhor e
-  nunca rebaixa existente sem provedor válido. `--provedor lrcred`
-  é só esse provedor (nativa fora da cascata e do fallback).
+  (toda flag com descrição curta). Prioridade: Deezer
+  sincronizada com tradução humana primeiro > provedor externo
+  sincronizado com tradução humana (ex.: LrcRed) > Deezer
+  sincronizada sem tradução > outros sincronizados sem tradução
+  > Google por último sem humana; `--force` sobrescreve nível
+  igual/melhor e nunca rebaixa existente sem candidata válida.
+  `--provedor lrcred` é só esse provedor (nativa fora da cascata
+  e do fallback; escolha explícita sobrescreve a existente).
   Rótulo idêntico ao qobuz: `BILINGUAL · sincronizadas · via X`
   com tradução (legado bilíngue incluso), `sincronizadas · via X`
   sem, também no `Agora`/`Atual` do `lyrics` retroativo. Tradução automática
   **ligada por padrão neste programa**
   (`lyrics_auto_translation=true`: sem tradução humana, linhas
   enviadas ao Google Tradutor web; desligável no config) -- não
-  documentar como opt-in/desligada.
+  documentar como opt-in/desligada. Nativa GraphQL com
+  `Accept-Language` do idioma alvo (padrão pt-BR) e teto
+  absoluto de 15s da fonte (JWT+GraphQL+gw-light); idioma vazio
+  com
+  automática ligada vale `pt` no motor (config antiga não pode
+  entregar nativa sem tradução em silêncio) e o painel do
+  `lyrics` mostra automática ligada/desligada com motivo.
 - **Instalação**: sem PyPI ainda, é pelo clone; desktop
   `pip install -e ".[crypto]"`, a-Shell via Working Copy +
   `python3 -m pip install -e .` (nunca `--no-deps`, que deixa o

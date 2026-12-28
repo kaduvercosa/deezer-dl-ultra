@@ -52,13 +52,15 @@ RESERVA_NATIVA_S = 10.0
 # tidal, Deezer aqui), depois a mesma ordem do núcleo. O provedor
 # "qobuz" do núcleo sai: neste programa quem ocupa o slot é o
 # Deezer (gateway com ARL); sem login ele devolve ausência e a
-# cascata segue igual aos irmãos. Prioridade de ENTREGA é outra
-# (decisão Eduardo 2026-12-27): sincronizada com tradução humana
-# de provedor externo (ex.: LrcRed) vence a nativa Deezer
-# sincronizada traduzida, que vence sincronizada sem tradução;
-# Google só por último, na vencedora sem tradução humana. Por
-# isso a nativa traduzida fica de reserva enquanto os provedores
-# que traduzem são consultados (``MotorLetras._acao_da_candidata``).
+# cascata segue igual aos irmãos. Prioridade de ENTREGA
+# (decisão Eduardo 2026-12-28): Deezer sincronizada com tradução
+# humana primeiro, depois provedor externo sincronizado com
+# tradução humana, depois Deezer sincronizada sem tradução,
+# depois os outros sincronizados sem tradução; Google só por
+# último, traduzindo a vencedora sem tradução humana. Por isso
+# a Deezer traduzida entrega na hora e a Deezer sem tradução
+# fica de reserva enquanto os provedores que traduzem são
+# consultados (``MotorLetras._acao_da_candidata``).
 PROVEDORES_DEEZER: tuple[str, ...] = (
     "deezer",
     "lrcred",
@@ -195,12 +197,27 @@ def _etapa_motor(
     return _emitir
 
 
+def idioma_alvo(settings: Settings) -> str:
+    """Idioma alvo efetivo da tradução.
+
+    Vazio com tradução automática ligada (config antiga preservada)
+    vale ``pt`` -- padrão deste programa: sem isso o núcleo nem
+    chamava o Google (destino vazio) e a nativa sem tradução
+    entregava em silêncio. Automática desligada + vazio segue
+    vazio (config manda; o painel do ``lyrics`` avisa o motivo).
+    """
+    idioma = str(settings.lyrics_translation_lang or "").strip()
+    if not idioma and settings.lyrics_auto_translation:
+        return "pt"
+    return idioma
+
+
 def opcoes(settings: Settings) -> OpcoesLetra:
     provedores = normalizar_provedores_deezer(settings.lyrics_providers)
     campos: dict[str, Any] = {
         "lyrics_providers": provedores,
         "lyrics_word_sync": settings.lyrics_word_sync,
-        "lyrics_translation_lang": settings.lyrics_translation_lang,
+        "lyrics_translation_lang": idioma_alvo(settings),
         "lyrics_auto_translation": settings.lyrics_auto_translation,
         "lyrics_format": settings.lyrics_format,
         "lyrics_location": settings.lyrics_location,
@@ -217,14 +234,626 @@ def opcoes(settings: Settings) -> OpcoesLetra:
     return OpcoesLetra(**campos)
 
 
+def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float | None) -> Any:
+    """Nativa detalhada com idioma alvo e prazo absoluto da fonte.
+
+    Cliente antigo/dublê sem ``idioma``/``prazo_s`` segue chamado
+    só com o ID. Com prazo, a chamada roda em fio daemon e quem
+    chama retoma no vencimento mesmo se transporte, limitador ou
+    autenticação bloquearem: resultado tardio é descartado e não
+    come o tempo dos provedores externos/Google.
+    """
+    if prazo_s is not None and prazo_s <= 0:
+        return "", False, False, ()
+
+    def executar() -> Any:
+        import inspect
+
+        detalhada = getattr(cliente, "buscar_letra_detalhada", None)
+        if not callable(detalhada):
+            texto, sincronizada = cliente.buscar_letra(faixa_id)
+            return texto, sincronizada, False
+        try:
+            parametros = inspect.signature(detalhada).parameters
+        except (TypeError, ValueError):
+            return detalhada(faixa_id)
+        kwargs: dict[str, Any] = {}
+        if "idioma" in parametros or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()
+        ):
+            kwargs["idioma"] = idioma
+        if "prazo_s" in parametros or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in parametros.values()
+        ):
+            kwargs["prazo_s"] = prazo_s
+        return detalhada(faixa_id, **kwargs)
+
+    if prazo_s is None:
+        return executar()
+    caixa: dict[str, Any] = {}
+
+    def alvo() -> None:
+        try:
+            caixa["resultado"] = executar()
+        except BaseException as exc:  # repassa no fio chamador
+            caixa["erro"] = exc
+
+    fio = threading.Thread(target=alvo, name="dzdl-letra-nativa-fonte", daemon=True)
+    fio.start()
+    fio.join(max(0.0, float(prazo_s)))
+    if fio.is_alive():
+        return "", False, False, ()
+    if "erro" in caixa:
+        raise caixa["erro"]
+    return caixa.get("resultado", ("", False, False, ()))
+
+
+def _prazo_restante_fonte() -> float | None:
+    """Restante do ``http_budget`` da fonte (núcleo), se aberto.
+
+    O gateway usa httpx próprio e o orçamento do núcleo não o
+    limitava: quem passa o teto à nativa é este serviço.
+    """
+    try:
+        from ultra_core.http_resiliente import tempo_restante_orcamento
+
+        restante = tempo_restante_orcamento()
+    except Exception:
+        return None
+    if restante is None:
+        return None
+    return max(0.0, float(restante))
+
+
+def _romaji_de_kana(texto: str) -> str:
+    """Transliteração aproximada kana->romaji p/ comparar pares.
+
+    Só p/ reconhecer segunda linha que é a leitura do original
+    (ごったまぜのよう -> gotta maze no you), não tradução. Kanji
+    fica como está (sem leitura conhecida, não casa com romaji).
+    """
+    base = {
+        "あ": "a",
+        "い": "i",
+        "う": "u",
+        "え": "e",
+        "お": "o",
+        "か": "ka",
+        "き": "ki",
+        "く": "ku",
+        "け": "ke",
+        "こ": "ko",
+        "が": "ga",
+        "ぎ": "gi",
+        "ぐ": "gu",
+        "げ": "ge",
+        "ご": "go",
+        "さ": "sa",
+        "し": "shi",
+        "す": "su",
+        "せ": "se",
+        "そ": "so",
+        "ざ": "za",
+        "じ": "ji",
+        "ず": "zu",
+        "ぜ": "ze",
+        "ぞ": "zo",
+        "た": "ta",
+        "ち": "chi",
+        "つ": "tsu",
+        "て": "te",
+        "と": "to",
+        "だ": "da",
+        "ぢ": "ji",
+        "づ": "zu",
+        "で": "de",
+        "ど": "do",
+        "な": "na",
+        "に": "ni",
+        "ぬ": "nu",
+        "ね": "ne",
+        "の": "no",
+        "は": "ha",
+        "ひ": "hi",
+        "ふ": "fu",
+        "へ": "he",
+        "ほ": "ho",
+        "ば": "ba",
+        "び": "bi",
+        "ぶ": "bu",
+        "べ": "be",
+        "ぼ": "bo",
+        "ぱ": "pa",
+        "ぴ": "pi",
+        "ぷ": "pu",
+        "ぺ": "pe",
+        "ぽ": "po",
+        "ま": "ma",
+        "み": "mi",
+        "む": "mu",
+        "め": "me",
+        "も": "mo",
+        "や": "ya",
+        "ゆ": "yu",
+        "よ": "yo",
+        "ら": "ra",
+        "り": "ri",
+        "る": "ru",
+        "れ": "re",
+        "ろ": "ro",
+        "わ": "wa",
+        "を": "wo",
+        "ん": "n",
+        "ぁ": "a",
+        "ぃ": "i",
+        "ぅ": "u",
+        "ぇ": "e",
+        "ぉ": "o",
+    }
+    digrafos = {
+        "きゃ": "kya",
+        "きゅ": "kyu",
+        "きょ": "kyo",
+        "しゃ": "sha",
+        "しゅ": "shu",
+        "しょ": "sho",
+        "ちゃ": "cha",
+        "ちゅ": "chu",
+        "ちょ": "cho",
+        "にゃ": "nya",
+        "にゅ": "nyu",
+        "にょ": "nyo",
+        "ひゃ": "hya",
+        "ひゅ": "hyu",
+        "ひょ": "hyo",
+        "みゃ": "mya",
+        "みゅ": "myu",
+        "みょ": "myo",
+        "りゃ": "rya",
+        "りゅ": "ryu",
+        "りょ": "ryo",
+        "ぎゃ": "gya",
+        "ぎゅ": "gyu",
+        "ぎょ": "gyo",
+        "じゃ": "ja",
+        "じゅ": "ju",
+        "じょ": "jo",
+        "びゃ": "bya",
+        "びゅ": "byu",
+        "びょ": "byo",
+        "ぴゃ": "pya",
+        "ぴゅ": "pyu",
+        "ぴょ": "pyo",
+        "ふぁ": "fa",
+        "ふぃ": "fi",
+        "ふぇ": "fe",
+        "ふぉ": "fo",
+    }
+    # Katakana -> hiragana (mesma leitura).
+    texto = "".join(chr(ord(ch) - 0x60) if "ァ" <= ch <= "ヶ" else ch for ch in str(texto or ""))
+    saida: list[str] = []
+    indice = 0
+    geminar = False
+    while indice < len(texto):
+        ch = texto[indice]
+        if ch == "っ":
+            geminar = True
+            indice += 1
+            continue
+        if ch == "ー":
+            if saida and saida[-1] and saida[-1][-1] in "aiueo":
+                saida.append(saida[-1][-1])
+            indice += 1
+            continue
+        par = texto[indice : indice + 2]
+        if par in digrafos:
+            silaba = digrafos[par]
+            indice += 2
+        elif ch in base:
+            silaba = base[ch]
+            indice += 1
+        else:
+            saida.append(ch)
+            indice += 1
+            geminar = False
+            continue
+        if geminar and silaba:
+            saida.append("t" if silaba.startswith("ch") else silaba[0])
+            geminar = False
+        saida.append(silaba)
+    return "".join(saida)
+
+
+def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bool:
+    """Reconhece tradução intercalada sem marca, com prova de idioma.
+
+    Horário repetido sozinho não prova tradução: dueto monolíngue
+    também tem duas vozes no mesmo início. Só promove quando a
+    maioria dos timestamps traz exatamente original+segunda linha,
+    a detecção forte separa os idiomas e a segunda linha está no
+    idioma alvo. Ao promover, pareia original/tradução na
+    estruturada (preservando tempos/palavras do original), para o
+    TTML vincular a tradução em vez de gravá-la como verso.
+    """
+    import dataclasses
+    import re
+
+    alvo = str(idioma_alvo_texto or "").strip().lower().replace("_", "-").split("-")[0]
+    if not alvo or getattr(candidata, "bilingual", False):
+        return False
+    estruturada = getattr(candidata, "estruturada", None)
+    if estruturada is not None and (
+        getattr(estruturada, "bilingue", False)
+        or any(getattr(linha, "traducao", None) for linha in getattr(estruturada, "linhas", ()) or ())
+    ):
+        return False
+    por_tempo: dict[int, list[str]] = {}
+    ordem: list[int] = []
+    pausas: list[int] = []
+    for bruta in str(getattr(candidata, "text", "") or "").splitlines():
+        deslocamento = re.match(r"^\[offset:\s*([+-]?\d+)\s*\]\s*$", bruta.strip(), re.IGNORECASE)
+        if deslocamento and int(deslocamento.group(1)) != 0:
+            # Igual ao analisador do núcleo: sem aplicar o offset,
+            # sintetizar TTML dos horários brutos dessincroniza.
+            return False
+        achado = re.match(r"^\[(\d+):(\d{2})(?:\.(\d{1,3}))?\](.*)$", bruta.strip())
+        if not achado:
+            continue
+        ms = (
+            int(achado.group(1)) * 60000
+            + int(achado.group(2)) * 1000
+            + int((achado.group(3) or "0").ljust(3, "0"))
+        )
+        # Sincronia por palavra não entra no texto visível.
+        texto = re.sub(r"<\d+:\d{2}(?:\.\d{1,3})?>", "", achado.group(4)).strip()
+        texto = " ".join(texto.split())
+        if not texto:
+            pausas.append(ms)
+            continue
+        if ms not in por_tempo:
+            por_tempo[ms] = []
+            ordem.append(ms)
+        por_tempo[ms].append(texto)
+    if len(ordem) < 3:
+        return False
+    pares = [
+        ms
+        for ms in ordem
+        if len(por_tempo[ms]) == 2 and por_tempo[ms][0].casefold() != por_tempo[ms][1].casefold()
+    ]
+    if len(pares) < 3 or len(pares) * 5 < len(ordem) * 3:
+        return False
+    originais = [por_tempo[ms][0] for ms in pares]
+    traducoes = [por_tempo[ms][1] for ms in pares]
+    try:
+        from ultra_core.letras.mxm_traducao import MIN_EVIDENCIA_IDIOMA, detect_language
+
+        idioma_original, evidencia_original = detect_language(originais)
+        idioma_traducao, evidencia_traducao = detect_language(traducoes)
+    except Exception:
+        return False
+    if idioma_traducao != alvo or evidencia_traducao < MIN_EVIDENCIA_IDIOMA:
+        return False
+    original_por_escrita = False
+    if not idioma_original or evidencia_original < MIN_EVIDENCIA_IDIOMA:
+        # Detector por vocabulário só cobre 6 idiomas: escrita
+        # forte (kana/hangul/han/cirílico etc.) prova o outro lado
+        # sem chutar idioma específico em escrita compartilhada.
+        import unicodedata
+
+        letras = [ch for texto in originais for ch in texto if ch.isalpha()]
+        if len(letras) < 12:
+            return False
+
+        def fracao(prefixos: tuple[str, ...]) -> float:
+            return sum(1 for ch in letras if unicodedata.name(ch, "").startswith(prefixos)) / len(letras)
+
+        kana = fracao(("HIRAGANA", "KATAKANA"))
+        han = fracao(("CJK",))
+        hangul = fracao(("HANGUL",))
+        outras = max(
+            fracao((prefixo,)) for prefixo in ("CYRILLIC", "ARABIC", "HEBREW", "GREEK", "THAI", "DEVANAGARI")
+        )
+        if kana >= 0.2 and kana + han >= 0.6:
+            idioma_original = "ja"
+        elif hangul >= 0.6:
+            idioma_original = "ko"
+        elif han >= 0.6:
+            idioma_original = "zh"
+        elif outras >= 0.85:
+            idioma_original = ""  # escrita compartilhada: sem chute
+        else:
+            return False
+        original_por_escrita = True
+    if idioma_original == alvo:
+        return False
+    if original_por_escrita or idioma_original == "ja":
+        # Romanização do original (kimi to boku no ai) não é
+        # tradução: partículas romanizadas (to/no/de/na...) contam
+        # como palavra comum do alvo no detector. Só promove com
+        # evidência do alvo fora das partículas ambíguas.
+        try:
+            from ultra_core.letras.mxm_traducao import _STOPWORDS
+
+            palavras_alvo = _STOPWORDS.get(alvo, frozenset())
+        except Exception:
+            palavras_alvo = frozenset()
+        ambiguas = {
+            "wa",
+            "ga",
+            "wo",
+            "ni",
+            "he",
+            "to",
+            "no",
+            "mo",
+            "ka",
+            "ya",
+            "na",
+            "da",
+            "de",
+            "ne",
+            "yo",
+            "sa",
+            "te",
+            "ba",
+            "a",
+            "i",
+            "me",
+            "do",
+            "so",
+            "by",
+            "as",
+            "an",
+            "or",
+            "se",
+            "la",
+            "le",
+            "el",
+            "en",
+            "un",
+            "una",
+            "con",
+            "por",
+            "para",
+            "que",
+            "e",
+            "o",
+            "os",
+            "em",
+            "um",
+            "ma",
+            "shi",
+            "bu",
+            "ta",
+            "men",
+            # Romanização plausível que também é palavra do alvo:
+            # よう -> you, いん -> in, おん -> on, かん -> can,
+            # なう -> now, 有 -> you.
+            "you",
+            "in",
+            "on",
+            "can",
+            "now",
+        }
+        tokens = re.findall(r"[^\W\d_]+", " ".join(traducoes).lower())
+        evidencia = [t for t in tokens if t in palavras_alvo]
+        distintas = {t for t in evidencia if t not in ambiguas}
+        # Vocabulário repetido também prova: uma palavra do alvo
+        # fora das ambíguas recorrente em vários versos (ex.: "eu"
+        # em "Eu vim de longe" x6) é tradução, não romanização.
+        linhas_com_evidencia = sum(
+            1
+            for linha in traducoes
+            if any(t in palavras_alvo and t not in ambiguas for t in re.findall(r"[^\W\d_]+", linha.lower()))
+        )
+        if len(distintas) < 2 and linhas_com_evidencia < 3:
+            # Tradução curta real ("You smile/shine/glow") só tem
+            # "you" no vocabulário do detector, mas smile/glow não
+            # são romanização japonesa plausível (l/cluster/final
+            # impossível no romaji): se a maioria dos versos tem
+            # token impossível no romaji, é tradução, não leitura
+            # do original. Romaji de verdade (mou ichido aeru you)
+            # é todo plausível e continua rejeitado.
+            if idioma_original != "ja":
+                return False
+
+            def _romaji_plausivel(token: str) -> bool:
+                if any(letra in token for letra in "lvxq"):
+                    return False
+                resto = token
+                while resto:
+                    # Geminação (sokuon): kitto/zutto/ippai/gakkou
+                    # e tcha de matcha são romaji válido.
+                    if len(resto) >= 2 and resto[0] == resto[1] and resto[0] in "bcdfghjkprstz":
+                        resto = resto[1:]
+                    elif resto.startswith("tch"):
+                        resto = resto[1:]
+                    achado = re.match(
+                        r"^(?:ch|sh|ts|[bcdfghjkmnprstwyz]y?)?[aiueo]|^n(?![aiueoy])",
+                        resto,
+                    )
+                    if not achado:
+                        return False
+                    resto = resto[achado.end() :]
+                return True
+
+            def _eh_romanizacao(original: str, traducao: str) -> bool:
+                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
+                segunda = re.sub(r"[^a-z]", "", traducao.lower())
+                if leitura and leitura == segunda:
+                    return True
+                # Kanji sem leitura conhecida: inconclusivo, não
+                # evidência de tradução. Se a parte em kana casa
+                # dentro da segunda linha (風のよう -> kaze no you,
+                # leitura "noyou"), é romanização.
+                tem_kanji = any("\u4e00" <= ch <= "\u9fff" for ch in original)
+                if not tem_kanji:
+                    return False
+                # Trecho longo casando dentro da linha, ou trecho
+                # curto como palavra inteira (の -> "no" em
+                # "kaze no you"); letra solta dentro de "amaze"
+                # não prova nada.
+                if len(leitura) >= 4 and leitura in segunda:
+                    return True
+                tokens = re.findall(r"[^\W\d_]+", traducao.lower())
+                return len(leitura) >= 2 and leitura in tokens
+
+            # "z" só prova romaji com correspondência à leitura do
+            # original (gotta maze no you = ごったまぜのよう);
+            # "You amaze me" segmenta a-ma-ze mas é inglês.
+            linhas_romaji = sum(
+                1
+                for original, linha in zip(originais, traducoes, strict=True)
+                if all(_romaji_plausivel(t) for t in re.findall(r"[^\W\d_]+", linha.lower()))
+                and ("z" not in linha.lower() or _eh_romanizacao(original, linha))
+            )
+            # Construção inglesa ("You gotta go/run/hide"): gotta/
+            # wanna/gonna e contrações são inglês, não romaji,
+            # mesmo com sílabas plausíveis (go+ta).
+            palavras_construcao = {
+                "gotta",
+                "wanna",
+                "gonna",
+                "hafta",
+                "aint",
+                "dont",
+                "cant",
+                "wont",
+                "isnt",
+                "arent",
+                "doesnt",
+                "didnt",
+                "couldnt",
+                "wouldnt",
+                "shouldnt",
+                "im",
+                "youre",
+                "weve",
+                "theyre",
+                "lets",
+                "thats",
+                "whats",
+            }
+
+            # Só alvo inglês, evidência por par e cobrindo fração
+            # dos versos: um "gotta" copiado do original num par
+            # só não desativa o filtro da letra romanizada inteira.
+            def _construcao_explicada(original: str, traducao: str) -> bool:
+                # Marcador explicado pelo kana (ごった -> gotta em
+                # "gotta maze no you") não é inglês; coincidência
+                # curta em outro token (ご退場 -> go em "You gotta
+                # go") não anula o marcador.
+                marcadores = palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
+                leitura = re.sub(r"[^a-z]", "", _romaji_de_kana(original).lower())
+                return bool(marcadores) and all(marcador in leitura for marcador in marcadores)
+
+            linhas_construcao = sum(
+                1
+                for original, traducao in zip(originais, traducoes, strict=True)
+                if palavras_construcao & set(re.findall(r"[^\W\d_]+", traducao.lower()))
+                and not palavras_construcao & set(re.findall(r"[^\W\d_]+", original.lower()))
+                and not _construcao_explicada(original, traducao)
+            )
+            # Dois versos com construção introduzida pela tradução
+            # já distinguem do romaji (o resto pode ser verso curto
+            # "You hide"); copiado do original não conta acima.
+            construcao_inglesa = alvo == "en" and linhas_construcao >= 2
+            if linhas_romaji * 5 >= len(traducoes) * 4 and not construcao_inglesa:
+                return False
+    try:
+        from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
+
+        if estruturada is not None:
+            existentes = list(getattr(estruturada, "linhas", ()) or ())
+            achatadas = [(ms, texto) for ms in ordem for texto in por_tempo[ms]]
+            cantadas = [linha for linha in existentes if str(getattr(linha, "texto", "") or "").strip()]
+            if len(cantadas) != len(achatadas) or any(
+                getattr(linha, "inicio_ms", None) != ms
+                or " ".join(str(getattr(linha, "texto", "") or "").split()) != texto
+                for linha, (ms, texto) in zip(cantadas, achatadas, strict=True)
+            ):
+                return False
+            novas: list[Any] = []
+            indice = 0
+            consumidos: set[int] = set()
+            posicao = 0
+            while posicao < len(existentes):
+                linha = existentes[posicao]
+                posicao += 1
+                if not str(getattr(linha, "texto", "") or "").strip():
+                    novas.append(linha)  # pausa explícita fica
+                    continue
+                ms, texto = achatadas[indice]
+                indice += 1
+                if ms in pares and ms not in consumidos and texto == por_tempo[ms][0]:
+                    consumidos.add(ms)
+                    # A tradução é a próxima linha cantada; pausas
+                    # entre original e tradução também ficam.
+                    entre: list[Any] = []
+                    while (
+                        posicao < len(existentes)
+                        and not str(getattr(existentes[posicao], "texto", "") or "").strip()
+                    ):
+                        entre.append(existentes[posicao])
+                        posicao += 1
+                    if posicao >= len(existentes):
+                        return False
+                    segunda = existentes[posicao]
+                    posicao += 1
+                    indice += 1
+                    novas.append(
+                        dataclasses.replace(
+                            linha,
+                            traducao=por_tempo[ms][1],
+                            fim_ms=getattr(linha, "fim_ms", None) or getattr(segunda, "fim_ms", None),
+                        )
+                    )
+                    novas.extend(entre)
+                else:
+                    novas.append(linha)
+            candidata.estruturada = dataclasses.replace(
+                estruturada,
+                linhas=tuple(novas),
+                idioma_original=idioma_original,
+                idioma_traducao=alvo,
+                tipo_traducao="humana",
+                traducao_completa=True,
+            )
+        else:
+            linhas: list[Any] = []
+            for ms in ordem:
+                if ms in pares:
+                    linhas.append(LinhaLetra(texto=por_tempo[ms][0], inicio_ms=ms, traducao=por_tempo[ms][1]))
+                else:
+                    linhas.extend(LinhaLetra(texto=texto, inicio_ms=ms) for texto in por_tempo[ms])
+            linhas.extend(LinhaLetra(texto="", inicio_ms=ms) for ms in pausas)
+            linhas.sort(key=lambda linha: (linha.inicio_ms is None, linha.inicio_ms or 0))
+            candidata.estruturada = LetraEstruturada(
+                linhas=tuple(linhas),
+                idioma_original=idioma_original,
+                idioma_traducao=alvo,
+                tipo_traducao="humana",
+                traducao_completa=True,
+            )
+    except Exception:
+        return False
+    candidata.bilingual = True
+    candidata.translation_kind = "humana"
+    candidata.language = f"{idioma_original or 'und'}+{alvo}"
+    return True
+
+
 class MotorLetras(LyricsEngine):
     """Motor do núcleo com Deezer primeiro + pré-busca capturada.
 
     Tabelas iguais ao _EngineTidal: fonte da casa no slot/rank do
-    Qobuz, restante na ordem do núcleo. Entrega (2026-12-27):
-    sincronizada com tradução humana de provedor externo vence a
-    nativa Deezer sincronizada traduzida, que vence sincronizada
-    sem tradução; Google só por último, sem tradução humana.
+    Qobuz, restante na ordem do núcleo. Entrega (2026-12-28):
+    Deezer sincronizada com tradução humana primeiro, depois
+    provedor externo sincronizado com tradução humana, depois
+    Deezer sincronizada sem tradução, depois os outros
+    sincronizados sem tradução; Google só por último, sem
+    tradução humana.
     """
 
     cliente_nativo_padrao: Any = None
@@ -290,21 +919,31 @@ class MotorLetras(LyricsEngine):
             raise
         if candidata is None and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
+        if candidata is not None and provider_name != "_provider_deezer":
+            # Tradução intercalada sem marca só vira humana com
+            # prova de idioma + pares estruturados p/ TTML; dueto
+            # monolíngue não sobrescreve tradução genuína.
+            _promover_bilingue_intercalado(
+                candidata,
+                str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or ""),
+            )
         return candidata
 
     def _acao_da_candidata(
         self, candidate: Any, provider_name: str, quer_traducao: bool, tem_reserva: bool
     ) -> str:
-        """Prioridade de entrega: provedor traduzido vence a nativa.
+        """Prioridade de entrega: Deezer traduzido primeiro.
 
-        A nativa Deezer sincronizada traduzida NÃO entrega na hora:
-        fica de reserva enquanto LrcRed/BetterLyrics/BiniLyrics/
-        Musixmatch/Unison tentam a sincronizada com tradução humana
-        do provedor, que vence a nativa. Sem provedor humano válido,
-        a reserva nativa traduzida entrega (e o Google nem entra);
-        sincronizada sem tradução de provedor não derruba a reserva
-        traduzida. Sem tradução pedida nem automática ligada, a
-        config do usuário manda e a nativa entrega como antes.
+        A nativa Deezer sincronizada com tradução humana entrega
+        na hora, sem consultar provedor externo. Sem ela, provedor
+        externo sincronizado com tradução humana entrega e vence a
+        reserva Deezer sincronizada sem tradução, que por sua vez
+        vence os outros sincronizados sem tradução (não é trocada
+        por eles enquanto LrcRed/BetterLyrics/BiniLyrics/
+        Musixmatch/Unison tentam a humana). Google só por último,
+        traduzindo a vencedora sem tradução humana. Sem tradução
+        pedida nem automática ligada, a config do usuário manda e
+        a nativa entrega como antes.
         """
         if not candidate or not getattr(candidate, "text", ""):
             return "seguir"
@@ -314,13 +953,11 @@ class MotorLetras(LyricsEngine):
         quer = bool(
             quer_traducao or getattr(getattr(self, "settings", None), "lyrics_auto_translation", False)
         )
-        if provider_name == "_provider_deezer" and humana:
-            # Reserva: provedor externo humano ainda pode vencer.
-            # Com reserva já presente (não ocorre: Deezer é a 1ª
-            # fonte) ou sem tradução querida, entrega a nativa.
-            return "reserva" if quer and not tem_reserva else "entregar"
         if humana:
-            return "entregar"  # provedor externo: vence qualquer reserva
+            # Deezer humano é a 1ª fonte e entrega na hora;
+            # externo humano só chega aqui sem Deezer humano e
+            # vence a reserva sincronizada sem tradução.
+            return "entregar"
         if tem_reserva:
             return "seguir"  # sem tradução/automática não derruba a reserva
         if quer and provider_name in self.TRANSLATION_SEEKERS:
@@ -370,12 +1007,15 @@ class MotorLetras(LyricsEngine):
         cache = self.__dict__.setdefault("_cache_nativa", {})
         if faixa_id not in cache:
             try:
-                detalhada = getattr(cliente, "buscar_letra_detalhada", None)
-                if callable(detalhada):
-                    cache[faixa_id] = detalhada(faixa_id)
-                else:
-                    texto_cache, sinc_cache = cliente.buscar_letra(faixa_id)
-                    cache[faixa_id] = (texto_cache, sinc_cache, False)
+                # Idioma alvo no GraphQL (lineTranslated) e teto da
+                # fonte: nativa não come externos/Google dos 45s.
+                # Idioma efetivo já vem de opcoes(): vazio só com
+                # automática desligada, e aí tradução não é pedida.
+                idioma = str(getattr(getattr(self, "settings", None), "lyrics_translation_lang", "") or "")
+                prazo = _prazo_restante_fonte()
+                if prazo is None:
+                    prazo = float(LYRICS_NETWORK_BUDGET)
+                cache[faixa_id] = _chamar_nativa(cliente, faixa_id, idioma=idioma, prazo_s=prazo)
             except Exception:
                 cache[faixa_id] = ("", False, False)
         texto, sincronizada, *resto = cache[faixa_id]
@@ -752,6 +1392,19 @@ def _saida_presente_sem_sincronia(settings: Settings, caminho: str) -> bool:
     return any(saida["existe"] and not saida["sincronizada"] for saida in saidas_letra(settings, caminho))
 
 
+def _chave_provedor_rotulo(rotulo: Any) -> str:
+    """Rótulo de exibição -> chave canônica (``BetterLyrics (QQ)``)."""
+    base = str(rotulo or "").split(" (")[0].strip()
+    if base == "Deezer":
+        return "deezer"
+    try:
+        from ultra_core.letras.provedores import PROVEDORES_ROTULOS
+
+        return next((n for n, r in PROVEDORES_ROTULOS.items() if r == base), base.lower())
+    except Exception:
+        return base.lower()
+
+
 def _buscar_e_gravar_uma_vez(
     settings: Settings,
     faixa: Faixa,
@@ -765,6 +1418,7 @@ def _buscar_e_gravar_uma_vez(
     cancelar: Any = None,
     cliente: Any = None,
     origem_registrada: str | None = None,
+    provedores_escolhidos_usuario: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -967,10 +1621,13 @@ def _buscar_e_gravar_uma_vez(
                     }
             if sucesso and isinstance(resultado, dict) and resultado.get("synchronized"):
                 # Nunca rebaixar: existente sincronizada de nível
-                # melhor (ex.: LrcRed tradução humana) fica intacta
-                # se a cascata só achou nativa traduzida, automática
+                # melhor (ex.: Deezer tradução humana) fica intacta
+                # se a cascata só achou externa traduzida, automática
                 # ou sem tradução -- nem com --force. Igual ou
                 # melhor sobrescreve (refresh/upgrade do force).
+                # Escolha explícita sem o Deezer (``--provedor
+                # lrcred``) é ordem do usuário: a fonte escolhida
+                # sobrescreve mesmo a existente de nível melhor.
                 # Barreira só de saída que existe sincronizada:
                 # origem registrada de .lrc apagado não bloqueia
                 # recriar o arquivo com candidata de nível menor.
@@ -995,7 +1652,20 @@ def _buscar_e_gravar_uma_vez(
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
                 )
-                if existente is not None and existente[0] < novo:
+                # Seleção ORIGINAL do usuário: a retentativa sem a
+                # fonte divergente troca settings.lyrics_providers
+                # por filtro interno, que não é ``--provedor``.
+                escolhidos = (
+                    provedores_escolhidos_usuario
+                    if provedores_escolhidos_usuario is not None
+                    else _provedores_escolhidos(settings.lyrics_providers)
+                )
+                fonte_escolhida = bool(
+                    escolhidos
+                    and "deezer" not in escolhidos
+                    and _chave_provedor_rotulo(resultado.get("source")) in escolhidos
+                )
+                if existente is not None and existente[0] < novo and not fonte_escolhida:
                     return {
                         "success": False,
                         "source": existente[1],
@@ -1139,19 +1809,13 @@ def buscar_e_gravar(
             cancelar=cancelar,
             cliente=cliente,
             origem_registrada=origem_registrada,
+            provedores_escolhidos_usuario=_provedores_escolhidos(settings.lyrics_providers),
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
             return resultado
         try:
-            from ultra_core.letras.provedores import PROVEDORES_ROTULOS
-
-            rotulo = str(resultado.get("source") or "").split(" (")[0].strip()
-            nome = (
-                "deezer"
-                if rotulo == "Deezer"
-                else next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
-            )
+            nome = _chave_provedor_rotulo(resultado.get("source"))
             todos = list(normalizar_provedores_deezer(settings.lyrics_providers) or PROVEDORES_DEEZER)
         except Exception:
             return resultado
@@ -1512,18 +2176,24 @@ def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
 def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int:
     """Nível de prioridade da letra sincronizada (menor vence).
 
-    1 = provedor externo com tradução humana; 2 = nativa Deezer
-    com tradução humana; 3 = bilíngue automática (Google/TTML
-    automático); 4 = sincronizada sem tradução. Serve p/ nunca
-    rebaixar a existente quando o provedor não acha válida
-    melhor ou igual (``--force`` incluso).
+    Entrega: Deezer com tradução humana > provedor externo com
+    tradução humana > Deezer sincronizada sem tradução > outros
+    sincronizados sem tradução > Google por último (só traduz a
+    vencedora sem humana). Como nível de não-rebaixamento, a
+    bilíngue automática já gravada (sincronizada + Google) fica
+    entre a humana e a sem tradução da mesma fonte: 1 = Deezer
+    humana; 2 = externa humana; 3 = Deezer automática; 4 =
+    externa automática; 5 = Deezer sem tradução; 6 = outra sem
+    tradução. Serve p/ nunca rebaixar a existente quando a
+    cascata não acha válida melhor ou igual (``--force``).
     """
     tipo = str(tipo_traducao or "").strip().lower()
+    deezer = str(fonte or "").strip().lower() == "deezer"
     if bilingue and tipo not in ("automatica", "automática", "automatic"):
-        return 2 if str(fonte or "").strip().lower() == "deezer" else 1
+        return 1 if deezer else 2
     if bilingue:
-        return 3
-    return 4
+        return 3 if deezer else 4
+    return 5 if deezer else 6
 
 
 def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int, str, bool] | None:
@@ -1908,11 +2578,12 @@ def completar_letra(
     resultado sincronizado (descarta sem publicar o resto) e
     ``only_synced_lyrics`` não grava sem sincronia nem em saída
     ausente. ``force`` rebusca tudo com a config atual e sobrescreve
-    com nível igual ou melhor (provedor traduzido troca a nativa
-    traduzida), mas nunca rebaixa: sem provedor válido melhor ou
-    igual, a existente traduzida fica intacta. Prioridade:
-    provedor externo tradução humana > Deezer tradução humana >
-    sincronizada sem tradução > Google por último. Devolve
+    com nível igual ou melhor (Deezer traduzido troca a externa
+    traduzida), mas nunca rebaixa: sem candidata válida melhor
+    ou igual, a existente traduzida fica intacta. Prioridade:
+    Deezer tradução humana > provedor externo tradução humana >
+    Deezer sincronizada sem tradução > outros sincronizados sem
+    tradução > Google por último. Devolve
     ``alterada``/``ja_completa``/
     ``sincronizada`` (estado final de todas as saídas) além do
     resultado do motor.
@@ -2113,11 +2784,18 @@ def completar_letra(
                     elif expirada:
                         # Prazo total já gasto: nada de nova rede.
                         caixa_nativa["resultado"] = ("", False)
-                    elif callable(getattr(cliente, "buscar_letra_detalhada", None)):
-                        # Pares p/ TTML não descaracterizar a tradução.
-                        caixa_nativa["resultado"] = cliente.buscar_letra_detalhada(faixa.id)
                     else:
-                        caixa_nativa["resultado"] = cliente.buscar_letra(faixa.id)
+                        # Pares p/ TTML não descaracterizar a tradução;
+                        # idioma alvo + teto da fonte dentro do total.
+                        caixa_nativa["resultado"] = _chamar_nativa(
+                            cliente,
+                            faixa.id,
+                            idioma=idioma_alvo(settings),
+                            prazo_s=min(
+                                float(LYRICS_NETWORK_BUDGET),
+                                max(0.0, prazo - time.monotonic()),
+                            ),
+                        )
                 except Exception:
                     caixa_nativa["resultado"] = ("", False)
 
@@ -2165,6 +2843,18 @@ def completar_letra(
                     texto, sincronizada, *resto_nativa = caixa_nativa.get("resultado", ("", False))
                     bilingue_nativa = bool(resto_nativa and resto_nativa[0])
                     pares_nativa = resto_nativa[1] if len(resto_nativa) > 1 else ()
+                    if not texto and time.monotonic() >= prazo and not resultado.get("success"):
+                        # Prazo absoluto da nativa devolve vazio no
+                        # vencimento (fio interno abandonado): o
+                        # resumo continua dizendo tempo esgotado.
+                        _etapa_unica(f"letra:timeout:Deezer:{restante_nativa:g}")
+                        resultado = {
+                            **resultado,
+                            "source": resultado.get("source") or "Deezer",
+                            "synchronized": False,
+                            "letra_tempo_esgotado": True,
+                            "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
+                        }
             if texto and sincronizada and not (cancelar is not None and cancelar.is_set()):
                 # Nível nativo x existente DESTA combinação (origem
                 # original, saída presente sincronizada): pior não
@@ -2236,7 +2926,7 @@ def completar_letra(
             saidas_finais = saidas_letra(settings, caminho)
             if (
                 existente_final is not None
-                and existente_final[0] <= 3
+                and existente_final[2]
                 and saidas_finais
                 and all(saida["existe"] and saida["sincronizada"] for saida in saidas_finais)
             ):

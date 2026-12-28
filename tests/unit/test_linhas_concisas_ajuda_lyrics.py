@@ -229,7 +229,7 @@ def test_lyrics_painel_bloco_resumo_igual_qobuz(tmp_path, monkeypatch, capsys):
         "Idioma alvo",
         "Gravação",
         "Prioridade",
-        "provedor traduzido > Deezer traduzido",
+        "Deezer traduzido > provedor traduzido",  # painel trunca o resto,
         "Paralelismo",
         "Simulação",
     ):
@@ -379,3 +379,37 @@ def test_isrc_upc_passam_ao_motor_na_prebusca():
     assert capturado["isrc"] == "BRXXX2600001"
     assert capturado["upc"] == "123456789012"
     assert capturado["duration"] == 200
+
+
+def test_lyrics_painel_traducao_automatica_ligada_e_desligada(tmp_path, monkeypatch, capsys):
+    """Painel nunca silencia a tradução automática (2026-12-27)."""
+    _cfg(tmp_path, monkeypatch)
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "01. Faixa.mp3")
+    assert cli.main(["lyrics", str(raiz), "--dry-run", "--max-workers", "1"]) == 0
+    saida = _sem_ansi(capsys.readouterr().out)
+    assert "Tradução automática" in saida and "ligada: Google" in saida
+    assert (
+        cli.main(["lyrics", str(raiz), "--dry-run", "--max-workers", "1", "--sem-traducao-automatica"]) == 0
+    )
+    saida = _sem_ansi(capsys.readouterr().out)
+    assert "Tradução automática" in saida
+    assert "desligada no config: Google não entra" in saida
+    assert "--traducao-automatica" in saida
+
+
+def test_demora_permanente_pipe_quebra_na_largura(monkeypatch, capsys):
+    """CI PR #50: Demora encerrada estourava tela de 40 colunas."""
+    import ultra_core.demora as demora
+
+    from deezer_dl.cli import _configurar_demora_da_cli
+
+    chamadas = {}
+    monkeypatch.setattr(demora, "configurar_demora", lambda **kw: chamadas.update(kw))
+    monkeypatch.setenv("COLUMNS", "40")
+    _configurar_demora_da_cli(["scan", "/tmp/Music"])
+    assert chamadas["escrever"] is not None
+    chamadas["escrever"]("[!] Demora encerrada: [*] Deezer: aguardando · há 31s\n")
+    linhas = [linha for linha in capsys.readouterr().err.splitlines() if linha.strip()]
+    assert linhas
+    assert all(len(linha) <= 40 for linha in linhas), linhas

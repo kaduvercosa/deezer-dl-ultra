@@ -13323,7 +13323,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
             }.get((settings.lyrics_format, settings.lyrics_location), "letra")
             _pares_letra = [
                 ("Pasta", _curto(pasta)),
-                ("Idioma alvo", (settings.lyrics_translation_lang or "pt").upper()),
+                (
+                    "Idioma alvo",
+                    (
+                        str(settings.lyrics_translation_lang or "").strip()
+                        or ("pt" if settings.lyrics_auto_translation else "nenhum")
+                    ).upper(),
+                ),
                 ("Gravação", _destino_letra),
             ]
             if provedores_letra:
@@ -13334,7 +13340,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Prioridade",
-                        "provedor traduzido > Deezer traduzido > sincronizada > Google",
+                        "Deezer traduzido > provedor traduzido > Deezer sincronizada > outros > Google",
                     )
                 )
             _pares_letra.append(
@@ -13349,8 +13355,23 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Tradução automática",
-                        "Google, só sem tradução humana (linhas enviadas ao Google; "
+                        "ligada: Google, só sem tradução humana (linhas enviadas ao Google; "
                         "desligue com --sem-traducao-automatica)",
+                    )
+                )
+            else:
+                # Nunca silêncio: desligada diz o motivo e o efeito
+                # (sem idioma alvo, nem a humana é buscada).
+                _pares_letra.append(
+                    (
+                        "Tradução automática",
+                        "desligada no config: Google não entra"
+                        + (
+                            " e sem idioma alvo a tradução humana também não é buscada"
+                            if not str(settings.lyrics_translation_lang or "").strip()
+                            else " (tradução humana ainda é buscada)"
+                        )
+                        + "; ligue com --traducao-automatica",
                     )
                 )
             _pares_letra.append(
@@ -14552,7 +14573,12 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
                         barra.retomar()
 
         configurar_demora(
-            escrever=_escrever_demora if viva else None,
+            # Pipe/log também passa pelo escritor do programa: a
+            # permanente do núcleo estourava a largura estreita
+            # ("[!] Demora encerrada: ..." com 44 colunas em tela
+            # de 40); aqui ela encurta e quebra pela guia. JSON/
+            # Atalho o núcleo nem chama o escritor.
+            escrever=_escrever_demora,
             accent=accent_demora or None,
             quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
