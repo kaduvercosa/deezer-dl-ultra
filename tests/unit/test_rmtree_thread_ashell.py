@@ -136,3 +136,112 @@ def test_corrida_troca_pasta_por_symlink_nao_sai_da_arvore(tmp_path, monkeypatch
     assert trocou["feito"]
     assert (fora / "segredo.bin").read_bytes() == b"s"  # fora intacto
     assert not (pasta / "irmao.bin").exists()  # irmão saiu mesmo assim
+
+
+@pytest.mark.skipif(os.name == "nt", reason="descritores dir_fd são do caminho Unix/a-Shell")
+def test_arvore_larga_nao_estoura_descritores(tmp_path, monkeypatch):
+    # Apontamento do Devin (PR #56): abrir todas as subpastas irmãs
+    # de uma vez estourava o limite de descritores e a lixeira
+    # ficava pela metade. Profundidade primeiro: só o ramo ativo.
+    pasta = tmp_path / "lixeira"
+    for indice in range(200):
+        sub = pasta / f"album-{indice:03d}"
+        sub.mkdir(parents=True)
+        (sub / "faixa.flac").write_bytes(b"x")
+    abertos = {"agora": 0, "maximo": 0}
+    open_real, close_real = os.open, os.close
+
+    def open_contando(*args, **kwargs):
+        fd = open_real(*args, **kwargs)
+        abertos["agora"] += 1
+        abertos["maximo"] = max(abertos["maximo"], abertos["agora"])
+        return fd
+
+    def close_contando(fd):
+        abertos["agora"] -= 1
+        return close_real(fd)
+
+    monkeypatch.setattr(arquivos.os, "open", open_contando)
+    monkeypatch.setattr(arquivos.os, "close", close_contando)
+    apagar_arvore(str(pasta))
+    assert not pasta.exists()
+    assert abertos["maximo"] <= 3  # raiz + subpasta da vez (+ margem)
+
+
+def test_reserva_por_caminho_sem_dir_fd(tmp_path, monkeypatch):
+    # Windows não tem dir_fd: a reserva confere lstat por entrada.
+    monkeypatch.setattr(arquivos, "_COM_DIR_FD", False)
+    fora = tmp_path / "fora"
+    fora.mkdir()
+    (fora / "segredo.bin").write_bytes(b"s")
+    pasta = tmp_path / "tmp-letra"
+    (pasta / "sub").mkdir(parents=True)
+    (pasta / "sub" / "faixa.lrc").write_text("oi", encoding="utf-8")
+    if os.name != "nt":
+        (pasta / "link").symlink_to(fora)
+    apagar_arvore(str(pasta))
+    assert not pasta.exists()
+    assert (fora / "segredo.bin").read_bytes() == b"s"
+    apagar_arvore(str(tmp_path / "nada"), ignorar_erros=True)
+    with pytest.raises(OSError):
+        apagar_arvore(str(tmp_path / "nada"))
+
+
+def test_reserva_por_caminho_erro_nao_para_os_outros(tmp_path, monkeypatch):
+    monkeypatch.setattr(arquivos, "_COM_DIR_FD", False)
+    pasta = tmp_path / "tmp-letra"
+    pasta.mkdir()
+    (pasta / "a.bin").write_bytes(b"a")
+    (pasta / "b.bin").write_bytes(b"b")
+    unlink_real = os.unlink
+
+    def unlink_falho(caminho, *args, **kwargs):
+        if os.path.basename(str(caminho)) == "a.bin":
+            raise OSError("sem permissão")
+        return unlink_real(caminho, *args, **kwargs)
+
+    monkeypatch.setattr(arquivos.os, "unlink", unlink_falho)
+    with pytest.raises(OSError, match="sem permissão"):
+        apagar_arvore(str(pasta))
+    assert not (pasta / "b.bin").exists()
+    assert (pasta / "a.bin").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="descritores dir_fd são do caminho Unix/a-Shell")
+def test_falhas_de_abertura_varredura_e_remocao(tmp_path, monkeypatch):
+    pasta = tmp_path / "tmp-letra"
+    pasta.mkdir()
+    (pasta / "faixa.bin").write_bytes(b"x")
+    # Raiz vira ilegível entre o lstat e a abertura: nada é tocado.
+    open_real = os.open
+
+    def open_falho(caminho, *args, **kwargs):
+        if str(caminho) == str(pasta):
+            raise OSError("trocou")
+        return open_real(caminho, *args, **kwargs)
+
+    monkeypatch.setattr(arquivos.os, "open", open_falho)
+    with pytest.raises(OSError, match="trocou"):
+        apagar_arvore(str(pasta))
+    assert (pasta / "faixa.bin").exists()
+    monkeypatch.undo()
+    # Varredura falhando: erro registrado e o resto não é apagado.
+    monkeypatch.setattr(arquivos.os, "scandir", lambda alvo: (_ for _ in ()).throw(OSError("sem leitura")))
+    with pytest.raises(OSError, match="sem leitura"):
+        apagar_arvore(str(pasta))
+    assert (pasta / "faixa.bin").exists()
+    monkeypatch.undo()
+    # stat de um filho falhando não para os irmãos.
+    (pasta / "outra.bin").write_bytes(b"y")
+    stat_real = os.stat
+
+    def stat_falho(caminho, *args, **kwargs):
+        if caminho == "faixa.bin":
+            raise OSError("sumiu")
+        return stat_real(caminho, *args, **kwargs)
+
+    monkeypatch.setattr(arquivos.os, "stat", stat_falho)
+    with pytest.raises(OSError, match="sumiu"):
+        apagar_arvore(str(pasta))
+    assert not (pasta / "outra.bin").exists()
+    assert (pasta / "faixa.bin").exists()

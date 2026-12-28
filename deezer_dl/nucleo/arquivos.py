@@ -78,13 +78,19 @@ def _apagar_com_descritores(caminho: str, registrar: Callable[[OSError], None]) 
         # O_NOFOLLOW recusa seguir; nada fora da árvore é tocado.
         registrar(erro)
         return
-    # Pilha de (fd da pasta, nome no pai, fd do pai, filhos varridos).
+    # Pilha de quadros (fd, nome no pai, fd do pai, filhos, próximo).
+    # Profundidade primeiro, abrindo cada subpasta só na vez dela:
+    # os descritores abertos são só os do ramo ativo, então árvore
+    # rasa e larga (lixeira com centenas de álbuns irmãos) não
+    # estoura o limite de descritores (apontamento do Devin, PR #56).
     # O pai fica aberto até os filhos saírem; a pasta sai pelo nome
     # no descritor do pai, nunca por caminho resolvido de novo.
-    pilha: list[tuple[int, str | None, int | None, bool]] = [(raiz_fd, None, None, False)]
+    pilha: list[list] = [[raiz_fd, None, None, _listar(raiz_fd, registrar), 0]]
     while pilha:
-        fd, nome, pai_fd, varrido = pilha.pop()
-        if varrido:
+        quadro = pilha[-1]
+        fd, nome, pai_fd, filhos, proximo = quadro
+        if proximo >= len(filhos):
+            pilha.pop()
             os.close(fd)
             try:
                 if nome is None:
@@ -94,34 +100,36 @@ def _apagar_com_descritores(caminho: str, registrar: Callable[[OSError], None]) 
             except OSError as erro:
                 registrar(erro)
             continue
+        quadro[4] = proximo + 1
+        filho = filhos[proximo]
         try:
-            with os.scandir(fd) as varredura:
-                filhos = [filho.name for filho in varredura]
+            info_filho = os.stat(filho, dir_fd=fd, follow_symlinks=False)
         except OSError as erro:
             registrar(erro)
-            pilha.append((fd, nome, pai_fd, True))
             continue
-        pilha.append((fd, nome, pai_fd, True))
-        for filho in filhos:
+        if stat.S_ISLNK(info_filho.st_mode) or not stat.S_ISDIR(info_filho.st_mode):
             try:
-                info_filho = os.stat(filho, dir_fd=fd, follow_symlinks=False)
+                os.unlink(filho, dir_fd=fd)
             except OSError as erro:
                 registrar(erro)
-                continue
-            if stat.S_ISLNK(info_filho.st_mode) or not stat.S_ISDIR(info_filho.st_mode):
-                try:
-                    os.unlink(filho, dir_fd=fd)
-                except OSError as erro:
-                    registrar(erro)
-                continue
-            try:
-                filho_fd = os.open(filho, _flags_pasta(), dir_fd=fd)
-            except OSError as erro:
-                # Virou symlink entre o stat e a abertura (ou sem
-                # permissão): recusa seguir e segue p/ os irmãos.
-                registrar(erro)
-                continue
-            pilha.append((filho_fd, filho, fd, False))
+            continue
+        try:
+            filho_fd = os.open(filho, _flags_pasta(), dir_fd=fd)
+        except OSError as erro:
+            # Virou symlink entre o stat e a abertura (ou sem
+            # permissão): recusa seguir e segue p/ os irmãos.
+            registrar(erro)
+            continue
+        pilha.append([filho_fd, filho, fd, _listar(filho_fd, registrar), 0])
+
+
+def _listar(fd: int, registrar: Callable[[OSError], None]) -> list[str]:
+    try:
+        with os.scandir(fd) as varredura:
+            return [filho.name for filho in varredura]
+    except OSError as erro:
+        registrar(erro)
+        return []
 
 
 def _apagar_por_caminho(caminho: str, registrar: Callable[[OSError], None]) -> None:
