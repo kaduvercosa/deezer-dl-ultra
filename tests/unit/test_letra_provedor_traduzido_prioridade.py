@@ -1359,3 +1359,104 @@ def test_force_deezer_sincronizada_nao_rebaixa_pra_outro(tmp_path):
     )
     assert resultado["alterada"] and resultado["source"] == "Deezer"
     assert letra_embutida(caminho2) == deezer_sync
+
+
+def test_romanizado_japones_nao_vira_traducao_ingles():
+    """Devin PR #50: kimi to boku no ai não é tradução humana."""
+    real = importlib.reload(servico)
+    originais = ["きみとぼくのあい", "きみとぼくのゆめ", "きみとぼくのみらい"] * 3
+    romanizado = ["kimi to boku no ai", "kimi to boku no yume", "kimi to boku no mirai"] * 3
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(zip(originais, romanizado, strict=True), 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert not real._promover_bilingue_intercalado(candidata, "en")
+    assert not candidata.bilingual
+
+    ingles = ["I love you and my heart is yours tonight"] * 8
+    japones = ["きみをあいしているよ こんやもずっと"] * 8
+    texto_en = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(zip(japones, ingles, strict=True), 1)
+    )
+    candidata_en = _candidata(texto_en, "Unison")
+    assert real._promover_bilingue_intercalado(candidata_en, "en")
+    assert candidata_en.bilingual and candidata_en.language == "ja+en"
+
+
+def test_retentativa_duracao_nao_apaga_traducao_melhor(tmp_path):
+    """Devin PR #50: filtro interno da retentativa não é --provedor."""
+    real = importlib.reload(servico)
+    faixa = _faixa()
+    faixa.duracao_segundos = 180
+    origem_deezer = (
+        "Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE, letra_origem=origem_deezer)
+    longa = "[00:01.00]Hello deezer\n[00:01.00]Olá deezer\n[03:20.00]Late deezer\n[03:20.00]Tarde deezer"
+    chamadas = []
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            chamadas.append(1)
+            if len(chamadas) == 1:
+                escrita.gravar_valores(caminho_motor, {"LYRICS": [longa]})
+                return {
+                    "success": True,
+                    "source": "Deezer",
+                    "synchronized": True,
+                    "bilingual": True,
+                    "translation_kind": "humana",
+                    "language": "en+pt",
+                }
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [SYNC_SEM]})
+            return {"success": True, "source": "LrcRed", "synchronized": True, "language": "en"}
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(
+        Settings(),  # todos os provedores: sem escolha explícita
+        faixa,
+        caminho,
+        engine=Motor(),
+        origem_registrada=origem_deezer,
+    )
+    assert len(chamadas) == 2  # retentativa sem o Deezer divergente
+    assert resultado["preservada_sem_rebaixar"] and not resultado["success"]
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_provedor_betterlyrics_qq_sobrescreve_existente(tmp_path):
+    """Devin PR #50: source BetterLyrics (QQ) é a escolha do usuário."""
+    real = importlib.reload(servico)
+    origem_deezer = (
+        "Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE, letra_origem=origem_deezer)
+
+    class Motor:
+        def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):
+            escrita.gravar_valores(caminho_motor, {"LYRICS": [SYNC_SEM]})
+            return {
+                "success": True,
+                "source": "BetterLyrics (QQ)",
+                "synchronized": True,
+                "language": "en",
+            }
+
+        def close(self):
+            pass
+
+    resultado = real.buscar_e_gravar(
+        Settings(lyrics_providers="betterlyrics"),
+        _faixa(),
+        caminho,
+        engine=Motor(),
+        origem_registrada=origem_deezer,
+    )
+    assert resultado["success"] and resultado["source"] == "BetterLyrics (QQ)"
+    assert letra_embutida(caminho) == SYNC_SEM

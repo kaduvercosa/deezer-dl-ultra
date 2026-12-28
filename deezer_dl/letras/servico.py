@@ -375,6 +375,7 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         return False
     if idioma_traducao != alvo or evidencia_traducao < MIN_EVIDENCIA_IDIOMA:
         return False
+    original_por_escrita = False
     if not idioma_original or evidencia_original < MIN_EVIDENCIA_IDIOMA:
         # Detector por vocabulário só cobre 6 idiomas: escrita
         # forte (kana/hangul/han/cirílico etc.) prova o outro lado
@@ -404,8 +405,74 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
             idioma_original = ""  # escrita compartilhada: sem chute
         else:
             return False
+        original_por_escrita = True
     if idioma_original == alvo:
         return False
+    if original_por_escrita:
+        # Romanização do original (kimi to boku no ai) não é
+        # tradução: partículas romanizadas (to/no/de/na...) contam
+        # como palavra comum do alvo no detector. Só promove com
+        # evidência do alvo fora das partículas ambíguas.
+        try:
+            from ultra_core.letras.mxm_traducao import _STOPWORDS
+
+            palavras_alvo = _STOPWORDS.get(alvo, frozenset())
+        except Exception:
+            palavras_alvo = frozenset()
+        ambiguas = {
+            "wa",
+            "ga",
+            "wo",
+            "ni",
+            "he",
+            "to",
+            "no",
+            "mo",
+            "ka",
+            "ya",
+            "na",
+            "da",
+            "de",
+            "ne",
+            "yo",
+            "sa",
+            "te",
+            "ba",
+            "a",
+            "i",
+            "me",
+            "do",
+            "so",
+            "by",
+            "as",
+            "an",
+            "or",
+            "se",
+            "la",
+            "le",
+            "el",
+            "en",
+            "un",
+            "una",
+            "con",
+            "por",
+            "para",
+            "que",
+            "e",
+            "o",
+            "os",
+            "em",
+            "um",
+            "ma",
+            "shi",
+            "bu",
+            "ta",
+            "men",
+        }
+        tokens = re.findall(r"[^\W\d_]+", " ".join(traducoes).lower())
+        evidencia = [t for t in tokens if t in palavras_alvo]
+        if len({t for t in evidencia if t not in ambiguas}) < 2:
+            return False
     try:
         from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
 
@@ -1037,6 +1104,19 @@ def _saida_presente_sem_sincronia(settings: Settings, caminho: str) -> bool:
     return any(saida["existe"] and not saida["sincronizada"] for saida in saidas_letra(settings, caminho))
 
 
+def _chave_provedor_rotulo(rotulo: Any) -> str:
+    """Rótulo de exibição -> chave canônica (``BetterLyrics (QQ)``)."""
+    base = str(rotulo or "").split(" (")[0].strip()
+    if base == "Deezer":
+        return "deezer"
+    try:
+        from ultra_core.letras.provedores import PROVEDORES_ROTULOS
+
+        return next((n for n, r in PROVEDORES_ROTULOS.items() if r == base), base.lower())
+    except Exception:
+        return base.lower()
+
+
 def _buscar_e_gravar_uma_vez(
     settings: Settings,
     faixa: Faixa,
@@ -1050,6 +1130,7 @@ def _buscar_e_gravar_uma_vez(
     cancelar: Any = None,
     cliente: Any = None,
     origem_registrada: str | None = None,
+    provedores_escolhidos_usuario: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -1283,11 +1364,18 @@ def _buscar_e_gravar_uma_vez(
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
                 )
-                escolhidos = _provedores_escolhidos(settings.lyrics_providers)
+                # Seleção ORIGINAL do usuário: a retentativa sem a
+                # fonte divergente troca settings.lyrics_providers
+                # por filtro interno, que não é ``--provedor``.
+                escolhidos = (
+                    provedores_escolhidos_usuario
+                    if provedores_escolhidos_usuario is not None
+                    else _provedores_escolhidos(settings.lyrics_providers)
+                )
                 fonte_escolhida = bool(
                     escolhidos
                     and "deezer" not in escolhidos
-                    and str(resultado.get("source") or "").strip().lower() in escolhidos
+                    and _chave_provedor_rotulo(resultado.get("source")) in escolhidos
                 )
                 if existente is not None and existente[0] < novo and not fonte_escolhida:
                     return {
@@ -1433,19 +1521,13 @@ def buscar_e_gravar(
             cancelar=cancelar,
             cliente=cliente,
             origem_registrada=origem_registrada,
+            provedores_escolhidos_usuario=_provedores_escolhidos(settings.lyrics_providers),
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
             return resultado
         try:
-            from ultra_core.letras.provedores import PROVEDORES_ROTULOS
-
-            rotulo = str(resultado.get("source") or "").split(" (")[0].strip()
-            nome = (
-                "deezer"
-                if rotulo == "Deezer"
-                else next((n for n, r in PROVEDORES_ROTULOS.items() if r == rotulo), rotulo.lower())
-            )
+            nome = _chave_provedor_rotulo(resultado.get("source"))
             todos = list(normalizar_provedores_deezer(settings.lyrics_providers) or PROVEDORES_DEEZER)
         except Exception:
             return resultado
