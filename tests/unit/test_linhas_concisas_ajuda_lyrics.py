@@ -396,3 +396,20 @@ def test_lyrics_painel_traducao_automatica_ligada_e_desligada(tmp_path, monkeypa
     assert "Tradução automática" in saida
     assert "desligada no config: Google não entra" in saida
     assert "--traducao-automatica" in saida
+
+
+def test_demora_permanente_pipe_quebra_na_largura(monkeypatch, capsys):
+    """CI PR #50: Demora encerrada estourava tela de 40 colunas."""
+    import ultra_core.demora as demora
+
+    from deezer_dl.cli import _configurar_demora_da_cli
+
+    chamadas = {}
+    monkeypatch.setattr(demora, "configurar_demora", lambda **kw: chamadas.update(kw))
+    monkeypatch.setenv("COLUMNS", "40")
+    _configurar_demora_da_cli(["scan", "/tmp/Music"])
+    assert chamadas["escrever"] is not None
+    chamadas["escrever"]("[!] Demora encerrada: [*] Deezer: aguardando · há 31s\n")
+    linhas = [linha for linha in capsys.readouterr().err.splitlines() if linha.strip()]
+    assert linhas
+    assert all(len(linha) <= 40 for linha in linhas), linhas

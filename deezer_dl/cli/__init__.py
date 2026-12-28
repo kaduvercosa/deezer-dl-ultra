@@ -14573,7 +14573,12 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
                         barra.retomar()
 
         configurar_demora(
-            escrever=_escrever_demora if viva else None,
+            # Pipe/log também passa pelo escritor do programa: a
+            # permanente do núcleo estourava a largura estreita
+            # ("[!] Demora encerrada: ..." com 44 colunas em tela
+            # de 40); aqui ela encurta e quebra pela guia. JSON/
+            # Atalho o núcleo nem chama o escritor.
+            escrever=_escrever_demora,
             accent=accent_demora or None,
             quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
