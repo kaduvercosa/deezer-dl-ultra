@@ -1,4 +1,9 @@
-"""Visual aprovado em vídeo: linha viva desde o início da etapa.
+"""Visual aprovado em vídeo: linha viva só quando parece travado.
+
+Desenho atual (organização do qobuz): nenhuma espera na tela antes
+de 30 s; depois, só a linha transitória. Os testes do desenho
+constroem a viva com ``limiar_s=0`` p/ exercitar forma/quebra sem
+esperar o limiar (o limiar em si é testado no preparo).
 
 Sequencial: barra tqdm em linha própria nasce na largada (antes
 do primeiro byte) e a viva da etapa fica logo abaixo dela
@@ -80,7 +85,7 @@ def test_viva_abaixo_da_barra_sem_postfix(capsys):
 
 
 def test_linha_viva_comeca_com_a_etapa_provedor_tempo():
-    linha = _LinhaVivaEtapas(total=3)
+    linha = _LinhaVivaEtapas(total=3, limiar_s=0.0)
     linha.provedor(1, "slide", "Musixmatch", 15, agora=100.0)
     assert linha.texto(agora=100.0) == "[|] Letra: Musixmatch · 0s de 15s"
     assert linha.texto(agora=106.0) == "[|] Letra: Musixmatch · 6s de 15s"
@@ -90,7 +95,7 @@ def test_linha_viva_comeca_com_a_etapa_provedor_tempo():
 
 
 def test_linha_viva_timeout_nomeado_e_proxima_fonte():
-    linha = _LinhaVivaEtapas(total=1)
+    linha = _LinhaVivaEtapas(total=1, limiar_s=0.0)
     linha.provedor(1, "slide", "Musixmatch", 15, agora=0.0)
     linha.timeout(1, "slide", "Musixmatch", 15, agora=15.0)
     linha.provedor(1, "slide", "LRCLIB", 15, agora=15.0)
@@ -101,7 +106,7 @@ def test_linha_viva_timeout_nomeado_e_proxima_fonte():
 
 
 def test_linha_viva_paralelo_uma_so_agregada():
-    linha = _LinhaVivaEtapas(total=20)
+    linha = _LinhaVivaEtapas(total=20, limiar_s=0.0)
     linha.provedor(3, "terceira", "Musixmatch", 15, agora=0.0)
     linha.provedor(1, "primeira", "LRCLIB", 15, agora=1.0)
     linha.registrar(2, "segunda", "Capa", agora=2.0)
@@ -112,7 +117,7 @@ def test_linha_viva_paralelo_uma_so_agregada():
 
 
 def test_linha_viva_sequencial_nao_rouba_faixa_corrente():
-    linha = _LinhaVivaEtapas(total=3, sequencial=True)
+    linha = _LinhaVivaEtapas(total=3, sequencial=True, limiar_s=0.0)
     linha.provedor(2, "futura", "Musixmatch", 15, agora=0.0)  # pré-busca
     assert linha.texto(agora=10.0, indice_atual=1) == ""
     assert linha.texto(agora=10.0, indice_atual=2) == "[|] Letra: Musixmatch · 10s de 15s"
@@ -121,7 +126,7 @@ def test_linha_viva_sequencial_nao_rouba_faixa_corrente():
 def test_linha_viva_estreita_preserva_provedor_e_tempo():
     from deezer_dl.cli import _celulas, _quebrar_viva
 
-    linha = _LinhaVivaEtapas(total=20)
+    linha = _LinhaVivaEtapas(total=20, limiar_s=0.0)
     titulo = "um título bem longo que não cabe na tela do celular"
     linha.provedor(3, titulo, "Musixmatch", 15, agora=0.0)
     linhas = _quebrar_viva(linha.texto(agora=6.0), 40)
@@ -245,7 +250,7 @@ def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
     from deezer_dl import cli
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
-    linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m")
+    linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m", limiar_s=0.0)
     linha.registrar(1, "Um", "Capa", provedor="Apple", agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
@@ -317,7 +322,7 @@ def test_truncar_estreito_preserva_etapa_provedor_tempo_contagem():
 
     titulo = "Um Título Extremamente Longo Que Não Cabe No iPhone De Jeito Nenhum"
     for largura in (79, 60, 48, 40, 37):
-        linha = _LinhaVivaEtapas(total=20)
+        linha = _LinhaVivaEtapas(total=20, limiar_s=0.0)
         linha.provedor(3, titulo, "Musixmatch", 15, agora=0.0)
         linha.provedor(4, titulo, "LRCLIB", 15, agora=0.0)
         cortada = _truncar_visivel(linha.texto(agora=6.0), largura - 1)
@@ -333,7 +338,7 @@ def test_truncar_estreito_preserva_etapa_provedor_tempo_contagem():
     cortada = _truncar_visivel("[|] Letra: Musixmatch · 6s de 15s · [01/03] " + "歌" * 40, 39)
     assert sum(_celulas(c) for c in cortada) <= 39 and "Musixmatch" in cortada
     # Com accent: cabeça intacta, provedor não cede p/ título.
-    linha = _LinhaVivaEtapas(total=3, accent_escape="\033[35m")
+    linha = _LinhaVivaEtapas(total=3, accent_escape="\033[35m", limiar_s=0.0)
     linha.provedor(1, titulo, "Musixmatch", 15, agora=0.0)
     cortada = _truncar_visivel(linha.texto(agora=6.0), 39)
     assert cortada.startswith("\033[35m[|] Letra:\033[0m")
@@ -341,7 +346,7 @@ def test_truncar_estreito_preserva_etapa_provedor_tempo_contagem():
 
 
 def test_fim_busca_encerra_espera_mas_mantem_timeout():
-    linha = _LinhaVivaEtapas(total=3)
+    linha = _LinhaVivaEtapas(total=3, limiar_s=0.0)
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
     linha.encerrar_fonte(1)  # pré-busca terminou antes do áudio
     assert linha.texto(agora=30.0) == ""  # sem espera fantasma
@@ -371,7 +376,7 @@ def test_linha_viva_flush_imediato_e_sem_spam(capsys, monkeypatch):
     from deezer_dl import cli
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
-    linha = _LinhaVivaEtapas(total=2)
+    linha = _LinhaVivaEtapas(total=2, limiar_s=0.0)
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
@@ -387,7 +392,7 @@ def test_viva_audio_travado_sem_resposta_e_spinner():
     # Caso do Eduardo: [01/14] Baixando: Profondo travado sem
     # etapa/motivo -- agora Áudio nomeado desde 0s, spinner
     # girando e ``sem resposta`` aos ~18s sem byte.
-    linha = _LinhaVivaEtapas(total=14)
+    linha = _LinhaVivaEtapas(total=14, limiar_s=0.0)
     linha.registrar(1, "Profondo", "Áudio", provedor="Deezer", agora=0.0)
     assert linha.texto(agora=0.0) == "[|] Áudio: Deezer · 0s"  # sem índice/título duplicado
     assert linha.texto(agora=0.5).startswith("[/] Áudio:")
@@ -403,7 +408,7 @@ def test_viva_audio_travado_sem_resposta_e_spinner():
 
 
 def test_viva_capa_apple_e_letra_google_tradutor_nomeados():
-    linha = _LinhaVivaEtapas(total=3)
+    linha = _LinhaVivaEtapas(total=3, limiar_s=0.0)
     linha.registrar(1, "Um", "Capa", provedor="Apple", teto=15, agora=0.0)
     # Teto visível desde a largada: 12s na Apple sem prazo era o
     # "travou" da foto; agora lê ``12s de 15s`` e o fallback vem.
@@ -439,7 +444,7 @@ def test_viva_multilinha_substituicao_apaga_todas(capsys, monkeypatch):
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     monkeypatch.setattr(cli, "_largura_terminal", lambda: 37)
-    linha = _LinhaVivaEtapas(total=14)
+    linha = _LinhaVivaEtapas(total=14, limiar_s=0.0)
     linha.timeout(1, "Profondo", "Google Tradutor", 15, agora=0.0)
     linha.desenhar(agora=1.0)  # trocando de provedor desce em 37 col
     err = capsys.readouterr().err
@@ -456,7 +461,7 @@ def test_permanente_substitui_viva_e_ela_repoe_embaixo(capsys, monkeypatch):
     from deezer_dl import cli
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
-    linha = _LinhaVivaEtapas(total=2)
+    linha = _LinhaVivaEtapas(total=2, limiar_s=0.0)
     linha.ao_repor = lambda: linha.desenhar(agora=6.0)
     monkeypatch.setattr(cli, "_LINHA_ETAPAS_ATUAL", linha)
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)

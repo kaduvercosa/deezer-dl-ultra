@@ -160,8 +160,9 @@ _ALIASES = {
 # Dono exclusivo do bloco transitório do stderr: a barra tqdm do
 # sequencial (linha própria, com a viva de etapas logo abaixo) ou
 # a linha viva de etapas do paralelo (``[|] Letra: Musixmatch ·
-# 6s de 15s``). A viva nasce com a etapa (capa/letra/áudio
-# nomeados, spinner ASCII, flush), atualiza etapa/provedor/tempo
+# 31s``). Nenhuma espera na tela antes de 30 s; depois, a viva
+# transitória (capa/letra/áudio nomeados, spinner ASCII, flush)
+# atualiza etapa/provedor/tempo
 # e só sai substituída pela próxima linha permanente -- que a
 # repõe embaixo se a etapa continua. Em tela estreita ela desce
 # em várias linhas físicas alinhadas pela guia vertical, sem
@@ -1059,12 +1060,12 @@ class _EtapaViva:
 
 @dataclass
 class _LinhaVivaEtapas:
-    """Linha viva transitória única das etapas do lote, desde o início.
+    """Linha viva transitória única das etapas do lote, após 30 s.
 
-    Desenho aprovado em vídeo: a viva nasce com a etapa
-    (capa/letra/áudio nomeados, provedor e tempo, spinner ASCII,
-    flush) e fica atualizando -- nunca o silêncio do
-    ``[01/14] Baixando: Profondo`` travado sem etapa/motivo. Só
+    Organização do qobuz: nenhuma espera aparece na tela antes
+    de 30 s; depois disso, só esta transitória (capa/letra/áudio
+    nomeados, provedor e tempo, spinner ASCII, flush)
+    atualizando -- travamento nunca fica sem etapa/motivo. Só
     sai substituída pela próxima linha permanente; se a etapa
     continua, ela volta embaixo (pronta acima, viva embaixo) e a
     próxima etapa/faixa já entra com a viva. Sem resposta há
@@ -1085,12 +1086,16 @@ class _LinhaVivaEtapas:
     total: int
     sequencial: bool = False
     accent_escape: str = ""
+    # Limiar desta instância; ``None`` usa o ``LIMIAR_S`` da classe
+    # (testes do desenho exercitam com 0 sem patch global, que o
+    # reload do módulo nos testes de tags vazava entre classes).
+    limiar_s: float | None = None
     ao_repor: Callable[[], None] | None = None
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
     _ultimo_texto: str = ""
 
-    LIMIAR_S = 0.0  # começa com a etapa; sem limiar de silêncio
+    LIMIAR_S = 30.0  # só aparece quando a demora já parece travamento
     TIMEOUT_VISIVEL_S = 3.0
     SEM_RESPOSTA_S = 18.0
 
@@ -1116,7 +1121,7 @@ class _LinhaVivaEtapas:
         teto: float = 0.0,
         agora: float | None = None,
     ) -> None:
-        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa) já visível."""
+        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar."""
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             novo = (indice, etapa) not in self._itens
@@ -1199,6 +1204,8 @@ class _LinhaVivaEtapas:
         devidos = []
         for item in self._itens.values():
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
+                continue
+            if agora - item.inicio_etapa < (self.LIMIAR_S if self.limiar_s is None else self.limiar_s):
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -4044,6 +4051,21 @@ def _executar_plano(
         if relogio_viva is not None:
             relogio_viva.join(timeout=2)
 
+    def antes_do_audio() -> None:
+        from deezer_dl.downloads.downloader import preparar_album
+
+        origem, booklet = preparar_album(settings, plano)
+        if not humano or not (origem or booklet):
+            return
+        linha_viva.apagar()
+        with _TRAVA_TERMINAL:
+            _respiro()
+            if origem:
+                ap.terminal.ok(f"Capa salva   cover.jpg · {origem}")
+            if booklet:
+                ap.terminal.step("Gerando booklet...")
+                ap.terminal.ok(f"└─ Concluído: {booklet}")
+
     if atalho and total:
         primeira = plano.faixas[0]
         atalho_mod.EMISSOR.tela(1, total, f"{primeira.artista} — {primeira.titulo}".strip(" —"), "baixando")
@@ -4061,6 +4083,7 @@ def _executar_plano(
                 concluido=concluido,
                 etapa=etapa,
                 buscar_capas=buscar_capas,
+                antes_do_audio=antes_do_audio,
                 inicio=inicio,
                 progresso_download=progresso_download,
                 tick_progresso=tick_progresso,
@@ -14589,6 +14612,12 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             # depois); permanente/fechamento nunca. Quiet e pipe
             # mantêm os limiares do núcleo.
             limiar_permanente=float("inf") if viva and not quiet else 30.0,
+            # Nada de espera curta na tela: a viva do núcleo só quando
+            # a demora já parece travamento. Pausa conhecida não
+            # antecipa pelo total previsto (--delay 40 avisava no
+            # início da pausa): só o tempo decorrido conta.
+            limiar_viva=30.0,
+            limiar_conhecida=float("inf"),
             cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
         )
     except Exception:

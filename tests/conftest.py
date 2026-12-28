@@ -86,3 +86,11 @@ def _sem_rede_externa(monkeypatch, tmp_path):
         "NO_PROXY",
     ):
         monkeypatch.delenv(variavel, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _linha_viva_imediata(monkeypatch):
+    """Os testes da linha viva exercitam o desenho sem esperar o limiar."""
+    import deezer_dl.cli as cli_mod
+
+    monkeypatch.setattr(cli_mod._LinhaVivaEtapas, "LIMIAR_S", 0.0)

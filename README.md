@@ -78,9 +78,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   largada e ramos ao vivo na árvore (`Procurando letras`/`Letras`
   dentro dela, um só `└─ Concluído`), paralelo com bloco atômico na
   ordem de conclusão (Arquivo/Origem/Letras/Qualidade, sem ramo
-  Capa) e resumo final do núcleo sem `[+]`. A linha viva nasce
-  com a etapa (capa Apple/letra/áudio nomeados, provedor/tempo,
-  spinner ASCII, flush) e fica atualizando: sequencial com a
+  Capa) e resumo final do núcleo sem `[+]`; `Capa salva` e o
+  booklet saem antes das faixas. Nenhuma espera aparece na tela
+  antes de 30 s; depois disso, só a linha viva transitória
+  (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
+  ASCII, flush) atualizando: sequencial com a
   barra em linha própria e a viva logo abaixo, paralelo com
   viva agregada única no fim (pronta acima, viva embaixo);
   `sem resposta` aos ~18s, timeout `trocando de provedor`, tela

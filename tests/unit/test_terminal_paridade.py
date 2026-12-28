@@ -174,7 +174,10 @@ def test_render_album_playlist_sequencial_paralelo(
         assert "├─ Áudio transferido" in saida
         assert "├─ Procurando letras" in saida
         assert "├─ Letras:" in saida and "├─ Qualidade" in saida
-        assert saida.count("└─ Concluído:") == 2
+        # Álbum tem também o fecho do booklet, antes das faixas.
+        assert saida.count("└─ Concluído:") == (3 if tipo == "album" else 2)
+        if tipo == "album":
+            assert saida.index("Gerando booklet...") < saida.index("Baixando:")
     elif largura >= 60:
         # Paralelo largo: bloco atômico com ramos rotulados do qobuz.
         assert "Arquivo" in saida and "Origem" in saida
