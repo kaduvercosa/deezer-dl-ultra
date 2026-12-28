@@ -1460,3 +1460,24 @@ def test_provedor_betterlyrics_qq_sobrescreve_existente(tmp_path):
     )
     assert resultado["success"] and resultado["source"] == "BetterLyrics (QQ)"
     assert letra_embutida(caminho) == SYNC_SEM
+
+
+def test_traducao_vocabulario_repetido_promove():
+    """Devin PR #50: "eu" recorrente em vários versos é tradução."""
+    real = importlib.reload(servico)
+    japones = ["きみをあいしているよ こんやもずっと"] * 6
+    portugues = [
+        "Eu vim de longe",
+        "Eu fugi de casa",
+        "Eu voltei de madrugada",
+        "Eu vim de longe",
+        "Eu fugi de casa",
+        "Eu voltei de madrugada",
+    ]
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(zip(japones, portugues, strict=True), 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "pt")
+    assert candidata.bilingual and candidata.language == "ja+pt"

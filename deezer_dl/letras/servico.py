@@ -471,7 +471,16 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
         }
         tokens = re.findall(r"[^\W\d_]+", " ".join(traducoes).lower())
         evidencia = [t for t in tokens if t in palavras_alvo]
-        if len({t for t in evidencia if t not in ambiguas}) < 2:
+        distintas = {t for t in evidencia if t not in ambiguas}
+        # Vocabulário repetido também prova: uma palavra do alvo
+        # fora das ambíguas recorrente em vários versos (ex.: "eu"
+        # em "Eu vim de longe" x6) é tradução, não romanização.
+        linhas_com_evidencia = sum(
+            1
+            for linha in traducoes
+            if any(t in palavras_alvo and t not in ambiguas for t in re.findall(r"[^\W\d_]+", linha.lower()))
+        )
+        if len(distintas) < 2 and linhas_com_evidencia < 3:
             return False
     try:
         from ultra_core.letras.ttml import LetraEstruturada, LinhaLetra
