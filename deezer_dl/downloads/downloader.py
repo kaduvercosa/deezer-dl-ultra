@@ -2331,7 +2331,13 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     que não se aplica. Só álbum com áudio a baixar. A qualidade do
     booklet nasce como a pedida e é corrigida no fecho.
     """
-    if plano.tipo_destino != "album" or all(os.path.isfile(d) for d in plano.destinos.values()):
+    if plano.tipo_destino != "album":
+        return "", ""
+    if all(os.path.isfile(d) for d in plano.destinos.values()):
+        # Álbum já no disco: nada a preparar, mas o Tracklist
+        # provisório de um cancelamento anterior ainda espera a
+        # qualidade real no fecho.
+        plano.booklet = plano.booklet or _booklet_provisorio(plano)
         return "", ""
     origem = ""
     capa, origem_capa = next(iter(plano.capas.values()), (None, ""))
@@ -2353,7 +2359,9 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
         )
     ]
     criado = _gerar_booklet(settings, plano, provisorios)
-    plano.booklet = criado
+    # Existente provisório (cancelou e retomou) é adotado p/ o
+    # fecho corrigir a qualidade; só o criado agora é anunciado.
+    plano.booklet = criado or _booklet_provisorio(plano)
     return origem, os.path.basename(criado)
 
 
@@ -2361,10 +2369,39 @@ def _qualidade_provisoria(settings: Settings) -> str:
     return f"pedida {QUALITY_NAMES[settings.quality]}"
 
 
+def _booklet_provisorio(plano: PlanoLote) -> str:
+    """Tracklist antecipado de execução anterior, ou ``""``.
+
+    A marca é a própria linha ``QUALIDADE : pedida ...`` que só o
+    preparo grava: arquivo do usuário sem essa linha nunca é
+    adotado nem reescrito. Cancelar antes da primeira faixa deixa
+    o provisório no disco; retomar precisa achá-lo p/ o fecho
+    registrar a qualidade entregue (devin PR #49).
+    """
+    if not plano.faixas or not plano.pasta:
+        return ""
+    try:
+        from ultra_core.auxiliares.tracklist import caminho_tracklist
+
+        titulo = plano.faixas[0].album or plano.faixas[0].titulo
+        caminho = caminho_tracklist(plano.pasta, titulo)
+        with open(caminho, encoding="utf-8") as fh:
+            texto = fh.read()
+    except Exception:
+        return ""
+    return caminho if re.search(r"(?m)^QUALIDADE : pedida ", texto) else ""
+
+
 def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
     """Troca a qualidade pedida do booklet antecipado pela real."""
     real = next((r.qualidade_real for r in resultados if not r.erro and r.qualidade_real), "")
-    if not plano.booklet or not real:
+    if not real:
+        return
+    if not plano.booklet or not os.path.isfile(plano.booklet):
+        # Sem caminho (retomada) ou caminho velho (pasta renomeada
+        # pela etiqueta real): o provisório mora na pasta do plano.
+        plano.booklet = _booklet_provisorio(plano) or plano.booklet
+    if not plano.booklet:
         return
     try:
         with open(plano.booklet, encoding="utf-8") as fh:
@@ -2683,12 +2720,18 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         if outros:
             return  # pasta do álbum com outras faixas: não renomeia
         # Só as entregues na origem: renomeação normal abaixo.
+    # Qualidade real no Tracklist ANTES de renomear/mover: depois
+    # do rename o caminho guardado apontava p/ a pasta antiga e o
+    # arquivo final ficava com a pedida (devin PR #49).
+    _corrigir_qualidade_booklet(plano, resultados)
     movidos: dict[str, str] = {}
+    renomeou_inteira = False
     try:
         if os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
             if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
                 os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
                 os.rename(origem, destino_pasta)
+                renomeou_inteira = True
                 for resultado in entregues:
                     relativo = os.path.relpath(resultado.caminho, origem)
                     if not relativo.startswith(".." + os.sep) and relativo != "..":
@@ -2767,6 +2810,15 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             return candidato
         return caminho
 
+    if plano.booklet:
+        booklet_abs = os.path.abspath(plano.booklet)
+        if booklet_abs in movidos:
+            plano.booklet = movidos[booklet_abs]
+        elif renomeou_inteira and booklet_abs.startswith(origem_abs + os.sep):
+            # Pasta inteira renomeada: o Tracklist foi junto. No
+            # caminho de conflito (mover arquivo a arquivo) só o
+            # ``movidos`` prova; homônimo no destino nunca é adotado.
+            plano.booklet = os.path.join(destino_pasta, os.path.relpath(booklet_abs, origem_abs))
     for resultado in resultados:
         resultado.caminho = _novo(resultado.caminho, resultado.faixa.id)
     plano.destinos = {

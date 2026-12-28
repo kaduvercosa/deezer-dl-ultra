@@ -32,6 +32,73 @@ GW_URL = "https://www.deezer.com/ajax/gw-light.php"
 # Timeout por fase (antes escalar 30 s p/ tudo): conectar 10 s, ler
 # sem dados 20 s -- resolução do stream não fica muda meio minuto.
 _TIMEOUT_GATEWAY = httpx.Timeout(20.0, connect=10.0, read=20.0, write=10.0, pool=10.0)
+
+
+def _timeout_no_prazo(prazo_s: float | None) -> httpx.Timeout:
+    """Timeout por fase limitado ao orçamento restante da fonte.
+
+    A letra nativa é uma fonte da cascata (15s): JWT + GraphQL +
+    fallback gw-light dividem esse teto, sem comer o tempo dos
+    provedores externos e do Google dentro dos 45s/faixa. Sem
+    prazo, vale o timeout padrão do gateway.
+    """
+    if prazo_s is None:
+        return _TIMEOUT_GATEWAY
+    teto = max(0.001, min(20.0, float(prazo_s)))
+    fase = min(10.0, teto)
+    return httpx.Timeout(teto, connect=fase, read=teto, write=fase, pool=fase)
+
+
+def _accept_language(idioma: str) -> str:
+    """``Accept-Language`` do idioma alvo da tradução.
+
+    Sem ele, o ``lineTranslated`` do GraphQL depende do locale da
+    conta/sessão e pode vir vazio mesmo havendo tradução humana.
+    Idioma explicitamente vazio devolve ``""`` (tradução não
+    pedida: sem header e sem entregar ``lineTranslated``); valor
+    fora do formato de idioma cai p/ pt-BR (nunca header
+    arbitrário vindo do config).
+    """
+    valor = str(idioma or "").strip().replace("_", "-")
+    if not valor:
+        return ""
+    if valor.lower() == "pt":
+        return "pt-BR"
+    if re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", valor):
+        return valor
+    return "pt-BR"
+
+
+def _executar_no_prazo(funcao: Any, prazo_s: float | None, padrao: Any) -> Any:
+    """Executa com prazo absoluto de parede p/ quem chama.
+
+    Timeout por fase do httpx não limita conexão+leitura+redirect
+    somados, fila do limitador nem transporte bloqueado. Com
+    prazo, a operação roda em fio daemon e o chamador retoma no
+    vencimento com ``padrao``; o resultado tardio é descartado.
+    """
+    if prazo_s is None:
+        return funcao()
+    if prazo_s <= 0:
+        return padrao
+    caixa: dict[str, Any] = {}
+
+    def alvo() -> None:
+        try:
+            caixa["resultado"] = funcao()
+        except BaseException as exc:  # repassa no fio chamador
+            caixa["erro"] = exc
+
+    fio = threading.Thread(target=alvo, name="dzdl-letra-gateway", daemon=True)
+    fio.start()
+    fio.join(max(0.0, float(prazo_s)))
+    if fio.is_alive():
+        return padrao
+    if "erro" in caixa:
+        raise caixa["erro"]
+    return caixa.get("resultado", padrao)
+
+
 _STATUS_MEDIA_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 MEDIA_URL = "https://media.deezer.com/v1/get_url"
 # Player web oficial: letra sincronizada + tradução humana da
@@ -460,18 +527,29 @@ class ClienteGateway:
         payload: dict[str, Any] | None = None,
         *,
         permitir_renovar_token: bool = True,
+        prazo_s: float | None = None,
     ) -> Any:
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
         with self._lock:
             token_usado = self._api_token
             token = token_usado if (metodo != "deezer.getUserData" and token_usado) else "null"
             cookies_snapshot = dict(self._cookies)
         if self._limitador is not None:
             self._limitador.esperar()
+        if prazo_s is not None and (_restante() or 0.0) <= 0:
+            raise TimeoutError("prazo da fonte esgotado antes da chamada ao gateway")
+
         try:
             with make_sync_client(
                 transport=self._transporte,
                 proxy=self._proxy,
-                timeout=_TIMEOUT_GATEWAY,
+                timeout=_timeout_no_prazo(_restante()),
                 follow_redirects=True,
                 cookies=cookies_snapshot,
             ) as cliente:
@@ -493,6 +571,10 @@ class ClienteGateway:
                         if cookie.name != "arl" and cookie.value:
                             self._cookies[cookie.name] = cookie.value
                     self._cookies["arl"] = self._arl
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                raise TimeoutError("prazo da fonte esgotado durante a chamada ao gateway")
+        except TimeoutError:
+            raise
         except httpx.HTTPError as exc:
             status = getattr(getattr(exc, "response", None), "status_code", None)
             if status:
@@ -521,8 +603,10 @@ class ClienteGateway:
                     if self._api_token == token_usado:
                         self._api_token = None
                         self._cookies = {"arl": self._arl}
-                        self.get_user_data()
-                return self._gw_call(metodo, payload, permitir_renovar_token=False)
+                        if prazo_s is not None and (_restante() or 0.0) <= 0:
+                            raise TimeoutError("prazo da fonte esgotado antes de renovar a sessão")
+                        self.get_user_data(prazo_s=_restante())
+                return self._gw_call(metodo, payload, permitir_renovar_token=False, prazo_s=_restante())
             if "NOT_LOGGED" in erro_msg.upper() or "INVALID_USER" in erro_msg.upper():
                 raise AuthError("sessão/token: sessão ARL inválida ou expirada; rode `dzdl login` de novo")
             categoria = classificar_erro_stream(erro_msg)
@@ -533,8 +617,8 @@ class ClienteGateway:
         return dados.get("results")
 
     # -- autenticação -------------------------------------------------------
-    def get_user_data(self) -> UsuarioGateway:
-        resultados = self._gw_call("deezer.getUserData", {})
+    def get_user_data(self, *, prazo_s: float | None = None) -> UsuarioGateway:
+        resultados = self._gw_call("deezer.getUserData", {}, prazo_s=prazo_s)
         if not isinstance(resultados, dict):
             raise AuthError("resposta inesperada ao validar sessão Deezer")
         check_form = resultados.get("checkForm")
@@ -564,9 +648,9 @@ class ClienteGateway:
         self._usuario = info
         return info
 
-    def _garantir_usuario(self) -> UsuarioGateway:
+    def _garantir_usuario(self, *, prazo_s: float | None = None) -> UsuarioGateway:
         if self._usuario is None or not self._api_token:
-            return self.get_user_data()
+            return self.get_user_data(prazo_s=prazo_s)
         return self._usuario
 
     # -- catálogo / metadados -----------------------------------------------
@@ -705,16 +789,20 @@ class ClienteGateway:
                 break
         return albuns
 
-    def _jwt_do_arl(self, *, forcar: bool = False) -> str:
+    def _jwt_do_arl(self, *, forcar: bool = False, prazo_s: float | None = None) -> str:
         """JWT curto do pipe derivado do ARL; só memória, nunca log/disco."""
+        inicio = time.monotonic()
         with self._jwt_trava:
+            restante = None if prazo_s is None else prazo_s - (time.monotonic() - inicio)
+            if restante is not None and restante <= 0:
+                return ""
             if self._jwt_pipe and not forcar and time.monotonic() < self._jwt_pipe_expira:
                 return self._jwt_pipe
             try:
                 with make_sync_client(
                     transport=self._transporte,
                     proxy=self._proxy,
-                    timeout=_TIMEOUT_GATEWAY,
+                    timeout=_timeout_no_prazo(restante),
                     follow_redirects=True,
                     cookies=self._cookies,
                 ) as cliente:
@@ -726,13 +814,24 @@ class ClienteGateway:
             except (httpx.HTTPError, ValueError):
                 dados = {}
             jwt = _texto(dados.get("jwt")) if isinstance(dados, dict) else ""
+            if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
+                return ""
             self._jwt_pipe = jwt
             # Curto por desenho; 401 renova uma vez na consulta.
             self._jwt_pipe_expira = time.monotonic() + 25 * 60 if jwt else 0.0
             return jwt
 
     def get_lyrics_graphql(
-        self, sng_id: str
+        self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
+    ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
+        return _executar_no_prazo(
+            lambda: self._get_lyrics_graphql(sng_id, idioma=idioma, prazo_s=prazo_s),
+            prazo_s,
+            ("", False, False, ()),
+        )
+
+    def _get_lyrics_graphql(
+        self, sng_id: str, *, idioma: str = "pt-BR", prazo_s: float | None = None
     ) -> tuple[str, bool, bool, tuple[tuple[int | None, str, str], ...]]:
         """(LRC intercalado, sincronizada, bilíngue, pares) do pipe.
 
@@ -742,31 +841,52 @@ class ClienteGateway:
         ``lineTranslated`` é a tradução humana da conta: entra no
         mesmo timestamp da linha original (formato bilíngue dos
         irmãos), provedor primeiro -- Google só traduz vencedora
-        sem humana, no motor. Falha/401 renovado sem sucesso
-        devolve vazio p/ o fallback gw-light, sem ecoar segredo.
+        sem humana, no motor. O ``Accept-Language`` leva o idioma
+        alvo (``lyrics_translation_lang``, padrão pt-BR): sem ele
+        a tradução dependia do locale da conta/sessão e vinha
+        vazia. JWT + consulta dividem ``prazo_s`` (teto da fonte).
+        Falha/401 renovado sem sucesso devolve vazio p/ o fallback
+        gw-light, sem ecoar segredo.
         """
+        inicio = time.monotonic()
+
+        def _restante() -> float | None:
+            if prazo_s is None:
+                return None
+            return max(0.0, prazo_s - (time.monotonic() - inicio))
+
         for tentativa in (1, 2):
-            jwt = self._jwt_do_arl(forcar=tentativa == 2)
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
+                return "", False, False, ()
+            jwt = self._jwt_do_arl(forcar=tentativa == 2, prazo_s=_restante())
             if not jwt:
+                return "", False, False, ()
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
                 return "", False, False, ()
             try:
                 with make_sync_client(
                     transport=self._transporte,
                     proxy=self._proxy,
-                    timeout=_TIMEOUT_GATEWAY,
+                    timeout=_timeout_no_prazo(_restante()),
                     follow_redirects=True,
                 ) as cliente:
+                    cabecalhos = {
+                        "User-Agent": _USER_AGENT,
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        "Authorization": f"Bearer {jwt}",
+                    }
+                    aceito = _accept_language(idioma)
+                    if aceito:
+                        cabecalhos["Accept-Language"] = aceito
                     resposta = cliente.post(
                         PIPE_URL,
-                        headers={
-                            "User-Agent": _USER_AGENT,
-                            "Content-Type": "application/json",
-                            "Accept": "application/json",
-                            "Authorization": f"Bearer {jwt}",
-                        },
+                        headers=cabecalhos,
                         json={"query": _QUERY_LETRA, "variables": {"trackId": str(sng_id)}},
                     )
             except httpx.HTTPError:
+                return "", False, False, ()
+            if prazo_s is not None and (_restante() or 0.0) <= 0:
                 return "", False, False, ()
             if resposta.status_code == 401 and tentativa == 1:
                 continue
@@ -802,7 +922,9 @@ class ClienteGateway:
                 if not ts.startswith("["):
                     ts = f"[{ts}]"
                 linha = _texto(item.get("line"))
-                traduzida = _texto(item.get("lineTranslated"))
+                # Idioma vazio = tradução não pedida: nem entrega
+                # lineTranslated se o servidor mandar mesmo assim.
+                traduzida = _texto(item.get("lineTranslated")) if str(idioma or "").strip() else ""
                 ms_item = item.get("milliseconds")
                 if not (isinstance(ms_item, (int, float)) and ms_item >= 0):
                     # Tempo só no lrcTimestamp também vira ms do
@@ -827,10 +949,23 @@ class ClienteGateway:
         texto = _texto(letra.get("text"))
         return (texto, False, False, ()) if texto else ("", False, False, ())
 
-    def get_lyrics(self, sng_id: str) -> tuple[str, bool]:
-        """Retorna ``(texto_letra, eh_sincronizada)`` do gateway, ou ``("", False)``."""
-        self._garantir_usuario()
-        res = self._gw_call("song.getLyrics", {"SNG_ID": str(sng_id)})
+    def get_lyrics(self, sng_id: str, *, prazo_s: float | None = None) -> tuple[str, bool]:
+        return _executar_no_prazo(lambda: self._get_lyrics(sng_id, prazo_s=prazo_s), prazo_s, ("", False))
+
+    def _get_lyrics(self, sng_id: str, *, prazo_s: float | None = None) -> tuple[str, bool]:
+        """Retorna ``(texto_letra, eh_sincronizada)`` do gateway, ou ``("", False)``.
+
+        Fallback sincronizado SEM tradução: só entra quando o
+        GraphQL não entrega, dentro do mesmo teto da fonte.
+        """
+        inicio = time.monotonic()
+        self._garantir_usuario(prazo_s=prazo_s)
+        restante = None if prazo_s is None else max(0.0, prazo_s - (time.monotonic() - inicio))
+        if restante is not None and restante <= 0:
+            return "", False
+        res = self._gw_call("song.getLyrics", {"SNG_ID": str(sng_id)}, prazo_s=restante)
+        if prazo_s is not None and time.monotonic() - inicio >= prazo_s:
+            return "", False
         if not isinstance(res, dict):
             return "", False
         sincronizadas = res.get("LYRICS_SYNC_JSON")

@@ -160,8 +160,9 @@ _ALIASES = {
 # Dono exclusivo do bloco transitório do stderr: a barra tqdm do
 # sequencial (linha própria, com a viva de etapas logo abaixo) ou
 # a linha viva de etapas do paralelo (``[|] Letra: Musixmatch ·
-# 6s de 15s``). A viva nasce com a etapa (capa/letra/áudio
-# nomeados, spinner ASCII, flush), atualiza etapa/provedor/tempo
+# 31s``). Nenhuma espera na tela antes de 30 s; depois, a viva
+# transitória (capa/letra/áudio nomeados, spinner ASCII, flush)
+# atualiza etapa/provedor/tempo
 # e só sai substituída pela próxima linha permanente -- que a
 # repõe embaixo se a etapa continua. Em tela estreita ela desce
 # em várias linhas físicas alinhadas pela guia vertical, sem
@@ -1059,12 +1060,12 @@ class _EtapaViva:
 
 @dataclass
 class _LinhaVivaEtapas:
-    """Linha viva transitória única das etapas do lote, desde o início.
+    """Linha viva transitória única das etapas do lote, após 30 s.
 
-    Desenho aprovado em vídeo: a viva nasce com a etapa
-    (capa/letra/áudio nomeados, provedor e tempo, spinner ASCII,
-    flush) e fica atualizando -- nunca o silêncio do
-    ``[01/14] Baixando: Profondo`` travado sem etapa/motivo. Só
+    Organização do qobuz: nenhuma espera aparece na tela antes
+    de 30 s; depois disso, só esta transitória (capa/letra/áudio
+    nomeados, provedor e tempo, spinner ASCII, flush)
+    atualizando -- travamento nunca fica sem etapa/motivo. Só
     sai substituída pela próxima linha permanente; se a etapa
     continua, ela volta embaixo (pronta acima, viva embaixo) e a
     próxima etapa/faixa já entra com a viva. Sem resposta há
@@ -1085,6 +1086,10 @@ class _LinhaVivaEtapas:
     total: int
     sequencial: bool = False
     accent_escape: str = ""
+    # Limiar desta instância; ``None`` usa o ``LIMIAR_S`` da classe
+    # (testes do desenho exercitam com 0 sem patch global, que o
+    # reload do módulo nos testes de tags vazava entre classes).
+    limiar_s: float | None = None
     ao_repor: Callable[[], None] | None = None
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
@@ -1116,7 +1121,7 @@ class _LinhaVivaEtapas:
         teto: float = 0.0,
         agora: float | None = None,
     ) -> None:
-        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa) já visível."""
+        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar."""
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             novo = (indice, etapa) not in self._itens
@@ -1200,7 +1205,7 @@ class _LinhaVivaEtapas:
         for item in self._itens.values():
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
                 continue
-            if agora - item.inicio_etapa < self.LIMIAR_S:
+            if agora - item.inicio_etapa < (self.LIMIAR_S if self.limiar_s is None else self.limiar_s):
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -13341,7 +13346,13 @@ def _cmd_local(args: argparse.Namespace) -> int:
             }.get((settings.lyrics_format, settings.lyrics_location), "letra")
             _pares_letra = [
                 ("Pasta", _curto(pasta)),
-                ("Idioma alvo", (settings.lyrics_translation_lang or "pt").upper()),
+                (
+                    "Idioma alvo",
+                    (
+                        str(settings.lyrics_translation_lang or "").strip()
+                        or ("pt" if settings.lyrics_auto_translation else "nenhum")
+                    ).upper(),
+                ),
                 ("Gravação", _destino_letra),
             ]
             if provedores_letra:
@@ -13352,7 +13363,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Prioridade",
-                        "provedor traduzido > Deezer traduzido > sincronizada > Google",
+                        "Deezer traduzido > provedor traduzido > Deezer sincronizada > outros > Google",
                     )
                 )
             _pares_letra.append(
@@ -13367,8 +13378,23 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Tradução automática",
-                        "Google, só sem tradução humana (linhas enviadas ao Google; "
+                        "ligada: Google, só sem tradução humana (linhas enviadas ao Google; "
                         "desligue com --sem-traducao-automatica)",
+                    )
+                )
+            else:
+                # Nunca silêncio: desligada diz o motivo e o efeito
+                # (sem idioma alvo, nem a humana é buscada).
+                _pares_letra.append(
+                    (
+                        "Tradução automática",
+                        "desligada no config: Google não entra"
+                        + (
+                            " e sem idioma alvo a tradução humana também não é buscada"
+                            if not str(settings.lyrics_translation_lang or "").strip()
+                            else " (tradução humana ainda é buscada)"
+                        )
+                        + "; ligue com --traducao-automatica",
                     )
                 )
             _pares_letra.append(
@@ -14570,7 +14596,12 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
                         barra.retomar()
 
         configurar_demora(
-            escrever=_escrever_demora if viva else None,
+            # Pipe/log também passa pelo escritor do programa: a
+            # permanente do núcleo estourava a largura estreita
+            # ("[!] Demora encerrada: ..." com 44 colunas em tela
+            # de 40); aqui ela encurta e quebra pela guia. JSON/
+            # Atalho o núcleo nem chama o escritor.
+            escrever=_escrever_demora,
             accent=accent_demora or None,
             quiet=quiet,
             ativo=modo_env not in {"off", "0", "nao", "não", "false"},
@@ -14582,9 +14613,11 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             # mantêm os limiares do núcleo.
             limiar_permanente=float("inf") if viva and not quiet else 30.0,
             # Nada de espera curta na tela: a viva do núcleo só quando
-            # a demora já parece travamento.
+            # a demora já parece travamento. Pausa conhecida não
+            # antecipa pelo total previsto (--delay 40 avisava no
+            # início da pausa): só o tempo decorrido conta.
             limiar_viva=30.0,
-            limiar_conhecida=30.0,
+            limiar_conhecida=float("inf"),
             cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
         )
     except Exception:
