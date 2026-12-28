@@ -52,13 +52,15 @@ RESERVA_NATIVA_S = 10.0
 # tidal, Deezer aqui), depois a mesma ordem do núcleo. O provedor
 # "qobuz" do núcleo sai: neste programa quem ocupa o slot é o
 # Deezer (gateway com ARL); sem login ele devolve ausência e a
-# cascata segue igual aos irmãos. Prioridade de ENTREGA é outra
-# (decisão Eduardo 2026-12-27): sincronizada com tradução humana
-# de provedor externo (ex.: LrcRed) vence a nativa Deezer
-# sincronizada traduzida, que vence sincronizada sem tradução;
-# Google só por último, na vencedora sem tradução humana. Por
-# isso a nativa traduzida fica de reserva enquanto os provedores
-# que traduzem são consultados (``MotorLetras._acao_da_candidata``).
+# cascata segue igual aos irmãos. Prioridade de ENTREGA
+# (decisão Eduardo 2026-12-28): Deezer sincronizada com tradução
+# humana primeiro, depois provedor externo sincronizado com
+# tradução humana, depois Deezer sincronizada sem tradução,
+# depois os outros sincronizados sem tradução; Google só por
+# último, traduzindo a vencedora sem tradução humana. Por isso
+# a Deezer traduzida entrega na hora e a Deezer sem tradução
+# fica de reserva enquanto os provedores que traduzem são
+# consultados (``MotorLetras._acao_da_candidata``).
 PROVEDORES_DEEZER: tuple[str, ...] = (
     "deezer",
     "lrcred",
@@ -491,10 +493,12 @@ class MotorLetras(LyricsEngine):
     """Motor do núcleo com Deezer primeiro + pré-busca capturada.
 
     Tabelas iguais ao _EngineTidal: fonte da casa no slot/rank do
-    Qobuz, restante na ordem do núcleo. Entrega (2026-12-27):
-    sincronizada com tradução humana de provedor externo vence a
-    nativa Deezer sincronizada traduzida, que vence sincronizada
-    sem tradução; Google só por último, sem tradução humana.
+    Qobuz, restante na ordem do núcleo. Entrega (2026-12-28):
+    Deezer sincronizada com tradução humana primeiro, depois
+    provedor externo sincronizado com tradução humana, depois
+    Deezer sincronizada sem tradução, depois os outros
+    sincronizados sem tradução; Google só por último, sem
+    tradução humana.
     """
 
     cliente_nativo_padrao: Any = None
@@ -573,16 +577,18 @@ class MotorLetras(LyricsEngine):
     def _acao_da_candidata(
         self, candidate: Any, provider_name: str, quer_traducao: bool, tem_reserva: bool
     ) -> str:
-        """Prioridade de entrega: provedor traduzido vence a nativa.
+        """Prioridade de entrega: Deezer traduzido primeiro.
 
-        A nativa Deezer sincronizada traduzida NÃO entrega na hora:
-        fica de reserva enquanto LrcRed/BetterLyrics/BiniLyrics/
-        Musixmatch/Unison tentam a sincronizada com tradução humana
-        do provedor, que vence a nativa. Sem provedor humano válido,
-        a reserva nativa traduzida entrega (e o Google nem entra);
-        sincronizada sem tradução de provedor não derruba a reserva
-        traduzida. Sem tradução pedida nem automática ligada, a
-        config do usuário manda e a nativa entrega como antes.
+        A nativa Deezer sincronizada com tradução humana entrega
+        na hora, sem consultar provedor externo. Sem ela, provedor
+        externo sincronizado com tradução humana entrega e vence a
+        reserva Deezer sincronizada sem tradução, que por sua vez
+        vence os outros sincronizados sem tradução (não é trocada
+        por eles enquanto LrcRed/BetterLyrics/BiniLyrics/
+        Musixmatch/Unison tentam a humana). Google só por último,
+        traduzindo a vencedora sem tradução humana. Sem tradução
+        pedida nem automática ligada, a config do usuário manda e
+        a nativa entrega como antes.
         """
         if not candidate or not getattr(candidate, "text", ""):
             return "seguir"
@@ -592,13 +598,11 @@ class MotorLetras(LyricsEngine):
         quer = bool(
             quer_traducao or getattr(getattr(self, "settings", None), "lyrics_auto_translation", False)
         )
-        if provider_name == "_provider_deezer" and humana:
-            # Reserva: provedor externo humano ainda pode vencer.
-            # Com reserva já presente (não ocorre: Deezer é a 1ª
-            # fonte) ou sem tradução querida, entrega a nativa.
-            return "reserva" if quer and not tem_reserva else "entregar"
         if humana:
-            return "entregar"  # provedor externo: vence qualquer reserva
+            # Deezer humano é a 1ª fonte e entrega na hora;
+            # externo humano só chega aqui sem Deezer humano e
+            # vence a reserva sincronizada sem tradução.
+            return "entregar"
         if tem_reserva:
             return "seguir"  # sem tradução/automática não derruba a reserva
         if quer and provider_name in self.TRANSLATION_SEEKERS:
@@ -1248,10 +1252,13 @@ def _buscar_e_gravar_uma_vez(
                     }
             if sucesso and isinstance(resultado, dict) and resultado.get("synchronized"):
                 # Nunca rebaixar: existente sincronizada de nível
-                # melhor (ex.: LrcRed tradução humana) fica intacta
-                # se a cascata só achou nativa traduzida, automática
+                # melhor (ex.: Deezer tradução humana) fica intacta
+                # se a cascata só achou externa traduzida, automática
                 # ou sem tradução -- nem com --force. Igual ou
                 # melhor sobrescreve (refresh/upgrade do force).
+                # Escolha explícita sem o Deezer (``--provedor
+                # lrcred``) é ordem do usuário: a fonte escolhida
+                # sobrescreve mesmo a existente de nível melhor.
                 # Barreira só de saída que existe sincronizada:
                 # origem registrada de .lrc apagado não bloqueia
                 # recriar o arquivo com candidata de nível menor.
@@ -1276,7 +1283,13 @@ def _buscar_e_gravar_uma_vez(
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
                 )
-                if existente is not None and existente[0] < novo:
+                escolhidos = _provedores_escolhidos(settings.lyrics_providers)
+                fonte_escolhida = bool(
+                    escolhidos
+                    and "deezer" not in escolhidos
+                    and str(resultado.get("source") or "").strip().lower() in escolhidos
+                )
+                if existente is not None and existente[0] < novo and not fonte_escolhida:
                     return {
                         "success": False,
                         "source": existente[1],
@@ -1793,18 +1806,24 @@ def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
 def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int:
     """Nível de prioridade da letra sincronizada (menor vence).
 
-    1 = provedor externo com tradução humana; 2 = nativa Deezer
-    com tradução humana; 3 = bilíngue automática (Google/TTML
-    automático); 4 = sincronizada sem tradução. Serve p/ nunca
-    rebaixar a existente quando o provedor não acha válida
-    melhor ou igual (``--force`` incluso).
+    Entrega: Deezer com tradução humana > provedor externo com
+    tradução humana > Deezer sincronizada sem tradução > outros
+    sincronizados sem tradução > Google por último (só traduz a
+    vencedora sem humana). Como nível de não-rebaixamento, a
+    bilíngue automática já gravada (sincronizada + Google) fica
+    entre a humana e a sem tradução da mesma fonte: 1 = Deezer
+    humana; 2 = externa humana; 3 = Deezer automática; 4 =
+    externa automática; 5 = Deezer sem tradução; 6 = outra sem
+    tradução. Serve p/ nunca rebaixar a existente quando a
+    cascata não acha válida melhor ou igual (``--force``).
     """
     tipo = str(tipo_traducao or "").strip().lower()
+    deezer = str(fonte or "").strip().lower() == "deezer"
     if bilingue and tipo not in ("automatica", "automática", "automatic"):
-        return 2 if str(fonte or "").strip().lower() == "deezer" else 1
+        return 1 if deezer else 2
     if bilingue:
-        return 3
-    return 4
+        return 3 if deezer else 4
+    return 5 if deezer else 6
 
 
 def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int, str, bool] | None:
@@ -2189,11 +2208,12 @@ def completar_letra(
     resultado sincronizado (descarta sem publicar o resto) e
     ``only_synced_lyrics`` não grava sem sincronia nem em saída
     ausente. ``force`` rebusca tudo com a config atual e sobrescreve
-    com nível igual ou melhor (provedor traduzido troca a nativa
-    traduzida), mas nunca rebaixa: sem provedor válido melhor ou
-    igual, a existente traduzida fica intacta. Prioridade:
-    provedor externo tradução humana > Deezer tradução humana >
-    sincronizada sem tradução > Google por último. Devolve
+    com nível igual ou melhor (Deezer traduzido troca a externa
+    traduzida), mas nunca rebaixa: sem candidata válida melhor
+    ou igual, a existente traduzida fica intacta. Prioridade:
+    Deezer tradução humana > provedor externo tradução humana >
+    Deezer sincronizada sem tradução > outros sincronizados sem
+    tradução > Google por último. Devolve
     ``alterada``/``ja_completa``/
     ``sincronizada`` (estado final de todas as saídas) além do
     resultado do motor.
@@ -2536,7 +2556,7 @@ def completar_letra(
             saidas_finais = saidas_letra(settings, caminho)
             if (
                 existente_final is not None
-                and existente_final[0] <= 3
+                and existente_final[2]
                 and saidas_finais
                 and all(saida["existe"] and saida["sincronizada"] for saida in saidas_finais)
             ):

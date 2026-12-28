@@ -67,12 +67,14 @@ instalado conhece.
   `false` explícito aceita sem sincronia); existente sem sincronia
   sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
   fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz
-  (toda flag com descrição curta). Prioridade: provedor externo
-  sincronizado com tradução humana (ex.: LrcRed) > nativa Deezer
-  sincronizada traduzida > sincronizada sem tradução > Google por
-  último sem humana; `--force` sobrescreve nível igual/melhor e
-  nunca rebaixa existente sem provedor válido. `--provedor lrcred`
-  é só esse provedor (nativa fora da cascata e do fallback).
+  (toda flag com descrição curta). Prioridade: Deezer
+  sincronizada com tradução humana primeiro > provedor externo
+  sincronizado com tradução humana (ex.: LrcRed) > Deezer
+  sincronizada sem tradução > outros sincronizados sem tradução
+  > Google por último sem humana; `--force` sobrescreve nível
+  igual/melhor e nunca rebaixa existente sem candidata válida.
+  `--provedor lrcred` é só esse provedor (nativa fora da cascata
+  e do fallback; escolha explícita sobrescreve a existente).
   Rótulo idêntico ao qobuz: `BILINGUAL · sincronizadas · via X`
   com tradução (legado bilíngue incluso), `sincronizadas · via X`
   sem, também no `Agora`/`Atual` do `lyrics` retroativo. Tradução automática

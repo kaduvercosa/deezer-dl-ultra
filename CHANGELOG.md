@@ -18,10 +18,13 @@
   idioma (dueto monolíngue não conta), pareada na estruturada
   p/ o TTML, e vence a reserva nativa sem tradução; idioma
   vazio com automática desligada não pede nem entrega tradução
-  nativa. Prioridade mantida: provedor externo
-  humano > Deezer humano > sincronizada sem tradução > Google;
+  nativa. Prioridade (Eduardo, 2026-12-28): Deezer traduzido >
+  provedor externo traduzido > Deezer sincronizada sem tradução
+  > outros sincronizados sem tradução > Google por último;
+  Deezer traduzido entrega na hora, sem consultar externo.
   `--force` sobrescreve igual/melhor e nunca rebaixa a existente,
-  `--provedor lrcred` segue só esse provedor.
+  `--provedor lrcred` segue só esse provedor (escolha explícita
+  sobrescreve mesmo a Deezer traduzida existente).
 
 - Linha viva Apple sem congelar (sem lançamento): spinner/tempo
   da capa Apple andam mesmo com o laço do plano ocupado -- a
@@ -67,11 +70,12 @@
   accent só até o ``:``, Qualidade sem ramo Capa, Atalho/JSON/
   quiet limpos, compatível com ultra-core 0.10.6 do PyPI.
 
-- Letra: provedor traduzido vence a nativa (sem lançamento):
-  sincronizada com tradução humana de provedor externo (ex.:
-  LrcRed) tem prioridade sobre a nativa Deezer sincronizada
-  traduzida, que vence sincronizada sem tradução; Google só por
-  último, sem tradução humana. Original+tradução no mesmo
+- Letra: Deezer traduzido primeiro (sem lançamento; prioridade
+  corrigida por Eduardo em 2026-12-28): Deezer sincronizada com
+  tradução humana > provedor externo sincronizado com tradução
+  humana (ex.: LrcRed) > Deezer sincronizada sem tradução >
+  outros sincronizados sem tradução; Google só por último, sem
+  tradução humana. Original+tradução no mesmo
   timestamp/campo LYRICS, COMMENT slot 07 com fonte/tradução,
   ISRC/UPC na identidade, só sincronizadas; `--force` sobrescreve
   com nível igual/melhor e nunca apaga/rebaixa a existente se o

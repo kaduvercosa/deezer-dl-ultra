@@ -55,9 +55,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   saída ausente — `false` explícito no config aceita sem sincronia)
   dos provedores do
   núcleo (LRC/TTML, formato e local independentes, word-sync;
-  prioridade: sincronizada com tradução humana do provedor >
-  Deezer sincronizada traduzida > sincronizada sem tradução >
-  Google por último; tradução automática **ligada por padrão**
+  prioridade: Deezer sincronizada com tradução humana >
+  provedor externo sincronizado com tradução humana > Deezer
+  sincronizada sem tradução > outros sincronizados sem tradução
+  > Google por último; tradução automática **ligada por padrão**
   neste programa --
   `lyrics_auto_translation = true`: sem tradução humana, as linhas
   da letra são enviadas ao Google Tradutor web não oficial, com

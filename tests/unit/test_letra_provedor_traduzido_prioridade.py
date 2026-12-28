@@ -1,8 +1,9 @@
-"""Prioridade da letra traduzida (decisão Eduardo 2026-12-27).
+"""Prioridade da letra traduzida (decisão Eduardo 2026-12-28).
 
-Sincronizada com tradução humana de provedor externo (ex.: LrcRed
-forçado) vence a nativa Deezer sincronizada traduzida, que vence
-sincronizada sem tradução; Google só por último, sem humana.
+Deezer sincronizada com tradução humana primeiro, depois provedor
+externo sincronizado com tradução humana, depois Deezer
+sincronizada sem tradução, depois os outros sincronizados sem
+tradução; Google só por último, sem humana.
 Original+tradução no mesmo timestamp/campo LYRICS, COMMENT slot
 07 com fonte/tradução, ISRC/UPC na identidade, só sincronizadas,
 ``--force`` sobrescreve com nível igual/melhor e nunca rebaixa a
@@ -100,9 +101,13 @@ def test_matriz_acao_da_candidata():
     lrcred_humana = _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")
     sem = _candidata(SYNC_SEM, "LrcRed")
     automatica = _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="automatica")
-    # Nativa traduzida: reserva (provedor humano ainda pode vencer).
-    assert motor._acao_da_candidata(deezer_humana, "_provider_deezer", True, False) == "reserva"
-    # Provedor humano vence qualquer reserva (nativa ou sem tradução).
+    # Deezer traduzido primeiro: entrega na hora, sem externo.
+    assert motor._acao_da_candidata(deezer_humana, "_provider_deezer", True, False) == "entregar"
+    # Deezer sincronizada sem tradução: reserva p/ externo humano,
+    # mas vence os outros sincronizados sem tradução.
+    deezer_sem = _candidata(SYNC_SEM, "Deezer")
+    assert motor._acao_da_candidata(deezer_sem, "_provider_deezer", True, False) == "reserva"
+    # Provedor humano vence a reserva sem tradução.
     assert motor._acao_da_candidata(lrcred_humana, "_provider_lrcred", True, True) == "entregar"
     assert motor._acao_da_candidata(lrcred_humana, "_provider_lrcred", True, False) == "entregar"
     # Sem tradução/automática não derruba reserva traduzida.
@@ -120,15 +125,17 @@ def test_matriz_acao_da_candidata():
 
 def test_niveis_e_origem_registrada():
     real = importlib.reload(servico)
-    assert real.nivel_letra("LrcRed", True, "humana") == 1
-    assert real.nivel_letra("Deezer", True, "humana") == 2
-    assert real.nivel_letra("LrcRed", True, "automatica") == 3
-    assert real.nivel_letra("Deezer", False, "") == 4
+    assert real.nivel_letra("Deezer", True, "humana") == 1
+    assert real.nivel_letra("LrcRed", True, "humana") == 2
+    assert real.nivel_letra("Deezer", True, "automatica") == 3
+    assert real.nivel_letra("LrcRed", True, "automatica") == 4
+    assert real.nivel_letra("Deezer", False, "") == 5
+    assert real.nivel_letra("LrcRed", False, "") == 6
     origem = (
         "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
         "LYRICS, timestamps iguais · lrc/embutida"
     )
-    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (1, "LrcRed", True)
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (2, "LrcRed", True)
     # Outra combinação não cria barreira p/ esta saída.
     assert real.nivel_origem_registrada(origem, "ttml", "arquivo") is None
     # Sem sincronia não cria barreira contra sincronizada nova.
@@ -138,7 +145,7 @@ def test_niveis_e_origem_registrada():
     assert real.nivel_origem_registrada("", "lrc", "embutida") is None
     assert real.nivel_origem_registrada("manual", "lrc", "embutida") is None
     # Ida e volta da automática: núcleo devolve "automatica" sem
-    # acento; COMMENT grava "automática" e a releitura é nível 3
+    # acento; COMMENT grava "automática" e a releitura é nível 4
     # nas duas grafias (automática nunca bloqueia humana Deezer).
     origem_auto = real.origem_letra(
         {
@@ -153,13 +160,13 @@ def test_niveis_e_origem_registrada():
         }
     )
     assert "tradução automática" in origem_auto
-    assert real.nivel_origem_registrada(origem_auto, "lrc", "embutida") == (3, "LrcRed", True)
+    assert real.nivel_origem_registrada(origem_auto, "lrc", "embutida") == (4, "LrcRed", True)
     assert real.nivel_origem_registrada(
         origem_auto.replace("automática", "automatica"), "lrc", "embutida"
-    ) == (3, "LrcRed", True)
+    ) == (4, "LrcRed", True)
 
 
-def test_lrcred_traduzido_vence_deezer_traduzido_sem_google(tmp_path, monkeypatch):
+def test_deezer_traduzido_vence_lrcred_sem_consultar_e_sem_google(tmp_path, monkeypatch):
     real = importlib.reload(servico)
     chamadas_google = []
     monkeypatch.setattr(
@@ -186,13 +193,16 @@ def test_lrcred_traduzido_vence_deezer_traduzido_sem_google(tmp_path, monkeypatc
         engine=motor,
         force=True,
     )
-    assert resultado["success"] and resultado["source"] == "LrcRed"
+    # Deezer traduzido primeiro: entrega na hora, LrcRed nem é
+    # consultado (ISRC/UPC da cascata externa ficam p/ quando a
+    # nativa não traduz; ver integração com todos os provedores).
+    assert resultado["success"] and resultado["source"] == "Deezer"
     assert resultado["bilingual"] and resultado["translation_kind"] == "humana"
-    assert letra_embutida(caminho) == LRCRED_BILINGUE  # mesmo timestamp/campo
-    assert consultas == [("BRXXX2600001", "123456789012")]  # ISRC/UPC identidade
+    assert letra_embutida(caminho) == DEEZER_BILINGUE  # mesmo timestamp/campo
+    assert consultas == []
     assert chamadas_google == []  # humana vence: Google nem entra
     # Slot 07: fonte + tradução humana no mesmo campo.
-    assert resultado["origem_mesclada"].startswith("LrcRed · sincronizada")
+    assert resultado["origem_mesclada"].startswith("Deezer · sincronizada")
     assert "tradução humana no mesmo campo LYRICS, timestamps iguais" in resultado["origem_mesclada"]
 
 
@@ -222,7 +232,7 @@ def test_deezer_traduzido_vence_sync_sem_e_google(tmp_path, monkeypatch):
         engine=motor,
         force=True,
     )
-    # Sem provedor humano válido, a reserva nativa traduzida entrega.
+    # Deezer traduzido entrega na hora; externo sem tradução nem entra.
     assert resultado["success"] and resultado["source"] == "Deezer"
     assert letra_embutida(caminho) == DEEZER_BILINGUE
     assert chamadas_google == []
@@ -258,7 +268,7 @@ def test_google_so_ultimo_sem_humana(tmp_path, monkeypatch):
     assert resultado["success"] and resultado["translation_kind"] == "automatica"
 
 
-def test_force_sobrescreve_deezer_e_preserva_lrcred_sem_valida(tmp_path):
+def test_force_deezer_traduzido_vence_lrcred_existente(tmp_path):
     real = importlib.reload(servico)
     settings = Settings(lyrics_providers="deezer,lrcred")
     origem_deezer = (
@@ -279,8 +289,8 @@ def test_force_sobrescreve_deezer_e_preserva_lrcred_sem_valida(tmp_path):
         engine=motor,
         force=True,
     )
-    assert resultado["alterada"] and resultado["source"] == "LrcRed"
-    assert letra_embutida(caminho) == LRCRED_BILINGUE
+    assert resultado["alterada"] and resultado["source"] == "Deezer"
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
 
     # Idempotente sem --force: completa não rebusca nem rebaixa.
     class MotorExplode:
@@ -289,9 +299,10 @@ def test_force_sobrescreve_deezer_e_preserva_lrcred_sem_valida(tmp_path):
 
     resultado = real.completar_letra(settings, _faixa(), caminho, engine=MotorExplode())
     assert resultado["ja_completa"] and not resultado["alterada"]
-    assert letra_embutida(caminho) == LRCRED_BILINGUE
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
 
-    # --force sem provedor humano válido: LrcRed existente fica.
+    # --force: Deezer traduzido troca a LrcRed humana existente
+    # (Deezer primeiro), mesmo sem LrcRed válido na cascata.
     origem_lrcred = (
         "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
         "LYRICS, timestamps iguais · lrc/embutida"
@@ -306,10 +317,9 @@ def test_force_sobrescreve_deezer_e_preserva_lrcred_sem_valida(tmp_path):
         engine=motor2,
         force=True,
     )
-    assert resultado["preservada_sem_rebaixar"] and resultado["ja_completa"]
-    assert not resultado["alterada"] and resultado["source"] == "LrcRed"
-    assert letra_embutida(caminho2) == LRCRED_BILINGUE
-    assert resultado["origem_mesclada"] == origem_lrcred
+    assert resultado["alterada"] and resultado["source"] == "Deezer"
+    assert letra_embutida(caminho2) == DEEZER_BILINGUE
+    assert resultado["origem_mesclada"].startswith("Deezer · sincronizada")
 
 
 def test_force_fallback_nativo_sem_traducao_nao_rebaixa(tmp_path):
@@ -360,8 +370,8 @@ def test_lrc_apagado_recria_sem_barreira_da_origem(tmp_path):
         assert "Hello deezer" in fh.read()
 
 
-def test_force_ambos_locais_melhor_nao_bloqueia_outra_saida(tmp_path):
-    """Embutida LrcRed humana preservada; .lrc sem tradução sobe."""
+def test_force_ambos_locais_deezer_traduzido_vence_nas_duas(tmp_path):
+    """Deezer traduzido primeiro: embutida e .lrc sobem p/ Deezer."""
     import os
 
     real = importlib.reload(servico)
@@ -384,11 +394,11 @@ def test_force_ambos_locais_melhor_nao_bloqueia_outra_saida(tmp_path):
         force=True,
     )
     assert resultado["success"] and resultado["alterada"]
-    assert letra_embutida(caminho) == LRCRED_BILINGUE  # melhor preservada
+    assert letra_embutida(caminho) == DEEZER_BILINGUE  # Deezer primeiro
     with open(os.path.splitext(caminho)[0] + ".lrc", encoding="utf-8") as fh:
-        assert "Hello deezer" in fh.read()  # outra saída melhorou
-    assert "LrcRed" in resultado["origem_mesclada"]
+        assert "Hello deezer" in fh.read()  # outra saída também Deezer
     assert "Deezer" in resultado["origem_mesclada"]
+    assert "LrcRed" not in resultado["origem_mesclada"]
 
 
 def test_fallback_ttml_traducao_nao_vira_verso_original(tmp_path):
@@ -512,7 +522,7 @@ def test_rotulo_letra_identico_qobuz_e_legado_bilingue():
     real = importlib.reload(servico)
     assert real.nivel_origem_registrada(
         "LrcRed (sincronizada, bilíngue EN+PT, lrc/embutida)", "lrc", "embutida"
-    ) == (1, "LrcRed", True)
+    ) == (2, "LrcRed", True)
     assert real.nivel_origem_registrada(
         "Deezer · sincronizada · bilíngue automática · lrc/embutida", "lrc", "embutida"
     ) == (3, "Deezer", True)
@@ -576,8 +586,8 @@ def test_provedor_lrcred_respeitado_e_force_sobrescreve(tmp_path):
     assert letra_embutida(caminho3) == ""
 
 
-def test_force_lrc_ttml_embutidos_nao_perde_melhor_traducao(tmp_path):
-    """Devin #45: gravar LRC não apaga a barreira do TTML presente."""
+def test_force_lrc_ttml_embutidos_deezer_traduzido_vence_nos_dois(tmp_path):
+    """Deezer traduzido primeiro: LRC e TTML sobem p/ Deezer."""
     from deezer_dl.biblioteca.local import _tags
 
     real = importlib.reload(servico)
@@ -606,8 +616,9 @@ def test_force_lrc_ttml_embutidos_nao_perde_melhor_traducao(tmp_path):
     )
     assert resultado["success"] and resultado["alterada"]
     assert letra_embutida(caminho) == DEEZER_BILINGUE  # LRC melhorou
-    assert _tags(caminho)["lyrics_ttml"][0] == ttml_lrcred  # TTML preservado
-    assert "LrcRed" in resultado["origem_mesclada"]
+    ttml_novo = _tags(caminho)["lyrics_ttml"][0]
+    assert ttml_novo != ttml_lrcred and "Hello deezer" in ttml_novo  # TTML Deezer
+    assert "Deezer" in resultado["origem_mesclada"]
     assert "ttml/embutida" in resultado["origem_mesclada"]
 
 
@@ -775,7 +786,7 @@ def _motor_todos(real, settings, lrcred):
     for nome in real.PROVEDORES_DEEZER:
         if nome != "deezer":
             setattr(motor, f"_provider_{nome}", lambda query: None)
-    motor._provider_lrcred = lambda query: lrcred
+    motor._provider_lrcred = lrcred if callable(lrcred) else (lambda query: lrcred)
     return motor
 
 
@@ -785,7 +796,13 @@ def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
     assert settings.lyrics_providers == ""
     origem_deezer = "Deezer · sincronizada · EN · lrc/embutida"
     caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem=origem_deezer)
-    motor = _motor_todos(real, settings, _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana"))
+    consultas = []
+
+    def lrcred(query):
+        consultas.append((query.isrc, query.upc))
+        return _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")
+
+    motor = _motor_todos(real, settings, lrcred)
     resultado = real.completar_letra(
         settings,
         _faixa(),
@@ -794,7 +811,9 @@ def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
         engine=motor,
         force=True,
     )
-    # --force sobrescreve a Deezer sem tradução pela humana externa.
+    # --force sobrescreve a Deezer sem tradução pela humana externa,
+    # com ISRC/UPC na identidade da consulta.
+    assert consultas == [("BRXXX2600001", "123456789012")]
     assert resultado["alterada"] and resultado["source"] == "LrcRed"
     assert resultado["bilingual"] and resultado["translation_kind"] == "humana"
     assert letra_embutida(caminho) == LRCRED_BILINGUE
@@ -1264,3 +1283,79 @@ def test_bilingue_intercalado_offset_pausa_e_japones():
     assert candidata_jp.bilingual and candidata_jp.language == "ja+pt"
     assert candidata_jp.estruturada is not None
     assert candidata_jp.estruturada.idioma_original == "ja"
+
+
+def test_deezer_sincronizada_vence_outros_sincronizados(tmp_path):
+    """Prioridade 2026-12-28: Deezer sem tradução > outros sem."""
+    real = importlib.reload(servico)
+    deezer_sync = "[00:01.00]Hello deezer\n[00:03.00]World deezer"
+    settings = Settings(
+        lyrics_providers="deezer,lrcred,betterlyrics",
+        lyrics_auto_translation=False,
+    )
+    motor = _motor(
+        real,
+        settings,
+        {
+            "lrcred": _candidata(SYNC_SEM, "LrcRed"),
+            "betterlyrics": _candidata(SYNC_SEM, "BetterLyrics"),
+        },
+    )
+    caminho = _arquivo(tmp_path)
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo(deezer_sync, False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["success"] and resultado["source"] == "Deezer"
+    assert not resultado["bilingual"]
+    assert letra_embutida(caminho) == deezer_sync
+
+
+def test_force_deezer_sincronizada_nao_rebaixa_pra_outro(tmp_path):
+    """Existente Deezer sincronizada fica; externa sincronizada sobe."""
+    real = importlib.reload(servico)
+    deezer_sync = "[00:01.00]Hello deezer\n[00:03.00]World deezer"
+    settings = Settings(
+        lyrics_providers="deezer,lrcred",
+        lyrics_auto_translation=False,
+    )
+    # Existente Deezer sem tradução + cascata só acha LrcRed sem
+    # tradução (nativa ausente): preserva a Deezer (nível melhor).
+    caminho = _arquivo(
+        tmp_path,
+        letra=deezer_sync,
+        letra_origem="Deezer · sincronizada · EN · lrc/embutida",
+    )
+    motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == deezer_sync
+
+    # Existente LrcRed sem tradução + Deezer sincronizada: sobe.
+    caminho2 = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="LrcRed · sincronizada · EN · lrc/embutida",
+    )
+    motor2 = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho2,
+        cliente=_ClienteNativo(deezer_sync, False),
+        engine=motor2,
+        force=True,
+    )
+    assert resultado["alterada"] and resultado["source"] == "Deezer"
+    assert letra_embutida(caminho2) == deezer_sync

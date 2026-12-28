@@ -127,17 +127,20 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Provedor nomeado pelo wrapper do `MotorLetras`
   (`definir_etapa`/`_consultar_fonte`), sem depender de
   `on_provider` do núcleo novo nem duplicar com ele.
-- Prioridade da letra traduzida (2026-12-27, sem publicar):
-  sincronizada com tradução humana de provedor externo (ex.:
-  LrcRed) vence nativa Deezer sincronizada traduzida > sincronizada
-  sem tradução > Google por último sem humana; nativa traduzida
-  fica de reserva na cascata (`_acao_da_candidata`), mesmo
+- Prioridade da letra traduzida (2026-12-28, sem publicar):
+  Deezer sincronizada com tradução humana primeiro > provedor
+  externo sincronizado com tradução humana (ex.: LrcRed) >
+  Deezer sincronizada sem tradução > outros sincronizados sem
+  tradução > Google por último sem humana; Deezer traduzida
+  entrega na hora e Deezer sem tradução fica de reserva na
+  cascata (`_acao_da_candidata`), mesmo
   timestamp/campo LYRICS, COMMENT slot 07 fonte/tradução,
   ISRC/UPC, só sincronizadas, `--force` sobrescreve nível
   igual/melhor e nunca apaga/rebaixa existente sem provedor
   válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente,
   direto/fila/retry/delegado/Atalho/`lyrics`, painel conciso
-  `provedor traduzido > Deezer traduzido > sincronizada > Google`.
+  `Deezer traduzido > provedor traduzido > Deezer sincronizada >
+  outros > Google`.
   `--provedor lrcred` é só esse provedor: nativa fora da cascata
   (`_provider_deezer`) e do fallback (`tem_nativa`), `--force`
   incluso. Rótulo idêntico ao qobuz (`_meta_letra`/
@@ -317,8 +320,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   acima), testes em `tests/unit/test_download_identico_qobuz.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
 
-- 2026-12-27: prioridade provedor traduzido > nativa Deezer
-  traduzida > sincronizada sem tradução > Google, `--provedor`
+- 2026-12-28: prioridade Deezer traduzido > provedor externo
+  traduzido > Deezer sincronizada > outros sincronizados >
+  Google (corrige a ordem de 2026-12-27), `--provedor`
   respeitado e rótulo `BILINGUAL · sincronizadas · via X`
   idêntico ao qobuz (ver desenho acima), testes em
   `tests/unit/test_letra_provedor_traduzido_prioridade.py`.

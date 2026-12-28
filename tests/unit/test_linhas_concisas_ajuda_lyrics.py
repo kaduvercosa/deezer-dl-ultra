@@ -229,7 +229,7 @@ def test_lyrics_painel_bloco_resumo_igual_qobuz(tmp_path, monkeypatch, capsys):
         "Idioma alvo",
         "Gravação",
         "Prioridade",
-        "provedor traduzido > Deezer traduzido",
+        "Deezer traduzido > provedor traduzido",  # painel trunca o resto,
         "Paralelismo",
         "Simulação",
     ):

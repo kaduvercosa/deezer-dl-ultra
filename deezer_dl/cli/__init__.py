@@ -13340,7 +13340,7 @@ def _cmd_local(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Prioridade",
-                        "provedor traduzido > Deezer traduzido > sincronizada > Google",
+                        "Deezer traduzido > provedor traduzido > Deezer sincronizada > outros > Google",
                     )
                 )
             _pares_letra.append(
