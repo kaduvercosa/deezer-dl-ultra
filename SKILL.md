@@ -359,3 +359,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   playlist inclusa) e letra Deezer bilíngue curta
   (``Deezer sincronizada bilíngue``) em qualquer grafia da
   origem, testes em `tests/unit/test_sequencial_linha_viva.py`.
+
+- 2026-12-28: terminal travado no álbum "Heartbreaker" -- a
+  vaga do semáforo de pré-busca de letra solta após o teto da
+  faixa (45 s) + folga de 5 s (`FOLGA_CONSULTA_PREFETCH_S`);
+  consulta pendurada vira órfã em fio daemon e não bloqueia as
+  pré-buscas seguintes nem a entrega sem etapa/motivo. Teste
+  nomeando Heartbreaker em
+  `tests/unit/test_letra_pipeline_motor.py`. Sem
+  publicar/tag/wiki; validar no aparelho após Pull.

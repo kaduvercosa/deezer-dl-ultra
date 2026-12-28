@@ -69,6 +69,11 @@ from deezer_dl.tags import escrita as tags_escrita
 
 _EXTENSOES_CONHECIDAS = (".mp3", ".flac", ".opus", ".m4a", ".mp4")
 QUALIDADE_PREVIEW = "MP3 prévia 30s"
+# Folga p/ a consulta de letra encerrar depois do teto da pré-busca
+# antes de soltar a vaga do semáforo: provedor pendurado além disso
+# não segura as pré-buscas das faixas seguintes (terminal travado no
+# álbum "Heartbreaker": a faixa 2 esperava a vaga sem etapa/motivo).
+FOLGA_CONSULTA_PREFETCH_S = 5.0
 
 
 @dataclass
@@ -3157,10 +3162,17 @@ async def baixar_plano(
                     terminou=caixa["consulta"],
                 )
                 caixa["pronta"].set()  # entrega não espera a vaga
-                # Abandonada em curso: a vaga fica ocupada até a
-                # consulta terminar (sem travar o lote: esta tarefa
-                # é órfã e ninguém a aguarda na saída).
-                while not caixa["consulta"].is_set():
+                # A vaga fica ocupada só por uma folga curta depois
+                # do teto: consulta pendurada além disso é órfã em
+                # fio daemon (não grava nada) e NÃO segura o
+                # semáforo -- antes, a pré-busca da faixa seguinte
+                # nunca largava e a entrega dela esperava a captura
+                # sem etapa/motivo no terminal (álbum "Heartbreaker"
+                # travado na faixa 2 com o provedor pendurado na 1).
+                prazo_consulta = time.monotonic() + FOLGA_CONSULTA_PREFETCH_S
+                while not caixa["consulta"].is_set() and time.monotonic() < prazo_consulta:
+                    if evento_cancelar.is_set():
+                        break
                     await asyncio.sleep(0.05)
         except Exception:
             caixa["captura"] = None

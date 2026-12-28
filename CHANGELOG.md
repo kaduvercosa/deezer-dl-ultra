@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Terminal travado no álbum "Heartbreaker" (sem lançamento):
+  provedor de letra pendurado na faixa 1 segurava o semáforo de
+  pré-busca para sempre -- a pré-busca da faixa 2 nunca largava
+  e a entrega dela esperava a captura sem etapa/motivo. A vaga
+  agora solta após o teto da letra (45 s/faixa) + folga curta
+  de 5 s; a consulta órfã segue em fio daemon sem gravar nada
+  e as faixas seguintes pré-buscam normalmente. Teto zero da
+  pré-busca também marca a consulta terminada. Sem mensagem
+  de espera antes de 30 s; depois, só a linha transitória.
+
 - Terminal na organização do qobuz (sem lançamento): ``Capa
   salva`` e o booklet saem antes das faixas e nenhuma espera
   aparece na tela antes de 30 s (depois, só a linha

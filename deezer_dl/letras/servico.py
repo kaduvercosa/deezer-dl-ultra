@@ -1322,6 +1322,8 @@ def prebuscar_letra(
         return None
     teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
     if teto <= 0:
+        if terminou is not None:
+            terminou.set()  # quem espera a consulta não fica sem teto
         return None
     caixa: dict[str, Any] = {}
     extras_prazo = _kwargs_prazo(engine, teto)
