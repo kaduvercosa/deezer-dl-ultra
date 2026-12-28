@@ -130,10 +130,12 @@ sequencial com barra tqdm desde a largada e ramos ao vivo na
 árvore (`Procurando letras`/`Letras` dentro dela, um só
 `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
 (Arquivo métricas/Origem/Letras/Qualidade, sem ramo Capa nem
-"Buscando letra" permanente). Linha viva desde o início da
-etapa (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
-ASCII, `[|] Letra: Musixmatch · 6s de 15s`), atualizando sem
-silêncio e só saindo substituída pela próxima permanente (repõe
+"Buscando letra" permanente). `Capa salva`/booklet antes das
+faixas; nenhuma espera na tela antes de 30 s (pausa conhecida
+não antecipa pelo total), depois só a linha viva transitória
+(capa Apple/letra/áudio nomeados, provedor/tempo, spinner
+ASCII), atualizando e só saindo substituída pela próxima
+permanente (repõe
 embaixo se a etapa continua); sequencial barra em linha própria
 com a viva abaixo (sem postfix), paralelo viva agregada única
 no fim (mais antiga/travada, pronta acima/viva embaixo, `N

@@ -54,9 +54,11 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
    própria com a viva da etapa logo abaixo; paralelo com bloco
    atômico na ordem de conclusão (Arquivo com
    métricas/Origem/Letras/Qualidade, sem ramo Capa) e viva
-   agregada única no fim. A viva nasce com a etapa (capa
-   Apple/letra/áudio nomeados, provedor/tempo, spinner ASCII),
-   só sai substituída pela próxima permanente e volta embaixo
+   agregada única no fim; `Capa salva` e o booklet saem antes
+   das faixas. Nenhuma espera aparece antes de 30 s; depois, só
+   a viva transitória (capa Apple/letra/áudio nomeados,
+   provedor/tempo, spinner ASCII), que só sai substituída pela
+   próxima permanente e volta embaixo
    se a etapa continua; `sem resposta` aos ~18s, timeout
    `trocando de provedor` (15s/fonte, 45s/faixa, Google
    Tradutor nomeado), quebra pela guia vertical sem cortar

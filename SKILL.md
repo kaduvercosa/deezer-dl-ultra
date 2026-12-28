@@ -111,8 +111,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (sem duplicar local/comum). Índice exibido é posição/total do
   lote/fila, faixa do álbum separada (`[01/01]` + `faixa 08 do
   álbum`, nunca `[08/01]`); letra com teto total por faixa
-  (cascata reserva fatia p/ nativa) e linha viva desde o início
-  da etapa (capa Apple/letra/áudio nomeados, provedor/tempo,
+  (cascata reserva fatia p/ nativa) e linha viva só após 30 s
+  de espera (antes, nenhuma mensagem de espera na tela; capa
+  Apple/letra/áudio nomeados, provedor/tempo,
   spinner ASCII, flush; só sai substituída pela próxima
   permanente e repõe embaixo; `sem resposta` ~18s, timeout
   `trocando de provedor` 15s/fonte/45s/faixa com Google
@@ -335,6 +336,17 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_sequencial_linha_viva.py`. Sem
   publicar/tag/wiki (0.1.0 não publicado); aparelho/conta real
   pendentes.
+- 2026-12-28: terminal na organização do qobuz (PR #49, sem
+  publicar): `Capa salva`/booklet antes das faixas, nenhuma
+  espera na tela antes de 30 s e depois só a transitória
+  (pausa conhecida/`--delay` longo não antecipa pelo total;
+  `limiar_conhecida=inf`, `limiar_viva=30`), limiar da viva por
+  instância (`limiar_s`, testes do desenho com 0 sem patch
+  global vazando no reload), Tracklist provisório corrigido
+  antes do rename Hi-Res e adotado na retomada após cancelar
+  (marca `QUALIDADE : pedida`, arquivo do usuário intacto),
+  testes em `tests/unit/test_preparo_antes_do_audio.py`.
+  Aparelho pendente: Pull no Working Copy, reabrir a-Shell.
 
 - 2026-12-27: viva Apple sem congelar -- relógio próprio da
   linha viva fora do laço do plano (spinner/tempo andam mesmo

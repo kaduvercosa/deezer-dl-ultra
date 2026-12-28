@@ -1,0 +1,181 @@
+"""Capa salva e booklet antes do áudio, como no qobuz."""
+
+import asyncio
+import os
+
+from deezer_dl.api.models import Faixa
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads import downloader as dl
+
+
+def _plano(tmp_path, tipo="album"):
+    faixa = Faixa(id="1", titulo="Um", artista="Art", album="Disco", album_id="a1", numero=1, total_faixas=1)
+    plano = dl.PlanoLote(faixas=[faixa], pasta=str(tmp_path / "Disco"), tipo_destino=tipo)
+    plano.destinos = {0: os.path.join(plano.pasta, "01. Um.flac")}
+    plano.capas = {"a1": (b"\xff\xd8\xffcapa", "Apple")}
+    return plano
+
+
+def test_prepara_capa_e_booklet_e_corrige_qualidade(tmp_path):
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+
+    origem, booklet = dl.preparar_album(settings, plano)
+
+    assert origem == "Apple" and booklet.endswith("Tracklist.txt")
+    assert os.path.isfile(os.path.join(plano.pasta, "cover.jpg"))
+    assert "QUALIDADE : pedida " in open(plano.booklet, encoding="utf-8").read()
+    feito = dl.ResultadoItem(faixa=plano.faixas[0], qualidade_real="FLAC 16bit/44.1kHz")
+    dl._corrigir_qualidade_booklet(plano, [feito])
+    assert "QUALIDADE : FLAC 16bit/44.1kHz" in open(plano.booklet, encoding="utf-8").read()
+
+
+def test_playlist_e_album_completo_no_disco_nao_preparam(tmp_path):
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    assert dl.preparar_album(settings, _plano(tmp_path, "playlist")) == ("", "")
+    plano = _plano(tmp_path)
+    os.makedirs(plano.pasta)
+    open(plano.destinos[0], "wb").close()
+    assert dl.preparar_album(settings, plano) == ("", "")
+
+
+def test_baixar_plano_chama_o_preparo_antes_da_primeira_largada(tmp_path, monkeypatch):
+    settings = Settings(directory=str(tmp_path), check_storage=False, lyrics=False)
+    plano = _plano(tmp_path)
+    ordem = []
+
+    def fake_baixar(settings_, cliente, faixa, pasta, **kwargs):
+        return dl.ResultadoItem(faixa=faixa, erro="sem rede")
+
+    monkeypatch.setattr(dl, "baixar_faixa", fake_baixar)
+    asyncio.run(
+        dl.baixar_plano(
+            settings,
+            object(),
+            plano,
+            antes_do_audio=lambda: ordem.append("preparo"),
+            inicio=lambda *a: ordem.append("largada"),
+        )
+    )
+    assert ordem == ["preparo", "largada"]
+
+
+def test_linha_viva_so_aparece_quando_parece_travado():
+    from deezer_dl import cli
+
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=30.0)
+    viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
+    assert viva.texto(agora=129.0, indice_atual=1) == ""
+    assert "Capa" in viva.texto(agora=131.0, indice_atual=1)
+
+
+def _flac_minimo(bits, taxa):
+    """FLAC mínimo com STREAMINFO válido p/ a sonda de qualidade."""
+    streaminfo = bytearray(34)
+    streaminfo[0:2] = (4096).to_bytes(2, "big")
+    streaminfo[2:4] = (4096).to_bytes(2, "big")
+    valor = (taxa << 44) | (1 << 41) | ((bits - 1) << 36) | taxa
+    streaminfo[10:18] = valor.to_bytes(8, "big")
+    return b"fLaC" + bytes([0x80]) + len(streaminfo).to_bytes(3, "big") + bytes(streaminfo)
+
+
+def test_booklet_provisorio_sobrevive_a_cancelar_e_retomar(tmp_path):
+    """Devin PR #49: provisório de cancelamento é finalizado na retomada."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    _origem, booklet = dl.preparar_album(settings, plano)
+    assert booklet and "QUALIDADE : pedida " in open(plano.booklet, encoding="utf-8").read()
+
+    # Cancelou antes da primeira faixa e retomou: plano novo, mesmo
+    # destino. O provisório não é recriado nem reanunciado, mas é
+    # adotado p/ o fecho registrar a qualidade entregue.
+    retomado = _plano(tmp_path)
+    _origem2, booklet2 = dl.preparar_album(settings, retomado)
+    assert booklet2 == "" and retomado.booklet == plano.booklet
+    feito = dl.ResultadoItem(faixa=retomado.faixas[0], qualidade_real="FLAC 16bit/44,1kHz")
+    dl._corrigir_qualidade_booklet(retomado, [feito])
+    texto = open(retomado.booklet, encoding="utf-8").read()
+    assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto
+
+
+def test_booklet_do_usuario_sem_marca_nao_e_adotado(tmp_path):
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    os.makedirs(plano.pasta)
+    manual = os.path.join(plano.pasta, "Disco - Tracklist.txt")
+    with open(manual, "w", encoding="utf-8") as fh:
+        fh.write("QUALIDADE : anotação minha\n")
+    dl.preparar_album(settings, plano)
+    assert plano.booklet == ""
+    feito = dl.ResultadoItem(faixa=plano.faixas[0], qualidade_real="FLAC 16bit/44,1kHz")
+    dl._corrigir_qualidade_booklet(plano, [feito])
+    assert open(manual, encoding="utf-8").read() == "QUALIDADE : anotação minha\n"
+
+
+def test_booklet_hires_corrigido_antes_de_renomear_pasta(tmp_path):
+    """Devin PR #49: rename Hi-Res não deixa a qualidade pedida no final."""
+    settings = Settings(directory=str(tmp_path), quality=3, check_storage=False)
+    faixa = Faixa(
+        id="1", titulo="Um", artista="Art", album="Disco", album_id="a1", numero=1, total_faixas=1, ano=2026
+    )
+    plano = dl.PlanoLote(faixas=[faixa], pasta=dl.pasta_album(settings, faixa), tipo_destino="album")
+    plano.destinos = {0: os.path.join(plano.pasta, "01. Um.flac")}
+    plano.capas = {"a1": (b"\xff\xd8\xffcapa", "Apple")}
+    dl.preparar_album(settings, plano)
+    assert "QUALIDADE : pedida " in open(plano.booklet, encoding="utf-8").read()
+
+    # Pediu Hi-Res, entregou CD: pasta ganha a etiqueta real e o
+    # Tracklist movido junto já nasce corrigido nela.
+    with open(plano.destinos[0], "wb") as fh:
+        fh.write(_flac_minimo(16, 44100))
+    resultado = dl.ResultadoItem(faixa=faixa, caminho=plano.destinos[0], qualidade_real="FLAC 16bit/44,1kHz")
+    dl._pasta_qualidade_real(settings, plano, [resultado])
+    assert os.path.basename(plano.pasta).endswith("[FLAC 16／44.1]")
+    assert os.path.dirname(plano.booklet) == plano.pasta
+    texto = open(plano.booklet, encoding="utf-8").read()
+    assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto
+
+
+def test_delay_longo_nao_avisa_antes_de_30s(monkeypatch):
+    """Devin PR #49: --delay 40 não mostra espera no início da pausa."""
+    import ultra_core.demora as demora
+
+    from deezer_dl import cli
+
+    chamadas = {}
+
+    class FakePaths:
+        @staticmethod
+        def eh_ios():
+            return True
+
+    monkeypatch.setattr(cli, "paths_mod", FakePaths)
+    monkeypatch.setattr(demora, "configurar_demora", lambda **kw: chamadas.update(kw))
+    cli._configurar_demora_da_cli(["dl", "x", "--delay", "40"])
+    assert chamadas["limiar_viva"] == 30.0
+    assert chamadas["limiar_conhecida"] == float("inf")
+
+    # Configuração real do vigia com relógio simulado: pausa
+    # conhecida de 40 s só aparece depois de 30 s decorridos.
+    agora = [1000.0]
+    escritos = []
+    vigia = demora.VigiaDemora(
+        demora.ConfigDemora(
+            tty=True,
+            cor=False,
+            largura=80,
+            escrever=escritos.append,
+            relogio=lambda: agora[0],
+            limiar_viva=chamadas["limiar_viva"],
+            limiar_conhecida=chamadas["limiar_conhecida"],
+            limiar_permanente=chamadas["limiar_permanente"],
+        )
+    )
+    vigia.iniciar("pausa entre faixas", servico="Deezer", motivo="pausa", espera_conhecida=40.0)
+    assert escritos == []
+    agora[0] += 29.0
+    vigia.tick()
+    assert escritos == []
+    agora[0] += 2.0
+    vigia.tick()
+    assert escritos and escritos[-1].startswith("\r")

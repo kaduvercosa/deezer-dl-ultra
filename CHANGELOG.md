@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Terminal na organização do qobuz (sem lançamento): ``Capa
+  salva`` e o booklet saem antes das faixas e nenhuma espera
+  aparece na tela antes de 30 s (depois, só a linha
+  transitória; pausa conhecida longa, ex. ``--delay 40``, não
+  antecipa pelo total previsto). Qualidade do Tracklist
+  corrigida no fecho, antes de renomear a pasta Hi-Res pela
+  etiqueta real, e provisório de download cancelado é
+  finalizado na retomada (arquivo do usuário sem a marca
+  ``pedida`` nunca é reescrito).
+
 - `lyrics --force` com tradução de verdade (sem lançamento): a
   letra nativa Deezer pede a tradução humana no idioma alvo
   (`Accept-Language` de `lyrics_translation_lang`, padrão pt-BR;
