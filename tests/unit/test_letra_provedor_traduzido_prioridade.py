@@ -1654,3 +1654,16 @@ def test_romanizado_kanji_no_palavra_inteira_nao_vira_traducao():
     candidata = _candidata(texto, "Unison")
     assert not real._promover_bilingue_intercalado(candidata, "en")
     assert not candidata.bilingual
+
+
+def test_traducao_you_gotta_go_kanji_nao_e_romanizacao():
+    """Devin PR #50: go de ご退場 não anula gotta inglês."""
+    real = importlib.reload(servico)
+    pares = [("かくれなきゃ", "You hide")] * 7 + [("ご退場", "You gotta go")] * 2
+    texto = "\n".join(
+        f"[00:{i:02d}.00]{original}\n[00:{i:02d}.00]{segunda}"
+        for i, (original, segunda) in enumerate(pares, 1)
+    )
+    candidata = _candidata(texto, "Unison")
+    assert real._promover_bilingue_intercalado(candidata, "en")
+    assert candidata.bilingual
