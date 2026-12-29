@@ -204,9 +204,9 @@ def test_painel_album_destino_relativo_e_ordem(tmp_path):
     plano = planejar_album(settings, None, faixas)
     pares = _pares(settings, "album", plano)
     rotulos = [rotulo for rotulo, _ in pares]
-    assert rotulos[-4:] == ["Qualidade pedida", "Máx. no catálogo", "Modo", "Destino"]
+    assert rotulos[-3:] == ["Qualidade pedida", "Modo", "Destino"]
+    assert "Máx. no catálogo" not in rotulos
     assert dict(pares)["Qualidade pedida"] == "FLAC"  # rótulo único, sem "FLAC (FLAC)"
-    assert dict(pares)["Máx. no catálogo"] == "FLAC"
     esperado = os.path.relpath(plano.pasta, str(tmp_path)).replace(os.sep, "/")
     assert dict(pares)["Destino"] == esperado and not esperado.startswith("/")
     assert "Espaço livre" not in rotulos
@@ -231,7 +231,7 @@ def test_painel_playlist_destino_relativo(tmp_path):
     pares = dict(_pares(settings, "playlist", plano))
     esperado = os.path.relpath(plano.pasta, str(tmp_path)).replace(os.sep, "/")
     assert pares["Destino"] == esperado and "Minha Lista" in esperado
-    assert pares["Máx. no catálogo"] == "FLAC"
+    assert "Máx. no catálogo" not in pares
 
 
 def test_painel_faixa_sem_modo_destino(tmp_path):
@@ -242,21 +242,7 @@ def test_painel_faixa_sem_modo_destino(tmp_path):
     assert "Modo" not in rotulos and "Destino" not in rotulos
     # Divergência imposta: pedida mantida (entregue desconhecida).
     assert dict(pares)["Qualidade pedida"] == "FLAC Hi-Res (teto 24/192)"
-    assert dict(pares)["Máx. no catálogo"] == "FLAC"  # nunca promete 24/192
-
-
-def test_max_catalogo_matriz():
-    com = [_faixa(id="1", filesize_flac=10), _faixa(id="2", filesize_flac=10)]
-    misto = [_faixa(id="1", filesize_flac=10), _faixa(id="2", filesize_flac=0)]
-    sem = [_faixa(id="1", filesize_flac=0), _faixa(id="2", filesize_flac=None)]
-    assert cli._max_catalogo(Settings(quality=2), com) == "FLAC"
-    assert cli._max_catalogo(Settings(quality=3), com) == "FLAC"
-    assert cli._max_catalogo(Settings(quality=2), misto) == "FLAC · nem todas as faixas"
-    assert cli._max_catalogo(Settings(quality=2), sem) == ""
-    assert cli._max_catalogo(Settings(quality=0), com) == ""
-    assert cli._max_catalogo(Settings(quality=1), com) == ""
-    assert cli._max_catalogo(Settings(quality=2, preview=True), com) == ""
-    assert cli._max_catalogo(Settings(quality=2), []) == ""
+    assert "Máx. no catálogo" not in dict(pares)
 
 
 def test_painel_largura_40(tmp_path, monkeypatch, capsys):

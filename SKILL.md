@@ -71,10 +71,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   retry tem header próprio; sync/import mantêm painéis próprios):
   Destino = pasta do plano relativa à base (`destino_relativo`,
   legada adotada inclusa; `destino_curto` só fora da base), ordem
-  Qualidade pedida (rótulo único `QUALITY_LABELS`) → `Máx. no
-  catálogo` (só com prova `filesize_flac>0`; misto `· nem todas
-  as faixas`, MP3/desconhecido/prévia omite, Hi-Res nunca promete
-  24/192) → Modo → Destino, sem `Espaço livre` (aviso de espaço
+  Qualidade pedida (rótulo único `QUALITY_LABELS`) → Modo → Destino,
+  sem rótulo do teto do catálogo nem `Espaço livre` (aviso de espaço
   baixo fora do painel, doctor mantém); faixa avulsa sem
   Modo/Destino igual ao qobuz, mantendo Qualidade pedida
   (divergência imposta: entregue desconhecida antes); largada
@@ -431,10 +429,13 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_rmtree_thread_ashell.py`. Sem publicar.
 - 2026-12-28: sonda fase 3, fatia A (design restante igual ao
   qobuz, sem publicar): vista única, índice de exibição, painel
-  após planejar com Destino relativo/`Máx. no catálogo` provado
-  e resumo só título/agrupado (ver desenho acima); testes em
+  após planejar com Destino relativo e sem teto de catálogo, resumo
+  só título/agrupado (ver desenho acima); testes em
   `tests/unit/test_sonda_fase3_design.py`. Aparelho pendente:
   Pull no Working Copy, reabrir a-Shell.
+- 2026-12-29: rótulo de teto do catálogo removido do painel inicial
+  e do header de retry; a qualidade pedida permanece e a qualidade
+  real continua no resultado após o download.
 - 2026-12-28: sonda fase 3, fatia B (sem publicar), em
   `reservar_destinos`: renomeado à mão na pasta do plano com
   `DEEZER_ID` certo não duplica (álbum/avulsa/playlist/CD 02/
