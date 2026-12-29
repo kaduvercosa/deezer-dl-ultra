@@ -2,6 +2,11 @@
 
 ## Em desenvolvimento
 
+- Pré-busca de letra orquestrada no asyncio, como nos irmãos: a
+  consulta usa direto o pool limitado ``letras`` (sem fio extra por
+  faixa), com o mesmo teto e abandono; o prazo conta a partir do
+  início da consulta. Provedores, prioridades e saídas não mudam.
+
 - Removido o rótulo `Máx. no catálogo` dos painéis inicial e de
   retry; a qualidade pedida permanece visível e a qualidade real
   continua no resultado após o download.

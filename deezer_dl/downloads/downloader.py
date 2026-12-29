@@ -4443,9 +4443,7 @@ async def baixar_plano(
                 from deezer_dl.letras import servico as _servico_letra
 
                 teto = _servico_letra.TEMPO_MAXIMO_LETRA_S
-                caixa["captura"] = await rodar(
-                    "letras",
-                    _servico_letra.prebuscar_letra,
+                caixa["captura"] = await _servico_letra.prebuscar_letra_async(
                     settings,
                     faixa,
                     engine=motor_letra,

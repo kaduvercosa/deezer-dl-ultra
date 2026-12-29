@@ -43,7 +43,7 @@ def test_bloqueios_do_plano_fora_do_laco(tmp_path, monkeypatch):
     def fechar_motor_fake(motor, sessao=None):
         registrar("fechar_motor")
 
-    def prebuscar_fake(settings, faixa, **kw):
+    async def prebuscar_fake(settings, faixa, **kw):
         registrar("prebuscar_letra")
         if kw.get("terminou") is not None:
             kw["terminou"].set()
@@ -88,7 +88,7 @@ def test_bloqueios_do_plano_fora_do_laco(tmp_path, monkeypatch):
     monkeypatch.setattr(downloader, "baixar_faixa_async", baixar_faixa_fake)
     monkeypatch.setattr(servico, "criar_motor", criar_motor_fake)
     monkeypatch.setattr(servico, "fechar_motor", fechar_motor_fake)
-    monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(servico, "prebuscar_letra_async", prebuscar_fake)
     monkeypatch.setattr(servico, "saidas_letra", saidas_fake)
 
     class ClienteFake:
@@ -123,7 +123,6 @@ def test_bloqueios_do_plano_fora_do_laco(tmp_path, monkeypatch):
         "reservar_destinos",
         "criar_motor",
         "fechar_motor",
-        "prebuscar_letra",
         "id_da_tag",
         "saidas_letra",
         "qualidade_da_tag",
@@ -154,14 +153,14 @@ def test_ctrl_c_no_fechamento_do_motor_propaga(tmp_path, monkeypatch):
         liberar_fechar.wait(timeout=10)
         fechar_terminou.set()
 
-    def prebuscar_fake(settings, faixa, **kw):
+    async def prebuscar_fake(settings, faixa, **kw):
         if kw.get("terminou") is not None:
             kw["terminou"].set()
         return {"tipo": "entrega", "faixa": faixa.id}
 
     monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (object(), None))
     monkeypatch.setattr(servico, "fechar_motor", fechar_fake)
-    monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(servico, "prebuscar_letra_async", prebuscar_fake)
     monkeypatch.setattr(
         downloader,
         "_completar_letra",

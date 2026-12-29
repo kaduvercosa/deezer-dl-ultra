@@ -21,6 +21,7 @@ PyPI (0.10.6) vale o teto externo daqui, sem depender de API nova.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import os
 import shutil
@@ -37,7 +38,8 @@ from ultra_core.letras.provedores import OpcoesLetra
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.nucleo.arquivos import apagar_arvore
-from deezer_dl.nucleo.executores import rodar
+from deezer_dl.nucleo.executores import abandonar as abandonar_no_pool
+from deezer_dl.nucleo.executores import rodar, submeter
 
 # Teto TOTAL da letra por faixa (cascata + fallback nativo): sem
 # ele, cooldown de 429 por fonte somava minutos e travava o lote
@@ -1308,7 +1310,7 @@ def _kwargs_prazo(motor: Any, teto: float) -> dict[str, Any]:
     return {}
 
 
-def prebuscar_letra(
+async def prebuscar_letra_async(
     settings: Settings,
     faixa: Faixa,
     *,
@@ -1327,6 +1329,11 @@ def prebuscar_letra(
     pré-busca: a entrega NÃO reabre a cascata (só a reserva
     nativa), senão o teto honesto da faixa dobrava. ``abandonar``
     (áudio falhou/cancelou) solta a espera na hora.
+
+    Orquestrada no laço de eventos, como nos irmãos: só a consulta
+    bloqueante ocupa um fio do pool limitado ``letras``. O teto conta
+    a partir do início da consulta (fila não gasta prazo); vencido,
+    abandonado ou cancelado, o pool repõe a capacidade.
     """
     if abandonar is not None and abandonar.is_set():
         if terminou is not None:
@@ -1341,19 +1348,20 @@ def prebuscar_letra(
         if terminou is not None:
             terminou.set()  # quem espera a consulta não fica sem teto
         return None
-    caixa: dict[str, Any] = {}
     extras_prazo = _kwargs_prazo(engine, teto)
 
     espera_ref: list[Any] = [None]
+    iniciou = threading.Event()
 
-    def _buscar() -> None:
+    def _buscar() -> Any:
+        iniciou.set()
         try:
             if hasattr(engine, "definir_nativa"):
                 engine.definir_nativa(cliente or getattr(engine, "cliente_nativo_padrao", None), faixa.id)
             if hasattr(engine, "definir_etapa"):
                 engine.definir_etapa(_etapa_motor(etapa, faixa, espera_ref))
             duracao = faixa.duracao_segundos or None
-            caixa["captura"] = engine.buscar_prefetch(
+            return engine.buscar_prefetch(
                 file_path=f"prefetch-{faixa.id or 'faixa'}.flac",
                 artist=faixa.artista,
                 track=faixa.titulo,
@@ -1369,20 +1377,45 @@ def prebuscar_letra(
                 **extras_prazo,
             )
         except Exception:
-            caixa["captura"] = None
+            return None
         finally:
+            # Fio do pool é reaproveitado: etapa desta faixa não fica nele.
+            if hasattr(engine, "definir_etapa"):
+                engine.definir_etapa(None)
             if terminou is not None:
                 terminou.set()
 
-    fio = threading.Thread(target=_buscar, name="dzdl-letra-prefetch", daemon=True)
+    # Com total_budget o núcleo encerra a rede no teto e pode
+    # entregar a reserva logo depois: folga curta de entrega
+    # (sem renovar prazo de rede) p/ não descartar a reserva.
+    folga = 2.0 if "total_budget" in extras_prazo else 0.0
     with _contexto_letra(faixa) as espera:
         espera_ref[0] = espera
-        fio.start()
-        # Com total_budget o núcleo encerra a rede no teto e pode
-        # entregar a reserva logo depois: folga curta de entrega
-        # (sem renovar prazo de rede) p/ não descartar a reserva.
-        folga = 2.0 if "total_budget" in extras_prazo else 0.0
-        _aguardar_fio(fio, teto + folga, abandonar)
+        futuro = submeter("letras", _buscar)
+        consulta = asyncio.wrap_future(futuro)
+        prazo: float | None = None
+        try:
+            while not consulta.done():
+                if abandonar is not None and abandonar.is_set():
+                    break  # resultado não será usado: não segura a saída
+                if prazo is None and iniciou.is_set():
+                    prazo = time.monotonic() + teto + folga
+                fatia = 0.05 if prazo is None else min(0.5, prazo - time.monotonic())
+                if fatia <= 0:
+                    break
+                await asyncio.wait({consulta}, timeout=fatia)
+                try:
+                    vigia_padrao().tick()
+                except Exception:
+                    pass  # aviso de demora nunca derruba a letra
+            concluida = consulta.done() and not consulta.cancelled()
+        finally:
+            if not futuro.done():
+                abandonar_no_pool("letras", futuro)
+                consulta.cancel()
+                # Cancelada ainda na fila: ``_buscar`` nunca roda.
+                if futuro.cancelled() and terminou is not None:
+                    terminou.set()
     if etapa is not None:
         # Pré-busca parou de esperar: provedor não fica fantasma na
         # barra/linha até a entrega (timeout nomeado continua).
@@ -1392,9 +1425,9 @@ def prebuscar_letra(
             pass
     if abandonar is not None and abandonar.is_set():
         return {"tipo": "abandonada"}
-    if fio.is_alive():
+    if not concluida:
         return {"tipo": "expirada", "gasto_s": teto}
-    captura = caixa.get("captura")
+    captura = consulta.result()
     return captura if isinstance(captura, dict) and captura else None
 
 
@@ -3132,11 +3165,6 @@ def completar_letra(
         # (devin PR #39); motor do chamador nunca é fechado aqui.
         if motor_proprio is not None:
             fechar_motor(motor_proprio, sessao_propria)
-
-
-async def prebuscar_letra_async(*args: Any, **kwargs: Any) -> dict[str, Any] | None:
-    """Pré-busca fora do laço; cascata/prioridade/prazos intactos."""
-    return await rodar("letras", prebuscar_letra, *args, **kwargs)
 
 
 async def buscar_e_gravar_async(*args: Any, **kwargs: Any) -> Any:

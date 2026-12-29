@@ -47,7 +47,7 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
         motores_criados.append(motor)
         return motor, None
 
-    def prebuscar_fake(
+    async def prebuscar_fake(
         settings, faixa, *, engine, etapa=None, tempo_maximo=None, abandonar=None, cliente=None, terminou=None
     ):
         ordem.append(f"prefetch:{faixa.id}")
@@ -63,7 +63,7 @@ def test_prefetch_sobreposto_e_motor_unico_no_sequencial(tmp_path, monkeypatch):
         return "LRCLIB · sincronizada"
 
     monkeypatch.setattr(servico, "criar_motor", criar_motor_fake)
-    monkeypatch.setattr(servico, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(servico, "prebuscar_letra_async", prebuscar_fake)
     monkeypatch.setattr(downloader, "_completar_letra", letra_fake)
 
     class ClienteFake:
@@ -205,14 +205,18 @@ def test_prefetch_expirada_nao_reabre_cascata(tmp_path):
             raise AssertionError("cascata não pode reabrir")
 
     faixa = _faixas(1)[0]
-    captura = real.prebuscar_letra(Settings(), faixa, engine=MotorLento(), tempo_maximo=0.1)
+    captura = asyncio.run(
+        real.prebuscar_letra_async(Settings(), faixa, engine=MotorLento(), tempo_maximo=0.1)
+    )
     assert captura == {"tipo": "expirada", "gasto_s": 0.1}
     # Abandono solta a espera na hora (áudio falhou).
     abandonar = threading.Event()
     abandonar.set()
     inicio = time.monotonic()
-    captura2 = real.prebuscar_letra(
-        Settings(), faixa, engine=MotorLento(), tempo_maximo=5, abandonar=abandonar
+    captura2 = asyncio.run(
+        real.prebuscar_letra_async(
+            Settings(), faixa, engine=MotorLento(), tempo_maximo=5, abandonar=abandonar
+        )
     )
     assert captura2 == {"tipo": "abandonada"}
     assert time.monotonic() - inicio < 0.5
@@ -579,12 +583,14 @@ def test_prebuscar_teto_zero_solta_quem_espera_consulta():
         def buscar_prefetch(self, **kw):  # pragma: no cover
             raise AssertionError("teto zero não consulta")
 
-    captura = servico.prebuscar_letra(
-        Settings(),
-        _faixas(1)[0],
-        engine=MotorComPrefetch(),
-        tempo_maximo=0,
-        terminou=terminou,
+    captura = asyncio.run(
+        servico.prebuscar_letra_async(
+            Settings(),
+            _faixas(1)[0],
+            engine=MotorComPrefetch(),
+            tempo_maximo=0,
+            terminou=terminou,
+        )
     )
     assert captura is None
     assert terminou.is_set()
@@ -653,3 +659,71 @@ def test_heartbreaker_orfas_de_letra_tem_teto(tmp_path, monkeypatch):
     assert ordem == ["Heartbreaker 1", "Heartbreaker 2"]
     assert len(entregas) == 6
     assert all(captura and captura.get("tipo") == "expirada" for _t, captura in entregas)
+
+
+def test_prefetch_cancelada_na_fila_libera_espera_e_nao_consulta():
+    """Teto de fios ocupado: abandono na fila não deixa ``terminou`` preso."""
+    import importlib
+    import threading
+
+    from deezer_dl.nucleo import executores
+
+    real = importlib.reload(servico)
+    liberar = threading.Event()
+    terminou = threading.Event()
+    abandonar = threading.Event()
+
+    class Motor:
+        def buscar_prefetch(self, **kw):  # pragma: no cover
+            raise AssertionError("abandonada na fila não consulta")
+
+        def fetch_and_inject(self, **kw):  # pragma: no cover
+            raise AssertionError
+
+    async def cenario():
+        ocupados = [
+            executores.submeter("letras", liberar.wait, 5) for _ in range(executores.tetos()["letras"])
+        ]
+        try:
+            tarefa = asyncio.ensure_future(
+                real.prebuscar_letra_async(
+                    Settings(), _faixas(1)[0], engine=Motor(), abandonar=abandonar, terminou=terminou
+                )
+            )
+            await asyncio.sleep(0.1)
+            assert not tarefa.done()  # fila não gasta o prazo da faixa
+            abandonar.set()
+            return await asyncio.wait_for(tarefa, 2)
+        finally:
+            liberar.set()
+            for futuro in ocupados:
+                futuro.result(timeout=5)
+
+    assert asyncio.run(cenario()) == {"tipo": "abandonada"}
+    assert terminou.is_set()
+
+
+def test_prefetch_consulta_no_pool_letras_sem_fio_extra_e_sem_etapa_residual():
+    """Orquestra no laço; só a consulta bloqueante ocupa o pool."""
+    import importlib
+    import threading
+
+    real = importlib.reload(servico)
+    fios: list[str] = []
+    etapas: list[object] = []
+
+    class Motor:
+        def definir_etapa(self, etapa):
+            etapas.append(etapa)
+
+        def buscar_prefetch(self, **kw):
+            fios.append(threading.current_thread().name)
+            return {"tipo": "entrega"}
+
+        def fetch_and_inject(self, **kw):  # pragma: no cover
+            raise AssertionError
+
+    captura = asyncio.run(real.prebuscar_letra_async(Settings(), _faixas(1)[0], engine=Motor()))
+    assert captura == {"tipo": "entrega"}
+    assert fios[0].startswith("dzdl-letras-")
+    assert etapas[-1] is None
