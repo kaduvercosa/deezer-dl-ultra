@@ -15385,11 +15385,11 @@ def _configurar_logging(argv: list[str]) -> None:
 
     Log vai para o stderr e nunca polui o resultado do Atalho
     (lá o nível sobe para WARNING, salvo --log-level explícito).
-    HTTP de terceiros (httpx/httpcore/...) não entra no INFO
-    padrão: o INFO do httpx imprime a URL inteira de cada pedido,
-    incluindo URL assinada e webhook com token (review devin
-    PR #8). Só DEBUG explícito libera, e mesmo assim todo registro
-    passa pelo filtro de redação de URL/segredo.
+    HTTP de terceiros (httpx/httpcore/...) fica em WARNING mesmo
+    no DEBUG: rastros de transporte podem incluir cabeçalhos de
+    sessão e URLs assinadas. O logger deezer_dl continua em DEBUG
+    para manter marcos úteis da aplicação; seus registros passam
+    pelo filtro de redação de URL/segredo.
     """
     nivel = None
     for i, item in enumerate(argv):
@@ -15406,7 +15406,7 @@ def _configurar_logging(argv: list[str]) -> None:
             nivel = "INFO"
     logging.basicConfig(level=getattr(logging, nivel), format="%(levelname)s %(name)s: %(message)s")
     logging.getLogger("deezer_dl").setLevel(getattr(logging, nivel))
-    nivel_http = logging.DEBUG if nivel == "DEBUG" else max(getattr(logging, nivel), logging.WARNING)
+    nivel_http = max(getattr(logging, nivel), logging.WARNING)
     for nome_http in ("httpx", "httpcore", "urllib3", "requests", "aiohttp", "hpack", "h2"):
         logging.getLogger(nome_http).setLevel(nivel_http)
     raiz = logging.getLogger()
