@@ -680,3 +680,20 @@ def test_devin_faixa_avulsa_nao_renomeia_pasta_com_outras_faixas(tmp_path):
     assert cliente.qualidades == [] and resultados[0].caminho == str(um)
     assert plano.pasta == str(pasta) and dois.is_file()
     assert not list((tmp_path / "dl").glob("*[FLAC*"))
+
+
+def test_dl_de_faixa_pela_cli_nao_cria_tracklist(tmp_path, monkeypatch, capsys):
+    """Single "1 de 1" baixado pelo link da faixa (caso do aparelho)."""
+    destino = tmp_path / "saida"
+    _config(tmp_path, monkeypatch, destino)
+
+    class ClienteFake(_ClienteFlac):
+        def faixa(self, faixa_id):
+            return _faixa(faixa_id, "Um", 1, total_faixas=1)
+
+    monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteFake({"1": (16, 44100)}))
+    for link in ("https://www.deezer.com/track/1", "https://www.deezer.com/track/1"):  # novo e existente
+        assert cli.main(["dl", link, "--lyrics-location", "ambos"]) == 0
+        assert list(destino.rglob("*.flac"))
+        assert not list(destino.rglob("*Tracklist*"))
+    assert "Booklet" not in capsys.readouterr().out
