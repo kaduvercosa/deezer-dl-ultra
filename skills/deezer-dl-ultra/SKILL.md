@@ -82,10 +82,9 @@ instalado conhece.
   Rótulo idêntico ao qobuz: `BILINGUAL · sincronizadas · via X`
   com tradução (legado bilíngue incluso), `sincronizadas · via X`
   sem, também no `Agora`/`Atual` do `lyrics` retroativo. Tradução automática
-  **ligada por padrão neste programa**
-  (`lyrics_auto_translation=true`: sem tradução humana, linhas
-  enviadas ao Google Tradutor web; desligável no config) -- não
-  documentar como opt-in/desligada. Nativa GraphQL com
+  **opt-in, como nos irmãos** (`lyrics_auto_translation=false` por
+  padrão; quando ativada, sem tradução humana, linhas são enviadas
+  ao Google Tradutor web). Nativa GraphQL com
   `Accept-Language` do idioma alvo (padrão pt-BR) e teto
   absoluto de 15s da fonte (JWT+GraphQL+gw-light); idioma vazio
   com

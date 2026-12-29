@@ -95,8 +95,7 @@ def test_padrao_settings_tabela_e_exemplo():
     settings = Settings()
     assert settings.only_synced_lyrics is True
     assert settings.synced_lyrics is True
-    # Defaults já aprovados do deezer não mudam nesta fatia.
-    assert settings.lyrics_auto_translation is True
+    assert settings.lyrics_auto_translation is False
     assert settings.lyrics_format == "lrc"
     assert settings.lyrics_location == "embutida"
     assert settings.lyrics_word_sync is False
@@ -523,9 +522,9 @@ def test_buscar_e_gravar_corrige_idioma_e_uslt(tmp_path):
 
     real = importlib.reload(servico)
     caminho = _arquivo(tmp_path)
-    # Tradução automática ligada por padrão no deezer, destino pt:
-    # letra PT do provedor rotulada EN não vira bilíngue EN+PT.
-    settings = Settings()
+    # Tradução automática opt-in, habilitada explicitamente no teste:
+    # letra PT rotulada EN não vira bilíngue EN+PT.
+    settings = Settings(lyrics_auto_translation=True)
     assert settings.lyrics_auto_translation is True
     assert settings.lyrics_translation_lang == "pt"
 

@@ -75,7 +75,7 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
   (`--lyrics-format`/`--lyrics-location`/`--lyrics-word-sync`/
   `--lyrics-auto-translation`, `--watch`, `--no-undo`/`--undo-list`/
   `--undo-force`, `--resume`/`--incremental`; tradução automática
-  ligada por padrão, ver [[Letras]])
+  é opt-in, ver [[Letras]])
 - `duplicates` (`dups`, `--por-isrc`, `--mover`/`--desfazer`),
   `cleanup` (`clean`, simula; `--apagar` remove), `organize`
   (`rename`, relacionados, `--undo`), `library` (`lib`:

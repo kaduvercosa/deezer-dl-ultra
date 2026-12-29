@@ -24,10 +24,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (instalação pelo clone; a-Shell via Working Copy +
   `python3 -m pip install -e .`, nunca `--no-deps`);
   ultra-core 0.10.6 no PyPI e integração Deezer no `udl` só na
-  master do núcleo. Tradução automática de letra **ligada por
-  padrão** neste programa (`lyrics_auto_translation=true`, linhas
-  ao Google Tradutor web sem tradução humana; desligável no
-  config) e `only_synced_lyrics=true`; capa Apple primeiro,
+  master do núcleo. Tradução automática de letra é **opt-in**
+  como nos irmãos (`lyrics_auto_translation=false` por padrão;
+  quando ativada, linhas sem tradução humana vão ao Google
+  Tradutor web) e `only_synced_lyrics=true`; capa Apple primeiro,
   Deezer por último.
 - **ARL/gateway/browser login/descriptografia são do Eduardo
   (main a6e941b): paridade/rebase preserva sem tocar nem melhorar

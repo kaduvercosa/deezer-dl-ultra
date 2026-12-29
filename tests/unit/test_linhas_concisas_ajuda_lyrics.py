@@ -382,8 +382,14 @@ def test_isrc_upc_passam_ao_motor_na_prebusca():
 
 
 def test_lyrics_painel_traducao_automatica_ligada_e_desligada(tmp_path, monkeypatch, capsys):
-    """Painel nunca silencia a tradução automática (2026-12-27)."""
+    """Painel mostra a tradução opt-in e a desativação temporária."""
     _cfg(tmp_path, monkeypatch)
+    config = tmp_path / "cfg"
+    config.mkdir()
+    (config / "config.ini").write_text(
+        "[deezer-dl-ultra]\nlyrics_auto_translation = true\n",
+        encoding="utf-8",
+    )
     raiz = tmp_path / "musica"
     _mp3(raiz / "01. Faixa.mp3")
     assert cli.main(["lyrics", str(raiz), "--dry-run", "--max-workers", "1"]) == 0

@@ -87,15 +87,16 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
         "true",
         descricao="só letra sincronizada (padrão; false aceita sem sincronia)",
     ),
-    # Decisão do Eduardo p/ o deezer: tradução automática ligada por
-    # padrão (diverge do opt-in dos irmãos). Extra com padrão
-    # diferente substitui a comum na tabela: sem arquivo, com
-    # arquivo vazio, completar e reset dizem o mesmo ``true``.
+    # Paridade com qobuz/tidal: tradução automática é opt-in. Quando
+    # ativada, as linhas podem ser enviadas ao Google Tradutor web.
+    # Extra com padrão diferente substitui a comum na tabela: sem
+    # arquivo, com arquivo vazio, completar e reset dizem o mesmo
+    # ``false``.
     ChaveConfig(
         "lyrics_auto_translation",
         "bool",
-        "true",
-        descricao="tradução automática ligada por padrão no deezer (linhas enviadas ao Google sem tradução humana)",
+        "false",
+        descricao="tradução automática opcional (linhas enviadas ao Google sem tradução humana)",
     ),
     # Formato de vários discos do deezer (config.example.ini): sem
     # este extra, arquivo vazio/completar caíam no formato do núcleo
@@ -419,7 +420,7 @@ class Settings:
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False
     lyrics_translation_lang: str = "pt"
-    lyrics_auto_translation: bool = True
+    lyrics_auto_translation: bool = False
     lyrics_format: str = "lrc"
     lyrics_location: str = "embutida"
     lyrics_ttml: bool = False

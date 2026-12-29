@@ -58,12 +58,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   prioridade: Deezer sincronizada com tradução humana >
   provedor externo sincronizado com tradução humana > Deezer
   sincronizada sem tradução > outros sincronizados sem tradução
-  > Google por último; tradução automática **ligada por padrão**
-  neste programa --
-  `lyrics_auto_translation = true`: sem tradução humana, as linhas
-  da letra são enviadas ao Google Tradutor web não oficial, com
-  original e tradução no mesmo timestamp; desligue no config se
-  não quiser esse envio) e
+  > Google por último; tradução automática é **opt-in**, como nos
+  irmãos (`lyrics_auto_translation = false` por padrão): quando
+  ativada, sem tradução humana, as linhas da letra são enviadas ao
+  Google Tradutor web não oficial, com original e tradução no mesmo
+  timestamp) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como
   FLAC/320. Confira os termos do Deezer para salvar/usar a prévia.
 - **Paridade com os irmãos**: ReplayGain calculado

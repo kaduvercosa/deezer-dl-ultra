@@ -50,7 +50,7 @@ def test_lyrics_sem_linha_previa_bloco_uma_vez(tmp_path, monkeypatch, capsys):
         "Sincronia",
         "só letra sincronizada",
         "Tradução automática",
-        "Google, só sem tradução humana",
+        "desligada no config: Google não entra",
         "letra inserida ou alterada",
         "atenção: letra não encontrada ou falha ao gravar",
         "3 arquivo(s) para verificar.",
