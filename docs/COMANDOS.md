@@ -49,7 +49,7 @@ estágios, na mesma ordem, com os mesmos erros/existente/`--force`:
 3. **Download** — desenho idêntico ao qobuz: painel inicial do
    conteúdo, `[01/03] Baixando: Título`; sequencial 1 worker com
    barra tqdm desde a largada e ramos ao vivo na árvore
-   (`Áudio transferido`, `Procurando letras`, `Letras`,
+   (`Áudio transferido`, `Letras`,
    `Qualidade`, um só `└─ Concluído: Título`), barra em linha
    própria com a viva da etapa logo abaixo; paralelo com bloco
    atômico na ordem de conclusão (Arquivo com

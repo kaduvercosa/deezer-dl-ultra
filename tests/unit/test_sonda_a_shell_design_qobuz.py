@@ -101,7 +101,7 @@ def test_largada_sai_antes_do_stream_quando_vai_baixar(tmp_path):
     assert ordem == ["largada", "stream"]
 
 
-def test_viva_motivo_conhecido_aparece_sem_esperar_limiar():
+def test_viva_da_largada_so_aparece_com_demora():
     viva = cli._LinhaVivaEtapas(total=2, sequencial=True, limiar_s=5.0)
     viva.registrar(2, "AGAIN", "Áudio", provedor="Deezer", agora=100.0)
     assert viva.texto(agora=101.0, indice_atual=2) == ""
@@ -111,7 +111,8 @@ def test_viva_motivo_conhecido_aparece_sem_esperar_limiar():
         ProgressoTransferencia(0, None, 0.0, None, 1, 5, "aguardando", "resolvendo stream"),
         agora=101.0,
     )
-    texto = viva.texto(agora=101.0, indice_atual=2)
+    assert viva.texto(agora=101.0, indice_atual=2) == ""  # fase normal
+    texto = viva.texto(agora=106.0, indice_atual=2)
     assert "Áudio: Deezer" in texto and "resolvendo stream" in texto
 
 

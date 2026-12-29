@@ -1156,11 +1156,7 @@ class _LinhaVivaEtapas:
         agora: float | None = None,
         motivo: str = "",
     ) -> None:
-        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar.
-
-        ``motivo`` conhecido (ex.: resolvendo stream na largada)
-        mostra já, sem esperar o limiar: é a causa da espera.
-        """
+        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar."""
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             novo = (indice, etapa) not in self._itens
@@ -1247,11 +1243,15 @@ class _LinhaVivaEtapas:
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
                 continue
             limiar = self.LIMIAR_S if self.limiar_s is None else self.limiar_s
-            # Motivo conhecido (resolvendo/conectando/retry) e
-            # timeout nomeado não esperam o limiar: são a causa da
-            # espera, não demora genérica -- sem isto a fase antes
-            # do primeiro byte ficava muda (foto 2026-12-28).
-            if agora - item.inicio_etapa < limiar and not item.motivo and agora >= item.timeout_ate:
+            # Só demora evidente. Retry/espera com causa e timeout
+            # nomeado aparecem na hora; as fases normais da largada,
+            # só após o limiar. No sequencial a barra já mostra o
+            # áudio: a viva dele só volta se os bytes pararem.
+            espera = item.motivo not in ("", "resolvendo stream", "conectando")
+            desde = item.inicio_etapa
+            if self.sequencial and item.etapa == "Áudio" and item.ultimo_byte:
+                desde = item.ultimo_byte
+            if not espera and agora >= item.timeout_ate and agora - desde < limiar:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -3731,9 +3731,7 @@ async def _executar_plano(
             else:
                 token_vista = terminal._vista.set(estado["vista"])
             try:
-                if kind == "search":
-                    terminal.search(mensagem)
-                elif kind == "lyrics":
+                if kind == "lyrics":
                     terminal.lyrics(mensagem)
                 elif kind == "done":
                     terminal.done(mensagem)
@@ -3963,7 +3961,7 @@ async def _executar_plano(
             return
         if not atalho:
             # Terminal idêntico ao qobuz: no sequencial, ramos ao
-            # vivo da árvore (Procurando letras/Letras em cinza,
+            # vivo da árvore (Letras em cinza,
             # dentro da árvore); no paralelo, nada permanente --
             # o resultado entra no bloco atômico do fecho e a
             # demora é a linha viva única de etapas.
@@ -4044,15 +4042,10 @@ async def _executar_plano(
                 _mostrar_viva()
                 return
             if texto == "letra:inicio":
+                # Sem ramo "Procurando letras": se demorar, a viva
+                # mostra e dá lugar à linha "Letras:".
                 if mostrar_linha_viva:
                     linha_viva.registrar(indice, _titulo_faixa(faixa), "Letra")
-                if humano and arvore_ao_vivo and not dry_run:
-                    mensagem = "Procurando letras"
-                    estado = _estado_arvore(indice)
-                    if estado["audio"]:
-                        _ramo_seq(indice, "search", mensagem)
-                    else:
-                        estado["pendentes"].append(("search", mensagem))
                 _mostrar_viva()
                 return
             if texto.startswith("tags:erro:"):

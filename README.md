@@ -74,7 +74,7 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   nos retroativos. Detalhes em `docs/COMANDOS.md`.
 - **Download igual ao qobuz**: painel inicial do conteúdo, largada
   `[01/03] Baixando: Título`, sequencial com barra tqdm desde a
-  largada e ramos ao vivo na árvore (`Procurando letras`/`Letras`
+  largada e ramos ao vivo na árvore (`Letras`
   dentro dela, um só `└─ Concluído`), paralelo com bloco atômico na
   ordem de conclusão (Arquivo/Origem/Letras/Qualidade, sem ramo
   Capa) e resumo final do núcleo sem `[+]`; `Capa salva` e o

@@ -90,6 +90,27 @@ def test_linha_viva_so_aparece_quando_parece_travado():
     assert "Capa" in viva.texto(agora=106.0, indice_atual=1)
 
 
+def test_viva_do_audio_no_sequencial_so_quando_os_bytes_param():
+    from types import SimpleNamespace
+
+    from deezer_dl import cli
+
+    def prog(baixados, motivo="", estado="baixando"):
+        return SimpleNamespace(
+            baixados=baixados, total=100, motivo=motivo, estado=estado, tentativa=1, total_tentativas=4
+        )
+
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=5.0)
+    viva.registrar(1, "Um", "Áudio", provedor="Deezer", motivo="resolvendo stream", agora=100.0)
+    assert viva.texto(agora=101.0, indice_atual=1) == ""  # largada normal
+    for segundo in range(101, 121):  # demorado, mas fluindo: basta a barra
+        viva.atualizar_audio(1, "Um", prog(segundo - 100), agora=float(segundo))
+        assert viva.texto(agora=segundo + 0.5, indice_atual=1) == ""
+    assert "sem dados há 6s" in viva.texto(agora=126.0, indice_atual=1)
+    viva.atualizar_audio(1, "Um", prog(20, "HTTP 429", "aguardando"), agora=126.0)
+    assert "HTTP 429" in viva.texto(agora=126.0, indice_atual=1)  # retry aparece na hora
+
+
 def _flac_minimo(bits, taxa):
     """FLAC mínimo com STREAMINFO válido p/ a sonda de qualidade."""
     streaminfo = bytearray(34)
