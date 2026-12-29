@@ -201,7 +201,9 @@ def comentarios_sem_duplicata(comentarios: list[str], novo: str) -> list[str]:
 def ler_comentarios(caminho: str) -> list[str]:
     """Todos os valores de COMMENT, gerenciado primeiro.
 
-    O gerenciado é o quadro COMM sem descrição (MP3) ou o 1º valor
+    O gerenciado é o quadro COMM sem descrição (MP3), o átomo
+    nativo ``©cmt`` (M4A/MP4 -- o modo simplificado do Mutagen nem
+    sempre o expõe, e a origem da letra mora nele) ou o 1º valor
     (demais formatos); os adicionais são notas de terceiros e o
     retag nunca os apaga (review devin).
     """
@@ -212,6 +214,22 @@ def ler_comentarios(caminho: str) -> list[str]:
             quadros = [q for q in ID3(caminho).getall("COMM") if q.text]
             quadros.sort(key=lambda q: bool(getattr(q, "desc", "")))
             return [str(q.text[0]) for q in quadros]
+        if caminho.lower().endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4
+
+            tags_mp4: Any = MP4(caminho).tags or {}
+            valores = [str(v) for v in tags_mp4.get("\xa9cmt") or [] if str(v).strip()]
+            if valores:
+                return valores
+            for chave, livres in tags_mp4.items():
+                if str(chave).startswith("----:") and str(chave).rsplit(":", 1)[-1].upper() == "COMMENT":
+                    decodificados = [
+                        v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v) for v in livres or []
+                    ]
+                    decodificados = [v for v in decodificados if v.strip()]
+                    if decodificados:
+                        return decodificados
+            return []
         from mutagen import File as MutagenFile
 
         audio = MutagenFile(caminho, easy=True)

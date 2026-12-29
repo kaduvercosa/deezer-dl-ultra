@@ -77,6 +77,13 @@ conhece.
   sincronizada sem tradução > outros sincronizados sem tradução
   > Google por último sem humana; `--force` sobrescreve nível
   igual/melhor e nunca rebaixa existente sem candidata válida.
+  Origem/tipo por formato: captura das tags originais antes de
+  limpar a cópia protege tradução humana só nas tags (sem COMMENT;
+  provedor explícito continua sobrescrevendo), MP3 lê USLT
+  principal antes do `UNSYNCEDLYRICS` plano preservado, M4A lê o
+  COMMENT pelo átomo `©cmt` e LRC bilíngue não eleva TTML
+  monolíngue (tipo próprio `LYRICS_TRANSLATION_KIND_LRC/TTML`,
+  marcador `nenhuma` na entrega monolíngue, evidência do conteúdo).
   `--provedor lrcred` é só esse provedor (nativa fora da cascata
   e do fallback; escolha explícita sobrescreve a existente).
   Rótulo idêntico ao qobuz: `BILINGUAL · sincronizadas · via X`

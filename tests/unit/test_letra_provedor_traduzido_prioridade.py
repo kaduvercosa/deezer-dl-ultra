@@ -520,6 +520,231 @@ def test_force_preserva_traducao_com_origem_apenas_nas_tags(tmp_path):
     assert real.origem_letra_registrada(caminho_sem_letra) == ""
 
 
+def _arquivo_flac(tmp_path, *, letra: str = "") -> str:
+    from tests.unit.test_hires import _flac
+
+    caminho = str(tmp_path / "03. Música.flac")
+    with open(caminho, "wb") as fh:
+        fh.write(_flac(16, 44100))
+    escrita.gravar(caminho, _faixa(), qualidade_real="FLAC 16/44.1", letra=letra)
+    return caminho
+
+
+def _arquivo_m4a(tmp_path, *, letra: str = "", letra_origem: str = "") -> str:
+    import struct
+
+    def box(tipo, payload):
+        return struct.pack(">I", 8 + len(payload)) + tipo + payload
+
+    caminho = str(tmp_path / "03. Música.m4a")
+    with open(caminho, "wb") as fh:
+        fh.write(box(b"ftyp", b"M4A \x00\x00\x00\x00M4A mp42") + box(b"moov", b""))
+    escrita.gravar(
+        caminho,
+        _faixa(),
+        qualidade_real="AAC 256kbps",
+        letra=letra,
+        letra_origem=letra_origem,
+    )
+    return caminho
+
+
+def test_force_flac_preserva_traducao_humana_so_nas_tags(tmp_path):
+    """FLAC bilíngue só nas tags + ``--force`` monolíngue: fica.
+
+    Sem origem no COMMENT, a captura das tags originais antes de
+    limpar a cópia é a barreira (devin PR #71); escolha explícita
+    de provedor continua sendo ordem do usuário e sobrescreve.
+    """
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    caminho = _arquivo_flac(tmp_path, letra=LRCRED_BILINGUE)
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["BetterLyrics"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    assert escrita.origem_do_comentario(caminho, "letra") == ""
+    assert real.nivel_origem_registrada(real.origem_letra_registrada(caminho), "lrc", "embutida") == (
+        2,
+        "BetterLyrics",
+        True,
+    )
+    motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+    # ``--provedor lrcred`` explícito: a fonte escolhida sobrescreve
+    # mesmo a tradução humana identificada só nas tags.
+    pasta_explicita = tmp_path / "explicito"
+    pasta_explicita.mkdir()
+    caminho_explicito = _arquivo_flac(pasta_explicita, letra=LRCRED_BILINGUE)
+    escrita.gravar_valores(
+        caminho_explicito,
+        {"LYRICS_SOURCE": ["BetterLyrics"], "LYRICS_BILINGUAL": ["1"]},
+    )
+    settings_explicito = Settings(lyrics_providers="lrcred")
+    motor_explicito = _motor(real, settings_explicito, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado_explicito = real.completar_letra(
+        settings_explicito,
+        _faixa(),
+        caminho_explicito,
+        cliente=_ClienteNativo("", False),
+        engine=motor_explicito,
+        force=True,
+    )
+    assert resultado_explicito["alterada"] and resultado_explicito["source"] == "LrcRed"
+    assert letra_embutida(caminho_explicito) == SYNC_SEM
+
+
+def test_mp3_letra_plana_pequena_nao_bloqueia_sincronizada(tmp_path):
+    """UNSYNCEDLYRICS pequeno lido primeiro não descarta o LRC novo.
+
+    A leitura prioriza o USLT principal e só usa o plano sem
+    principal: a sincronizada publica e o plano de outro app fica
+    preservado (devin PR #71).
+    """
+    from mutagen.id3 import ID3, USLT
+
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    caminho = _arquivo(tmp_path)
+    id3 = ID3(caminho)
+    id3.add(USLT(encoding=3, lang="por", desc="UNSYNCEDLYRICS", text="letra plana"))
+    id3.save(caminho)
+    assert letra_embutida(caminho) == "letra plana"  # sem principal, vale o plano
+
+    motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+    )
+    assert resultado["success"] and resultado["synchronized"] and resultado["alterada"]
+    assert letra_embutida(caminho) == SYNC_SEM  # principal sincronizado vence a leitura
+    quadros = {(q.desc, str(q.text)) for q in ID3(caminho).getall("USLT")}
+    assert ("UNSYNCEDLYRICS", "letra plana") in quadros  # plano preservado
+    # Marcador monolíngue do formato entregue fica nas tags.
+    assert _tags(caminho)["lyrics_translation_kind_lrc"] == ["nenhuma"]
+
+
+def test_m4a_lrc_automatico_nao_eleva_ttml_monolingue(tmp_path):
+    """M4A: LRC automático bilíngue + TTML sem tradução.
+
+    Sem origem do TTML no COMMENT, o bilinguismo global do LRC não
+    eleva o TTML a tradução humana: ``lyrics --force`` do TTML
+    aceita a candidata automática e o LRC fica intacto; o COMMENT
+    gerenciado do M4A é lido pelo átomo nativo ``©cmt``.
+    """
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    ttml_mono = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000">Hello deezer</p>'
+        '<p begin="00:00:03.000">World deezer</p></div></body></tt>'
+    )
+    ttml_bilingue = (
+        '<tt xmlns="http://www.w3.org/ns/ttml" '
+        'xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata>'
+        '<ttm:translation type="subtitle" xml:lang="pt" automaticallyCreated="true">'
+        '<text for="L1">Olá deezer</text></ttm:translation></metadata></head>'
+        '<body><div><p begin="00:00:01.000">Hello deezer</p></div></body></tt>'
+    )
+    caminho = _arquivo_m4a(tmp_path, letra=DEEZER_BILINGUE)
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["Deezer"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["automatica"],
+            "LYRICS_TTML": [ttml_mono],
+        },
+    )
+    assert escrita.origem_do_comentario(caminho, "letra") == ""
+    origem = real.origem_letra_registrada(caminho)
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (3, "Deezer", True)
+    assert real.nivel_origem_registrada(origem, "ttml", "embutida") == (5, "Deezer", False)
+
+    class EngineTtmlAutomatica:
+        def fetch_and_inject(self, file_path, *_args, **_kwargs):
+            escrita.gravar_valores(
+                file_path,
+                {
+                    "LYRICS_TTML": [ttml_bilingue],
+                    "LYRICS_SOURCE": ["Deezer"],
+                    "LYRICS_BILINGUAL": ["1"],
+                },
+            )
+            return {
+                "success": True,
+                "source": "Deezer",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "automatica",
+                "language": "en+pt",
+            }
+
+    settings = Settings(
+        lyrics_providers="deezer,lrcred",
+        lyrics_format="ttml",
+        lyrics_location="embutida",
+        lyrics_auto_translation=True,
+    )
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=EngineTtmlAutomatica(),
+        force=True,
+    )
+    assert resultado["success"] and resultado["alterada"]
+    assert not resultado.get("preservada_sem_rebaixar")
+    assert "Olá deezer" in (_tags(caminho).get("lyrics_ttml") or [""])[0]
+    assert _tags(caminho)["lyrics_translation_kind_ttml"] == ["automatica"]
+    assert letra_embutida(caminho) == DEEZER_BILINGUE  # LRC intacto
+    origem_depois = real.origem_letra_registrada(caminho)
+    assert real.nivel_origem_registrada(origem_depois, "lrc", "embutida")[0] == 3
+    assert real.nivel_origem_registrada(origem_depois, "ttml", "embutida")[0] == 3
+
+    # COMMENT gerenciado do M4A pelo átomo nativo ©cmt.
+    pasta_comentario = tmp_path / "comentario"
+    pasta_comentario.mkdir()
+    caminho_comentario = _arquivo_m4a(
+        pasta_comentario,
+        letra=DEEZER_BILINGUE,
+        letra_origem=(
+            "Deezer · sincronizada · EN+PT · tradução automática · lrc/embutida; "
+            "Deezer · sincronizada · EN · ttml/embutida"
+        ),
+    )
+    escrita.gravar_valores(caminho_comentario, {"LYRICS_TTML": [ttml_mono]})
+    assert "tradução automática" in escrita.origem_do_comentario(caminho_comentario, "letra")
+    origem_comentario = real.origem_letra_registrada(caminho_comentario)
+    assert real.nivel_origem_registrada(origem_comentario, "ttml", "embutida") == (
+        5,
+        "Deezer",
+        False,
+    )
+
+
 def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
     from deezer_dl.biblioteca.local import _tags
 

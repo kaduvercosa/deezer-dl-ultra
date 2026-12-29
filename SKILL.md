@@ -162,7 +162,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   timestamp/campo LYRICS, COMMENT slot 07 fonte/tradução,
   ISRC/UPC, só sincronizadas, `--force` sobrescreve nível
   igual/melhor e nunca apaga/rebaixa existente sem provedor
-  válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente,
+  válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente;
+  origem/tipo resolvidos por formato (captura das tags antes de
+  limpar a cópia protege tradução só nas tags sem COMMENT, MP3
+  principal antes do plano `UNSYNCEDLYRICS` preservado, M4A
+  COMMENT pelo átomo `©cmt`, LRC bilíngue não eleva TTML
+  monolíngue -- tipo por formato com marcador `nenhuma`),
   direto/fila/retry/delegado/Atalho/`lyrics`, painel conciso
   `Deezer traduzido > provedor traduzido > Deezer sincronizada >
   outros > Google`.

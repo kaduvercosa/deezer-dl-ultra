@@ -1669,6 +1669,12 @@ def _buscar_e_gravar_uma_vez(
             return textos
 
         textos_antes = _textos_entregues(caminho_tmp)
+        # Origem/tipo das tags originais por destino, capturados
+        # ANTES de limpar a cópia: a cópia limpa chega ao núcleo sem
+        # letra nem LYRICS_SOURCE/LYRICS_BILINGUAL, e a comparação
+        # local de não-rebaixamento usa esta captura quando o
+        # COMMENT não identifica a tradução (devin PR #71).
+        origem_tags_original = origem_letra_registrada(caminho) if existia else ""
         limpar_lrc = bool(
             limpar_existente
             and settings.lyrics_format in ("lrc", "ambos")
@@ -1783,21 +1789,28 @@ def _buscar_e_gravar_uma_vez(
                 textos_atuais = _textos_entregues(caminho_tmp)
                 formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
                 valores_tipo: dict[str, list[str]] = {}
-                remover_tipo: list[str] = []
                 for formato in formatos:
                     chave_texto = "lyrics" if formato == "lrc" else "lyrics_ttml"
                     if not textos_atuais.get(chave_texto, "").strip():
+                        continue
+                    if limpar_existente and textos_atuais[chave_texto] == textos_antes.get(chave_texto, ""):
+                        # Formato restaurado/preservado da cópia não é
+                        # entrega nova: o tipo dele continua o antigo.
                         continue
                     campo_tipo = f"LYRICS_TRANSLATION_KIND_{formato.upper()}"
                     if resultado.get("bilingual"):
                         tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
                         valores_tipo[campo_tipo] = [tipo]
                     else:
-                        remover_tipo.append(campo_tipo)
-                if valores_tipo or remover_tipo:
+                        # Marcador monolíngue explícito por formato:
+                        # sem ele, o bilinguismo global do outro
+                        # formato elevaria este a tradução humana na
+                        # releitura pelas tags (devin PR #71).
+                        valores_tipo[campo_tipo] = ["nenhuma"]
+                if valores_tipo:
                     from deezer_dl.tags.escrita import gravar_valores
 
-                    gravar_valores(caminho_tmp, valores_tipo, removidas=remover_tipo)
+                    gravar_valores(caminho_tmp, valores_tipo)
             if (
                 sucesso
                 and exigir_sincronizada
@@ -1862,16 +1875,32 @@ def _buscar_e_gravar_uma_vez(
                 # Origem ORIGINAL da matriz (snapshot de quem chama):
                 # gravar uma combinação troca o COMMENT e a próxima
                 # não pode perder a barreira da saída ainda presente
-                # (devin PR #45, LRC+TTML embutidos).
-                existente = (
-                    nivel_origem_registrada(
-                        origem_registrada
-                        if origem_registrada is not None
-                        else origem_letra_registrada(caminho),
-                        settings.lyrics_format,
-                        settings.lyrics_location,
+                # (devin PR #45, LRC+TTML embutidos). A captura das
+                # tags originais (antes da limpeza da cópia) entra
+                # junto: COMMENT sem a origem/tradução não apaga a
+                # barreira da tradução humana só nas tags -- vale o
+                # melhor nível provado p/ esta combinação, com a
+                # prioridade Deezer e a exceção de provedor explícito
+                # abaixo intactas (devin PR #71).
+                niveis_existentes = [
+                    nivel
+                    for nivel in (
+                        nivel_origem_registrada(
+                            origem_registrada or "",
+                            settings.lyrics_format,
+                            settings.lyrics_location,
+                        ),
+                        nivel_origem_registrada(
+                            origem_tags_original,
+                            settings.lyrics_format,
+                            settings.lyrics_location,
+                        ),
                     )
-                    if presente
+                    if nivel is not None
+                ]
+                existente = (
+                    min(niveis_existentes, key=lambda nivel: nivel[0])
+                    if presente and niveis_existentes
                     else None
                 )
                 novo = nivel_letra(
@@ -2648,33 +2677,134 @@ def saidas_letra(settings: Settings, caminho: str) -> list[dict[str, Any]]:
 
 
 def origem_letra_registrada(caminho: str) -> str:
-    """Origem no COMMENT; recua para os campos de origem/bilinguismo."""
+    """Origem por formato/local: COMMENT, recuando p/ as tags.
+
+    O COMMENT gerenciado é a origem por combinação; formato
+    embutido presente sem parte no COMMENT (ou sem COMMENT) é
+    resolvido pelas tags daquele formato -- fonte, tipo de
+    tradução próprio (``LYRICS_TRANSLATION_KIND_LRC/TTML``,
+    inclusive o marcador monolíngue ``nenhuma``) e evidência do
+    próprio conteúdo. O sinal global ``LYRICS_BILINGUAL`` nunca
+    eleva o outro formato quando o tipo explícito de um formato
+    já o explica: LRC automático não transforma TTML sem tradução
+    em tradução humana (devin PR #71). Legado sem tipo por formato
+    mantém o bilinguismo global nos dois formatos.
+    """
     try:
+        import re
+
+        from deezer_dl.biblioteca.local import _tags, letra_embutida
         from deezer_dl.tags import escrita as tags_escrita
 
         origem = tags_escrita.origem_do_comentario(caminho, "letra")
-        from deezer_dl.biblioteca.local import _tags, letra_embutida
-
         tags = _tags(caminho)
+        fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
+        texto_lrc = letra_embutida(caminho)
+        texto_ttml = next((str(valor) for valor in tags.get("lyrics_ttml") or [] if str(valor).strip()), "")
+        textos = {"lrc": texto_lrc, "ttml": texto_ttml}
+        formatos = [formato for formato in ("lrc", "ttml") if textos[formato].strip()]
+        bilingue_global = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
+        automatica_fonte = any(
+            marca in fonte.casefold() for marca in ("google", "machine translation", "tradução automática")
+        )
+
+        def kind_bruto(formato: str) -> str:
+            valores = tags.get(f"lyrics_translation_kind_{formato}") or []
+            return str(next(iter(valores), "")).strip().lower()
 
         def tipo_para(formato: str) -> str:
-            valores = (tags.get(f"lyrics_translation_kind_{formato}") or []) if formato else []
-            tipo = str(next(iter(valores), "")).strip().lower()
+            tipo = kind_bruto(formato)
             if tipo in ("automatica", "automática", "automatic"):
                 return "automática"
             if tipo in ("humana", "human"):
                 return "humana"
             return ""
 
+        def marcador_monolingue(formato: str) -> bool:
+            return kind_bruto(formato) in (
+                "nenhuma",
+                "none",
+                "mono",
+                "monolingue",
+                "monolíngue",
+                "sem tradução",
+                "sem traducao",
+            )
+
+        def evidencia_bilingue(formato: str) -> str:
+            """Tipo provado pelo conteúdo embutido, "" sem prova."""
+            texto = textos.get(formato, "")
+            if formato == "ttml":
+                baixo = texto.lower()
+                if any(
+                    marca in baixo for marca in ("<ttm:translation", "x-translation", 'role="translation"')
+                ):
+                    if 'automaticallycreated="true"' in baixo.replace(" ", ""):
+                        return "automática"
+                    return "humana"
+                por_inicio: dict[str, set[str]] = {}
+                for inicio, linha in re.findall(r'begin="([^"]+)"[^>]*>([^<]+)', texto):
+                    if linha.strip():
+                        por_inicio.setdefault(inicio, set()).add(linha.strip())
+                if any(len(linhas) > 1 for linhas in por_inicio.values()):
+                    return "automática" if automatica_fonte else "humana"
+                return ""
+            por_tempo: dict[str, set[str]] = {}
+            for tempo, linha in re.findall(r"(?m)^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", texto):
+                if linha.strip():
+                    por_tempo.setdefault(tempo, set()).add(linha.strip())
+            if any(len(linhas) > 1 for linhas in por_tempo.values()):
+                return "automática" if automatica_fonte else "humana"
+            return ""
+
+        def parte_das_tags(formato: str) -> str:
+            """Parte ``formato/embutida`` resolvida só pelas tags."""
+            if formato not in formatos:
+                return ""
+            if not fonte and not kind_bruto(formato):
+                # Sem fonte nem tipo/marcador do formato, a letra
+                # pode ser manual: nenhuma origem é inventada.
+                return ""
+            outro = "ttml" if formato == "lrc" else "lrc"
+            outro_explicito = bool(kind_bruto(outro))
+            if tipo_para(formato):
+                traducao = f" · tradução {tipo_para(formato)}"
+            elif marcador_monolingue(formato):
+                traducao = ""
+            elif evidencia_bilingue(formato):
+                traducao = f" · tradução {evidencia_bilingue(formato)}"
+            elif bilingue_global and not outro_explicito:
+                # Legado: bilinguismo global sem tipo por formato
+                # vale p/ os formatos presentes (protege a tradução
+                # identificada só nas tags, devin PR #71).
+                traducao = " · tradução automática" if automatica_fonte else " · tradução humana"
+            else:
+                # Global explicado pelo outro formato (ou ausente):
+                # este formato é monolíngue -- TTML sem bloco de
+                # tradução e LRC sem intercalação não herdam o
+                # bilinguismo do irmão.
+                traducao = ""
+            return f"{fonte or 'provedor'} · sincronizada{traducao} · {formato}/embutida"
+
         if origem:
             partes = []
+            cobertos: set[tuple[str, str]] = set()
             for parte in origem.split("; "):
-                baixo = parte.lower()
-                formato, _local = _combo_da_origem(parte)
-                tipo_rotulo = tipo_para(formato)
-                bilingue = "+" in parte or any(
-                    marca in baixo for marca in ("bilingue", "bilingual", "tradução", "traducao")
-                )
+                texto_parte = parte.strip()
+                if not texto_parte:
+                    continue
+                baixo = texto_parte.lower()
+                formato, local = _combo_da_origem(texto_parte)
+                if formato or local:
+                    cobertos |= _combos_expandidos(formato or "ambos", local or "ambos")
+                else:
+                    cobertos |= _combos_expandidos("ambos", "ambos")
+                # Tipo do próprio formato (tag ou conteúdo embutido)
+                # completa parte sem tipo: automática nunca vira
+                # humana e tradução provada não fica monolíngue.
+                tipo_rotulo = ""
+                if formato and local in ("", "embutida"):
+                    tipo_rotulo = tipo_para(formato) or evidencia_bilingue(formato)
                 tem_tipo = any(
                     marca in baixo
                     for marca in (
@@ -2684,43 +2814,23 @@ def origem_letra_registrada(caminho: str) -> str:
                         "traducao automatica",
                     )
                 )
-                if tipo_rotulo and bilingue and not tem_tipo:
-                    prefixo, separador, sufixo = parte.rpartition(" · ")
+                if tipo_rotulo and not tem_tipo:
+                    prefixo, separador, sufixo = texto_parte.rpartition(" · ")
                     if separador and ("/" in sufixo or sufixo.lower() in ("embutida", "arquivo")):
-                        parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
+                        texto_parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
                     else:
-                        parte = f"{parte} · tradução {tipo_rotulo}"
-                partes.append(parte)
+                        texto_parte = f"{texto_parte} · tradução {tipo_rotulo}"
+                partes.append(texto_parte)
+            # Formato embutido presente fora do COMMENT entra pela
+            # resolução das tags, sem herdar a parte do irmão.
+            for formato in formatos:
+                if (formato, "embutida") not in cobertos:
+                    parte_tags = parte_das_tags(formato)
+                    if parte_tags:
+                        partes.append(parte_tags)
             return "; ".join(partes)
 
-        fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
-        if not fonte:
-            return ""
-        formatos = []
-        if letra_embutida(caminho).strip():
-            formatos.append("lrc")
-        if any(str(valor).strip() for valor in tags.get("lyrics_ttml") or []):
-            formatos.append("ttml")
-        if not formatos:
-            return ""
-
-        bilingue = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
-        fonte_normalizada = fonte.casefold()
-        automatica_fonte = any(
-            marca in fonte_normalizada for marca in ("google", "machine translation", "tradução automática")
-        )
-        return "; ".join(
-            f"{fonte} · sincronizada"
-            + (
-                " · tradução automática"
-                if tipo_para(formato) == "automática" or (not tipo_para(formato) and automatica_fonte)
-                else " · tradução humana"
-                if bilingue
-                else ""
-            )
-            + f" · {formato}/embutida"
-            for formato in formatos
-        )
+        return "; ".join(parte for formato in formatos if (parte := parte_das_tags(formato)))
     except Exception:
         return ""
 
@@ -2861,12 +2971,16 @@ def gravar_letra_nativa(
                         continue
                     if not force and not (sincronizada and not texto_sincronizado(existente, formato)):
                         continue
-                # Só o campo da letra: retag completo trocava tag
-                # editada à mão ao completar a letra do existente.
-                tags_escrita.gravar_valores(
-                    caminho,
-                    {"LYRICS": [texto]} if formato == "lrc" else {"LYRICS_TTML": [ttml]},
-                )
+                # Só o campo da letra (+ tipo do formato entregue:
+                # humana ou marcador monolíngue ``nenhuma``, p/ a
+                # releitura pelas tags não herdar o bilinguismo do
+                # outro formato): retag completo trocava tag editada
+                # à mão ao completar a letra do existente.
+                valores_nativa = {"LYRICS": [texto]} if formato == "lrc" else {"LYRICS_TTML": [ttml]}
+                valores_nativa[f"LYRICS_TRANSLATION_KIND_{formato.upper()}"] = [
+                    "humana" if bilingue else "nenhuma"
+                ]
+                tags_escrita.gravar_valores(caminho, valores_nativa)
                 gravou = True
     if not gravou:
         if descartada:
