@@ -2,6 +2,31 @@
 
 ## Em desenvolvimento
 
+- Sonda fase 3, fatia C -- multi_tags convertendo o existente
+  (sem lançamento): completar o arquivo existente agora completa e
+  converte todos os campos multi (artista, artista do álbum,
+  gênero, compositor, letrista, produtor, mixagem, engenharia,
+  arranjo e regente), não só o gênero -- ligado uma tag por valor,
+  desligado todos separados por vírgula numa tag, nunca só o
+  principal. União com o presente (extra e grafia preservados,
+  dedup sem repetir por caixa), nome com vírgula do catálogo
+  intacto (Tyler, The Creator não parte, nem juntado com o feat),
+  conjunto igual em formato errado converte, campo presente sem
+  catálogo só reformata (`;` separa, lista junta quando desligado,
+  vírgula ambígua intacta), catálogo vazio nunca apaga, toggle
+  `no_*_tag` remove sem reformatar e segunda passada sem diff.
+  Representação velha ao lado da canônica (TEXT/TPE3 e TXXX em
+  outra caixa no MP3, freeform em outra caixa no M4A) é lida na
+  união e sai ao gravar -- inclusive duplicada com valor igual --,
+  sem campo faltante eterno e sem apagar nota livre de COMMENT;
+  gênero extra adjacente separa tudo e nome local com fragmento do
+  catálogo (`Smith, John`) não parte (devin); leitura local
+  do M4A enxerga o COMPOSER do átomo `©wrt`. Retroativo local
+  offline converte os créditos também (Vorbis, TXXX/TEXT/TPE3 no
+  MP3, freeform no M4A), split só por `;` sem catálogo. Gravar de
+  catálogo (substituição do retag) sem mudança de desenho. Testes
+  em `tests/unit/test_sonda_fase3_fatia_c.py` (FLAC/MP3/M4A).
+
 - Sonda fase 3, fatia B -- renomeado por ID e variante completa
   (sem lançamento): arquivo renomeado à mão na pasta do plano
   com o `DEEZER_ID` certo não duplica mais o download (álbum,
