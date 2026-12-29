@@ -314,3 +314,16 @@ def test_preparo_avulsa_hires_na_variante_etiquetada(tmp_path):
     assert origem == "Apple" and booklet.endswith("Tracklist.txt")
     assert os.path.isfile(os.path.join(variante, "cover.jpg"))
     assert not os.path.exists(str(tmp_path / "Disco"))
+
+
+def test_playlist_sync_nao_sobrescreve_cover_personalizado(tmp_path):
+    """Devin PR #57: capa Apple de faixa nova não troca capa da playlist."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path, "playlist")
+    os.makedirs(plano.pasta)
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    with open(destino, "wb") as fh:
+        fh.write(b"personalizada")
+    resultado = dl.ResultadoItem(faixa=plano.faixas[0], caminho=plano.destinos[0])
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"apple-album", sentinela=False)
+    assert open(destino, "rb").read() == b"personalizada"

@@ -2966,7 +2966,7 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     return dados
 
 
-def _gravar_cover_jpg(pasta: str, capa: bytes, origem_capa: str) -> str:
+def _gravar_cover_jpg(pasta: str, capa: bytes, origem_capa: str, *, substituir: bool = True) -> str:
     """Grava/substitui ``cover.jpg`` atomicamente; devolve origem.
 
     Apple provada substitui capa diferente; fallback Deezer nunca
@@ -2981,7 +2981,7 @@ def _gravar_cover_jpg(pasta: str, capa: bytes, origem_capa: str) -> str:
                 existente = fh.read()
         if existente == capa:
             return origem_capa or "Deezer"
-        if existente and not (origem_capa or "").lower().startswith("apple"):
+        if existente and (not substituir or not (origem_capa or "").lower().startswith("apple")):
             return ""
         os.makedirs(pasta, exist_ok=True)
         from ultra_core.auxiliares.arquivos import atomic_writer
@@ -3208,7 +3208,7 @@ def gravar_capa_e_sentinela(
         # chegou depois do preparo substitui a antiga; fallback
         # Deezer não rebaixa (devin PR #57).
         _origem_fecho = next((o for _b, o in plano.capas.values() if o), "")
-        _gravar_cover_jpg(plano.pasta, capa_salva, _origem_fecho)
+        _gravar_cover_jpg(plano.pasta, capa_salva, _origem_fecho, substituir=plano.tipo_destino == "album")
     _remover_provisorio_de_escopo_menor(settings, plano)
     _gerar_booklet(settings, plano, resultados)
     _corrigir_qualidade_booklet(plano, resultados)
