@@ -245,3 +245,47 @@ def test_falhas_de_abertura_varredura_e_remocao(tmp_path, monkeypatch):
         apagar_arvore(str(pasta))
     assert not (pasta / "outra.bin").exists()
     assert (pasta / "faixa.bin").exists()
+
+
+def test_no_ios_nao_lista_por_descritor(tmp_path, monkeypatch):
+    # a-Shell: scandir(fd) em thread nunca retorna.
+    monkeypatch.setattr(arquivos, "eh_ios", lambda: True)
+    scandir_real = os.scandir
+    listdir_real = os.listdir
+
+    def so_caminho(real):
+        def listar(alvo="."):
+            assert not isinstance(alvo, int), "listagem por descritor no iOS"
+            return real(alvo)
+
+        return listar
+
+    monkeypatch.setattr(arquivos.os, "scandir", so_caminho(scandir_real))
+    monkeypatch.setattr(arquivos.os, "listdir", so_caminho(listdir_real))
+    pasta = tmp_path / "tmp-letra"
+    (pasta / "sub").mkdir(parents=True)
+    (pasta / "sub" / "faixa.lrc").write_text("oi", encoding="utf-8")
+    apagar_arvore(str(pasta))
+    monkeypatch.undo()
+    assert not pasta.exists()
+
+
+def test_tracklist_nao_nasce_para_faixa_avulsa(tmp_path):
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads.downloader import PlanoLote, preparar_album
+
+    faixa = Faixa(id="1", titulo="T1", artista="A", album="Al", album_id="9", numero=1)
+    settings = Settings(directory=str(tmp_path))
+    avulsa = tmp_path / "avulsa"
+    plano = PlanoLote(faixas=[faixa], pasta=str(avulsa), album_completo=False, faixa_avulsa=True)
+    assert preparar_album(settings, plano) == ("", "")
+    assert not list(avulsa.glob("*Tracklist*"))
+    # Single ou álbum reduzido a uma faixa por filtro continua ganhando.
+    inteiro = PlanoLote(
+        faixas=[faixa],
+        pasta=str(tmp_path / "single"),
+        album_completo=False,
+        destinos={0: str(tmp_path / "single" / "01. T1.flac")},
+    )
+    assert preparar_album(settings, inteiro)[1].endswith("Tracklist.txt")

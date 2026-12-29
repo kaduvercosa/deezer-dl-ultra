@@ -273,14 +273,14 @@ def test_prefetch_busca_upgrade_e_nao_busca_bilingue_pronta(tmp_path, monkeypatc
     def criar_motor_fake(settings, cliente=None):
         return object(), None
 
-    def prebuscar_fake(settings, faixa, **kw):
+    async def prebuscar_fake(settings, faixa, **kw):
         buscas.append(faixa.id)
         if kw.get("terminou") is not None:
             kw["terminou"].set()
         return {"tipo": "entrega", "faixa": faixa.id}
 
     monkeypatch.setattr(real, "criar_motor", criar_motor_fake)
-    monkeypatch.setattr(real, "prebuscar_letra", prebuscar_fake)
+    monkeypatch.setattr(real, "prebuscar_letra_async", prebuscar_fake)
     monkeypatch.setattr(real, "fechar_motor", lambda motor, sessao=None: None)
     monkeypatch.setattr(
         downloader,

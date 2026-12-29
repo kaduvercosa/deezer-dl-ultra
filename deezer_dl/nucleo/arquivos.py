@@ -14,6 +14,10 @@ a-Shell, Linux, macOS), cada pasta é aberta uma vez com
 resolver caminho de novo; troca por symlink faz a abertura falhar
 em vez de seguir o link. Sem ``dir_fd`` (Windows), vale a varredura
 por caminho, conferindo ``lstat`` de cada entrada antes de descer.
+
+No a-Shell/iOS vale sempre a varredura por caminho: listar pasta por
+descritor (``os.scandir(fd)``) numa thread nunca retorna (registro do
+``faulthandler`` no aparelho, 2026-12-29).
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable
+
+from deezer_dl.configuracao.paths import eh_ios
 
 __all__ = ["apagar_arvore"]
 
@@ -45,7 +51,7 @@ def apagar_arvore(caminho: str, *, ignorar_erros: bool = False) -> None:
         if not erros:
             erros.append(erro)
 
-    if _COM_DIR_FD:
+    if _COM_DIR_FD and not eh_ios():
         _apagar_com_descritores(caminho, registrar)
     else:
         _apagar_por_caminho(caminho, registrar)
@@ -133,7 +139,7 @@ def _listar(fd: int, registrar: Callable[[OSError], None]) -> list[str]:
 
 
 def _apagar_por_caminho(caminho: str, registrar: Callable[[OSError], None]) -> None:
-    """Reserva sem ``dir_fd`` (Windows): lstat de cada entrada."""
+    """Reserva por caminho (Windows e a-Shell/iOS): lstat de cada entrada."""
     pilha: list[tuple[str, bool]] = [(caminho, False)]
     while pilha:
         atual, varrido = pilha.pop()
@@ -155,8 +161,7 @@ def _apagar_por_caminho(caminho: str, registrar: Callable[[OSError], None]) -> N
                 registrar(erro)
             continue
         try:
-            with os.scandir(atual) as varredura:
-                filhos = [filho.path for filho in varredura]
+            filhos = [os.path.join(atual, nome) for nome in os.listdir(atual)]
         except OSError as erro:
             registrar(erro)
             pilha.append((atual, True))

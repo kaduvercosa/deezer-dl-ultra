@@ -9,6 +9,7 @@ leva, nome artista-título com explícito, sem caminho nem ``[+]``.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import re
 
 from deezer_dl import cli
@@ -374,7 +375,7 @@ def test_isrc_upc_passam_ao_motor_na_prebusca():
         numero=3,
         duracao_segundos=200,
     )
-    resultado = servico.prebuscar_letra(Settings(), faixa, engine=MotorFake())
+    resultado = asyncio.run(servico.prebuscar_letra_async(Settings(), faixa, engine=MotorFake()))
     assert resultado is not None, capturado
     assert capturado["isrc"] == "BRXXX2600001"
     assert capturado["upc"] == "123456789012"

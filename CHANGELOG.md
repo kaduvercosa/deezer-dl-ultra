@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Corrigido o travamento no a-Shell depois do áudio: a limpeza da
+  pasta temporária da letra ficava presa em ``os.scandir(fd)``. No
+  iOS a limpeza passa a listar por caminho.
+- Faixa baixada sozinha não cria mais ``Tracklist.txt``.
+
+- Pré-busca de letra orquestrada no asyncio, como nos irmãos: a
+  consulta usa direto o pool limitado ``letras`` (sem fio extra por
+  faixa), com o mesmo teto e abandono; o prazo conta a partir do
+  início da consulta. Provedores, prioridades e saídas não mudam.
+
 - Removido o rótulo `Máx. no catálogo` dos painéis inicial e de
   retry; a qualidade pedida permanece visível e a qualidade real
   continua no resultado após o download.
