@@ -2,6 +2,29 @@
 
 ## Em desenvolvimento
 
+- Sonda fase 3, fatia B -- renomeado por ID e variante completa
+  (sem lançamento): arquivo renomeado à mão na pasta do plano
+  com o `DEEZER_ID` certo não duplica mais o download (álbum,
+  avulsa, playlist, multidisco CD 02 e destino salvo de retry
+  inexistente, com M3U atualizado): nome esperado existente
+  vence, depois a varredura por ID com cache preguiçoso (só
+  quando o nome não resolve, custo no a-Shell) e só então nome
+  livre; homônimo de outra faixa não esconde o renomeado,
+  prévia/MP3 de fallback renomeado não satisfaz pedido
+  completo/`--no-fallback`, `--force` adota o renomeado como
+  alvo e repetida na playlist não reusa o mesmo arquivo. Álbum
+  inteiro já entregue numa variante etiquetada (`[FLAC 24／96]`
+  e afins) é adotado inteiro em qualquer qualidade (q0/q1/q2/
+  q3, sem gate Hi-Res; `reutilizavel` decide `--no-fallback`):
+  destinos e pasta do plano na variante, base sem etiqueta nem
+  criada, capa/booklet/sentinela junto dos áudios; parcial
+  mantém o fluxo atual (devin #41, não divide o álbum), várias
+  variantes completas desempatam por mais áudios e depois nome
+  sem misturar, variante completa vence base parcial, base
+  completa mantém o fluxo atual, `--force` sobrescreve dentro
+  da variante e renomear etiqueta pela qualidade real segue só
+  Hi-Res. Testes em `tests/unit/test_sonda_fase3_fatia_b.py`.
+
 - Sonda fase 3, fatia A -- design restante igual ao qobuz (sem
   lançamento): terminal/vista únicos (`padrao` + `configure` uma
   vez por comando; accent/densidade/layout/quiet persistem do

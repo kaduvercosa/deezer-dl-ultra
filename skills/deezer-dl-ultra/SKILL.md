@@ -105,7 +105,12 @@ instalado conhece.
 - **Origem e homônimos**: `DEEZER_ID` nas tags é a identidade; destino é
   reservado por faixa antes do lote e existente de outro ID nunca é pulado
   nem retagado. Sentinela guarda contexto, posição e nome para o `retry`
-  retomar na pasta e no modo originais.
+  retomar na pasta e no modo originais. Renomeado à mão na pasta do plano
+  não duplica (esperado > varredura por ID com cache preguiçoso > nome
+  livre; retry inexistente idem, com M3U); álbum inteiro já numa variante
+  etiquetada é adotado inteiro (destinos + pasta) em qualquer qualidade,
+  parcial nunca divide o álbum (devin #41) e renomear etiqueta segue só
+  Hi-Res. Testes: `tests/unit/test_sonda_fase3_fatia_b.py`.
 
 ## Validar
 

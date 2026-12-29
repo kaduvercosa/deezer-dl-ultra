@@ -1020,7 +1020,14 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     Sem reserva, duas faixas homônimas em paralelo encontram o destino
     vazio e a última gravação substitui a primeira. Destino já posto
     no plano (retry) é revalidado: se outra faixa ocupou o caminho
-    salvo, reserva nome livre e atualiza a ordem do M3U.
+    salvo, reserva nome livre e atualiza a ordem do M3U. Arquivo
+    renomeado à mão na pasta do plano continua sendo a entrega: o
+    nome esperado existente vence, depois a varredura por
+    ``DEEZER_ID`` (cache preguiçoso, só quando o nome não resolve --
+    custo no a-Shell) e só então o nome livre. Álbum inteiro já
+    entregue numa variante etiquetada é adotado inteiro (destinos e
+    pasta do plano na variante), em qualquer qualidade; variante
+    parcial não adota (devin PR #41: não dividir o álbum).
     """
     usados: set[str] = set()
     ext = _extensao_padrao(settings)
@@ -1032,9 +1039,11 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
         not settings.preview
         and plano.tipo_destino == "album"
         and "{quality_tag}" in settings.folder_format
-        # Álbum inteiro fora do Hi-Res não consolida variante:
-        # reaproveitar 1 faixa etiquetada dividia o álbum entre
-        # pastas (devin PR #41). Avulsa e Hi-Res seguem.
+        # Álbum inteiro fora do Hi-Res não consolida variante
+        # parcial faixa a faixa: reaproveitar 1 faixa etiquetada
+        # dividia o álbum entre pastas (devin PR #41). Variante com
+        # o álbum inteiro é adotada no pré-passe abaixo, em
+        # qualquer qualidade; avulsa e Hi-Res seguem por faixa.
         and (_elegivel_etiqueta_real(settings, plano) or not plano.album_completo)
     )
 
@@ -1043,9 +1052,164 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
         # (identidade por DEEZER_ID continua conferida à parte).
         return True if plano.forcar else _reutilizavel(settings, caminho)
 
+    def subpasta_disco_de(faixa: Faixa) -> str:
+        if (faixa.total_discos or 1) > 1 and not settings.multiple_disc_one_dir:
+            # Álbum multidisco: subpasta por disco (prefixo do config),
+            # igual aos irmãos; multiple_disc_one_dir junta tudo.
+            prefixo = settings.multiple_disc_prefix.format(disc_number=faixa.disco or 1)
+            return _limpar_nome(prefixo)
+        return ""
+
+    # Varredura por DEEZER_ID com cache preguiçoso por pasta: só
+    # varre quando o nome esperado não resolveu (a-Shell), e a
+    # mesma varredura serve pasta do plano, variantes e legadas.
+    ids_cache: dict[str, dict[str, str]] = {}
+
+    def ids_da_pasta(pasta: str) -> dict[str, str]:
+        if pasta not in ids_cache:
+            ids_cache[pasta] = {
+                faixa_id: os.path.join(pasta, relativo)
+                for faixa_id, relativo in _existentes_por_id(pasta).items()
+            }
+        return ids_cache[pasta]
+
+    def achado_por_id(pasta: str, faixa: Faixa, ocupados: set[str]) -> str:
+        """Renomeado à mão com o DEEZER_ID desta faixa, ou ``""``."""
+        achado = ids_da_pasta(pasta).get(faixa.id, "")
+        if (
+            achado
+            and os.path.isfile(achado)
+            and reutilizavel(achado)
+            and _chave_caminho(achado) not in ocupados
+        ):
+            return achado
+        return ""
+
+    def esperado_na_raiz(raiz: str, faixa: Faixa, ocupados: set[str], *, exigir_id: bool) -> str:
+        """Nome esperado existente sob a raiz (disco incluso), ou ``""``.
+
+        Fora da pasta do plano (variante/legada) só vale com o
+        DEEZER_ID provado na tag; na pasta do plano, homônimo sem
+        ID continua valendo, como sempre.
+        """
+        subpasta = subpasta_disco_de(faixa)
+        pasta = os.path.join(raiz, subpasta) if subpasta else raiz
+        nome = nome_arquivo(settings, faixa)
+        for candidato in (nome, f"{nome} [{faixa.id}]"):
+            achado = _existente(pasta, candidato, faixa.id, reutilizavel=reutilizavel)
+            if (
+                achado
+                and (not exigir_id or id_da_tag(achado) == faixa.id)
+                and _chave_caminho(achado) not in ocupados
+            ):
+                return achado
+        return ""
+
+    def colecao_completa(raiz: str, *, exigir_id: bool) -> dict[int, str] | None:
+        """Destinos se TODAS as faixas já moram reutilizáveis na raiz.
+
+        Nome esperado primeiro, renomeado por DEEZER_ID depois;
+        qualquer falta, prévia/MP3 que não satisfaz o pedido
+        (``reutilizavel`` decide, ``--no-fallback`` incluso) ou
+        colisão de caminho devolve ``None`` -- nunca mistura
+        pastas nem reusa o mesmo arquivo p/ duas faixas.
+        """
+        ocupados: set[str] = set()
+        destinos: dict[int, str] = {}
+        for indice, faixa in enumerate(plano.faixas):
+            caminho = esperado_na_raiz(raiz, faixa, ocupados, exigir_id=exigir_id) or achado_por_id(
+                raiz, faixa, ocupados
+            )
+            if not caminho:
+                return None
+            destinos[indice] = caminho
+            ocupados.add(_chave_caminho(caminho))
+        return destinos
+
+    def esperado_existente(caminho: str, faixa: Faixa) -> bool:
+        """O destino reservado é um arquivo existente desta faixa?"""
+        return os.path.isfile(caminho) and id_da_tag(caminho) in ("", faixa.id) and reutilizavel(caminho)
+
+    def destino_na_pasta_do_plano(faixa: Faixa, pasta_faixa: str, ocupados: set[str]) -> str:
+        """Nome esperado existente > renomeado por ID > nome livre.
+
+        Sem a varredura, arquivo renomeado à mão com o DEEZER_ID
+        certo na pasta do plano (álbum, avulsa, playlist, CD 02)
+        duplicava o download ao lado dele; homônimo de outra
+        faixa no nome esperado não esconde o renomeado certo, e
+        prévia/MP3 de fallback renomeado não satisfaz o pedido
+        completo (``reutilizavel``; com ``--force`` o renomeado é
+        o alvo a sobrescrever). Repetida não reusa arquivo já
+        reservado no lote (``ocupados``).
+        """
+        destino = _destino_livre(
+            pasta_faixa,
+            nome_arquivo(settings, faixa),
+            faixa.id,
+            ocupados,
+            extensao=ext,
+            reutilizavel=reutilizavel,
+        )
+        if esperado_existente(destino, faixa):
+            return destino
+        return achado_por_id(plano.pasta, faixa, ocupados) or destino
+
+    def _audios(variante: str) -> int:
+        return sum(
+            1
+            for _raiz, _pastas, arquivos in os.walk(variante)
+            for nome in arquivos
+            if nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+        )
+
+    # Pré-passe: álbum inteiro já entregue numa variante
+    # etiquetada ([FLAC 24／96] e afins) é adotado inteiro em
+    # qualquer qualidade -- repetir em q2/q0/q1 criava a pasta
+    # sem etiqueta e duplicava o álbum (só avulsa q2 e álbum q3
+    # reconheciam). Só adota com TODAS as faixas reutilizáveis
+    # na mesma variante (parcial mantém o fluxo atual, devin
+    # PR #41) e nunca mistura variantes: várias completas,
+    # desempate determinístico por mais áudios e depois nome.
+    # Destinos e pasta do plano vão p/ a variante (espelho da
+    # legada ()): capa/booklet/sentinela/preparo moram junto dos
+    # áudios, inclusive multidisco. Renomear a etiqueta pela
+    # qualidade real segue só Hi-Res (_pasta_qualidade_real).
+    # Base (ou legada ()) já completa mantém o fluxo atual: fora
+    # do Hi-Res a base vence a variante, no Hi-Res a consolidação
+    # faixa a faixa de sempre decide. Destino já posto (retry)
+    # nunca é desviado p/ variante.
+    if (
+        plano.album_completo
+        and not settings.preview
+        and plano.tipo_destino == "album"
+        and "{quality_tag}" in settings.folder_format
+        and plano.faixas
+        and not plano.destinos
+    ):
+        variantes = _pastas_variantes_etiqueta(settings, plano.pasta, plano.faixas[0], excluir_preview=True)
+        completas = [
+            (variante, destinos_variante)
+            for variante in variantes
+            if (destinos_variante := colecao_completa(variante, exigir_id=True)) is not None
+        ]
+        if completas and colecao_completa(plano.pasta, exigir_id=False) is None:
+            legadas_completas = any(
+                colecao_completa(legada, exigir_id=True) is not None
+                for legada in _pastas_legadas_ano_vazio(
+                    settings, plano.pasta, plano.faixas[0], excluir_preview=True
+                )
+            )
+            if not legadas_completas:
+                variante, destinos_variante = min(
+                    completas,
+                    key=lambda item: (-_audios(item[0]), os.path.basename(item[0]), item[0]),
+                )
+                plano.destinos.update(destinos_variante)
+                plano.pasta = variante
+                return plano.destinos
+
     variantes_cache: dict[tuple[str, str, object], list[str]] = {}
     legadas_vistas: list[str] = []
-    ids_etiquetados_cache: dict[tuple[str, str, object], dict[str, str]] = {}
     for indice, faixa in enumerate(plano.faixas):
         destino = plano.destinos.get(indice, "")
         if destino:
@@ -1053,17 +1217,30 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             # Destino salvo ocupado por prévia/MP3 de fallback que não
             # satisfaz o pedido também não é reutilizado.
             nao_satisfaz = os.path.isfile(destino) and not reutilizavel(destino)
-            if not ocupado_outra and not nao_satisfaz and _chave_caminho(destino) not in usados:
+            if (
+                os.path.isfile(destino)
+                and not ocupado_outra
+                and not nao_satisfaz
+                and _chave_caminho(destino) not in usados
+            ):
                 usados.add(_chave_caminho(destino))
                 continue
-            novo = _destino_livre(
-                plano.pasta,
-                nome_arquivo(settings, faixa),
-                faixa.id,
-                usados,
-                extensao=ext,
-                reutilizavel=reutilizavel,
-            )
+            subpasta_salva = subpasta_disco_de(faixa)
+            pasta_salva = os.path.join(plano.pasta, subpasta_salva) if subpasta_salva else plano.pasta
+            if not os.path.isfile(destino) and _chave_caminho(destino) not in usados:
+                # Destino salvo inexistente pode ser renomeação à
+                # mão: nome esperado existente > renomeado por
+                # DEEZER_ID na pasta da sentinela (CD 02 incluso);
+                # sem achado, o nome salvo é o destino do retry.
+                achado = destino_na_pasta_do_plano(faixa, pasta_salva, usados)
+                if not esperado_existente(achado, faixa):
+                    usados.add(_chave_caminho(destino))
+                    continue
+                novo = achado
+            else:
+                # Ocupado por outra faixa, não satisfaz o pedido ou
+                # já reservado no lote: esperado > renomeado > livre.
+                novo = destino_na_pasta_do_plano(faixa, pasta_salva, usados)
             antigos = {os.path.basename(destino), os.path.relpath(destino, plano.pasta)}
             plano.m3u_ordem = [
                 os.path.relpath(novo, plano.pasta) if nome in antigos else nome for nome in plano.m3u_ordem
@@ -1071,14 +1248,8 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             plano.destinos[indice] = novo
             usados.add(_chave_caminho(novo))
             continue
-        pasta_faixa = plano.pasta
-        subpasta_disco = ""
-        if (faixa.total_discos or 1) > 1 and not settings.multiple_disc_one_dir:
-            # Álbum multidisco: subpasta por disco (prefixo do config),
-            # igual aos irmãos; multiple_disc_one_dir junta tudo.
-            prefixo = settings.multiple_disc_prefix.format(disc_number=faixa.disco or 1)
-            subpasta_disco = _limpar_nome(prefixo)
-            pasta_faixa = os.path.join(plano.pasta, subpasta_disco)
+        subpasta_disco = subpasta_disco_de(faixa)
+        pasta_faixa = os.path.join(plano.pasta, subpasta_disco) if subpasta_disco else plano.pasta
         destino = ""
         if elegivel:
             # Entrega anterior já etiquetada é o destino final:
@@ -1096,46 +1267,33 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 # Nome esperado não achou: varre a variante por
                 # DEEZER_ID (arquivo renomeado à mão continua sendo
                 # a entrega anterior, não motivo p/ outra cópia).
-                if chave_album not in ids_etiquetados_cache:
-                    ids: dict[str, str] = {}
-                    for variante in variantes_cache[chave_album]:
-                        for faixa_id, relativo in _existentes_por_id(variante).items():
-                            caminho_id = os.path.join(variante, relativo)
-                            if reutilizavel(caminho_id):
-                                ids.setdefault(faixa_id, caminho_id)
-                    ids_etiquetados_cache[chave_album] = ids
-                achado = ids_etiquetados_cache[chave_album].get(faixa.id, "")
-                if (
-                    achado
-                    and os.path.isfile(achado)
-                    and reutilizavel(achado)
-                    and _chave_caminho(achado) not in usados
-                ):
-                    destino = achado
+                for variante in variantes_cache[chave_album]:
+                    destino = achado_por_id(variante, faixa, usados)
+                    if destino:
+                        break
             if not destino and not plano.album_completo and variantes_cache[chave_album]:
                 # Faixa avulsa que falta no álbum já etiquetado entra
                 # na pasta dele (a com mais áudios, se houver várias),
-                # não numa pasta nova com a etiqueta só dela.
-                def _audios(variante: str) -> int:
-                    return sum(
-                        1
-                        for _raiz, _pastas, arquivos in os.walk(variante)
-                        for nome in arquivos
-                        if nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+                # não numa pasta nova com a etiqueta só dela -- mas
+                # existente na pasta do plano (nome esperado ou
+                # renomeado por DEEZER_ID) vence: entrar na variante
+                # duplicaria a faixa que já mora na base.
+                destino_base = destino_na_pasta_do_plano(faixa, pasta_faixa, usados)
+                if esperado_existente(destino_base, faixa):
+                    destino = destino_base
+                else:
+                    variante_album = max(variantes_cache[chave_album], key=_audios)
+                    pasta_variante = (
+                        os.path.join(variante_album, subpasta_disco) if subpasta_disco else variante_album
                     )
-
-                variante_album = max(variantes_cache[chave_album], key=_audios)
-                pasta_variante = (
-                    os.path.join(variante_album, subpasta_disco) if subpasta_disco else variante_album
-                )
-                destino = _destino_livre(
-                    pasta_variante,
-                    nome_arquivo(settings, faixa),
-                    faixa.id,
-                    usados,
-                    extensao=ext,
-                    reutilizavel=reutilizavel,
-                )
+                    destino = _destino_livre(
+                        pasta_variante,
+                        nome_arquivo(settings, faixa),
+                        faixa.id,
+                        usados,
+                        extensao=ext,
+                        reutilizavel=reutilizavel,
+                    )
         if not destino and plano.tipo_destino == "album":
             # Entrega antiga em pasta com () de ano vazio é a mesma
             # faixa (DEEZER_ID prova): reconhecer, não duplicar.
@@ -1147,25 +1305,11 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 destino = _existente_etiquetado(settings, faixa, subpasta_disco, usados, legadas)
             if not destino and legadas:
                 for legada in legadas:
-                    achado_id = _existentes_por_id(legada).get(faixa.id, "")
-                    caminho_id = os.path.join(legada, achado_id) if achado_id else ""
-                    if (
-                        caminho_id
-                        and os.path.isfile(caminho_id)
-                        and reutilizavel(caminho_id)
-                        and _chave_caminho(caminho_id) not in usados
-                    ):
-                        destino = caminho_id
+                    destino = achado_por_id(legada, faixa, usados)
+                    if destino:
                         break
         if not destino:
-            destino = _destino_livre(
-                pasta_faixa,
-                nome_arquivo(settings, faixa),
-                faixa.id,
-                usados,
-                extensao=ext,
-                reutilizavel=reutilizavel,
-            )
+            destino = destino_na_pasta_do_plano(faixa, pasta_faixa, usados)
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
     # Entrega inteira reaproveitada numa pasta legada (): capa e

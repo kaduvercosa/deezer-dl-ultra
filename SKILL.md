@@ -431,3 +431,26 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   e resumo só título/agrupado (ver desenho acima); testes em
   `tests/unit/test_sonda_fase3_design.py`. Aparelho pendente:
   Pull no Working Copy, reabrir a-Shell.
+- 2026-12-28: sonda fase 3, fatia B (sem publicar), em
+  `reservar_destinos`: renomeado à mão na pasta do plano com
+  `DEEZER_ID` certo não duplica (álbum/avulsa/playlist/CD 02/
+  retry com destino salvo inexistente + M3U) -- esperado
+  existente > varredura por ID com cache preguiçoso por pasta
+  (só quando o nome não resolve) > nome livre, validando
+  `reutilizavel`/`usados`/`isfile` como no ramo variante;
+  prévia/MP3 `--no-fallback` renomeado não satisfaz, `--force`
+  adota como alvo, repetida não reusa, esperado vence renomeado
+  e homônimo de outra faixa não esconde o certo. Pré-passe de
+  álbum inteiro não-prévia em qualquer qualidade (sem gate
+  Hi-Res): variante etiquetada (`excluir_preview=True`) só
+  adota com TODAS as faixas reutilizáveis na mesma variante
+  (esperado com ID provado + renomeado pelo mesmo cache, sem
+  colisão), destinos e `plano.pasta` na variante (espelho da
+  legada ()), parcial mantém devin #41, várias completas
+  desempatam mais áudios/depois nome sem misturar, completa
+  vence base parcial, base/legada completa mantém fluxo atual,
+  `--force` sobrescreve dentro da variante e gate de renomear
+  etiqueta (`_pasta_qualidade_real`) segue só q3. Testes em
+  `tests/unit/test_sonda_fase3_fatia_b.py`. Aparelho pendente:
+  Pull no Working Copy, reabrir a-Shell, repetir álbum já em
+  `[FLAC 24／96]` em q2 e faixa renomeada à mão.
