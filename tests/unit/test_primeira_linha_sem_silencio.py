@@ -133,6 +133,7 @@ def test_ep_s_segue_com_a_tua_vida_barra_e_etapa_na_largada(tmp_path, monkeypatc
     plano = _plano_ep_s(tmp_path)
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     cli._bloco_emitido = False
+    cli._ultimo_branco_final = False
     cli._emitir_painel(
         settings,
         Referencia(tipo="album", id="ep1"),
@@ -186,6 +187,7 @@ def test_multi_painel_sem_branco_duplo(tmp_path, capsys):
     settings = Settings(directory=str(tmp_path), check_storage=False)
     plano = _plano_ep_s(tmp_path)
     cli._bloco_emitido = False
+    cli._ultimo_branco_final = False
     for _ in range(2):
         cli._emitir_painel(
             settings,
