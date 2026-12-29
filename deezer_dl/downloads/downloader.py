@@ -48,6 +48,14 @@ from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.constants import QUALITY_NAMES
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.capa import chave_capa
+from deezer_dl.downloads.pipeline import (
+    AdaptiveLimiter,
+    PipelineHandoff,
+    avisar_audio_baixado,
+    current_handoff,
+    post_limit,
+    reportar_throttle,
+)
 from deezer_dl.downloads.qualidade import (
     QUALIDADE_HIRES,
     assinatura_audio,
@@ -1692,19 +1700,37 @@ def _completar_letra(
     return origem
 
 
+def _reportar_throttle_download(exc: BaseException) -> None:
+    """429/stall/timeout de rede corta o adaptativo (AIMD)."""
+    texto = f"{type(exc).__name__} {exc}".lower()
+    if any(m in texto for m in ("429", "timeout", "timed out", "stall", "sem dados", "rate")):
+        reportar_throttle("limite do servidor ou rede instável")
+
+
 def trabalhadores_efetivos(settings: Settings, total: int) -> int:
     """Workers do lote: ``max_workers``, ou adaptativo ao tamanho.
 
-    Adaptativo (``--adaptive-workers``): ``ceil(sqrt(total))`` limitado
-    a ``max_workers`` e ao próprio lote -- lote pequeno não abre rajada
-    de conexões, lote grande usa o teto configurado.
+    Adaptativo (``--adaptive-workers``): teto ``max_workers`` com
+    limiter AIMD começando em ``ceil(sqrt(total))``, subindo com
+    sucesso e cortando em throttle (429/stall/timeout).
     """
     teto = max(1, int(settings.max_workers))
     if total <= 0:
         return teto
     if not settings.adaptive_workers:
         return min(teto, total)
-    return max(1, min(teto, total, math.ceil(math.sqrt(total))))
+    # Adaptativo AIMD: teto é o configurado; o limiter começa em
+    # ceil(sqrt(total)) e reage a sucesso/throttle durante o lote.
+    return min(teto, total)
+
+
+def trabalhadores_iniciais(settings: Settings, total: int) -> int:
+    """Workers na largada (rótulo do painel): adaptativo começa
+    em ``ceil(sqrt(total))`` e sobe até o teto; fixo é o efetivo."""
+    efetivos = trabalhadores_efetivos(settings, total)
+    if not settings.adaptive_workers or total <= 0:
+        return efetivos
+    return max(1, min(efetivos, math.ceil(math.sqrt(total))))
 
 
 def _aviso_entrega(
@@ -2558,6 +2584,7 @@ def baixar_faixa(
                     cancelar=cancelar,
                 )
             except Exception as exc:
+                _reportar_throttle_download(exc)
                 if motivo_rebaixar or forcar_existente:
                     raise DownloadError(
                         f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
@@ -2584,6 +2611,7 @@ def baixar_faixa(
                 allow_fallback=settings.allow_quality_fallback,
             )
         except Exception as exc:
+            _reportar_throttle_download(exc)
             if motivo_rebaixar or forcar_existente:
                 raise DownloadError(
                     f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
@@ -3126,6 +3154,7 @@ async def baixar_faixa_async(
                     cancelar=cancelar,
                 )
             except Exception as exc:
+                _reportar_throttle_download(exc)
                 if motivo_rebaixar or forcar_existente:
                     raise DownloadError(
                         f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
@@ -3153,6 +3182,7 @@ async def baixar_faixa_async(
                 allow_fallback=settings.allow_quality_fallback,
             )
         except Exception as exc:
+            _reportar_throttle_download(exc)
             if motivo_rebaixar or forcar_existente:
                 raise DownloadError(
                     f"{motivo_rebaixar or 'existente com --force'}; re-download falhou: {exc}; "
@@ -3183,6 +3213,9 @@ async def baixar_faixa_async(
             "ou use --preview para a prévia oficial de 30s"
         )
 
+    # Áudio terminou: libera a vaga de rede p/ a próxima faixa e
+    # segue no pós (verificação/capa/tags/letra) com vaga própria.
+    await avisar_audio_baixado()
     if not settings.preview:
         marcadores_drm = await rodar(
             "cpu", detectar_drm, conteudo, getattr(cliente, "ultimos_headers_stream", None)
@@ -4079,6 +4112,7 @@ async def baixar_plano(
     tick_progresso: Callable[[], None] | None = None,
     cancelar: threading.Event | asyncio.Event | None = None,
     prazo_capa_s: float = PRAZO_ESPERA_CAPA_S,
+    aviso: Callable[[str], None] | None = None,
 ) -> list[ResultadoItem]:
     """Baixa o plano no pool, com pipeline de capa e letra.
 
@@ -4126,6 +4160,30 @@ async def baixar_plano(
     # [02/03] Baixando no meio dos ramos da [01/03]. A pré-busca da
     # cascata continua sobreposta ao áudio nos dois modos.
     pipeline = bool(settings.pipeline) and not dry_run and trabalhadores > 1
+    # Pipeline rede/pós (igual qobuz): vaga de rede liberada ao
+    # fim do áudio; pós com vaga própria limitada; em andamento
+    # limitado a workers+post (backpressure). Adaptativo AIMD
+    # começa em ceil(sqrt(total)) e reage a sucesso/throttle.
+    _limiter: AdaptiveLimiter | None = None
+    _vaga_rede: Any = None
+    _vaga_post: asyncio.Semaphore | None = None
+    if pipeline:
+        if settings.adaptive_workers:
+
+            def _mudou_limite(antigo: int, novo: int, motivo: str) -> None:
+                if aviso is not None:
+                    verbo = "Reduzindo" if novo < antigo else "Aumentando"
+                    aviso(f"{verbo} downloads simultâneos: {antigo} -> {novo} ({motivo})")
+
+            _limiter = AdaptiveLimiter(
+                trabalhadores,
+                initial_limit=trabalhadores_iniciais(settings, len(plano.faixas)),
+                on_change=_mudou_limite,
+            )
+            _vaga_rede = _limiter
+        else:
+            _vaga_rede = asyncio.Semaphore(trabalhadores)
+        _vaga_post = asyncio.Semaphore(post_limit(trabalhadores))
 
     futuro_capas: concurrent.futures.Future[dict[str, tuple[bytes, str]]] | None = None
     prazo_capas = 0.0
@@ -4476,6 +4534,13 @@ async def baixar_plano(
                 # Pausa antes do "Baixando": anunciar e depois ficar
                 # mudo na pausa é demora sem motivo na tela.
                 await _esperar_delay(indice, faixa)
+                if pipeline and _vaga_rede is not None:
+                    # Vaga de rede só depois da pausa: delay não
+                    # segura transferência de outra faixa.
+                    await _vaga_rede.acquire()
+                    _handoff = current_handoff.get()
+                    if _handoff is not None:
+                        _handoff.segurar_rede()
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await baixar_faixa_async(
@@ -4503,6 +4568,15 @@ async def baixar_plano(
             except Exception as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         resultado.posicao_lote = indice + 1
+        if not dry_run:
+            from deezer_dl.nucleo.diario import chave as _chave_diario
+            from deezer_dl.nucleo.diario import diario as _diario
+
+            _chave_dl = _chave_diario(faixa.id)
+            if resultado.erro:
+                _diario().registrar_falha("download", "deezer", _chave_dl, tipo="erro", motivo=resultado.erro)
+            elif not resultado.pulada:
+                _diario().registrar_sucesso("download", "deezer", _chave_dl)
         if resultado.erro and indice in prefetch_caixas:
             # Áudio falhou: pré-busca descartada não segura a saída.
             prefetch_caixas[indice]["abandonar"].set()
@@ -4525,6 +4599,37 @@ async def baixar_plano(
                 progresso(resultado)
             _avisar_concluido(resultado)
         return resultado
+
+    async def _rodar_pipeline() -> list[ResultadoItem]:
+        """Dois estágios: rede libera ao fim do áudio, pós segue.
+
+        Em andamento limitado a workers+post; ordem do lote
+        preservada no retorno; exceção por faixa vira resultado
+        com erro (worker já trata), cancelamento cancela tudo.
+        """
+        assert _vaga_rede is not None and _vaga_post is not None
+        em_andamento = asyncio.Semaphore(trabalhadores + post_limit(trabalhadores))
+        resultados_lote: list[ResultadoItem | None] = [None] * len(plano.faixas)
+
+        async def _uma(indice: int, faixa: Faixa) -> None:
+            async with em_andamento:
+                handoff = PipelineHandoff(_vaga_rede, _vaga_post, _limiter)
+                token = current_handoff.set(handoff)
+                try:
+                    resultados_lote[indice] = await worker(indice, faixa)
+                finally:
+                    handoff.release()
+                    current_handoff.reset(token)
+
+        tarefas = [asyncio.ensure_future(_uma(indice, faixa)) for indice, faixa in enumerate(plano.faixas)]
+        try:
+            await asyncio.gather(*tarefas)
+        except BaseException:
+            for tarefa in tarefas:
+                tarefa.cancel()
+            await asyncio.gather(*tarefas, return_exceptions=True)
+            raise
+        return [r for r in resultados_lote if r is not None]
 
     # Ctrl+C: liga o cancelamento cooperativo ANTES de propagar, p/
     # as threads de transferência abortarem entre blocos em vez de
@@ -4657,7 +4762,10 @@ async def baixar_plano(
             except Exception:
                 pass  # preparação é extra: nunca derruba o download
         try:
-            resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
+            if pipeline and _vaga_rede is not None and _vaga_post is not None:
+                resultados = await _rodar_pipeline()
+            else:
+                resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
             evento_cancelar.set()
             for tarefa in tarefas_prefetch + tarefas_letra:

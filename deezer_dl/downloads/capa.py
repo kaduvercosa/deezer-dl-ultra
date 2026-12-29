@@ -266,6 +266,16 @@ async def _capa_apple(
     """
     if not settings.og_cover:
         return "", "", "Apple desligada (og_cover=false)"
+    # Diário de erros (#100): falha repetida da Apple p/ este álbum
+    # pula direto p/ o fallback dentro do backoff, sem gastar os
+    # 30 s de novo; sucesso limpa, falha nova registra.
+    from deezer_dl.nucleo.diario import chave as _chave_diario
+    from deezer_dl.nucleo.diario import diario as _diario
+
+    _chave_capa = _chave_diario(faixa.album_id or faixa.artista_album or faixa.artista, faixa.album)
+    _decisao = _diario().decisao("capa", "apple", _chave_capa)
+    if getattr(_decisao, "pular", False):
+        return "", "", "Apple pulada pelo diário de erros (falha repetida); usando fallback"
     unicas = {f.id for f in faixas_album if f.id}
     grupo_completo = bool(total_album and len(unicas) >= total_album)
     # Grupo completo busca só em modo álbum: fallback por faixa
@@ -306,12 +316,38 @@ async def _capa_apple(
                     return url, f"Apple Music HQ ({fonte})" if fonte else "Apple Music HQ", ""
         return "", "", _motivo_curto(str(motivo or "sem prova de identidade"))
 
+    _inicio_busca = time.monotonic()
     try:
-        return await asyncio.wait_for(_buscar(), timeout=max(0.0, float(prazo_s)))
+        url, origem, motivo = await asyncio.wait_for(_buscar(), timeout=max(0.0, float(prazo_s)))
     except (asyncio.TimeoutError, TimeoutError):
+        _diario().registrar_falha(
+            "capa",
+            "apple",
+            _chave_capa,
+            tipo="timeout",
+            motivo="Apple sem resposta",
+            prazo_s=float(prazo_s),
+            duracao_s=time.monotonic() - _inicio_busca,
+            fallback="deezer",
+        )
         return "", "", f"Apple sem resposta em {max(0.0, float(prazo_s)):g}s"
     except Exception as exc:
+        _diario().registrar_falha(
+            "capa",
+            "apple",
+            _chave_capa,
+            tipo=type(exc).__name__,
+            motivo="erro na busca Apple",
+            prazo_s=float(prazo_s),
+            duracao_s=time.monotonic() - _inicio_busca,
+            fallback="deezer",
+        )
         return "", "", f"erro na busca Apple ({type(exc).__name__})"
+    if url:
+        _diario().registrar_sucesso("capa", "apple", _chave_capa)
+    else:
+        _diario().registrar_fallback("capa", "apple", _chave_capa, "deezer")
+    return url, origem, motivo
 
 
 def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> bytes:

@@ -267,11 +267,16 @@ def test_search_interativo_enfileirar(cli_busca, monkeypatch, capsys):
 
 
 def test_trabalhadores_adaptativos_e_delay():
-    from deezer_dl.downloads.downloader import trabalhadores_efetivos
+    from deezer_dl.downloads.downloader import (
+        trabalhadores_efetivos,
+        trabalhadores_iniciais,
+    )
 
     settings = Settings(max_workers=8, adaptive_workers=True)
+    # AIMD: efetivo é o teto; largada em ceil(sqrt(total)).
     assert trabalhadores_efetivos(settings, 1) == 1
-    assert trabalhadores_efetivos(settings, 16) == 4
+    assert trabalhadores_efetivos(settings, 16) == 8
+    assert trabalhadores_iniciais(settings, 16) == 4
     assert trabalhadores_efetivos(settings, 500) == 8
     settings.adaptive_workers = False
     assert trabalhadores_efetivos(settings, 2) == 2

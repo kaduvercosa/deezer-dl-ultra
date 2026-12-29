@@ -233,6 +233,13 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
         campos["only_synced_lyrics"] = settings.only_synced_lyrics
+    # Diário de erros (#100) na letra, só se o núcleo instalado
+    # aceita (shim: núcleo 0.10.6 segue sem aprender).
+    _params_opcoes = inspect.signature(OpcoesLetra).parameters
+    if "diario_erros" in _params_opcoes:
+        from deezer_dl.nucleo.diario import diario as _diario
+
+        campos["diario_erros"] = _diario()
     return OpcoesLetra(**campos)
 
 
@@ -1259,7 +1266,14 @@ def criar_motor(settings: Settings, cliente: Any = None) -> tuple[Any, Any]:
         proxy=settings.proxy or None,
         timeout=15,
     )
-    motor = MotorLetras(settings=opcoes(settings), session=sessao)
+    _kwargs_motor: dict[str, Any] = {}
+    import inspect as _inspect
+
+    if "diario_erros" in _inspect.signature(MotorLetras.__init__).parameters:
+        from deezer_dl.nucleo.diario import diario as _diario
+
+        _kwargs_motor["diario_erros"] = _diario()
+    motor = MotorLetras(settings=opcoes(settings), session=sessao, **_kwargs_motor)
     motor.cliente_nativo_padrao = cliente
     return motor, sessao
 

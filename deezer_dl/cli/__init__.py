@@ -73,6 +73,7 @@ from deezer_dl.downloads.downloader import (
     planejar_album,
     planejar_playlist,
     trabalhadores_efetivos,
+    trabalhadores_iniciais,
     verificar_espaco,
 )
 from deezer_dl.downloads.transferencia import (
@@ -4233,6 +4234,7 @@ async def _executar_plano(
             inicio=inicio,
             progresso_download=progresso_download,
             tick_progresso=tick_progresso,
+            aviso=(lambda texto: _aviso(texto)) if humano else None,
         )
     except BaseException:
         _parar_relogio_viva()
@@ -4809,7 +4811,7 @@ def _rotulo_modo(settings: settings_mod.Settings, total: int | None) -> str:
     qobuz: ``Sequencial`` / ``Paralelo (N workers)``.
     """
     if total is not None and total > 0:
-        efetivos = trabalhadores_efetivos(settings, total)
+        efetivos = trabalhadores_iniciais(settings, total)
         if efetivos <= 1:
             return "Sequencial"
         return f"Paralelo ({efetivos} workers)"
