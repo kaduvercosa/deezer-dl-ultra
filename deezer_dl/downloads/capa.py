@@ -778,13 +778,22 @@ def capas_do_plano(
                 return  # Ctrl+C: álbum pendente nem inicia
             if time.monotonic() >= prazo:
                 return  # prazo vencido: não inicia busca nova
+            # Cota justa por álbum: transferência Apple longa de um
+            # álbum não consome o saldo dos seguintes (playlist
+            # sequencial embutia a capa do primeiro nas faixas do
+            # segundo -- devin PR #63). Cada álbum recebe o saldo
+            # dividido pelas rodadas que faltam.
+            with trava:
+                faltam = len(restantes) + 1
+            rodadas = max(1, -(-faltam // limite))
+            cota = max(0.0, (prazo - time.monotonic()) / rodadas)
             try:
                 achada = _buscar_capas_album(
                     settings,
                     cliente,
                     grupo,
                     cancelar,
-                    prazo_s=max(0.0, prazo - time.monotonic()),
+                    prazo_s=cota,
                     ao_trocar_fonte=ao_trocar_fonte,
                     reserva_externa=reserva_externa,
                 )
