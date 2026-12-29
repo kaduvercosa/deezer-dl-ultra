@@ -585,3 +585,31 @@ def test_desligado_eszett_nao_desloca_fronteira(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["producer"] == ["Weiß, J, Cole, Maria"]
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+def test_desligado_composto_duplicado_so_caixa_recebe_contido(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Silva, Ana, SILVA, ANA"],
+        },
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Silva, Ana", "Ana"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Ana"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+def test_desligado_duplicata_so_caixa_na_mesma_tag_sai(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "ARTIST": ["Main, Guest, main"]},
+    )
+    faixa = _faixa(artistas=["Main", "Guest"])
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["artist"] == ["Main, Guest"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

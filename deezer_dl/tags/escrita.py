@@ -731,19 +731,23 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
         provados_vistos: set[str] = set()
         for segmento in remontados:
             tokens = _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False)
-            # Repetição dentro da mesma tag única não deduplica: a
-            # sequência pode admitir créditos separados (``Silva,
-            # Ana, Silva, Ana`` guarda o ``Silva`` local); dedup de
-            # completo só entre segmentos distintos.
-            vistos_segmento: set[str] = set()
+            # Repetição exata dentro da mesma tag única não
+            # deduplica: a sequência pode admitir créditos separados
+            # (``Silva, Ana, Silva, Ana`` guarda o ``Silva`` local).
+            # Duplicata só de caixa (``Main, Guest, main``) é o mesmo
+            # crédito e sai, preservando a primeira grafia.
+            vistos_segmento: dict[str, str] = {}
             for token, provado in tokens:
                 completo = provado or len(tokens) == 1
                 if completo:
                     if token.casefold() in provados_vistos:
                         continue
-                    vistos_segmento.add(token.casefold())
+                    grafia = vistos_segmento.get(token.casefold())
+                    if grafia is not None and grafia != token:
+                        continue
+                    vistos_segmento.setdefault(token.casefold(), token)
                 unidades.append((token, completo))
-            provados_vistos |= vistos_segmento
+            provados_vistos |= set(vistos_segmento)
         # Presença por sobreposição só com as unidades originais:
         # crédito recém-acrescentado não comprova o próximo.
         unidades_originais = list(unidades)
