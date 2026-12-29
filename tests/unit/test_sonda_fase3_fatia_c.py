@@ -539,3 +539,49 @@ def test_desligado_credito_contido_em_outro_acrescenta(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["producer"] == ["Silva, Ana, Ana"]
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+def test_desligado_segunda_passada_nao_perde_credito_local(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Silva, Ana", "Silva"],
+        },
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Silva, Ana", "Ana"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Silva, Ana"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Silva, Ana"]
+
+
+def test_desligado_acrescentado_nao_comprova_proximo(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "PRODUCER": ["Silva, Ana"]},
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Silva, Ana", "Silva", "Ana, Silva"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Silva, Ana, Silva"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+def test_desligado_eszett_nao_desloca_fronteira(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Weiß, J", "Cole, Maria"],
+        },
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["J, Cole"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Weiß, J, Cole, Maria"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

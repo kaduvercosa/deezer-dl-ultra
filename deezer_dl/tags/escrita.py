@@ -731,24 +731,45 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
         provados_vistos: set[str] = set()
         for segmento in remontados:
             tokens = _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False)
+            # Repetição dentro da mesma tag única não deduplica: a
+            # sequência pode admitir créditos separados (``Silva,
+            # Ana, Silva, Ana`` guarda o ``Silva`` local); dedup de
+            # completo só entre segmentos distintos.
+            vistos_segmento: set[str] = set()
             for token, provado in tokens:
                 completo = provado or len(tokens) == 1
                 if completo:
                     if token.casefold() in provados_vistos:
                         continue
-                    provados_vistos.add(token.casefold())
+                    vistos_segmento.add(token.casefold())
                 unidades.append((token, completo))
+            provados_vistos |= vistos_segmento
+        # Presença por sobreposição só com as unidades originais:
+        # crédito recém-acrescentado não comprova o próximo.
+        unidades_originais = list(unidades)
         for valor in catalogo:
             limpo = valor.strip()
             if not limpo or limpo.casefold() in provados_vistos:
                 continue
-            texto = ", ".join(token for token, _completo in unidades).casefold()
+            texto = ", ".join(token for token, _completo in unidades_originais).casefold()
             nome = limpo.casefold()
             fronteiras: set[int] = set()
             posicao = 0
-            for token, _completo in unidades[:-1]:
-                posicao += len(token) + 2
+            for token, _completo in unidades_originais[:-1]:
+                posicao += len(token.casefold()) + 2
                 fronteiras.add(posicao - 2)
+            # Unidade reconhecida repetida: o nome contido nela pode
+            # ser o crédito acrescentado na passada anterior e
+            # fundido na releitura (``Silva, Ana, Silva, Ana`` guarda
+            # ``Silva`` + ``Ana``); contido em unidade única, não.
+            contagem: dict[str, int] = {}
+            for token, _completo in unidades_originais:
+                contagem[token.casefold()] = contagem.get(token.casefold(), 0) + 1
+            intervalos: list[tuple[int, int, str]] = []
+            posicao = 0
+            for token, _completo in unidades_originais:
+                intervalos.append((posicao, posicao + len(token.casefold()), token.casefold()))
+                posicao += len(token.casefold()) + 2
             presente = False
             inicio = texto.find(nome)
             while inicio >= 0 and not presente:
@@ -756,7 +777,11 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                 borda = (inicio == 0 or texto[inicio - 2 : inicio] == ", ") and (
                     fim == len(texto) or texto[fim : fim + 2] == ", "
                 )
-                if borda and any(inicio < fronteira < fim for fronteira in fronteiras):
+                contido_duplicado = any(
+                    ini <= inicio and fim <= fim_unidade and contagem[unidade] > 1
+                    for ini, fim_unidade, unidade in intervalos
+                )
+                if borda and (any(inicio < fronteira < fim for fronteira in fronteiras) or contido_duplicado):
                     presente = True
                 inicio = texto.find(nome, inicio + 1)
             if not presente:
