@@ -3516,6 +3516,8 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     capa = next(iter(plano.capas_salvas.values()), None) or capa
     if capa and settings.save_cover_file:
         origem = _gravar_cover_jpg(plano.pasta, capa, origem_capa)
+    if _faixa_avulsa(plano):
+        return origem, ""
     # Provisório de escopo menor (faixa avulsa cancelada) não pode
     # virar o Tracklist do álbum inteiro: sai p/ o gerador criar o
     # do plano atual. Só arquivo com a marca ``pedida`` é removido.
@@ -3532,6 +3534,11 @@ def preparar_album(settings: Settings, plano: PlanoLote) -> tuple[str, str]:
     # fecho corrigir a qualidade; só o criado agora é anunciado.
     plano.booklet = criado or _booklet_provisorio(plano)
     return origem, os.path.basename(criado)
+
+
+def _faixa_avulsa(plano: PlanoLote) -> bool:
+    """Uma faixa pedida sozinha: sem Tracklist (só coleção ganha)."""
+    return not plano.album_completo and len(plano.faixas) == 1
 
 
 def _qualidade_provisoria(settings: Settings) -> str:
@@ -3648,7 +3655,7 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
     faixa baixada/existente de verdade e nunca sobrescreve o que já
     existe. Extra: falha aqui não muda o resultado do download.
     """
-    if getattr(settings, "no_credits", False) or plano.tipo_destino != "album":
+    if getattr(settings, "no_credits", False) or plano.tipo_destino != "album" or _faixa_avulsa(plano):
         return ""
     prontas = [r for r in resultados if not r.erro and r.caminho]
     if not prontas or not plano.faixas:
