@@ -529,10 +529,157 @@ ROTULOS_TAGS = {
     "DISCNUMBER": "número do disco",
     "DISCTOTAL": "total de discos",
     "COMPOSER": "compositor",
+    "LYRICIST": "letrista",
+    "PRODUCER": "produtor",
+    "MIXER": "mixagem",
+    "ENGINEER": "engenharia",
+    "ARRANGER": "arranjo",
+    "CONDUCTOR": "regente",
     "COMMENT": "COMMENT",
     "EXPLICIT": "explícita",
     "BPM": "BPM",
     "RELEASETYPE": "tipo de lançamento",
+}
+
+
+# Campos multivalorados do deezer (``montar_tags``): ligado, uma tag
+# por valor; desligado, todos separados por vírgula numa tag só,
+# nunca só o principal. É a lista de créditos do núcleo
+# (``ultra_core.tags.CAMPOS_MULTI_VALOR_PADRAO``) sem os ``*SORT``
+# (o Deezer não os entrega) e com ``CONDUCTOR``, que o catálogo traz.
+CAMPOS_MULTI = (
+    "ARTIST",
+    "ALBUMARTIST",
+    "GENRE",
+    "COMPOSER",
+    "LYRICIST",
+    "PRODUCER",
+    "MIXER",
+    "ENGINEER",
+    "ARRANGER",
+    "CONDUCTOR",
+)
+
+try:
+    from ultra_core.tags import NOMES_COM_VIRGULA_PADRAO as _NOMES_COM_VIRGULA
+except Exception:  # núcleo antigo sem a lista: protege ao menos o clássico
+    _NOMES_COM_VIRGULA = frozenset({"Tyler, The Creator"})
+
+
+def _dedup_casefold(valores: Iterable[str]) -> list[str]:
+    """Sem repetir por ``casefold``, preservando a primeira grafia."""
+    vistos: set[str] = set()
+    saida: list[str] = []
+    for valor in valores:
+        limpo = str(valor).strip()
+        if limpo and limpo.casefold() not in vistos:
+            vistos.add(limpo.casefold())
+            saida.append(limpo)
+    return saida
+
+
+def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool) -> list[str]:
+    """Um valor presente vira os valores que ele realmente guarda.
+
+    ``;`` já foi quebrado por quem chama. Vírgula só quebra com prova:
+    o segmento é a junção exata (``", ".join``) de valores do catálogo
+    ou contém nome do catálogo/protegido (``Tyler, The Creator``)
+    remontável das partes -- nome com vírgula do catálogo nunca parte
+    ao meio e extra com vírgula sem prova fica intacto como um valor
+    só. Gênero mantém a quebra legada por vírgula (gênero não é nome
+    de pessoa). Sem prova nenhuma, o segmento volta como está.
+    """
+    protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
+    if segmento.casefold() in protegidos or "," not in segmento:
+        return [segmento]
+    partes = [parte.strip() for parte in segmento.split(",") if parte.strip()]
+    if len(partes) < 2:
+        return [segmento]
+    # Remonta as partes casando o nome protegido mais longo em cada
+    # posição; parte sem casamento é extra de um pedaço só, e extras
+    # vizinhos voltam a juntar (``Doe, John, Main`` não parte o extra).
+    tokens: list[tuple[str, bool]] = []
+    indice = 0
+    while indice < len(partes):
+        casou = 0
+        for fim in range(len(partes), indice, -1):
+            if ", ".join(partes[indice:fim]).casefold() in protegidos:
+                casou = fim
+                break
+        if casou:
+            tokens.append((", ".join(partes[indice:casou]), True))
+            indice = casou
+        else:
+            tokens.append((partes[indice], False))
+            indice += 1
+    if not any(provado for _token, provado in tokens):
+        return partes if genero else [segmento]
+    saida: list[str] = []
+    for token, provado in tokens:
+        if provado or not saida or saida[-1] in catalogo:
+            saida.append(token)
+        elif saida[-1].casefold() in protegidos:
+            saida.append(token)
+        else:
+            saida[-1] = f"{saida[-1]}, {token}"
+    return saida
+
+
+def _valores_presentes_multi(atuais: list[str], catalogo: list[str], *, genero: bool) -> list[str]:
+    """Valores reais do campo presente: ``;`` sempre separa, vírgula
+    só com a prova do catálogo (ver ``_quebrar_segmento_multi``)."""
+    valores: list[str] = []
+    for atual in atuais:
+        for segmento in str(atual).split(";"):
+            limpo = segmento.strip()
+            if limpo:
+                valores.extend(_quebrar_segmento_multi(limpo, catalogo, genero=genero))
+    # Nome com vírgula partido em tags vizinhas por outro programa
+    # (``["Tyler", "The Creator"]``) volta a ser um valor só quando a
+    # junção é nome do catálogo/protegido.
+    protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
+    remontados: list[str] = []
+    indice = 0
+    while indice < len(valores):
+        casou = 0
+        for fim in range(len(valores), indice + 1, -1):
+            if ", ".join(valores[indice:fim]).casefold() in protegidos:
+                casou = fim
+                break
+        if casou:
+            remontados.append(", ".join(valores[indice:casou]))
+            indice = casou
+        else:
+            remontados.append(valores[indice])
+            indice += 1
+    return _dedup_casefold(remontados)
+
+
+def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero: bool = False) -> list[str]:
+    """União existente + catálogo formatada conforme ``multi_tags``.
+
+    Existente primeiro (extra e grafia do usuário preservados),
+    faltantes do catálogo depois, dedup por ``casefold``; ligado,
+    uma tag por valor, desligado, todos por vírgula numa tag só.
+    Catálogo vazio nunca apaga: sem catálogo, só reformata o
+    presente (``;`` separa, lista junta quando desligado).
+    """
+    uniao = _dedup_casefold([*_valores_presentes_multi(atuais, catalogo, genero=genero), *catalogo])
+    if not uniao:
+        return []
+    return uniao if multi else [", ".join(uniao)]
+
+
+# Quadro ID3 padrão de cada campo multi (créditos fora daqui moram
+# em ``TXXX:<campo>``, que é onde o deezer grava; outro programa pode
+# ter gravado LYRICIST em TEXT e CONDUCTOR em TPE3).
+_QUADROS_MULTI_MP3 = {
+    "ARTIST": "TPE1",
+    "ALBUMARTIST": "TPE2",
+    "GENRE": "TCON",
+    "COMPOSER": "TCOM",
+    "LYRICIST": "TEXT",
+    "CONDUCTOR": "TPE3",
 }
 
 
@@ -548,6 +695,53 @@ def _presentes_tags(caminho: str) -> dict[str, list[str]]:
         presentes["LABEL"] = presentes["ORGANIZATION"]
     if "UPC" not in presentes and presentes.get("BARCODE"):
         presentes["UPC"] = presentes["BARCODE"]
+    # Campo multi pode morar em duas representações (TXXX do deezer +
+    # quadro padrão de outro programa; átomo + freeform no M4A, caixa
+    # da descrição/sufixo variando): a união lê todas, senão completar
+    # grava numa e a outra velha mantém o campo "faltante" para sempre.
+    minusculo = caminho.lower()
+    try:
+        if minusculo.endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            id3 = ID3(caminho)
+            for campo in CAMPOS_MULTI:
+                valores_campo: list[str] = []
+                for quadro in id3.getall("TXXX"):
+                    if str(getattr(quadro, "desc", "")).upper() == campo:
+                        valores_campo.extend(str(v) for v in quadro.text)
+                quadro_id = _QUADROS_MULTI_MP3.get(campo)
+                if quadro_id:
+                    padrao = id3.get(quadro_id)
+                    if padrao is not None:
+                        valores_campo.extend(str(v) for v in padrao.text)
+                limpos = list(dict.fromkeys(v.strip() for v in valores_campo if v.strip()))
+                if limpos:
+                    presentes[campo] = limpos
+        elif minusculo.endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4
+
+            audio = MP4(caminho)
+            if audio.tags:
+                for campo in CAMPOS_MULTI:
+                    valores_campo = []
+                    atomo = _ATOMOS_MP4.get(campo)
+                    if atomo:
+                        valores_campo.extend(str(v) for v in audio.tags.get(atomo, []))
+                    for chave_atomo in audio.tags.keys():
+                        texto_chave = str(chave_atomo)
+                        if texto_chave.startswith("----:") and (
+                            texto_chave.rsplit(":", 1)[-1].upper() == campo
+                        ):
+                            valores_campo.extend(
+                                v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                                for v in audio.tags[chave_atomo]
+                            )
+                    limpos = list(dict.fromkeys(v.strip() for v in valores_campo if v.strip()))
+                    if limpos:
+                        presentes[campo] = limpos
+    except Exception:
+        pass
     return presentes
 
 
@@ -568,10 +762,17 @@ def tags_faltantes(
     Valor presente diferente do catálogo fica (edição do usuário ou
     numeração de playlist não é "faltante"); vazio do catálogo nunca
     apaga. Parciais que completam sem perder: data só com ano ganha
-    a data completa do mesmo ano, gênero ganha os gêneros do
-    catálogo que faltam (união, respeitando ``multi_tags``) e
-    número sem total ganha o total. COMMENT entra quando a mescla
-    das 8 categorias acrescenta slot (capa/letra/qualidade/links).
+    a data completa do mesmo ano, todo campo multi (artista, artista
+    do álbum, gênero, compositor e créditos) ganha os valores do
+    catálogo que faltam em união com o presente e converte o formato
+    conforme ``multi_tags`` -- ligado uma tag por valor, desligado
+    todos por vírgula numa tag só, nunca só o principal, extra
+    existente preservado e nome com vírgula intacto -- e número sem
+    total ganha o total. Campo multi presente sem catálogo só
+    reformata (``;`` separa, lista junta quando desligado). COMMENT
+    entra quando a mescla das 8 categorias acrescenta slot
+    (capa/letra/qualidade/links). Só entra no diff o que difere do
+    presente: segunda passada não regrava nada.
     """
     comentarios = ler_comentarios(caminho)
     esperadas = montar_tags(
@@ -585,9 +786,14 @@ def tags_faltantes(
         apple_album=apple_album,
         omitir=omitir,
     )
+    # Lista crua do catálogo (uma entrada por valor) p/ a união dos
+    # campos multi; ``esperadas`` já vem formatada p/ gravar direto.
+    catalogo_cru = montar_tags(faixa, multi=True, omitir=omitir)
     presentes = _presentes_tags(caminho)
     faltantes: dict[str, list[str]] = {}
     for chave, valores in esperadas.items():
+        if chave in CAMPOS_MULTI:
+            continue  # união/conversão abaixo, não só completar ausente
         atuais = presentes.get(chave, [])
         if chave == "COMMENT":
             if valores and valores[0] != (comentarios[0] if comentarios else ""):
@@ -609,28 +815,19 @@ def tags_faltantes(
             if len(atual) == 4 and atual.isdecimal() and esperado.startswith(atual) and len(esperado) > 4:
                 faltantes[chave] = valores
             continue
-        if chave == "GENRE" and atuais:
-            atuais_generos = [
-                parte.strip()
-                for valor in atuais
-                for parte in valor.replace(";", ",").split(",")
-                if parte.strip()
-            ]
-            esperados_generos = [
-                parte.strip()
-                for valor in valores
-                for parte in valor.replace(";", ",").split(",")
-                if parte.strip()
-            ]
-            faltam_generos = [
-                g for g in esperados_generos if g.casefold() not in {a.casefold() for a in atuais_generos}
-            ]
-            if faltam_generos:
-                uniao = list(dict.fromkeys([*atuais_generos, *faltam_generos]))
-                faltantes[chave] = uniao if multi else [", ".join(uniao)]
-            continue
         if not atuais:
             faltantes[chave] = valores
+    removidas = set(chaves_removidas(omitir))
+    for campo in CAMPOS_MULTI:
+        if campo in removidas:
+            continue  # toggle ligado remove; não reformata p/ regravar
+        atuais = presentes.get(campo, [])
+        catalogo = catalogo_cru.get(campo, [])
+        if not atuais and not catalogo:
+            continue
+        uniao = _uniao_multi(atuais, catalogo, multi=multi, genero=campo == "GENRE")
+        if uniao and uniao != atuais:
+            faltantes[campo] = uniao
     return faltantes
 
 
@@ -807,16 +1004,29 @@ def _gravar_mp4(
         audio.add_tags()
     assert audio.tags is not None
     mudancas: list[str] = []
+
+    def _apagar_livres(chave: str, *, manter: str | None = None) -> bool:
+        """Freeform do campo em qualquer caixa sai (representação
+        velha ao lado da canônica manteria o campo faltante p/ sempre)."""
+        apagou = False
+        for chave_atomo in list(audio.tags.keys()):
+            texto_chave = str(chave_atomo)
+            if (
+                texto_chave.startswith("----:")
+                and texto_chave.rsplit(":", 1)[-1].upper() == chave.upper()
+                and texto_chave != manter
+            ):
+                del audio.tags[chave_atomo]
+                apagou = True
+        return apagou
+
     for chave in removidas or []:
         atomo = _ATOMOS_MP4.get(chave)
         if atomo and atomo in audio.tags:
             del audio.tags[atomo]
             mudancas.append(chave)
-        livre = f"----:com.apple.iTunes:{chave}"
-        if livre in audio.tags:
-            del audio.tags[livre]
-            if chave not in mudancas:
-                mudancas.append(chave)
+        if _apagar_livres(chave) and chave not in mudancas:
+            mudancas.append(chave)
     # Número/total moram no mesmo par: omitir um preserva o outro.
     if "TRACKNUMBER" in (removidas or []) or "TRACKTOTAL" in (removidas or []):
         atual = list(audio.tags.get("trkn", []))
@@ -862,9 +1072,12 @@ def _gravar_mp4(
         valores = tags.get(chave)
         if valores:
             atomo_livre = f"----:com.apple.iTunes:{chave}"
+            if _apagar_livres(chave, manter=atomo_livre) and chave not in mudancas:
+                mudancas.append(chave)
             if list(audio.tags.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
                 audio.tags[atomo_livre] = [v.encode("utf-8") for v in valores]
-                mudancas.append(chave)
+                if chave not in mudancas:
+                    mudancas.append(chave)
     # MusicBrainz no M4A com os nomes do Picard (devin PR #10).
     for chave, nome_picard in (
         ("MUSICBRAINZ_TRACKID", "MusicBrainz Track Id"),
@@ -879,9 +1092,13 @@ def _gravar_mp4(
                 mudancas.append(chave)
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
-        if valores and list(audio.tags.get(atomo, [])) != valores:
-            audio.tags[atomo] = valores
-            mudancas.append(chave)
+        if valores:
+            if _apagar_livres(chave) and chave not in mudancas:
+                mudancas.append(chave)
+            if list(audio.tags.get(atomo, [])) != valores:
+                audio.tags[atomo] = valores
+                if chave not in mudancas:
+                    mudancas.append(chave)
     # Par número/total: componente ausente preserva o existente
     # (catálogo sem total de discos não apaga o total local).
     for atomo_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
@@ -975,11 +1192,25 @@ def _gravar_mp3(
     }
     mudancas: list[str] = []
     quadros = {chave: classe.__name__ for chave, classe in simples.items()}
+    # LYRICIST/CONDUCTOR de outro programa moram em TEXT/TPE3; o
+    # deezer grava em TXXX. Remover/gravar mexe nas duas
+    # representações, senão a velha mantém o campo faltante p/ sempre.
+    quadros.update({"LYRICIST": "TEXT", "CONDUCTOR": "TPE3"})
+
+    def _apagar_txxx(chave: str, *, manter_desc: str | None = None) -> bool:
+        apagou = False
+        for quadro in list(id3.getall("TXXX")):
+            desc = str(getattr(quadro, "desc", ""))
+            if desc.upper() == chave.upper() and desc != manter_desc:
+                del id3[quadro.HashKey]
+                apagou = True
+        return apagou
+
     for chave in removidas or []:
         if chave in quadros and id3.getall(quadros[chave]):
             id3.delall(quadros[chave])
             mudancas.append(chave)
-        elif chave in ("TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"):
+        if chave in ("TRACKNUMBER", "TRACKTOTAL", "DISCNUMBER", "DISCTOTAL"):
             quadro_id = "TRCK" if chave.startswith("TRACK") else "TPOS"
             atual = str(id3.get(quadro_id, ""))
             if atual:
@@ -994,17 +1225,19 @@ def _gravar_mp3(
                 else:
                     id3.delall(quadro_id)
                     mudancas.append(chave)
-        elif id3.getall(f"TXXX:{chave}"):
-            id3.delall(f"TXXX:{chave}")
+        if _apagar_txxx(chave) and chave not in mudancas:
             mudancas.append(chave)
     for chave, classe in simples.items():
         valores = tags.get(chave)
         if valores:
+            if _apagar_txxx(chave) and chave not in mudancas:
+                mudancas.append(chave)
             novo = classe(encoding=3, text=valores)
             if str(id3.get(classe.__name__, "")) != str(novo):
                 id3.delall(classe.__name__)
                 id3.add(novo)
-                mudancas.append(chave)
+                if chave not in mudancas:
+                    mudancas.append(chave)
     # Par número/total: componente ausente preserva o existente.
     for quadro_par, classe_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
         (
@@ -1077,11 +1310,21 @@ def _gravar_mp3(
     }
     for chave in [c for c in tags if c not in _tratadas_mp3]:
         if tags.get(chave):
+            if _apagar_txxx(chave, manter_desc=chave) and chave not in mudancas:
+                mudancas.append(chave)
+            quadro_padrao = quadros.get(chave)
+            if quadro_padrao and id3.getall(quadro_padrao):
+                # Valor já migrou p/ o TXXX (união do completar) ou é
+                # substituição do retag: quadro padrão velho sai.
+                id3.delall(quadro_padrao)
+                if chave not in mudancas:
+                    mudancas.append(chave)
             atuais = [str(v) for q in id3.getall(f"TXXX:{chave}") for v in q.text]
             if atuais != tags[chave]:
                 id3.delall(f"TXXX:{chave}")
                 id3.add(TXXX(encoding=3, desc=chave, text=tags[chave]))
-                mudancas.append(chave)
+                if chave not in mudancas:
+                    mudancas.append(chave)
     if tags.get("COMMENT"):
         # Só o quadro gerenciado muda (o de mesmo texto atual, ou o
         # sem descrição); quadros adicionais ficam com idioma e

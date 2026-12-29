@@ -111,6 +111,17 @@ instalado conhece.
   etiquetada é adotado inteiro (destinos + pasta) em qualquer qualidade,
   parcial nunca divide o álbum (devin #41) e renomear etiqueta segue só
   Hi-Res. Testes: `tests/unit/test_sonda_fase3_fatia_b.py`.
+- **multi_tags no existente** (fatia C, 2026-12-28): completar
+  existente completa/converte todos os campos multi (artista,
+  álbum, gênero, compositor e créditos LYRICIST/PRODUCER/MIXER/
+  ENGINEER/ARRANGER/CONDUCTOR), não só GENRE: união com o presente
+  (extra preservado, dedup casefold), ligado uma tag por valor,
+  desligado todos por vírgula numa tag (nunca só o principal),
+  Tyler, The Creator intacto, presente sem catálogo só reformata
+  (`;`/juntar; vírgula ambígua intacta), vazio nunca apaga, 2ª
+  passada sem diff. Retroativo local offline converte créditos
+  (Vorbis/TXXX/TEXT/TPE3/freeform), split só por `;`. Testes:
+  `tests/unit/test_sonda_fase3_fatia_c.py`.
 
 ## Validar
 

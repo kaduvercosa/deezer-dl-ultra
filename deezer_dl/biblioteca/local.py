@@ -32,14 +32,55 @@ _R = TypeVar("_R")
 
 EXTENSOES = (".flac", ".m4a", ".mp3", ".ogg", ".opus")
 TEMPORARIOS = (".part", ".tmp", ".download", ".crdownload")
-_CAMPOS_MULTI = ("ARTIST", "ALBUMARTIST", "COMPOSER", "GENRE")
+# Campos multi do retroativo local: os mesmos do download/existente
+# (``deezer_dl.tags.escrita.CAMPOS_MULTI`` -- créditos do núcleo,
+# ``ultra_core.tags.CAMPOS_MULTI_VALOR_PADRAO``, sem ``*SORT`` e com
+# ``CONDUCTOR``). Vorbis usa a chave; MP3, quadro padrão ou
+# ``TXXX:<campo>``; M4A, átomo padrão ou freeform.
+_CAMPOS_MULTI = (
+    "ARTIST",
+    "ALBUMARTIST",
+    "GENRE",
+    "COMPOSER",
+    "LYRICIST",
+    "PRODUCER",
+    "MIXER",
+    "ENGINEER",
+    "ARRANGER",
+    "CONDUCTOR",
+)
+
+# Átomo MP4 padrão -> nome Vorbis minúsculo (leitura em ``_tags``).
+_ATOMOS_MP4_NOMES = {
+    "\xa9nam": "title",
+    "\xa9ART": "artist",
+    "aART": "albumartist",
+    "\xa9alb": "album",
+    "\xa9day": "date",
+    "\xa9gen": "genre",
+    "\xa9wrt": "composer",
+    "cprt": "copyright",
+    "\xa9lyr": "lyrics",
+    "\xa9cmt": "comment",
+}
 
 
 def _ajustar_multi(valores: list[str], multi: bool) -> list[str]:
     """multi_tags retroativo: ligado separa em tags, desligado junta
-    todos numa tag só separados por vírgula. Só ``;`` é separador
-    inequívoco ao dividir (vírgula pode morar no nome, ex. Tyler)."""
-    partes = list(dict.fromkeys(p.strip() for v in valores for p in str(v).split(";") if p.strip()))
+    todos numa tag só separados por vírgula, nunca só o principal.
+    Sem catálogo, só ``;`` é separador inequívoco ao dividir
+    (vírgula pode morar no nome, ex. Tyler, The Creator, e fica
+    intacta; conversão por vírgula só com a lista exata do catálogo,
+    no caminho do existente). Dedup por ``casefold`` preservando a
+    primeira grafia; segunda passada sem diff."""
+    partes: list[str] = []
+    vistos: set[str] = set()
+    for valor in valores:
+        for parte in str(valor).split(";"):
+            limpa = parte.strip()
+            if limpa and limpa.casefold() not in vistos:
+                vistos.add(limpa.casefold())
+                partes.append(limpa)
     if not partes:
         return []
     return partes if multi else [", ".join(partes)]
@@ -327,6 +368,10 @@ def _tags(caminho: str, *, estrito: bool = False) -> dict[str, list[str]]:
                     saida[nome] = [
                         v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v) for v in valores
                     ]
+                elif texto_chave in _ATOMOS_MP4_NOMES:
+                    # EasyMP4 não mapeia ©wrt (COMPOSER some da
+                    # leitura); átomo padrão entra pelo nome Vorbis.
+                    saida[_ATOMOS_MP4_NOMES[texto_chave]] = [str(v) for v in bruto.tags[chave]]
             if comentarios:
                 # Gerenciado (sem descrição) primeiro, notas depois.
                 comentarios.sort(key=lambda item: item[0])
@@ -1380,7 +1425,7 @@ def _normalizar_arquivo(
             audio.save()
         return mudou
     if minusculo.endswith(".mp3"):
-        from mutagen.id3 import TCOM, TCON, TPE1, TPE2, TRCK
+        from mutagen.id3 import TCOM, TCON, TEXT, TPE1, TPE2, TPE3, TRCK, TXXX
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
@@ -1417,7 +1462,15 @@ def _normalizar_arquivo(
                     if diffs is not None and not any("COMMENT" in d for d in diffs):
                         diffs.append("COMMENT: duplicado removido (notas 08 mantidas)")
                     mudou = True
-        for quadro_id, classe in (("TPE1", TPE1), ("TPE2", TPE2), ("TCOM", TCOM), ("TCON", TCON)):
+        quadros_multi = (
+            ("TPE1", TPE1, "ARTIST"),
+            ("TPE2", TPE2, "ALBUMARTIST"),
+            ("TCOM", TCOM, "COMPOSER"),
+            ("TCON", TCON, "GENRE"),
+            ("TEXT", TEXT, "LYRICIST"),
+            ("TPE3", TPE3, "CONDUCTOR"),
+        )
+        for quadro_id, classe, nome_campo in quadros_multi:
             atual_quadro = audio_mp3.tags.get(quadro_id)
             if atual_quadro is None:
                 if quadro_id == "TCON" and valores_genero:
@@ -1431,17 +1484,26 @@ def _normalizar_arquivo(
                 valores = valores_genero
             if valores and list(atual_quadro.text) != valores:
                 if diffs is not None:
-                    nome_campo = {
-                        "TPE1": "ARTIST",
-                        "TPE2": "ALBUMARTIST",
-                        "TCOM": "COMPOSER",
-                        "TCON": "GENRE",
-                    }[quadro_id]
                     diffs.append(
                         f"{nome_campo}: {_resumo_valores([str(v) for v in atual_quadro.text])} -> {_resumo_valores(valores)}"
                     )
                 audio_mp3.tags.delall(quadro_id)
                 audio_mp3.tags.add(classe(encoding=3, text=valores))
+                mudou = True
+        # Créditos em TXXX (onde o deezer grava PRODUCER/MIXER/
+        # ENGINEER/ARRANGER e também LYRICIST/CONDUCTOR): converte
+        # no lugar, preservando a grafia da descrição.
+        for quadro in list(audio_mp3.tags.getall("TXXX")):
+            desc = str(getattr(quadro, "desc", ""))
+            if desc.upper() not in _CAMPOS_MULTI:
+                continue
+            atuais = [str(v) for v in quadro.text]
+            valores = _ajustar_multi(atuais, multi)
+            if valores and atuais != valores:
+                if diffs is not None:
+                    diffs.append(f"{desc.upper()}: {_resumo_valores(atuais)} -> {_resumo_valores(valores)}")
+                del audio_mp3.tags[quadro.HashKey]
+                audio_mp3.tags.add(TXXX(encoding=3, desc=desc, text=valores))
                 mudou = True
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
@@ -1481,6 +1543,26 @@ def _normalizar_arquivo(
                     }[atomo]
                     diffs.append(f"{nome_campo}: {_resumo_valores(valores)} -> {_resumo_valores(limpos)}")
                 tags_mp4[atomo] = limpos
+                mudou = True
+        # Créditos em freeform (onde o deezer grava LYRICIST/
+        # PRODUCER/MIXER/ENGINEER/ARRANGER/CONDUCTOR): converte no
+        # lugar, preservando a chave do átomo como está.
+        for chave_atomo in list(tags_mp4.keys()):
+            texto_chave = str(chave_atomo)
+            if not texto_chave.startswith("----:"):
+                continue
+            campo = texto_chave.rsplit(":", 1)[-1].upper()
+            if campo not in _CAMPOS_MULTI:
+                continue
+            atuais = [
+                v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                for v in tags_mp4[chave_atomo]
+            ]
+            limpos = _ajustar_multi([v.strip() for v in atuais if v.strip()], multi)
+            if limpos and limpos != atuais:
+                if diffs is not None:
+                    diffs.append(f"{campo}: {_resumo_valores(atuais)} -> {_resumo_valores(limpos)}")
+                tags_mp4[chave_atomo] = [v.encode("utf-8") for v in limpos]
                 mudou = True
         comentarios = [str(v) for v in tags_mp4.get("\xa9cmt", [])]
         if comentarios:

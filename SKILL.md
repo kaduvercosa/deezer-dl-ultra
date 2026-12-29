@@ -457,3 +457,24 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   repetida protegido na varredura). Aparelho pendente:
   Pull no Working Copy, reabrir a-Shell, repetir álbum já em
   `[FLAC 24／96]` em q2 e faixa renomeada à mão.
+- 2026-12-28: sonda fase 3, fatia C (sem publicar): multi_tags
+  convertendo o existente em todos os campos multi
+  (`tags/escrita.py` `CAMPOS_MULTI`/`_uniao_multi`, lista crua via
+  `montar_tags(multi=True)`): união existente+catálogo, ligado uma
+  tag por valor, desligado todos por vírgula numa tag (nunca só o
+  principal), extra/grafia preservados, dedup casefold, nome com
+  vírgula protegido (catálogo/`NOMES_COM_VIRGULA_PADRAO` do núcleo;
+  Tyler intacto inclusive juntado com feat e partido em tags
+  vizinhas), gênero mantém quebra legada por vírgula, presente sem
+  catálogo só reformata (`;`/juntar lista, vírgula ambígua
+  intacta), vazio nunca apaga, toggle remove sem reformatar, diff
+  só se diferente (2ª passada vazia). Leitura do presente mescla
+  representações (MP3 TXXX+TEXT/TPE3, M4A átomo+freeform em
+  qualquer caixa) e gravar apaga a velha; `_tags` local lê o
+  COMPOSER do `©wrt`. Retroativo local offline
+  (`biblioteca/local.py` `_CAMPOS_MULTI`/`_normalizar_arquivo`)
+  converte créditos em Vorbis/TXXX/TEXT/TPE3/freeform, split só
+  por `;`. Gravar de catálogo (substituição) intacto. Testes em
+  `tests/unit/test_sonda_fase3_fatia_c.py` (FLAC/MP3/M4A).
+  Aparelho pendente: Pull, baixar existente só-principal/com
+  vírgula nos dois multi e conferir artista/créditos.
