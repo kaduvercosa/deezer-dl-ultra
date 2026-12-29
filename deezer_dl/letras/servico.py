@@ -4,7 +4,7 @@ A API pública do Deezer não entrega letras: quem busca é a cascata
 de provedores substituíveis do núcleo (LRCLIB, Musixmatch, BiniLyrics
 etc.), com ISRC/UPC/duração da faixa Deezer como identidade. Formato
 (lrc/ttml/ambos), local (embutida/arquivo/ambos), word-sync e
-tradução automática (ligada por padrão no deezer) são as chaves
+tradução automática (opt-in, como nos irmãos) são as chaves
 comuns do núcleo; o resultado informa provedor/sincronização p/
 COMMENT e Atalho. Falha de letra nunca derruba o download.
 

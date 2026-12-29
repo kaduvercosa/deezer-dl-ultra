@@ -192,10 +192,10 @@ o fallback compatível, sem depender de API nova.
   do filtro e sem-letra não bloqueia a fila; provedor inválido é
   erro de uso); `watch [pasta]` retenta falha com backoff, isola
   exceção por arquivo e aceita `--json` (uma varredura), `--limit`
-  por varredura e `--undo` do último lote; tradução automática já
-  vem **ligada por padrão** (`lyrics_auto_translation = true`:
-  sem tradução humana, linhas enviadas ao Google Tradutor web;
-  desligue no config); só sincronizada por
+  por varredura e `--undo` do último lote; tradução automática é
+  **opt-in** (`lyrics_auto_translation = false` por padrão; ao
+  ativar, sem tradução humana, linhas são enviadas ao Google
+  Tradutor web); só sincronizada por
   padrão (`only_synced_lyrics = true`; sem sincronia é descartada
   mesmo em saída ausente, `false` explícito aceita); sem `--force`
   completa faltante e sobe letra sem sincronia (plana/metadata/

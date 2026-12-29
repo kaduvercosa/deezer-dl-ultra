@@ -44,10 +44,10 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
   humana (ex.: LrcRed) > Deezer sincronizada sem tradução >
   outros sincronizados sem tradução > Google por último, só sem
   tradução humana. Tradução automática (Google web) vem
-  ligada por padrão (`lyrics_auto_translation = true`; desligue
-  no config), com aviso de que as linhas são enviadas ao Google,
-  original e tradução no mesmo timestamp/campo LYRICS e COMMENT
-  marcando a fonte e o tipo da tradução.
+  opcional e desligada por padrão (`lyrics_auto_translation = false`,
+  como nos irmãos); quando ativada, sem tradução humana, as linhas
+  são enviadas ao Google, com original e tradução no mesmo
+  timestamp/campo LYRICS e COMMENT marcando a fonte e o tipo.
 - O provedor vencedor aparece na tela do Atalho e no slot 07 do
   COMMENT.
 

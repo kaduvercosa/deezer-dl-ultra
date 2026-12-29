@@ -842,7 +842,7 @@ def test_integracao_lang_vazio_auto_ligada_google_por_ultimo(tmp_path, monkeypat
         )
 
     monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", google_fake)
-    settings = Settings(lyrics_translation_lang="")  # automática ligada (padrão)
+    settings = Settings(lyrics_translation_lang="", lyrics_auto_translation=True)
     assert real.idioma_alvo(settings) == "pt"
     assert real.opcoes(settings).lyrics_translation_lang == "pt"
     # Automática desligada + vazio segue vazio (config manda).

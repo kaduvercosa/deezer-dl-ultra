@@ -2,8 +2,8 @@
 
 `dzdl config reset` roda o assistente em 6 etapas (cor, login
 pulável, pasta, qualidade, nomes, preferências — incluindo formato
-e local da letra, word-sync e tradução automática -- ligada por
-padrão neste programa, com aviso de envio ao Google) e retoma da etapa gravada se interrompido.
+e local da letra, word-sync e tradução automática -- opt-in como
+nos irmãos, com aviso de envio ao Google) e retoma da etapa gravada se interrompido.
 `dzdl config show|path|get|set|reset|completar|perfis|preferencias|backup|exportar|importar|validar` edita sem apagar
 comentários; credencial nunca mora no `config.ini` (fica em
 `credentials.json`, `0600`, via `dzdl login` — ver [[Login]]).
@@ -37,9 +37,9 @@ repositório. Chaves principais:
 - **Letras e capas**: `lyrics`, `synced_lyrics`, `save_lrc`,
   `lyrics_format` (lrc/ttml/ambos), `lyrics_location`
   (embutida/arquivo/ambos), `lyrics_word_sync`,
-  `lyrics_auto_translation` (padrão `true`: sem tradução humana,
-  linhas enviadas ao Google Tradutor web; `false` desliga esse
-  envio), `lyrics_translation_lang`,
+  `lyrics_auto_translation` (padrão `false`, opt-in; quando
+  ativada, sem tradução humana, linhas são enviadas ao Google
+  Tradutor web), `lyrics_translation_lang`,
   `lyrics_providers`, `only_synced_lyrics` (padrão `true`: só
   letra sincronizada, sem sincronia é descartada; `false`
   explícito aceita e nunca é sobrescrito pelo completar),

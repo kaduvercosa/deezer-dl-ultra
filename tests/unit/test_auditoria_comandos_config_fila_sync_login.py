@@ -40,21 +40,28 @@ def test_defaults_iguais_sem_e_com_arquivo(cfg):
         "multiple_disc_track_format",
     ):
         assert getattr(sem, campo) == getattr(com, campo), campo
-    assert sem.lyrics_auto_translation is True
+    assert sem.lyrics_auto_translation is False
     assert sem.only_synced_lyrics is True
 
 
-def test_completar_e_reset_mantem_traducao_ligada(cfg):
+def test_completar_e_reset_mantem_traducao_desligada(cfg):
     _escrever_config(cfg, "[deezer-dl-ultra]\nquality = 2\n")
     acrescentadas = settings_mod.completar(str(cfg))
     assert "lyrics_auto_translation" in acrescentadas
     assert "disable_keyring" not in acrescentadas
-    assert settings_mod.carregar(str(cfg)).lyrics_auto_translation is True
+    assert settings_mod.carregar(str(cfg)).lyrics_auto_translation is False
     assert settings_mod.completar(str(cfg)) == []
     settings_mod.salvar(Settings(), str(cfg), limpar=True)
     texto = (cfg / "config.ini").read_text(encoding="utf-8")
-    assert "lyrics_auto_translation = true" in texto
+    assert "lyrics_auto_translation = false" in texto
     assert "disable_keyring" not in texto
+
+
+def test_completar_preserva_traducao_explicitamente_habilitada(cfg):
+    _escrever_config(cfg, "[deezer-dl-ultra]\nlyrics_auto_translation = true\n")
+    assert settings_mod.carregar(str(cfg)).lyrics_auto_translation is True
+    settings_mod.completar(str(cfg))
+    assert settings_mod.carregar(str(cfg)).lyrics_auto_translation is True
 
 
 def test_salvar_preserva_comentario_desconhecida_e_segredo(cfg):

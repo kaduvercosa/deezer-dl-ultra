@@ -35,7 +35,7 @@ dzdl lucky <termo>     # N primeiros resultados (-n, teto 100)
 dzdl sync-playlist <url> / sync-favorites / watch [pasta]
 dzdl import-playlist / export-playlist   # ip; Ultra Playlist v1
 dzdl tags [pasta]      # retag agrupado por álbum, --offline, ReplayGain
-dzdl lyrics [pasta]    # formato x local; só sincronizada e tradução ligada por padrão
+dzdl lyrics [pasta]    # formato x local; só sincronizada; tradução automática opt-in
 dzdl inspect <alvo>    # navegador prompt_toolkit sem caminho, igual ao qobuz
 dzdl organize|library|scan|stats|duplicates|cleanup|artists|sync-db
 dzdl fila [adicionar|listar|nome|repetir|retry|remover|limpar|baixar]

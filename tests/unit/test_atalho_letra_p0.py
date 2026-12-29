@@ -7,7 +7,7 @@ from deezer_dl.letras.servico import intercalar_traducao_no_campo_principal, ori
 
 def test_padroes_letra():
     s = Settings()
-    assert s.lyrics_auto_translation is True
+    assert s.lyrics_auto_translation is False
     assert s.lyrics_format == "lrc"
     assert s.lyrics_location == "embutida"
     assert s.lyrics_word_sync is False
