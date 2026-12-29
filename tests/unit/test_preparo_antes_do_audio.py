@@ -30,13 +30,32 @@ def test_prepara_capa_e_booklet_e_corrige_qualidade(tmp_path):
     assert "QUALIDADE : FLAC 16bit/44.1kHz" in open(plano.booklet, encoding="utf-8").read()
 
 
-def test_playlist_e_album_completo_no_disco_nao_preparam(tmp_path):
+def test_playlist_nao_prepara_e_album_existente_mostra_capa_booklet(tmp_path):
     settings = Settings(directory=str(tmp_path), check_storage=False)
     assert dl.preparar_album(settings, _plano(tmp_path, "playlist")) == ("", "")
     plano = _plano(tmp_path)
     os.makedirs(plano.pasta)
     open(plano.destinos[0], "wb").close()
-    assert dl.preparar_album(settings, plano) == ("", "")
+    # Retomada/álbum existente: capa primeiro e booklet faltante,
+    # igual ao qobuz -- nada de começar direto no Pulando/Baixando.
+    origem, booklet = dl.preparar_album(settings, plano)
+    assert origem == "Apple" and booklet.endswith("Tracklist.txt")
+    # Segunda vez: capa igual anuncia origem, booklet existente não
+    # é recriado nem reanunciado.
+    assert dl.preparar_album(settings, plano) == ("Apple", "")
+
+
+def test_fallback_deezer_nao_rebaixa_cover_existente(tmp_path):
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    plano.capas = {"a1": (b"\xff\xd8\xffdeezer", "Deezer")}
+    os.makedirs(plano.pasta)
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    with open(destino, "wb") as fh:
+        fh.write(b"\xff\xd8\xffapple-manual")
+    origem, _booklet = dl.preparar_album(settings, plano)
+    assert origem == ""
+    assert open(destino, "rb").read() == b"\xff\xd8\xffapple-manual"
 
 
 def test_baixar_plano_chama_o_preparo_antes_da_primeira_largada(tmp_path, monkeypatch):
@@ -45,6 +64,8 @@ def test_baixar_plano_chama_o_preparo_antes_da_primeira_largada(tmp_path, monkey
     ordem = []
 
     async def fake_baixar(settings_, cliente, faixa, pasta, **kwargs):
+        if kwargs.get("inicio") is not None:
+            kwargs["inicio"]()
         return dl.ResultadoItem(faixa=faixa, erro="sem rede")
 
     monkeypatch.setattr(dl, "baixar_faixa_async", fake_baixar)
@@ -63,10 +84,10 @@ def test_baixar_plano_chama_o_preparo_antes_da_primeira_largada(tmp_path, monkey
 def test_linha_viva_so_aparece_quando_parece_travado():
     from deezer_dl import cli
 
-    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=30.0)
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=5.0)
     viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
-    assert viva.texto(agora=129.0, indice_atual=1) == ""
-    assert "Capa" in viva.texto(agora=131.0, indice_atual=1)
+    assert viva.texto(agora=104.0, indice_atual=1) == ""
+    assert "Capa" in viva.texto(agora=106.0, indice_atual=1)
 
 
 def _flac_minimo(bits, taxa):
@@ -136,7 +157,7 @@ def test_booklet_hires_corrigido_antes_de_renomear_pasta(tmp_path):
     assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto
 
 
-def test_delay_longo_nao_avisa_antes_de_30s(monkeypatch):
+def test_delay_longo_nao_avisa_antes_de_5s(monkeypatch):
     """Devin PR #49: --delay 40 não mostra espera no início da pausa."""
     import ultra_core.demora as demora
 
@@ -152,11 +173,11 @@ def test_delay_longo_nao_avisa_antes_de_30s(monkeypatch):
     monkeypatch.setattr(cli, "paths_mod", FakePaths)
     monkeypatch.setattr(demora, "configurar_demora", lambda **kw: chamadas.update(kw))
     cli._configurar_demora_da_cli(["dl", "x", "--delay", "40"])
-    assert chamadas["limiar_viva"] == 30.0
+    assert chamadas["limiar_viva"] == 5.0
     assert chamadas["limiar_conhecida"] == float("inf")
 
     # Configuração real do vigia com relógio simulado: pausa
-    # conhecida de 40 s só aparece depois de 30 s decorridos.
+    # conhecida de 40 s só aparece depois de 5 s decorridos.
     agora = [1000.0]
     escritos = []
     vigia = demora.VigiaDemora(
@@ -173,7 +194,7 @@ def test_delay_longo_nao_avisa_antes_de_30s(monkeypatch):
     )
     vigia.iniciar("pausa entre faixas", servico="Deezer", motivo="pausa", espera_conhecida=40.0)
     assert escritos == []
-    agora[0] += 29.0
+    agora[0] += 4.0
     vigia.tick()
     assert escritos == []
     agora[0] += 2.0
@@ -260,3 +281,49 @@ def test_no_credits_nao_apaga_provisorio_de_escopo_menor(tmp_path):
     texto = open(avulsa.booklet, encoding="utf-8").read()
     assert "[01] Um" in texto and "[02] Dois" in texto
     assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto and "pedida" not in texto
+
+
+def test_cover_apple_atomico_e_fecho_substitui_antiga(tmp_path, monkeypatch):
+    """Devin PR #57: falha preserva original; Apple tardia substitui."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path)
+    os.makedirs(plano.pasta)
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    with open(destino, "wb") as fh:
+        fh.write(b"original")
+    # Fecho com Apple tardia substitui a capa Deezer antiga.
+    resultado = dl.ResultadoItem(faixa=plano.faixas[0], caminho=plano.destinos[0])
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"apple-nova", sentinela=False)
+    assert open(destino, "rb").read() == b"apple-nova"
+    # Fallback Deezer no fecho não rebaixa.
+    plano.capas = {"a1": (b"deezer", "Deezer")}
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"deezer", sentinela=False)
+    assert open(destino, "rb").read() == b"apple-nova"
+
+
+def test_preparo_avulsa_hires_na_variante_etiquetada(tmp_path):
+    """Devin PR #57: sem pasta sem etiqueta duplicada."""
+    settings = Settings(directory=str(tmp_path), quality=3, check_storage=False)
+    plano = _plano(tmp_path)
+    variante = str(tmp_path / "Disco [FLAC 24／96]")
+    os.makedirs(variante)
+    plano.destinos = {0: os.path.join(variante, "01. Um.flac")}
+    open(plano.destinos[0], "wb").close()
+    origem, booklet = dl.preparar_album(settings, plano)
+    assert plano.pasta == variante
+    assert origem == "Apple" and booklet.endswith("Tracklist.txt")
+    assert os.path.isfile(os.path.join(variante, "cover.jpg"))
+    assert not os.path.exists(str(tmp_path / "Disco"))
+
+
+def test_playlist_sync_nao_sobrescreve_cover_personalizado(tmp_path):
+    """Devin PR #57: capa Apple de faixa nova não troca capa da playlist."""
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    plano = _plano(tmp_path, "playlist")
+    os.makedirs(plano.pasta)
+    destino = os.path.join(plano.pasta, "cover.jpg")
+    with open(destino, "wb") as fh:
+        fh.write(b"personalizada")
+    resultado = dl.ResultadoItem(faixa=plano.faixas[0], caminho=plano.destinos[0])
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"apple-album", sentinela=False)
+    assert open(destino, "rb").read() == b"personalizada"

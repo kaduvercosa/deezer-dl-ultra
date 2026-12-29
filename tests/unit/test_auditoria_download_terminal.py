@@ -205,12 +205,10 @@ def test_paralelo_viva_agregada_stall_nomeado(tmp_path, monkeypatch, capsys):
 
 
 def test_rotulo_modo_workers_efetivos():
-    assert cli._rotulo_modo(Settings(max_workers=8), 1) == "Sequencial (1 worker)"
-    assert cli._rotulo_modo(Settings(max_workers=8, adaptive_workers=True), 16) == (
-        "Paralelo (4 workers, adaptativo)"
-    )
+    assert cli._rotulo_modo(Settings(max_workers=8), 1) == "Sequencial"
+    assert cli._rotulo_modo(Settings(max_workers=8, adaptive_workers=True), 16) == ("Paralelo (4 workers)")
     assert cli._rotulo_modo(Settings(max_workers=8), 3) == "Paralelo (3 workers)"
-    assert cli._rotulo_modo(Settings(max_workers=8), None) == "Paralelo (até 8 workers)"
+    assert cli._rotulo_modo(Settings(max_workers=8), None) == "Paralelo (8 workers)"
 
 
 def test_tick_demora_e_progresso_ate_fim_da_letra(tmp_path, monkeypatch):

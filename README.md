@@ -79,8 +79,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   dentro dela, um só `└─ Concluído`), paralelo com bloco atômico na
   ordem de conclusão (Arquivo/Origem/Letras/Qualidade, sem ramo
   Capa) e resumo final do núcleo sem `[+]`; `Capa salva` e o
-  booklet saem antes das faixas. Nenhuma espera aparece na tela
-  antes de 30 s; depois disso, só a linha viva transitória
+  booklet saem antes das faixas (também na retomada/existente;
+  existente sai só ``Pulando:``, sem ``Baixando:`` antes). Espera
+  curta não polui; a partir de 5 s -- ou já, com motivo conhecido
+  (resolvendo stream/conectando/retry) -- só a linha viva transitória
   (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
   ASCII, flush) atualizando: sequencial com a
   barra em linha própria e a viva logo abaixo, paralelo com

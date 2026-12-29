@@ -164,8 +164,9 @@ def test_429_respeita_retry_after_e_progresso_avisa_espera():
     assert _baixar(handler, relogio=relogio, progresso=eventos.append) == _CORPO
     assert sum(relogio.sonos) >= 7  # esperou o Retry-After, em fatias
     aguardando = [e for e in eventos if e.estado == "aguardando"]
-    assert aguardando and "HTTP 429" in aguardando[0].motivo
-    assert aguardando[0].tentativa == 2
+    assert aguardando[0].motivo == "conectando"  # antes dos cabeçalhos
+    espera_429 = [e for e in aguardando if "HTTP 429" in e.motivo]
+    assert espera_429 and espera_429[0].tentativa == 2
 
 
 def test_5xx_esgota_tentativas_com_erro_classificado_e_sem_url():

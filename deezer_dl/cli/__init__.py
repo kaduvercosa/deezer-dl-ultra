@@ -172,8 +172,9 @@ _ALIASES = {
 # Dono exclusivo do bloco transitório do stderr: a barra tqdm do
 # sequencial (linha própria, com a viva de etapas logo abaixo) ou
 # a linha viva de etapas do paralelo (``[|] Letra: Musixmatch ·
-# 31s``). Nenhuma espera na tela antes de 30 s; depois, a viva
-# transitória (capa/letra/áudio nomeados, spinner ASCII, flush)
+# 6s``). Espera curta não polui; a partir de 5 s (ou já, quando
+# há motivo conhecido de aguardando/timeout), a viva transitória
+# (capa/letra/áudio nomeados, spinner ASCII, flush)
 # atualiza etapa/provedor/tempo
 # e só sai substituída pela próxima linha permanente -- que a
 # repõe embaixo se a etapa continua. Em tela estreita ela desce
@@ -841,6 +842,11 @@ class _BarraSequencial:
         self._viva_texto = ""
         self._viva_linhas = 0
         self._suspensa = False
+        self._falhou = False
+
+    @property
+    def falhou(self) -> bool:
+        return self._falhou
 
     @property
     def ativa(self) -> bool:
@@ -853,6 +859,8 @@ class _BarraSequencial:
     def iniciar(self, indice: int) -> None:
         """Barra desde a largada, antes de qualquer byte chegar."""
         with _TRAVA_TERMINAL:
+            if self._falhou:
+                return  # viva de etapas assume; não tenta tqdm de novo
             try:
                 if self._barra is not None and self._indice != indice:
                     self.fechar()
@@ -863,6 +871,7 @@ class _BarraSequencial:
                         barra.refresh()
                     self._desenhar_viva()
             except Exception:
+                self._falhou = True
                 self.fechar()
 
     def definir_etapa(self, texto: str) -> None:
@@ -940,6 +949,8 @@ class _BarraSequencial:
 
     def atualizar(self, indice: int, prog: ProgressoTransferencia) -> None:
         with _TRAVA_TERMINAL:
+            if self._falhou:
+                return
             try:
                 if self._barra is not None and self._indice != indice:
                     self.fechar()
@@ -986,6 +997,7 @@ class _BarraSequencial:
                     ):
                         self._descarregar()
             except Exception:
+                self._falhou = True
                 self.fechar()
 
     def vigiar_sem_dados(self) -> None:
@@ -1072,10 +1084,10 @@ class _EtapaViva:
 
 @dataclass
 class _LinhaVivaEtapas:
-    """Linha viva transitória única das etapas do lote, após 30 s.
+    """Linha viva transitória única das etapas do lote, após 5 s.
 
-    Organização do qobuz: nenhuma espera aparece na tela antes
-    de 30 s; depois disso, só esta transitória (capa/letra/áudio
+    Organização do qobuz: espera curta não polui a tela; a
+    partir de 5 s, só esta transitória (capa/letra/áudio
     nomeados, provedor e tempo, spinner ASCII, flush)
     atualizando -- travamento nunca fica sem etapa/motivo. Só
     sai substituída pela próxima linha permanente; se a etapa
@@ -1107,7 +1119,7 @@ class _LinhaVivaEtapas:
     _visivel: bool = False
     _ultimo_texto: str = ""
 
-    LIMIAR_S = 30.0  # só aparece quando a demora já parece travamento
+    LIMIAR_S = 5.0  # demora real aparece; espera curta não polui
     TIMEOUT_VISIVEL_S = 3.0
     SEM_RESPOSTA_S = 18.0
 
@@ -1217,7 +1229,12 @@ class _LinhaVivaEtapas:
         for item in self._itens.values():
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
                 continue
-            if agora - item.inicio_etapa < (self.LIMIAR_S if self.limiar_s is None else self.limiar_s):
+            limiar = self.LIMIAR_S if self.limiar_s is None else self.limiar_s
+            # Motivo conhecido (resolvendo/conectando/retry) e
+            # timeout nomeado não esperam o limiar: são a causa da
+            # espera, não demora genérica -- sem isto a fase antes
+            # do primeiro byte ficava muda (foto 2026-12-28).
+            if agora - item.inicio_etapa < limiar and not item.motivo and agora >= item.timeout_ate:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -3163,12 +3180,10 @@ def _emitir_fecho_faixa(
             if dry_run:
                 terminal.skip(f"Dry-run: {titulo}")
             elif resultado.estado:
-                # Estado vai no ramo abaixo; aqui só a qualidade
-                # real, sem repetir ``existente completo``.
-                detalhe = resultado.qualidade_real
-                terminal.skip(
-                    f"Pulando: {nome_arquivo} ({detalhe})" if detalhe else f"Pulando: {nome_arquivo}"
-                )
+                # Igual ao qobuz: existente é aviso amarelo com
+                # "Já existe · qualidade"; Estado vai no ramo.
+                detalhe = terminal.join_meta("Já existe", resultado.qualidade_real)
+                terminal.skip(f"Pulando: {nome_arquivo} ({detalhe})")
             else:
                 detalhe = terminal.join_meta("Já existe", resultado.qualidade_real)
                 terminal.skip(f"Pulando: {nome_arquivo} ({detalhe})")
@@ -3241,7 +3256,7 @@ def _resumo_lote(
     from deezer_dl.downloads.qualidade import posto_qualidade
 
     qualidade = " · ".join(
-        f"{nome} ×{total}" if total > 1 else nome
+        f"{nome} · {total} faixas" if total > 1 else nome
         for nome, total in sorted(
             contagem.items(),
             key=lambda item: (-(posto_qualidade(item[0]) or -1), item[0]),
@@ -3310,7 +3325,12 @@ def _resumo_lote(
             len(baixadas),
             len(resultados),
             existing=len(puladas),
-            failed=len(falhas),
+            failed=len(falhas)
+            + sum(
+                1
+                for r in resultados
+                if r.estado in ("existente incompleto", "existente corrompido") and not r.erro
+            ),
             elapsed=decorrido,
             total_bytes=total_bytes,
             itens=itens,
@@ -3560,13 +3580,13 @@ async def _executar_plano(
     # Linhas humanas de largada/ramos: nunca misturadas ao JSONL nem
     # no quiet (só avisos/erros e o fecho de existente/falha).
     humano = not atalho and not settings.progress_json and not quiet
-    # --no-progress (progress_bar=false): sem largada nem ramos
-    # intermediários; o fecho sai em bloco atômico, como no paralelo.
-    intermediario = humano and settings.progress_bar
-    arvore_ao_vivo = sequencial and settings.progress_bar
+    # --no-progress (progress_bar=false) igual ao qobuz: só a
+    # barra/viva somem; largada e ramos continuam.
+    intermediario = humano
+    arvore_ao_vivo = sequencial
     # Linha viva de etapas: só terminal humano com progresso ligado
     # (quiet/JSON/Atalho/pipe ficam com vigia/Atalho/JSON próprios).
-    mostrar_linha_viva = intermediario and not dry_run and _terminal_vivo()
+    mostrar_linha_viva = intermediario and settings.progress_bar and not dry_run and _terminal_vivo()
     linha_viva = _LinhaVivaEtapas(
         total,
         sequencial=sequencial,
@@ -4024,6 +4044,8 @@ async def _executar_plano(
             return
         nome = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
         if prog.estado == "aguardando":
+            if prog.motivo in ("resolvendo stream", "conectando"):
+                return  # fase inicial: Atalho já mostra Download
             chave = (indice, -prog.tentativa)
             if chave not in marcos_atalho:
                 marcos_atalho.add(chave)
@@ -4086,8 +4108,8 @@ async def _executar_plano(
             if origem:
                 ap.terminal.ok(f"Capa salva   cover.jpg · {origem}")
             if booklet:
-                ap.terminal.step("Gerando booklet...")
-                ap.terminal.ok(f"└─ Concluído: {booklet}")
+                ap.terminal.step("Gerando Digital Booklet...")
+                ap.terminal.ok(f"└─ Concluído: {booklet} (Credits & Review)")
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -4648,20 +4670,18 @@ def _rotulo_modo(settings: settings_mod.Settings, total: int | None) -> str:
     """Modo do painel com workers efetivos do lote real.
 
     Faixa única é sequencial mesmo com ``max_workers`` alto e
-    adaptativo mostra o efetivo do tamanho do lote -- "Paralelo
-    (8 workers)" p/ 1 faixa ou lote pequeno era mentira. Total
-    desconhecido (artista, vários álbuns) diz "até N".
+    o efetivo do tamanho do lote -- "Paralelo (8 workers)"
+    p/ 1 faixa ou lote pequeno era mentira. Formato igual ao
+    qobuz: ``Sequencial`` / ``Paralelo (N workers)``.
     """
     if total is not None and total > 0:
         efetivos = trabalhadores_efetivos(settings, total)
         if efetivos <= 1:
-            return "Sequencial (1 worker)"
-        adaptativo = ", adaptativo" if settings.adaptive_workers else ""
-        return f"Paralelo ({efetivos} workers{adaptativo})"
+            return "Sequencial"
+        return f"Paralelo ({efetivos} workers)"
     if max(1, int(settings.max_workers)) <= 1:
-        return "Sequencial (1 worker)"
-    adaptativo = ", adaptativo" if settings.adaptive_workers else ""
-    return f"Paralelo (até {settings.max_workers} workers{adaptativo})"
+        return "Sequencial"
+    return f"Paralelo ({settings.max_workers} workers)"
 
 
 def _pares_do_item(tipo: str, item: Any) -> list[tuple[str, str]]:
@@ -14999,11 +15019,11 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             # depois); permanente/fechamento nunca. Quiet e pipe
             # mantêm os limiares do núcleo.
             limiar_permanente=float("inf") if viva and not quiet else 30.0,
-            # Nada de espera curta na tela: a viva do núcleo só quando
-            # a demora já parece travamento. Pausa conhecida não
-            # antecipa pelo total previsto (--delay 40 avisava no
-            # início da pausa): só o tempo decorrido conta.
-            limiar_viva=30.0,
+            # Espera curta não polui; demora real aparece aos 5 s
+            # (30 s escondia a fase antes do primeiro byte e parecia
+            # travamento). Pausa conhecida não antecipa pelo total
+            # previsto (--delay 40): só o tempo decorrido conta.
+            limiar_viva=5.0,
             limiar_conhecida=float("inf"),
             cor=False if ("--no-color" in argv or "NO_COLOR" in os.environ) else None,
         )
