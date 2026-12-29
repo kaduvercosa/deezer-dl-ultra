@@ -1066,7 +1066,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 usados,
                 extensao=ext,
                 reutilizavel=reutilizavel,
-                alvo_escrita=bool(plano.forcar or settings.preview),
+                alvo_escrita=bool(plano.forcar),
             )
             antigos = {os.path.basename(destino), os.path.relpath(destino, plano.pasta)}
             plano.m3u_ordem = [
@@ -1139,7 +1139,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                     usados,
                     extensao=ext,
                     reutilizavel=reutilizavel,
-                    alvo_escrita=bool(plano.forcar or settings.preview),
+                    alvo_escrita=bool(plano.forcar),
                 )
         if not destino and plano.tipo_destino == "album":
             # Entrega antiga em pasta com () de ano vazio é a mesma
@@ -1170,7 +1170,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 usados,
                 extensao=ext,
                 reutilizavel=reutilizavel,
-                alvo_escrita=bool(plano.forcar or settings.preview),
+                alvo_escrita=bool(plano.forcar),
             )
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
@@ -2092,7 +2092,7 @@ def baixar_faixa(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel(settings, c),
-                alvo_escrita=bool(forcar or settings.preview),
+                alvo_escrita=bool(forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
@@ -2108,7 +2108,7 @@ def baixar_faixa(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
-            alvo_escrita=bool(forcar or settings.preview),
+            alvo_escrita=bool(forcar),
         )
         if os.path.isfile(destino) and (forcar or _reutilizavel(settings, destino)):
             resultado_existente = _existente(destino)
@@ -2676,7 +2676,7 @@ async def baixar_faixa_async(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel(settings, c),
-                alvo_escrita=bool(forcar or settings.preview),
+                alvo_escrita=bool(forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and (await rodar("scan", id_da_tag, destino)) in ("", faixa.id):
@@ -2694,7 +2694,7 @@ async def baixar_faixa_async(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
-            alvo_escrita=bool(forcar or settings.preview),
+            alvo_escrita=bool(forcar),
         )
         if os.path.isfile(destino) and (forcar or await rodar("scan", _reutilizavel, settings, destino)):
             resultado_existente = await rodar("escrita", _existente, destino)
