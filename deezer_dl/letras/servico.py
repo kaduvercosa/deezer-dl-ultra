@@ -1511,9 +1511,11 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
         campos_lrc = {"LYRICS_SOURCE", "LYRICS_BILINGUAL", "LYRICS_LANG"}
         alterado = False
         if extensao == ".mp3":
-            if limpar_lrc and tags.getall("USLT"):
-                tags.delall("USLT")
-                alterado = True
+            if limpar_lrc:
+                for quadro in list(tags.getall("USLT")):
+                    if getattr(quadro, "desc", "") != "UNSYNCEDLYRICS":
+                        tags.delall(quadro.HashKey)
+                        alterado = True
             for quadro in list(tags.getall("TXXX")):
                 campo = str(getattr(quadro, "desc", "")).upper()
                 if (limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo == "LYRICS_TTML"):
@@ -2613,11 +2615,38 @@ def saidas_letra(settings: Settings, caminho: str) -> list[dict[str, Any]]:
 
 
 def origem_letra_registrada(caminho: str) -> str:
-    """Slot LETRA do COMMENT (provedor · sincronia), ``""`` se ausente."""
+    """Origem no COMMENT; recua para os campos de origem/bilinguismo."""
     try:
         from deezer_dl.tags import escrita as tags_escrita
 
-        return tags_escrita.origem_do_comentario(caminho, "letra")
+        origem = tags_escrita.origem_do_comentario(caminho, "letra")
+        if origem:
+            return origem
+
+        from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+        tags = _tags(caminho)
+        fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
+        if not fonte:
+            return ""
+        formatos = []
+        if letra_embutida(caminho).strip():
+            formatos.append("lrc")
+        if any(str(valor).strip() for valor in tags.get("lyrics_ttml") or []):
+            formatos.append("ttml")
+        if not formatos:
+            return ""
+
+        bilingue = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
+        tipo = next(iter(tags.get("lyrics_translation_kind") or []), "").strip().lower()
+        fonte_normalizada = fonte.casefold()
+        automatica = tipo in ("automatica", "automática", "automatic") or any(
+            marca in fonte_normalizada for marca in ("google", "machine translation", "tradução automática")
+        )
+        marcas = " · sincronizada"
+        if bilingue:
+            marcas += " · tradução automática" if automatica else " · tradução humana"
+        return "; ".join(f"{fonte}{marcas} · {formato}/embutida" for formato in formatos)
     except Exception:
         return ""
 

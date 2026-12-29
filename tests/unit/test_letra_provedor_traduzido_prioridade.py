@@ -105,6 +105,27 @@ def test_adapter_letras_temporarias_mp3_limpa_e_restaura(tmp_path):
     assert tags["lyrics_lang"] == ["en+pt"]
 
 
+def test_limpeza_mp3_preserva_letra_plana_de_outro_app(tmp_path):
+    from mutagen.id3 import ID3, USLT
+
+    real = importlib.reload(servico)
+    caminho = _arquivo(tmp_path, letra=SYNC_SEM)
+    id3 = ID3(caminho)
+    id3.add(USLT(encoding=3, lang="eng", desc="UNSYNCEDLYRICS", text="letra plana"))
+    id3.save(caminho)
+
+    real._limpar_letras_embutidas_temporarias(caminho, limpar_lrc=True, limpar_ttml=False)
+    quadros = ID3(caminho).getall("USLT")
+    assert [(q.desc, str(q.text)) for q in quadros] == [("UNSYNCEDLYRICS", "letra plana")]
+
+    escrita.gravar_valores(caminho, {"LYRICS": ["[00:02.00]nova sincronizada"]})
+    quadros = ID3(caminho).getall("USLT")
+    assert {(q.desc, str(q.text)) for q in quadros} == {
+        ("UNSYNCEDLYRICS", "letra plana"),
+        ("", "[00:02.00]nova sincronizada"),
+    }
+
+
 def test_adapter_letras_temporarias_outros_formatos_e_falha(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -445,6 +466,46 @@ def test_force_fallback_nativo_sem_traducao_nao_rebaixa(tmp_path):
     )
     assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
     assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+
+def test_force_preserva_traducao_com_origem_apenas_nas_tags(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    caminho = _arquivo(tmp_path, letra=LRCRED_BILINGUE)
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["LrcRed"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+            "LYRICS_TTML": ['<tt><body><div><p begin="00:00:01.000">letra</p></div></body></tt>'],
+        },
+    )
+    assert escrita.origem_do_comentario(caminho, "letra") == ""
+    origem_tags = real.origem_letra_registrada(caminho)
+    assert "LrcRed · sincronizada · tradução humana · lrc/embutida" in origem_tags
+    assert "LrcRed · sincronizada · tradução humana · ttml/embutida" in origem_tags
+
+    motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+        force=True,
+    )
+    assert resultado["preservada_sem_rebaixar"] and not resultado["alterada"]
+    assert letra_embutida(caminho) == LRCRED_BILINGUE
+
+    sem_letra = tmp_path / "sem-letra"
+    sem_letra.mkdir()
+    caminho_sem_letra = _arquivo(sem_letra)
+    escrita.gravar_valores(
+        caminho_sem_letra,
+        {"LYRICS_SOURCE": ["LrcRed"], "LYRICS_BILINGUAL": ["1"]},
+    )
+    assert real.origem_letra_registrada(caminho_sem_letra) == ""
 
 
 def test_lrc_apagado_recria_sem_barreira_da_origem(tmp_path):

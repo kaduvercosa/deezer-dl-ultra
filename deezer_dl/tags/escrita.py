@@ -1588,11 +1588,13 @@ def _gravar_mp3(
             id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
             mudancas.append("COMMENT")
     if tags.get("LYRICS"):
-        atuais_uslt = [str(q.text) for q in id3.getall("USLT")]
+        quadros_principais = [q for q in id3.getall("USLT") if getattr(q, "desc", "") != "UNSYNCEDLYRICS"]
+        atuais_uslt = [str(q.text) for q in quadros_principais]
         lang = lang_uslt(tags["LYRICS"][0])
-        langs_atuais = [str(getattr(q, "lang", "")) for q in id3.getall("USLT")]
+        langs_atuais = [str(getattr(q, "lang", "")) for q in quadros_principais]
         if atuais_uslt != [tags["LYRICS"][0]] or langs_atuais != [lang]:
-            id3.delall("USLT")
+            for quadro in quadros_principais:
+                del id3[quadro.HashKey]
             id3.add(USLT(encoding=3, lang=lang, desc="", text=tags["LYRICS"][0]))
             mudancas.append("LYRICS")
     if capa:
