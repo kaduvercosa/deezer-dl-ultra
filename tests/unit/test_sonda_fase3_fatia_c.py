@@ -643,3 +643,19 @@ def test_desligado_local_caixa_diferente_segunda_passada(tmp_path):
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["producer"] == ["Silva, Ana, SILVA, Ana"]
+
+
+def test_desligado_tyler_duplicata_parcial_caixa_sai(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "ARTIST": ["Tyler, The Creator, TYLER, The Creator"],
+        },
+    )
+    faixa = _faixa(artistas=["Tyler, The Creator"])
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["artist"] == ["Tyler, The Creator"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

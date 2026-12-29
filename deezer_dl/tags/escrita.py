@@ -747,16 +747,17 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                     if token.casefold() in provados_vistos:
                         continue
                     grafia = vistos_segmento.get(token.casefold())
-                    # ``SILVA, Ana`` após ``Silva, Ana`` guarda crédito
-                    # local ``SILVA`` + ``Ana`` acrescentado: parte com
-                    # a mesma grafia denuncia a fronteira fundida.
-                    caixa_toda_diferente = grafia is not None and all(
-                        parte_grafia != parte_token
-                        for parte_grafia, parte_token in zip(
-                            grafia.split(", "), token.split(", "), strict=True
-                        )
+                    # ``SILVA, Ana`` após ``Silva, Ana``, com ``Ana``
+                    # no catálogo, guarda crédito local ``SILVA`` +
+                    # ``Ana`` acrescentado na passada anterior: o
+                    # sufixo com a grafia exata do catálogo denuncia
+                    # a fronteira fundida. Sem essa decomposição
+                    # (``TYLER, The Creator``), é duplicata de caixa.
+                    partes_token = token.split(", ")
+                    decomposicao = any(
+                        ", ".join(partes_token[corte:]) in catalogo for corte in range(1, len(partes_token))
                     )
-                    if segmento_confirmado and caixa_toda_diferente:
+                    if segmento_confirmado and grafia is not None and grafia != token and not decomposicao:
                         continue
                     vistos_segmento.setdefault(token.casefold(), token)
                 unidades.append((token, completo))
