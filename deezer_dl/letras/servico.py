@@ -1777,13 +1777,20 @@ def _buscar_e_gravar_uma_vez(
                 raise caixa["erro"]
             resultado = caixa.get("resultado")
             sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            formatos_restaurados: set[str] = set()
             if limpar_existente and sucesso:
                 textos_atuais = _textos_entregues(caminho_tmp)
+                restaurar_lrc = limpar_lrc and not textos_atuais.get("lyrics", "").strip()
+                restaurar_ttml = limpar_ttml and not textos_atuais.get("lyrics_ttml", "").strip()
+                if restaurar_lrc:
+                    formatos_restaurados.add("lrc")
+                if restaurar_ttml:
+                    formatos_restaurados.add("ttml")
                 _restaurar_letras_embutidas_temporarias(
                     caminho,
                     caminho_tmp,
-                    restaurar_lrc=limpar_lrc and not textos_atuais.get("lyrics", "").strip(),
-                    restaurar_ttml=limpar_ttml and not textos_atuais.get("lyrics_ttml", "").strip(),
+                    restaurar_lrc=restaurar_lrc,
+                    restaurar_ttml=restaurar_ttml,
                 )
             if sucesso and isinstance(resultado, dict) and settings.lyrics_location in ("embutida", "ambos"):
                 textos_atuais = _textos_entregues(caminho_tmp)
@@ -1793,9 +1800,21 @@ def _buscar_e_gravar_uma_vez(
                     chave_texto = "lyrics" if formato == "lrc" else "lyrics_ttml"
                     if not textos_atuais.get(chave_texto, "").strip():
                         continue
-                    if limpar_existente and textos_atuais[chave_texto] == textos_antes.get(chave_texto, ""):
-                        # Formato restaurado/preservado da cópia não é
-                        # entrega nova: o tipo dele continua o antigo.
+                    if formato in formatos_restaurados:
+                        # Formato restaurado da cópia não é entrega
+                        # nova: o tipo dele continua o antigo (já
+                        # recolocado pela restauração).
+                        continue
+                    if (
+                        limpar_existente
+                        and textos_atuais[chave_texto] == textos_antes.get(chave_texto, "")
+                        and not resultado.get(f"embedded_{formato}")
+                    ):
+                        # Texto igual sem prova de regravação do motor
+                        # (``embedded_lrc/ttml``) é preservação, não
+                        # entrega: não relabelar. Regravação idêntica
+                        # provada grava o tipo de novo -- a limpeza da
+                        # cópia o removeu (devin PR #71).
                         continue
                     campo_tipo = f"LYRICS_TRANSLATION_KIND_{formato.upper()}"
                     if resultado.get("bilingual"):
@@ -2732,7 +2751,15 @@ def origem_letra_registrada(caminho: str) -> str:
             )
 
         def evidencia_bilingue(formato: str) -> str:
-            """Tipo provado pelo conteúdo embutido, "" sem prova."""
+            """Tipo provado pelo conteúdo embutido, "" sem prova.
+
+            Horário repetido sozinho não prova tradução: dueto
+            monolíngue também tem duas vozes no mesmo início. Só
+            conta marcação semântica de tradução no TTML, ou pares
+            intercalados maioria com idiomas distintos detectados
+            (ou ``LYRICS_LANG`` bilíngue explícito) -- igual à
+            prova de ``_promover_bilingue_intercalado``.
+            """
             texto = textos.get(formato, "")
             if formato == "ttml":
                 baixo = texto.lower()
@@ -2742,18 +2769,48 @@ def origem_letra_registrada(caminho: str) -> str:
                     if 'automaticallycreated="true"' in baixo.replace(" ", ""):
                         return "automática"
                     return "humana"
-                por_inicio: dict[str, set[str]] = {}
+                por_inicio: dict[str, list[str]] = {}
                 for inicio, linha in re.findall(r'begin="([^"]+)"[^>]*>([^<]+)', texto):
                     if linha.strip():
-                        por_inicio.setdefault(inicio, set()).add(linha.strip())
-                if any(len(linhas) > 1 for linhas in por_inicio.values()):
-                    return "automática" if automatica_fonte else "humana"
+                        por_inicio.setdefault(inicio, []).append(linha.strip())
+                pares = [
+                    linhas
+                    for linhas in por_inicio.values()
+                    if len(linhas) == 2 and linhas[0].casefold() != linhas[1].casefold()
+                ]
+                total = len(por_inicio)
+            else:
+                por_tempo: dict[str, list[str]] = {}
+                for tempo, linha in re.findall(r"(?m)^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", texto):
+                    if linha.strip():
+                        por_tempo.setdefault(tempo, []).append(linha.strip())
+                pares = [
+                    linhas
+                    for linhas in por_tempo.values()
+                    if len(linhas) == 2 and linhas[0].casefold() != linhas[1].casefold()
+                ]
+                total = len(por_tempo)
+            if not pares or len(pares) * 5 < total * 3:
                 return ""
-            por_tempo: dict[str, set[str]] = {}
-            for tempo, linha in re.findall(r"(?m)^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", texto):
-                if linha.strip():
-                    por_tempo.setdefault(tempo, set()).add(linha.strip())
-            if any(len(linhas) > 1 for linhas in por_tempo.values()):
+            idioma_tag = next(iter(tags.get("lyrics_lang") or []), "")
+            if "+" in idioma_tag:
+                return "automática" if automatica_fonte else "humana"
+            if len(pares) < 3:
+                return ""
+            try:
+                from ultra_core.letras.mxm_traducao import detect_language
+
+                idioma_primeiras, evidencia_primeiras = detect_language([par[0] for par in pares])
+                idioma_segundas, evidencia_segundas = detect_language([par[1] for par in pares])
+            except Exception:
+                return ""
+            if (
+                idioma_primeiras
+                and idioma_segundas
+                and idioma_primeiras != idioma_segundas
+                and evidencia_primeiras >= 3
+                and evidencia_segundas >= 3
+            ):
                 return "automática" if automatica_fonte else "humana"
             return ""
 
@@ -2803,7 +2860,7 @@ def origem_letra_registrada(caminho: str) -> str:
                 # completa parte sem tipo: automática nunca vira
                 # humana e tradução provada não fica monolíngue.
                 tipo_rotulo = ""
-                if formato and local in ("", "embutida"):
+                if formato and local in ("", "embutida") and not marcador_monolingue(formato):
                     tipo_rotulo = tipo_para(formato) or evidencia_bilingue(formato)
                 tem_tipo = any(
                     marca in baixo

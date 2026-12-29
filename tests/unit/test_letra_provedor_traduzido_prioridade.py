@@ -745,6 +745,143 @@ def test_m4a_lrc_automatico_nao_eleva_ttml_monolingue(tmp_path):
     )
 
 
+def test_dueto_monolingue_nao_vira_traducao_humana(tmp_path):
+    """Duas vozes no mesmo horário não provam tradução (devin PR #71).
+
+    LRC do Deezer monolíngue com marcador ``nenhuma`` continua
+    nível 5 e alvo de upgrade bilíngue, mesmo com versos distintos
+    intercalados no mesmo timestamp.
+    """
+    real = importlib.reload(servico)
+    dueto = (
+        "[00:01.00]I sing the first line tonight\n"
+        "[00:01.00]You sing the second line tonight\n"
+        "[00:03.00]We dance under the bright light\n"
+        "[00:03.00]We shine under the bright light\n"
+        "[00:05.00]Hold my hand and stay with me\n"
+        "[00:05.00]Take my hand and run with me"
+    )
+    caminho = _arquivo(
+        tmp_path,
+        letra=dueto,
+        letra_origem="Deezer · sincronizada · EN · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["Deezer"],
+            "LYRICS_BILINGUAL": ["0"],
+            "LYRICS_LANG": ["en"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["nenhuma"],
+        },
+    )
+    origem = real.origem_letra_registrada(caminho)
+    assert "tradução" not in origem
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (5, "Deezer", False)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    assert real.alvos_upgrade_bilingue(settings, caminho) == [("lrc", "embutida", 5)]
+
+
+def test_regravacao_identica_recoloca_tipo_e_restaurado_nao_relabela(tmp_path):
+    """Mesmo texto regravado pelo motor não perde o tipo (devin PR #71).
+
+    A limpeza da cópia remove ``LYRICS_TRANSLATION_KIND_*``; com
+    prova de regravação (``embedded_lrc``) o tipo volta. Formato
+    restaurado (motor só entregou o outro) mantém o tipo antigo.
+    """
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_format="lrc", lyrics_location="embutida")
+    caminho = _arquivo(
+        tmp_path,
+        letra=LRCRED_BILINGUE,
+        letra_origem="LrcRed · sincronizada · EN+PT · tradução automática · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["LrcRed"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["automatica"],
+        },
+    )
+
+    class EngineMesmoTexto:
+        def fetch_and_inject(self, file_path, *_args, **_kwargs):
+            escrita.gravar_valores(
+                file_path,
+                {
+                    "LYRICS": [LRCRED_BILINGUE],
+                    "LYRICS_SOURCE": ["LrcRed"],
+                    "LYRICS_BILINGUAL": ["1"],
+                },
+            )
+            return {
+                "success": True,
+                "source": "LrcRed",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "automatica",
+                "language": "en+pt",
+                "embedded_lrc": True,
+            }
+
+    resultado = real._buscar_e_gravar_uma_vez(
+        settings, _faixa(), caminho, engine=EngineMesmoTexto(), limpar_existente=True
+    )
+    assert resultado["success"]
+    assert _tags(caminho)["lyrics_translation_kind_lrc"] == ["automatica"]
+
+    # Motor entrega só o TTML humano: LRC restaurado mantém tipo
+    # automática, sem ser relabelado pelo resultado do TTML.
+    pasta = tmp_path / "restaurado"
+    pasta.mkdir()
+    caminho2 = _arquivo(pasta, letra=LRCRED_BILINGUE)
+    escrita.gravar_valores(
+        caminho2,
+        {
+            "LYRICS_SOURCE": ["LrcRed"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["automatica"],
+            "LYRICS_TTML": ['<tt><body><div><p begin="00:00:01.000">Hello</p></div></body></tt>'],
+            "LYRICS_TRANSLATION_KIND_TTML": ["nenhuma"],
+        },
+    )
+    ttml_novo = (
+        '<tt xmlns="http://www.w3.org/ns/ttml" '
+        'xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata>'
+        '<ttm:translation type="subtitle" xml:lang="pt" automaticallyCreated="false">'
+        '<text for="L1">Olá</text></ttm:translation></metadata></head>'
+        '<body><div><p begin="00:00:01.000">Hello</p></div></body></tt>'
+    )
+
+    class EngineSoTtml:
+        def fetch_and_inject(self, file_path, *_args, **_kwargs):
+            escrita.gravar_valores(file_path, {"LYRICS_TTML": [ttml_novo]})
+            return {
+                "success": True,
+                "source": "Deezer",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "humana",
+                "language": "en+pt",
+                "embedded_ttml": True,
+            }
+
+    resultado2 = real._buscar_e_gravar_uma_vez(
+        Settings(lyrics_format="ambos", lyrics_location="embutida"),
+        _faixa(),
+        caminho2,
+        engine=EngineSoTtml(),
+        limpar_existente=True,
+    )
+    assert resultado2["success"]
+    assert letra_embutida(caminho2) == LRCRED_BILINGUE
+    assert _tags(caminho2)["lyrics_translation_kind_lrc"] == ["automatica"]
+    assert _tags(caminho2)["lyrics_translation_kind_ttml"] == ["humana"]
+
+
 def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
     from deezer_dl.biblioteca.local import _tags
 
