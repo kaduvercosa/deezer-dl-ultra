@@ -1512,8 +1512,9 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
             "LYRICS_SOURCE",
             "LYRICS_BILINGUAL",
             "LYRICS_LANG",
-            "LYRICS_TRANSLATION_KIND",
+            "LYRICS_TRANSLATION_KIND_LRC",
         }
+        campos_ttml = {"LYRICS_TTML", "LYRICS_TRANSLATION_KIND_TTML"}
         alterado = False
         if extensao == ".mp3":
             if limpar_lrc:
@@ -1523,7 +1524,7 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
                         alterado = True
             for quadro in list(tags.getall("TXXX")):
                 campo = str(getattr(quadro, "desc", "")).upper()
-                if (limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo == "LYRICS_TTML"):
+                if (limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo in campos_ttml):
                     tags.delall(quadro.HashKey)
                     alterado = True
         elif extensao in {".m4a", ".mp4"}:
@@ -1532,7 +1533,7 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
                 campo = nome.rsplit(":", 1)[-1].upper() if nome.startswith("----:") else ""
                 if (limpar_lrc and nome == "\xa9lyr") or (
                     nome.startswith("----:")
-                    and ((limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo == "LYRICS_TTML"))
+                    and ((limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo in campos_ttml))
                 ):
                     tags.pop(chave, None)
                     alterado = True
@@ -1542,7 +1543,7 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
                 if (
                     (limpar_lrc and campo == "LYRICS")
                     or (limpar_lrc and campo in campos_lrc)
-                    or (limpar_ttml and campo == "LYRICS_TTML")
+                    or (limpar_ttml and campo in campos_ttml)
                 ):
                     del tags[chave]
                     alterado = True
@@ -1571,7 +1572,7 @@ def _restaurar_letras_embutidas_temporarias(
                 "LYRICS_SOURCE",
                 "LYRICS_BILINGUAL",
                 "LYRICS_LANG",
-                "LYRICS_TRANSLATION_KIND",
+                "LYRICS_TRANSLATION_KIND_LRC",
             ):
                 encontrados = tags.get(chave.lower()) or []
                 if encontrados:
@@ -1583,6 +1584,9 @@ def _restaurar_letras_embutidas_temporarias(
         ttml = tags.get("lyrics_ttml") or []
         if ttml:
             valores["LYRICS_TTML"] = list(ttml)
+        tipo_ttml = tags.get("lyrics_translation_kind_ttml") or []
+        if tipo_ttml:
+            valores["LYRICS_TRANSLATION_KIND_TTML"] = list(tipo_ttml)
     if valores:
         gravar_valores(temporario, valores)
 
@@ -1777,14 +1781,23 @@ def _buscar_e_gravar_uma_vez(
                 )
             if sucesso and isinstance(resultado, dict) and settings.lyrics_location in ("embutida", "ambos"):
                 textos_atuais = _textos_entregues(caminho_tmp)
-                if textos_atuais.get("lyrics", "").strip() or textos_atuais.get("lyrics_ttml", "").strip():
-                    from deezer_dl.tags.escrita import gravar_valores
-
+                formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+                valores_tipo: dict[str, list[str]] = {}
+                remover_tipo: list[str] = []
+                for formato in formatos:
+                    chave_texto = "lyrics" if formato == "lrc" else "lyrics_ttml"
+                    if not textos_atuais.get(chave_texto, "").strip():
+                        continue
+                    campo_tipo = f"LYRICS_TRANSLATION_KIND_{formato.upper()}"
                     if resultado.get("bilingual"):
                         tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
-                        gravar_valores(caminho_tmp, {"LYRICS_TRANSLATION_KIND": [tipo]})
+                        valores_tipo[campo_tipo] = [tipo]
                     else:
-                        gravar_valores(caminho_tmp, {}, removidas=["LYRICS_TRANSLATION_KIND"])
+                        remover_tipo.append(campo_tipo)
+                if valores_tipo or remover_tipo:
+                    from deezer_dl.tags.escrita import gravar_valores
+
+                    gravar_valores(caminho_tmp, valores_tipo, removidas=remover_tipo)
             if (
                 sucesso
                 and exigir_sincronizada
@@ -2643,40 +2656,42 @@ def origem_letra_registrada(caminho: str) -> str:
         from deezer_dl.biblioteca.local import _tags, letra_embutida
 
         tags = _tags(caminho)
-        tipo_tag = next(iter(tags.get("lyrics_translation_kind") or []), "").strip().lower()
-        tipo_rotulo = (
-            "automática"
-            if tipo_tag in ("automatica", "automática", "automatic")
-            else "humana"
-            if tipo_tag in ("humana", "human")
-            else ""
-        )
+
+        def tipo_para(formato: str) -> str:
+            valores = (tags.get(f"lyrics_translation_kind_{formato}") or []) if formato else []
+            tipo = str(next(iter(valores), "")).strip().lower()
+            if tipo in ("automatica", "automática", "automatic"):
+                return "automática"
+            if tipo in ("humana", "human"):
+                return "humana"
+            return ""
+
         if origem:
-            if tipo_rotulo:
-                partes = []
-                for parte in origem.split("; "):
-                    baixo = parte.lower()
-                    bilingue = "+" in parte or any(
-                        marca in baixo for marca in ("bilingue", "bilingual", "tradução", "traducao")
+            partes = []
+            for parte in origem.split("; "):
+                baixo = parte.lower()
+                formato, _local = _combo_da_origem(parte)
+                tipo_rotulo = tipo_para(formato)
+                bilingue = "+" in parte or any(
+                    marca in baixo for marca in ("bilingue", "bilingual", "tradução", "traducao")
+                )
+                tem_tipo = any(
+                    marca in baixo
+                    for marca in (
+                        "tradução humana",
+                        "tradução automática",
+                        "traducao humana",
+                        "traducao automatica",
                     )
-                    tem_tipo = any(
-                        marca in baixo
-                        for marca in (
-                            "tradução humana",
-                            "tradução automática",
-                            "traducao humana",
-                            "traducao automatica",
-                        )
-                    )
-                    if bilingue and not tem_tipo:
-                        prefixo, separador, sufixo = parte.rpartition(" · ")
-                        if separador and ("/" in sufixo or sufixo.lower() in ("embutida", "arquivo")):
-                            parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
-                        else:
-                            parte = f"{parte} · tradução {tipo_rotulo}"
-                    partes.append(parte)
-                origem = "; ".join(partes)
-            return origem
+                )
+                if tipo_rotulo and bilingue and not tem_tipo:
+                    prefixo, separador, sufixo = parte.rpartition(" · ")
+                    if separador and ("/" in sufixo or sufixo.lower() in ("embutida", "arquivo")):
+                        parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
+                    else:
+                        parte = f"{parte} · tradução {tipo_rotulo}"
+                partes.append(parte)
+            return "; ".join(partes)
 
         fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
         if not fonte:
@@ -2691,13 +2706,21 @@ def origem_letra_registrada(caminho: str) -> str:
 
         bilingue = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
         fonte_normalizada = fonte.casefold()
-        automatica = tipo_rotulo == "automática" or any(
+        automatica_fonte = any(
             marca in fonte_normalizada for marca in ("google", "machine translation", "tradução automática")
         )
-        marcas = " · sincronizada"
-        if bilingue:
-            marcas += " · tradução automática" if automatica else " · tradução humana"
-        return "; ".join(f"{fonte}{marcas} · {formato}/embutida" for formato in formatos)
+        return "; ".join(
+            f"{fonte} · sincronizada"
+            + (
+                " · tradução automática"
+                if tipo_para(formato) == "automática" or (not tipo_para(formato) and automatica_fonte)
+                else " · tradução humana"
+                if bilingue
+                else ""
+            )
+            + f" · {formato}/embutida"
+            for formato in formatos
+        )
     except Exception:
         return ""
 

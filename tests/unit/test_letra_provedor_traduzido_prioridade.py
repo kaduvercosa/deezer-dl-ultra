@@ -551,10 +551,49 @@ def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
         settings, _faixa(), caminho, engine=EngineFake(), limpar_existente=True
     )
     assert resultado["success"]
-    assert _tags(caminho)["lyrics_translation_kind"] == ["automatica"]
+    assert _tags(caminho)["lyrics_translation_kind_lrc"] == ["automatica"]
     origem = real.origem_letra_registrada(caminho)
     assert "Deezer · sincronizada · tradução automática" in origem
     assert real.nivel_origem_registrada(origem, "lrc", "embutida")[0] == 3
+
+    pasta_ttml = tmp_path / "atualizacao-ttml"
+    pasta_ttml.mkdir()
+    caminho_ttml = _arquivo(
+        pasta_ttml,
+        letra=LRCRED_BILINGUE,
+        letra_origem="Deezer · sincronizada · tradução humana · lrc/embutida",
+    )
+    escrita.gravar_valores(caminho_ttml, {"LYRICS_TRANSLATION_KIND_LRC": ["humana"]})
+
+    class EngineTtmlFake:
+        def fetch_and_inject(self, file_path, *_args, **_kwargs):
+            escrita.gravar_valores(
+                file_path,
+                {
+                    "LYRICS_TTML": ['<tt><body><div><p begin="00:00:01.000">letra</p></div></body></tt>'],
+                    "LYRICS_SOURCE": ["Deezer"],
+                    "LYRICS_BILINGUAL": ["1"],
+                },
+            )
+            return {
+                "success": True,
+                "source": "Deezer",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "automatica",
+                "language": "en+pt",
+            }
+
+    resultado_ttml = real._buscar_e_gravar_uma_vez(
+        Settings(lyrics_format="ttml", lyrics_location="embutida"),
+        _faixa(),
+        caminho_ttml,
+        engine=EngineTtmlFake(),
+        limpar_existente=True,
+    )
+    assert resultado_ttml["success"]
+    assert _tags(caminho_ttml)["lyrics_translation_kind_lrc"] == ["humana"]
+    assert _tags(caminho_ttml)["lyrics_translation_kind_ttml"] == ["automatica"]
 
     pasta_comentario = tmp_path / "comentario"
     pasta_comentario.mkdir()
@@ -568,12 +607,37 @@ def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
         {
             "LYRICS_SOURCE": ["Deezer"],
             "LYRICS_BILINGUAL": ["1"],
-            "LYRICS_TRANSLATION_KIND": ["automatica"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["automatica"],
         },
     )
     origem_comentario = real.origem_letra_registrada(caminho_comentario)
     assert "tradução automática" in origem_comentario
     assert real.nivel_origem_registrada(origem_comentario, "lrc", "embutida")[0] == 3
+
+    pasta_mista = tmp_path / "mista"
+    pasta_mista.mkdir()
+    caminho_misto = _arquivo(
+        pasta_mista,
+        letra=LRCRED_BILINGUE,
+        letra_origem=(
+            "Deezer · sincronizada · EN+PT · tradução humana no mesmo campo LYRICS, timestamps iguais · "
+            "lrc/embutida; Deezer · sincronizada · EN+PT · ttml/embutida"
+        ),
+    )
+    escrita.gravar_valores(
+        caminho_misto,
+        {
+            "LYRICS_SOURCE": ["Deezer"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_TRANSLATION_KIND_TTML": ["automatica"],
+            "LYRICS_TTML": ['<tt><body><div><p begin="00:00:01.000">letra</p></div></body></tt>'],
+        },
+    )
+    origem_mista = real.origem_letra_registrada(caminho_misto)
+    assert "tradução automática" not in origem_mista.split("; ")[0]
+    assert "tradução automática" in origem_mista.split("; ")[1]
+    assert real.nivel_origem_registrada(origem_mista, "lrc", "embutida")[0] == 1
+    assert real.nivel_origem_registrada(origem_mista, "ttml", "embutida")[0] == 3
 
 
 def test_lrc_apagado_recria_sem_barreira_da_origem(tmp_path):
