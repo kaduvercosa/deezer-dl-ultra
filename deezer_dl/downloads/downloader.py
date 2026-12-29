@@ -4763,7 +4763,7 @@ async def baixar_plano(
                 pass  # preparação é extra: nunca derruba o download
         try:
             if pipeline and _vaga_rede is not None and _vaga_post is not None:
-                resultados = await _rodar_pipeline()
+                resultados: list[Any] = await _rodar_pipeline()
             else:
                 resultados = await run_pool(plano.faixas, worker, workers=trabalhadores)
         except asyncio.CancelledError:
