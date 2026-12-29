@@ -347,7 +347,7 @@ async def _capa_apple(
         _diario().registrar_sucesso("capa", "apple", _chave_capa)
     else:
         _diario().registrar_fallback("capa", "apple", _chave_capa, "deezer")
-    return url, origem, motivo
+    return url, origem, motivo or ""
 
 
 def _baixar_capa(cliente: Any, url: str, cancelar: threading.Event | None) -> bytes:
