@@ -648,18 +648,17 @@ def _segmentos_remontados(atuais: list[str], catalogo: list[str]) -> list[str]:
     while indice < len(segmentos) - 1:
         esquerda = [parte.strip() for parte in segmentos[indice].split(",") if parte.strip()]
         direita = [parte.strip() for parte in segmentos[indice + 1].split(",") if parte.strip()]
-        # Só consome fronteira com prova independente: esquerda é um
-        # fragmento só (sem vírgula -- tag ambígua inteira como
-        # ``Kowalski, Tyler`` nunca é partida) e o resto da direita,
-        # se houver, é todo valor do catálogo/protegido (``Feat``).
+        # Só consome fronteira quando a esquerda é um fragmento só
+        # (sem vírgula -- tag ambígua inteira como ``Kowalski,
+        # Tyler`` nunca é partida) que completa nome protegido no
+        # início da direita; o sufixo local da direita (``Clara
+        # Costa``) fica como segmento separado, sem precisar constar
+        # do catálogo.
         casou: int | None = None
         if len(esquerda) == 1:
             for fim in range(len(direita), 0, -1):
                 candidato = ", ".join([*esquerda, *direita[:fim]])
-                resto = direita[fim:]
-                if candidato.casefold() in protegidos and all(
-                    parte.casefold() in protegidos for parte in resto
-                ):
+                if candidato.casefold() in protegidos:
                     casou = fim
                     break
         if not casou:

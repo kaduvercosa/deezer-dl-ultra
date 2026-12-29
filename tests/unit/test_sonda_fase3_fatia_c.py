@@ -492,3 +492,20 @@ def test_kowalski_tyler_creditos_locais_preservados(tmp_path, multi):
     )
     assert _tags(caminho)["producer"] == esperado
     assert escrita.tags_faltantes(caminho, faixa, multi=multi) == {}
+
+
+@pytest.mark.parametrize("multi", (True, False))
+def test_tyler_partido_antes_de_credito_local_remonta(tmp_path, multi):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "ARTIST": ["Tyler", "The Creator, Clara Costa"],
+        },
+    )
+    faixa = _faixa(artista="Tyler, The Creator", artistas=["Tyler, The Creator"])
+    escrita.completar_tags_faltantes(caminho, faixa, multi=multi)
+    assert _tags(caminho)["artist"] == _esperado(["Tyler, The Creator", "Clara Costa"], multi)
+    assert escrita.tags_faltantes(caminho, faixa, multi=multi) == {}
