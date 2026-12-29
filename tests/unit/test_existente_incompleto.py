@@ -67,7 +67,7 @@ def _faixa(**kwargs) -> Faixa:
 
 
 def _settings(tmp_path, **kwargs) -> Settings:
-    base = dict(directory=str(tmp_path), quality=1, max_workers=1, check_storage=False)
+    base = dict(directory=str(tmp_path), quality=0, max_workers=1, check_storage=False)
     base.update(kwargs)
     return Settings(**base)
 
@@ -209,7 +209,9 @@ def test_apple_sem_prova_mantem_deezer_e_resume_motivo(tmp_path, monkeypatch):
         capa_origem="Deezer (Apple: sem correspondência provada)",
         destino_reservado=caminho,
     )
-    assert resultado.estado == "existente incompleto"
+    # Ausência de prova Apple não é falha eterna: preservado com
+    # motivo/ação, fora de sentinela/retry/código 1 (sonda fase 2).
+    assert resultado.estado == "existente preservado"
     assert "sem correspondência provada" in resultado.detalhe_estado
     assert "ação:" in resultado.detalhe_estado
 

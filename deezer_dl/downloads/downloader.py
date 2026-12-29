@@ -68,7 +68,7 @@ from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.nucleo.executores import rodar, rodar_isolado, thread_isolada
 from deezer_dl.tags import escrita as tags_escrita
 
-_EXTENSOES_CONHECIDAS = (".mp3", ".flac", ".opus", ".m4a", ".mp4")
+_EXTENSOES_CONHECIDAS = (".flac", ".mp3", ".opus", ".ogg", ".m4a", ".mp4")
 QUALIDADE_PREVIEW = "MP3 prévia 30s"
 # Folga p/ a consulta de letra encerrar depois do teto da pré-busca
 # antes de soltar a vaga do semáforo: provedor pendurado além disso
@@ -414,11 +414,36 @@ def id_da_tag(caminho: str) -> str:
             return ""
         from mutagen import File as MutagenFile
 
-        audio = MutagenFile(caminho, easy=True)
+        audio = MutagenFile(caminho, easy=False)
         if audio is not None and audio.tags:
             for chave, valores in audio.tags.items():
-                if str(chave).upper() == "DEEZER_ID" and valores:
-                    return str(valores[0])
+                chave_txt = str(chave).upper()
+                if chave_txt == "DEEZER_ID" or chave_txt.endswith(":DEEZER_ID"):
+                    valor = valores[0] if isinstance(valores, (list, tuple)) else valores
+                    if isinstance(valor, bytes):
+                        valor = valor.decode("utf-8", "replace")
+                    return str(getattr(valor, "text", valor) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def isrc_da_tag(caminho: str) -> str:
+    """ISRC gravado (MP3 TSRC, FLAC ISRC, M4A freeform)."""
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho, easy=False)
+        if audio is not None and audio.tags:
+            for chave, valores in audio.tags.items():
+                if str(chave).upper() in ("ISRC", "TSRC") or str(chave).upper().endswith(":ISRC"):
+                    valor = valores[0] if isinstance(valores, (list, tuple)) else valores
+                    if isinstance(valor, bytes):
+                        valor = valor.decode("utf-8", "replace")
+                    texto = str(getattr(valor, "text", valor) or "")
+                    if isinstance(getattr(valor, "text", None), (list, tuple)):
+                        texto = str(valor.text[0])
+                    return texto.strip().upper().replace("-", "")
     except Exception:
         pass
     return ""
@@ -453,21 +478,52 @@ def _existente(
     nome: str,
     faixa_id: str = "",
     reutilizavel: Callable[[str], bool] | None = None,
+    faixa_isrc: str = "",
+    extensoes: tuple[str, ...] = _EXTENSOES_CONHECIDAS,
 ) -> str:
     # Nome legado sem [E] (e vice-versa) é o mesmo arquivo: template
-    # novo não duplica biblioteca antiga; identidade por DEEZER_ID.
+    # novo não duplica biblioteca antiga; identidade por DEEZER_ID
+    # e ISRC divergente recusa homônimo. Caixa/Unicode (NFD, .FLAC)
+    # achados pelo índice da pasta, como no tidal.
+    import unicodedata
+
     nomes = [nome]
     if nome.endswith(" [E]"):
         nomes.append(nome[: -len(" [E]")])
     else:
         nomes.append(nome + " [E]")
+    indice: dict[str, list[str]] = {}
+    try:
+        for entrada in os.listdir(pasta):
+            indice.setdefault(unicodedata.normalize("NFC", entrada).casefold(), []).append(entrada)
+    except OSError:
+        pass
+    isrc_pedido = (faixa_isrc or "").strip().upper().replace("-", "")
     for nome_candidato in nomes:
-        for extensao in _EXTENSOES_CONHECIDAS:
-            caminho = os.path.join(pasta, nome_candidato + extensao)
-            if os.path.isfile(caminho):
+        for extensao in extensoes:
+            alvo = nome_candidato + extensao
+            # Literal primeiro; aliases caixa/Unicode depois, e
+            # alias ambíguo só com identidade provada (devin #58).
+            reais = [alvo] + [
+                e for e in indice.get(unicodedata.normalize("NFC", alvo).casefold(), []) if e != alvo
+            ]
+            for real in reais:
+                caminho = os.path.join(pasta, real)
+                if not os.path.isfile(caminho):
+                    continue
                 tag = id_da_tag(caminho)
+                if (
+                    real != alvo
+                    and sum(os.path.isfile(os.path.join(pasta, r)) for r in reais) > 1
+                    and tag != faixa_id
+                ):
+                    continue  # alias ambíguo sem identidade provada
                 if faixa_id and tag and tag != faixa_id:
                     continue
+                if isrc_pedido and not tag:
+                    isrc_tag = isrc_da_tag(caminho)
+                    if isrc_tag and isrc_tag != isrc_pedido:
+                        continue  # homônimo de outra gravação
                 if nome_candidato != nome and tag != faixa_id:
                     continue  # nome alternativo só com identidade provada
                 if reutilizavel is not None and not reutilizavel(caminho):
@@ -760,7 +816,12 @@ def _destino_livre(
     def _aceita(caminho: str) -> bool:
         return reutilizavel is None or reutilizavel(caminho)
 
-    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel)
+    # Pedido MP3/prévia nunca reserva FLAC completo p/ sobrescrever;
+    # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
+    # Extensão pedida primeiro (MP3 íntegro vence FLAC truncado
+    # homônimo; FLAC pedido vence MP3), demais como reutilização.
+    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
     if existente and _chave_caminho(existente) not in usados:
         return existente
     candidato = os.path.join(pasta, nome + extensao)
@@ -1550,6 +1611,14 @@ def _completar_existente(
     preservado: list[str] = []
     if integridade.estado == "incerto":
         restante.append(f"áudio incerto ({integridade.motivo}); ação: rebaixar com --force")
+    _posto_existente = posto_qualidade(qualidade_existente, ext_real)
+    if _posto_existente is not None and _posto_existente < min(settings.quality, 2):
+        # Fallback aceito não é "completo" na qualidade pedida:
+        # preservado com ação, sem loop de re-download do mesmo
+        # fallback a cada execução (sonda fase 2).
+        preservado.append(
+            f"qualidade {qualidade_existente} abaixo da pedida; ação: dl --no-fallback ou --force"
+        )
     # --- capa: Apple provada primeiro, Deezer última opção ---
     if settings.embed_art or settings.save_cover_file:
         _etapa("capa")
@@ -1603,7 +1672,7 @@ def _completar_existente(
                             else f"capa {destino_capa}"
                         )
                         if not buscada_apple and str(settings.cover_priority).startswith("apple"):
-                            restante.append(
+                            preservado.append(
                                 f"capa Apple sem prova ({capa_origem}); ação: conferir edição ou --force"
                             )
                     else:
@@ -1613,15 +1682,15 @@ def _completar_existente(
             else:
                 # Deezer mantida: origem buscada traz o motivo da Apple.
                 motivo = capa_origem or "Apple não conferida nesta execução"
-                restante.append(f"capa Deezer mantida ({motivo}); ação: conferir edição ou --force")
+                preservado.append(f"capa Deezer mantida ({motivo}); ação: conferir edição ou --force")
         else:
-            restante.append("capa não encontrada nesta execução; ação: repetir ou tags --force-covers")
+            preservado.append("capa não encontrada nesta execução; ação: repetir ou tags --force-covers")
     # --- letra: sincronizada vence, sem regressão ---
     letra_origem_final = tags_escrita.origem_do_comentario(destino, "letra")
     if settings.lyrics:
         _etapa("letra:inicio")
         letra_aud = auditar_letra(settings, destino)
-        quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
+        quer_sync = bool(settings.only_synced_lyrics)
         if letra_aud.estado == "ausente":
             faltava.append("sem letra")
         elif letra_aud.estado == "parcial":
@@ -1658,14 +1727,23 @@ def _completar_existente(
                     )
                     completado.append(f"letra {letra_origem_final}")
                 letra_depois = auditar_letra(settings, destino)
-                if letra_depois.estado in ("ausente", "parcial"):
-                    restante.append(
+                _erro_letra = str(resultado_letra.get("error") or "")
+                _ausencia = any(
+                    marca in _erro_letra
+                    for marca in ("sem sincronia", "duração divergente", "existente melhor", "descartada")
+                )
+                if _erro_letra and not _ausencia and not letra_alterada:
+                    # Falha operacional (escrita/tempo): incompleto
+                    # p/ retry, não preservado (devin PR #58).
+                    restante.append(f"letra não completou ({_erro_letra}); ação: lyrics --force")
+                elif letra_depois.estado in ("ausente", "parcial"):
+                    preservado.append(
                         "sem letra sincronizada (só havia sem sincronia; descartada)"
                         if resultado_letra.get("descartada_sem_sincronia")
                         else "sem letra nos provedores (pode ser instrumental)"
                     )
                 elif letra_depois.estado == "sem_sincronia" and quer_sync:
-                    restante.append(
+                    preservado.append(
                         "letra sem sincronia mantida (nenhum provedor sincronizado); ação: lyrics"
                     )
                 elif letra_depois.origem and not letra_alterada:
@@ -2068,6 +2146,9 @@ def baixar_faixa(
             raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
         qualidade_real = QUALIDADE_PREVIEW
         extensao = ".mp3"
+        # Reparo de existente FLAC truncado: prévia MP3 nunca
+        # grava no caminho .flac (devin PR #58).
+        destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         codec = "MP3"
         letra = ""
     elif getattr(cliente, "tem_arl", False):
@@ -2313,7 +2394,7 @@ def baixar_faixa(
                 restante.append("letra sem sincronia (nenhum provedor sincronizado)")
             if not letra_origem:
                 letra_origem = letra_aud.origem
-        estado = "existente incompleto" if restante else "existente completado"
+        estado = "existente preservado" if restante else "existente completado"
         origem_motivo = motivo_rebaixar or "--force"
         completado = ["áudio rebaixado", "tags/COMMENT pela config atual"]
         if capa_final:
@@ -2653,6 +2734,9 @@ async def baixar_faixa_async(
             raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
         qualidade_real = QUALIDADE_PREVIEW
         extensao = ".mp3"
+        # Reparo de existente FLAC truncado: prévia MP3 nunca
+        # grava no caminho .flac (devin PR #58).
+        destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         codec = "MP3"
         letra = ""
     elif getattr(cliente, "tem_arl", False):
@@ -2907,7 +2991,7 @@ async def baixar_faixa_async(
                 restante.append("letra sem sincronia (nenhum provedor sincronizado)")
             if not letra_origem:
                 letra_origem = letra_aud.origem
-        estado = "existente incompleto" if restante else "existente completado"
+        estado = "existente preservado" if restante else "existente completado"
         origem_motivo = motivo_rebaixar or "--force"
         completado = ["áudio rebaixado", "tags/COMMENT pela config atual"]
         if capa_final:
