@@ -2790,9 +2790,15 @@ def origem_letra_registrada(caminho: str) -> str:
                     if len(linhas) == 2 and linhas[0].casefold() != linhas[1].casefold()
                 ]
                 total = len(por_tempo)
+            idioma_tag = next(iter(tags.get("lyrics_lang") or []), "")
+            if "+" in idioma_tag and len(formatos) == 1:
+                # Declaração bilíngue explícita com um só formato
+                # embutido ao qual atribuí-la: tradução parcial
+                # (minoria de pares) continua protegida, sem usar
+                # a proporção de pares contra a declaração.
+                return "automática" if automatica_fonte else "humana"
             if not pares or len(pares) * 5 < total * 3:
                 return ""
-            idioma_tag = next(iter(tags.get("lyrics_lang") or []), "")
             if "+" in idioma_tag:
                 return "automática" if automatica_fonte else "humana"
             if len(pares) < 3:
@@ -2862,6 +2868,11 @@ def origem_letra_registrada(caminho: str) -> str:
                 tipo_rotulo = ""
                 if formato and local in ("", "embutida") and not marcador_monolingue(formato):
                     tipo_rotulo = tipo_para(formato) or evidencia_bilingue(formato)
+                    if not tipo_rotulo and "+" in texto_parte and bilingue_global and len(formatos) <= 1:
+                        # COMMENT EN+PT + bilinguismo global, formato
+                        # único: tradução (parcial inclusive) provada
+                        # pela declaração, não pela proporção de pares.
+                        tipo_rotulo = "automática" if automatica_fonte else "humana"
                 tem_tipo = any(
                     marca in baixo
                     for marca in (

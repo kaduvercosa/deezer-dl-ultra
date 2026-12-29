@@ -882,6 +882,39 @@ def test_regravacao_identica_recoloca_tipo_e_restaurado_nao_relabela(tmp_path):
     assert _tags(caminho2)["lyrics_translation_kind_ttml"] == ["humana"]
 
 
+def test_traducao_parcial_legada_continua_protegida(tmp_path):
+    """LRC parcial do Deezer (8/20 pares) não vira monolíngue.
+
+    COMMENT ``EN+PT`` + ``LYRICS_BILINGUAL=1``/``LYRICS_LANG=en+pt``
+    com um só formato embutido provam a tradução humana mesmo sem
+    maioria de pares: nível 1, fora dos alvos de upgrade (devin
+    PR #71).
+    """
+    real = importlib.reload(servico)
+    linhas = []
+    for indice in range(20):
+        linhas.append(f"[00:{indice + 1:02d}.00]English line {indice}")
+        if indice < 8:
+            linhas.append(f"[00:{indice + 1:02d}.00]Linha em português {indice}")
+    caminho = _arquivo(
+        tmp_path,
+        letra="\n".join(linhas),
+        letra_origem="Deezer · sincronizada · EN+PT · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho,
+        {
+            "LYRICS_SOURCE": ["Deezer"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    origem = real.origem_letra_registrada(caminho)
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (1, "Deezer", True)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    assert real.alvos_upgrade_bilingue(settings, caminho) == []
+
+
 def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
     from deezer_dl.biblioteca.local import _tags
 
