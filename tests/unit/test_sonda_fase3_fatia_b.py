@@ -527,4 +527,7 @@ def test_repetida_faltante_nao_toma_alias_caixa_da_outra(tmp_path):
     assert destinos[0] == primeira
     assert destinos[1] == str(pasta / "02. Um.mp3")
     assert not os.path.exists(destinos[1])
-    assert destinos[2] == terceira
+    # Windows/macOS sem distinção de caixa devolvem o literal
+    # .mp3 p/ o mesmo arquivo .MP3: compara sem caixa.
+    assert destinos[2].casefold() == terceira.casefold()
+    assert os.path.isfile(destinos[2])
