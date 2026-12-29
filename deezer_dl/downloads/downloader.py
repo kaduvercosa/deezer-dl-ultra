@@ -3124,7 +3124,13 @@ async def baixar_faixa_async(
             if resultado_existente is not None:
                 return resultado_existente
 
-    _inicio()
+    from deezer_dl.nucleo.debug_etapas import etapa as _etapa_debug
+    from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+    _marco_debug("faixa-pronta-para-largada", f"id={faixa.id}")
+    with _etapa_debug("largada-terminal", prazo_s=10.0):
+        _inicio()
+    _marco_debug("faixa-largada-concluida", f"id={faixa.id}")
     _etapa("download")
     inicio_transferencia = time.monotonic()
     if settings.preview:
@@ -4150,6 +4156,7 @@ async def baixar_plano(
     # Reserva varre a pasta e lê tags (mutagen) por faixa: fora do
     # laço, igual ao download -- lote grande não congela o tick.
     from deezer_dl.nucleo.debug_etapas import etapa_async as _etapa_debug_async
+    from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
 
     async with _etapa_debug_async("reserva-destinos-existente"):
         await rodar("scan", reservar_destinos, settings, plano)
@@ -4545,6 +4552,7 @@ async def baixar_plano(
             )
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
+        _marco_debug("faixa-worker-inicio", f"posicao={indice + 1}/{len(plano.faixas)}")
         _liberar_prefetch(indice)
         if dry_run:
             if inicio is not None:
@@ -4562,6 +4570,7 @@ async def baixar_plano(
                 # Pausa antes do "Baixando": anunciar e depois ficar
                 # mudo na pausa é demora sem motivo na tela.
                 await _esperar_delay(indice, faixa)
+                _marco_debug("faixa-worker-apos-delay", f"posicao={indice + 1}")
                 if pipeline and _vaga_rede is not None:
                     # Vaga de rede só depois da pausa: delay não
                     # segura transferência de outra faixa.
@@ -4570,6 +4579,7 @@ async def baixar_plano(
                     if _handoff is not None:
                         _handoff.segurar_rede()
                     await _respeitar_delay_na_largada()
+                _marco_debug("faixa-worker-chamando-audio", f"posicao={indice + 1}")
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await baixar_faixa_async(
@@ -4799,6 +4809,10 @@ async def baixar_plano(
             except Exception:
                 pass  # preparação é extra: nunca derruba o download
         try:
+            _marco_debug(
+                "pool-downloads-inicio",
+                f"faixas={len(plano.faixas)} workers={trabalhadores} pipeline={pipeline}",
+            )
             if pipeline and _vaga_rede is not None and _vaga_post is not None:
                 resultados: list[Any] = await _rodar_pipeline()
             else:

@@ -2,6 +2,10 @@
 
 ## Em desenvolvimento
 
+- Removido o rótulo `Máx. no catálogo` dos painéis inicial e de
+  retry; a qualidade pedida permanece visível e a qualidade real
+  continua no resultado após o download.
+
 - Pipeline rede/pós + adaptativo AIMD + diário de erros (sem
   lançamento): igual ao qobuz, ao terminar o áudio a faixa libera
   a vaga de rede (a próxima transferência já começa) e segue no
@@ -110,9 +114,8 @@
   `[01/03]`, multi-disco `[02.01]`, faixa avulsa `[03/12]`/`[03]`,
   playlist `[01/20]`), sem sufixo `(faixa 08 do álbum)`; painel
   depois de planejar com `Destino` = pasta do plano relativa à
-  base (legada adotada inclusa), `Máx. no catálogo` só com prova
-  `filesize_flac` (misto avisa, MP3/desconhecido omite, Hi-Res
-  nunca promete 24/192), ordem Qualidade pedida → Máx. → Modo →
+  base (legada adotada inclusa), sem rótulo de teto do catálogo,
+  ordem Qualidade pedida → Modo →
   Destino, rótulo único sem `FLAC (FLAC)` e sem `Espaço livre`
   (aviso de espaço baixo fora do painel; doctor mantém o valor);
   faixa avulsa sem Modo/Destino igual ao qobuz, mantendo

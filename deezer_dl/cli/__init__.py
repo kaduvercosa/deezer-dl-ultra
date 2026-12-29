@@ -3543,8 +3543,7 @@ async def _executar_plano(
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     if painel_inicial and not atalho and not settings.progress_json and not _quiet(args):
         # Retry não passa pelo painel de conteúdo: header próprio,
-        # mesmo desenho (nome/faixas/qualidade/máx./modo/destino).
-        maximo_retry = _max_catalogo(settings, plano.faixas)
+        # mesmo desenho (nome/faixas/qualidade/modo/destino).
         with _TRAVA_TERMINAL:
             _limpar_linha_transitoria()
             ap.terminal.header(
@@ -3553,7 +3552,6 @@ async def _executar_plano(
                     ("Nome", subtitulo),
                     ("Faixas", str(len(plano.faixas))),
                     ("Qualidade pedida", QUALITY_LABELS[settings.quality]),
-                    *([("Máx. no catálogo", maximo_retry)] if maximo_retry else []),
                     ("Modo", _rotulo_modo(settings, len(plano.faixas))),
                     ("Destino", destino_relativo(plano.pasta, settings.directory)),
                 ],
@@ -3767,6 +3765,9 @@ async def _executar_plano(
         nonlocal iniciou
         if not intermediario:
             return
+        from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+        _marco_debug("terminal-largada-inicio", f"posicao={indice + 1}")
         with _TRAVA_TERMINAL:
             if not iniciou:
                 _respiro()
@@ -3796,8 +3797,6 @@ async def _executar_plano(
                 # primeiro byte ela já mostra vida, com a viva da
                 # etapa logo abaixo.
                 barra_sequencial.iniciar(indice)
-            from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
-
             _marco_debug(
                 "largada-barra",
                 f"faixa={faixa.id} barra={bool(usar_barra)} viva={bool(mostrar_linha_viva)}",
@@ -4951,23 +4950,6 @@ async def _pares_conteudo_async(
     return ref_resolvida, pares
 
 
-def _max_catalogo(settings: settings_mod.Settings, faixas: list[Faixa]) -> str:
-    """``Máx. no catálogo`` sem inventar dado, igual ao qobuz.
-
-    O modelo Deezer não tem bits/taxa, só ``filesize_flac``: ``FLAC``
-    só com prova (``filesize_flac > 0`` em alguma faixa), ``· nem
-    todas as faixas`` se misto, omitido se desconhecido, pedido MP3
-    (qualidade 0/1, como o MP3 do qobuz) ou prévia. Hi-Res nunca
-    promete 24/192: o teto pedido já está em ``Qualidade pedida``.
-    """
-    if settings.preview or settings.quality in (0, 1) or not faixas:
-        return ""
-    com_flac = sum(1 for faixa in faixas if (faixa.filesize_flac or 0) > 0)
-    if not com_flac:
-        return ""
-    return "FLAC" if com_flac == len(faixas) else "FLAC · nem todas as faixas"
-
-
 def _pares_painel(
     settings: settings_mod.Settings,
     ref: Referencia,
@@ -4977,15 +4959,15 @@ def _pares_painel(
     """Pares completos do painel, na ordem do qobuz.
 
     Conteúdo, ``Qualidade pedida`` (rótulo único de
-    ``QUALITY_LABELS``, sem duplicar ``FLAC (FLAC)``), ``Máx. no
-    catálogo`` quando provado, ``Modo`` e ``Destino`` (pasta do
-    plano relativa à base; fora da base, ``destino_curto``). Faixa
-    avulsa sem ``Modo``/``Destino`` igual ao qobuz, mantendo
-    ``Qualidade pedida`` -- divergência imposta: o Deezer não conhece
-    a qualidade entregue antes de baixar, então não dá p/ omitir a
-    pedida quando igual à entregue como o qobuz faz. Sem ``Espaço
-    livre`` no painel (extra que o qobuz não tem; o aviso de espaço
-    baixo continua fora do painel e no doctor).
+    ``QUALITY_LABELS``, sem duplicar ``FLAC (FLAC)``), ``Modo`` e
+    ``Destino`` (pasta do plano relativa à base; fora da base,
+    ``destino_curto``). Não exibe teto de catálogo: o painel mantém
+    apenas a qualidade pedida, e a qualidade real aparece após o
+    download. Faixa avulsa sem ``Modo``/``Destino`` igual ao qobuz,
+    mantendo ``Qualidade pedida`` -- o Deezer ainda não conhece a
+    qualidade entregue antes de baixar. Sem ``Espaço livre`` no
+    painel; o aviso de espaço baixo continua fora do painel e no
+    doctor.
     """
     faixas = plano.faixas if plano is not None else []
     total_conteudo: int | None = len(faixas) or (1 if ref.tipo == "track" else None)
@@ -4998,9 +4980,6 @@ def _pares_painel(
         *pares,
         ("Qualidade pedida", QUALITY_LABELS[settings.quality]),
     ]
-    maximo = _max_catalogo(settings, faixas)
-    if maximo:
-        completos.append(("Máx. no catálogo", maximo))
     if ref.tipo != "track":
         completos.append(("Modo", _rotulo_modo(settings, total_conteudo)))
         destino = plano.pasta if plano is not None else settings.directory
