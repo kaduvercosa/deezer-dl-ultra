@@ -2,6 +2,20 @@
 
 ## Em desenvolvimento
 
+- Sonda fase 2, existente (sem lançamento): sem letra nos
+  provedores, capa Apple sem prova/Deezer mantida/não encontrada
+  e qualidade abaixo da pedida com fallback viram ``existente
+  preservado`` com motivo/ação -- fora de incompleto eterno,
+  sentinela, retry e código 1 (ausência em provedor não é
+  falha). Reconhecimento: FLAC vence MP3 homônimo, ``.ogg``
+  conhecido, caixa/Unicode (``.FLAC``/NFD) achados na pasta,
+  ``DEEZER_ID`` lido do freeform M4A e ISRC divergente recusa
+  homônimo. ``only_synced_lyrics=false`` explícito aceita letra
+  sem sincronia sem buscar upgrade. Auditoria de áudio com
+  cache por arquivo intacto e ffprobe só com verificação
+  ligada ou duração ausente (sem subprocesso dobrado no
+  a-Shell). Testes em ``tests/unit/test_sonda_fase2_existente.py``.
+
 - Sonda completa do download no a-Shell (sem lançamento):
   existente não anuncia mais ``Baixando:`` antes de ``Pulando:``
   (largada só depois da auditoria, igual ao qobuz; sem ARL/prévia

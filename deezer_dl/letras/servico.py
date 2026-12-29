@@ -2596,7 +2596,7 @@ def completar_letra(
         return {"success": False, "source": None, "error": "letras desligadas"}
     import dataclasses
 
-    quer_sync = bool(settings.only_synced_lyrics or settings.synced_lyrics)
+    quer_sync = bool(settings.only_synced_lyrics)
     origem_registrada = origem_letra_registrada(caminho)
 
     def alvos_de(saidas: list[dict[str, Any]]) -> list[tuple[str, str, bool]]:

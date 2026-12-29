@@ -97,7 +97,40 @@ def _tamanho_esperado(faixa: Faixa, codec: str, bitrate_kbps: float | None) -> i
     return 0
 
 
+_CACHE_AUDITORIA: dict[tuple, IntegridadeAudio] = {}
+
+
 def auditar_audio(settings: Settings, faixa: Faixa, caminho: str) -> IntegridadeAudio:
+    """Auditoria com cache por arquivo intacto (mtime+tamanho).
+
+    ``_precisa_audio`` e o worker auditavam o mesmo existente duas
+    vezes (ffprobe/decode dobrados no iPhone). Arquivo alterado
+    muda a chave e é reauditado.
+    """
+    try:
+        st = os.stat(caminho)
+        chave = (
+            caminho,
+            st.st_mtime_ns,
+            st.st_size,
+            faixa.id,
+            faixa.duracao_segundos,
+            settings.preview,
+            settings.verify_after_download,
+        )
+    except OSError:
+        chave = None
+    if chave is not None and chave in _CACHE_AUDITORIA:
+        return _CACHE_AUDITORIA[chave]
+    resultado = _auditar_audio_sem_cache(settings, faixa, caminho)
+    if chave is not None:
+        if len(_CACHE_AUDITORIA) > 512:
+            _CACHE_AUDITORIA.clear()
+        _CACHE_AUDITORIA[chave] = resultado
+    return resultado
+
+
+def _auditar_audio_sem_cache(settings: Settings, faixa: Faixa, caminho: str) -> IntegridadeAudio:
     """Integridade do arquivo existente contra o catálogo.
 
     Prévia pedida (``settings.preview``) aceita prévia completa;
@@ -147,9 +180,13 @@ def auditar_audio(settings: Settings, faixa: Faixa, caminho: str) -> Integridade
         auditoria.qualidade = sonda.rotulo_curto
         if sonda.formato:
             auditoria.codec = sonda.formato
-    # ffprobe quando disponível: codec/duração independentes.
+    # ffprobe só quando prova algo que a sonda não provou:
+    # verificação ligada ou duração ausente. Rodar sempre custava
+    # um subprocesso por existente no a-Shell (sonda fase 2).
     metodo = "sonda+duração"
-    ffprobe, motivo_ffprobe = sondar_ffprobe(caminho, ffmpeg_location=settings.ffmpeg_location)
+    ffprobe, motivo_ffprobe = (None, "")
+    if settings.verify_after_download or not duracao:
+        ffprobe, motivo_ffprobe = sondar_ffprobe(caminho, ffmpeg_location=settings.ffmpeg_location)
     if ffprobe:
         metodo = "ffprobe+duração"
         if ffprobe.get("duracao"):

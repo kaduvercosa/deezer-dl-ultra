@@ -195,9 +195,9 @@ def test_render_faixa_unica_estreita(tmp_path, monkeypatch, capsys, _letra):
 def test_existente_mostra_capa_letra_da_tag(tmp_path, monkeypatch, capsys, _letra):
     _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2)
     # Segunda execução: tudo já existe; árvore lê capa/letra da tag.
-    # Capa Deezer sem prova Apple = existente incompleto: código 1
-    # (não é sucesso silencioso; item fica p/ retry/--force).
-    saida = _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2, esperado=1)
+    # Capa Deezer sem prova Apple = existente preservado: código 0,
+    # fora de retry eterno, com motivo/ação no Estado (sonda fase 2).
+    saida = _executar(tmp_path, monkeypatch, capsys, largura=72, workers=1, qualidade=2, esperado=0)
     assert "existente" in saida and "[E]" not in saida.split("existente")[0][-20:]
     assert "LRCLIB" in saida and "sincronizada" in saida
     assert "Deezer" in saida
