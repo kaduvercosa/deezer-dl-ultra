@@ -517,6 +517,21 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   30/30/60 com aviso único no fecho. Testes em
   `tests/unit/test_primeira_linha_sem_silencio.py`. Aparelho
   pendente: Pull no Working Copy, reabrir a-Shell, repetir o EP.
+- 2026-12-29: TITLESORT/ALBUMSORT exatos (sem publicar): cópia
+  exata de TITLE/ALBUM no download (`montar_tags`), existente
+  completado (`tags_faltantes` corrige código errado/duplicado,
+  exceção à regra de não trocar presente) e `tags` retroativo
+  local (`_normalizar_arquivo`, fonte = TITLE/ALBUM do arquivo) e
+  de catálogo (`gravar`), em FLAC/MP3 TSOT/TSOA/M4A sonm/soal/
+  Opus/Ogg, representação velha TXXX/freeform apagada, vazio
+  nunca apaga, `no_*_title_tag` remove o sort junto,
+  ARTISTSORT/ALBUMARTISTSORT como hoje (catálogo não gera; só
+  representação canônica TSOP/TSO2/soar/soaa ao gravar/remover).
+  Checkpoint `tags-sort-exato` invalida o anterior p/ o
+  `--incremental` corrigir arquivo já feito. Testes em
+  `tests/unit/test_titlesort_albumsort_exatos.py` ("Die On This
+  Hill", código antigo, 2ª passada vazia). Aparelho pendente:
+  Pull, `tags` na pasta e conferir ordenação no player.
 - 2026-12-29: devin PR #64/#68 (sem publicar): sinal estruturado
   de falha por tentativa na transferência (``falha``/``status_http``
   no progresso, estado ``falhou`` na definitiva) alimenta o AIMD --

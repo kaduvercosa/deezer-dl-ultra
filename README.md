@@ -97,7 +97,9 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   `--adaptive-workers`, `--delay`, `--limit-rate` (prévia/capa).
   `--segment-workers`/`--download-parts` removidos.
 - **Modos locais completos**: `tags` (agrupado por álbum em
-  FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas),
+  FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas,
+  TITLESORT/ALBUMSORT exatos iguais a TITLE/ALBUM também no
+  download),
   `lyrics`, `duplicates` (conteúdo ou `--por-isrc`), `cleanup`,
   `organize` (preserva `Playlist/`; `--include-playlists` inclui) (relacionados + diário/`--undo`), `library`
   (listar/resumo/missing/history/review/reconcile/artistas/albuns/

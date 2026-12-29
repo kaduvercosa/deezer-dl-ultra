@@ -62,6 +62,10 @@ _ATOMOS_MP4_NOMES = {
     "cprt": "copyright",
     "\xa9lyr": "lyrics",
     "\xa9cmt": "comment",
+    "sonm": "titlesort",
+    "soal": "albumsort",
+    "soar": "artistsort",
+    "soaa": "albumartistsort",
 }
 
 
@@ -1386,13 +1390,17 @@ def _normalizar_arquivo(
     numero_continuo: int | None = None,
     total_continuo: int | None = None,
     diffs: list[str] | None = None,
+    omitir: tuple[str, ...] = (),
 ) -> bool:
     """Retag retroativo de um arquivo (FLAC/MP3/M4A/Opus/Ogg).
 
     Multi-tags, valores vazios fora, gênero do álbum (votado no
     grupo), COMMENT na ordem canônica (só o gerenciado) e, com
-    ``numero_continuo``, numeração contínua entre discos. Nunca
-    apaga valor existente com vazio; sem diff não regrava.
+    ``numero_continuo``, numeração contínua entre discos.
+    TITLESORT/ALBUMSORT viram cópia exata do TITLE/ALBUM local
+    (código antigo errado/duplicado sai; toggle ``no_*_title_tag``
+    ligado não grava e a remoção é de quem chama). Nunca apaga
+    valor existente com vazio; sem diff não regrava.
     """
     from deezer_dl.tags.escrita import comentarios_sem_duplicata, deduplicar_comentario
 
@@ -1404,6 +1412,8 @@ def _normalizar_arquivo(
     if minusculo.endswith((".flac", ".opus", ".ogg")):
         audio = _audio_vorbis(caminho)
         for chave in list(audio.keys()):
+            if chave.upper() in ("TITLESORT", "ALBUMSORT"):
+                continue  # bloco exato abaixo, sem diff de aparo antes
             valores = [str(v) for v in audio[chave]]
             limpos = [v.strip() for v in valores if v and v.strip()]
             if chave.upper() in _CAMPOS_MULTI:
@@ -1440,11 +1450,24 @@ def _normalizar_arquivo(
                     )
                 audio["TRACKNUMBER"] = [texto]
                 mudou = True
+        for campo_sort, campo_fonte, toggle in (
+            ("TITLESORT", "TITLE", "no_track_title_tag"),
+            ("ALBUMSORT", "ALBUM", "no_album_title_tag"),
+        ):
+            fonte = [str(v) for v in audio.get(campo_fonte, [])]
+            if toggle in omitir or not fonte or not fonte[0].strip():
+                continue  # vazio nunca apaga o código existente
+            antigos = [str(v) for v in audio.get(campo_sort, [])]
+            if antigos != [fonte[0]]:
+                if diffs is not None:
+                    diffs.append(f"{campo_sort}: {_resumo_valores(antigos)} -> {fonte[0]}")
+                audio[campo_sort] = [fonte[0]]
+                mudou = True
         if mudou and not dry_run:
             audio.save()
         return mudou
     if minusculo.endswith(".mp3"):
-        from mutagen.id3 import TCOM, TCON, TEXT, TPE1, TPE2, TPE3, TRCK, TXXX
+        from mutagen.id3 import TCOM, TCON, TEXT, TPE1, TPE2, TPE3, TRCK, TSOA, TSOT, TXXX
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
@@ -1524,6 +1547,28 @@ def _normalizar_arquivo(
                 del audio_mp3.tags[quadro.HashKey]
                 audio_mp3.tags.add(TXXX(encoding=3, desc=desc, text=valores))
                 mudou = True
+        for campo_sort, quadro_fonte, quadro_sort, classe_sort, toggle in (
+            ("TITLESORT", "TIT2", "TSOT", TSOT, "no_track_title_tag"),
+            ("ALBUMSORT", "TALB", "TSOA", TSOA, "no_album_title_tag"),
+        ):
+            quadro_titulo = audio_mp3.tags.get(quadro_fonte)
+            fonte = str(quadro_titulo.text[0]) if quadro_titulo is not None and quadro_titulo.text else ""
+            if toggle in omitir or not fonte.strip():
+                continue  # vazio nunca apaga o código existente
+            antigos = [str(v) for q in audio_mp3.tags.getall(quadro_sort) for v in q.text]
+            velhos_txxx = [
+                q for q in audio_mp3.tags.getall("TXXX") if str(getattr(q, "desc", "")).upper() == campo_sort
+            ]
+            antigos_txxx = [str(v) for q in velhos_txxx for v in q.text]
+            if antigos != [fonte] or velhos_txxx:
+                if diffs is not None:
+                    diffs.append(f"{campo_sort}: {_resumo_valores([*antigos, *antigos_txxx])} -> {fonte}")
+                for quadro_velho in velhos_txxx:
+                    del audio_mp3.tags[quadro_velho.HashKey]
+                if antigos != [fonte]:
+                    audio_mp3.tags.delall(quadro_sort)
+                    audio_mp3.tags.add(classe_sort(encoding=3, text=[fonte]))
+                mudou = True
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
             if str(audio_mp3.tags.get("TRCK", "")) != texto:
@@ -1590,6 +1635,34 @@ def _normalizar_arquivo(
                 if diffs is not None:
                     diffs.append("COMMENT: ordem canônica/deduplicado")
                 tags_mp4["\xa9cmt"] = limpos
+                mudou = True
+        for campo_sort, atomo_fonte, atomo_sort, toggle in (
+            ("TITLESORT", "\xa9nam", "sonm", "no_track_title_tag"),
+            ("ALBUMSORT", "\xa9alb", "soal", "no_album_title_tag"),
+        ):
+            valores_fonte = [str(v) for v in tags_mp4.get(atomo_fonte, [])]
+            fonte = valores_fonte[0] if valores_fonte else ""
+            if toggle in omitir or not fonte.strip():
+                continue  # vazio nunca apaga o código existente
+            antigos = [str(v) for v in tags_mp4.get(atomo_sort, [])]
+            chaves_livres = [
+                chave_atomo
+                for chave_atomo in list(tags_mp4.keys())
+                if str(chave_atomo).startswith("----:")
+                and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_sort
+            ]
+            antigos_livres = [
+                v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                for chave_atomo in chaves_livres
+                for v in tags_mp4[chave_atomo]
+            ]
+            if antigos != [fonte] or chaves_livres:
+                if diffs is not None:
+                    diffs.append(f"{campo_sort}: {_resumo_valores([*antigos, *antigos_livres])} -> {fonte}")
+                for chave_atomo in chaves_livres:
+                    del tags_mp4[chave_atomo]
+                if antigos != [fonte]:
+                    tags_mp4[atomo_sort] = [fonte]
                 mudou = True
         if numero_continuo:
             par = [(numero_continuo, total_continuo or 0)]
@@ -1751,6 +1824,8 @@ def retag_agrupado(
       substitui os divergentes (respeitando ``multi``);
     - COMMENT força a ordem canônica das 8 categorias mesmo quando
       só reordena, notas do usuário preservadas na categoria 08;
+    - TITLESORT/ALBUMSORT cópia exata do TITLE/ALBUM local (código
+      antigo errado/duplicado corrigido, toggle de título respeitado);
     - ``continuo`` renumera as faixas do álbum em sequência única
       entre discos (``--continuous-track-numbers``), por edição
       (UPC/link do álbum/pasta), nunca misturando edições homônimas;
@@ -1910,6 +1985,7 @@ def retag_agrupado(
                 numero_continuo=numero,
                 total_continuo=total,
                 diffs=diffs,
+                omitir=omitir,
             )
             if omitir:
                 from deezer_dl.tags import escrita as _escrita

@@ -13040,10 +13040,13 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # seguinte pulava as faixas, mantendo o ReplayGain que
         # devia remover (review devin PR #8). Opções iguais
         # continuam pulando o inalterado; o checkpoint de
-        # ReplayGain segue separado.
+        # ReplayGain segue separado. O sufixo de versão invalida o
+        # checkpoint anterior ao TITLESORT/ALBUMSORT exato: sem ele
+        # o --incremental pulava arquivo já feito e o código de
+        # ordenação errado nunca era corrigido.
         modo_tags = ":".join(
             [
-                "tags",
+                "tags-sort-exato",
                 "multi" if multi else "single",
                 "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",

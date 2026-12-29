@@ -7,8 +7,10 @@ download:
   álbum conforme `multi_value_tags` (ligado: uma tag por
   artista/gênero/compositor; desligado: todos numa tag separados
   por vírgula) e força a ordem canônica das 8 categorias do COMMENT
-  (notas do usuário na 08), mesmo quando só reordena. Relatório ao
-  final; valor existente nunca é apagado com vazio.
+  (notas do usuário na 08), mesmo quando só reordena.
+  TITLESORT/ALBUMSORT são cópia exata de TITLE/ALBUM (download e
+  retroativo), corrigindo código de ordenação antigo errado.
+  Relatório ao final; valor existente nunca é apagado com vazio.
 - `organize [pasta]` — reorganiza pastas/nomes pelas tags, levando
   os relacionados (`.lrc`/`.ttml` da faixa; capa/M3U/sentinela/
   Tracklist do álbum), remove pasta que acaba vazia, avisa
