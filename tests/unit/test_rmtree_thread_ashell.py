@@ -278,11 +278,14 @@ def test_tracklist_nao_nasce_para_faixa_avulsa(tmp_path):
     faixa = Faixa(id="1", titulo="T1", artista="A", album="Al", album_id="9", numero=1)
     settings = Settings(directory=str(tmp_path))
     avulsa = tmp_path / "avulsa"
-    plano = PlanoLote(faixas=[faixa], pasta=str(avulsa), album_completo=False)
+    plano = PlanoLote(faixas=[faixa], pasta=str(avulsa), album_completo=False, faixa_avulsa=True)
     assert preparar_album(settings, plano) == ("", "")
     assert not list(avulsa.glob("*Tracklist*"))
-    # Álbum (mesmo de uma faixa só, como um single) continua ganhando.
+    # Single ou álbum reduzido a uma faixa por filtro continua ganhando.
     inteiro = PlanoLote(
-        faixas=[faixa], pasta=str(tmp_path / "single"), destinos={0: str(tmp_path / "single" / "01. T1.flac")}
+        faixas=[faixa],
+        pasta=str(tmp_path / "single"),
+        album_completo=False,
+        destinos={0: str(tmp_path / "single" / "01. T1.flac")},
     )
     assert preparar_album(settings, inteiro)[1].endswith("Tracklist.txt")

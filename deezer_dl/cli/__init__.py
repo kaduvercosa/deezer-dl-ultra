@@ -5095,6 +5095,7 @@ async def _emitir_painel_conteudo(
             )
         elif ref.tipo == "track":
             plano = await em_fio(planejar_album, settings, cliente, [item], completo=False)
+            plano.faixa_avulsa = True
         else:
             plano = await em_fio(planejar_album, settings, cliente, item.faixas)
     await _painel_apos_planejar(settings, ref, pares, emitir, plano)
@@ -5206,6 +5207,7 @@ async def _baixar_ref(
         faixa = await _buscar_catalogo_async(args, cliente, "track", ref.track_id or ref.id)
         # Faixa avulsa: pedido parcial, não desmembra álbum etiquetado.
         plano = await em_fio(planejar_album, settings, cliente, [faixa], completo=False)
+        plano.faixa_avulsa = True
         await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
         if not _data_no_intervalo(faixa.data, faixa.ano, settings):
             _linha(f"Faixa: fora do intervalo de datas ({faixa.data or 'sem data'}); nada a baixar")
@@ -5619,6 +5621,7 @@ async def _retag_ref(
     elif ref.tipo == "track" or ref.track_id:
         faixas = [await chamar_metodo_async(cliente, "faixa", ref.track_id or ref.id)]
         plano = await em_fio(planejar_album, settings, cliente, faixas, completo=False)
+        plano.faixa_avulsa = True
     elif ref.tipo == "album":
         faixas = (await chamar_metodo_async(cliente, "album", ref.id)).faixas
         plano = await em_fio(planejar_album, settings, cliente, faixas)
