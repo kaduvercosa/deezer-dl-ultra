@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- Sonda fase 3, fatia D -- letra monolíngue sobe p/ bilíngue
+  (sem lançamento): existente sincronizado sem tradução, com
+  origem de provedor registrada e idioma alvo configurado, agora
+  busca upgrade sem ``--force`` (download existente, pré-busca
+  junto do áudio e ``lyrics`` retroativo, dry-run anunciando a
+  busca) e só aceita candidata bilíngue de nível estritamente
+  melhor na prioridade Deezer traduzido > externo traduzido >
+  Deezer sincronizada > outros sincronizada > Google -- candidata
+  monolíngue, mesmo de provedor "melhor", nunca troca a existente
+  só por churn. Sem bilíngue melhor, a monolíngue fica intacta
+  como ``existente preservado`` com ação ``lyrics --force``, fora
+  de incompleto eterno/retry; manual sem origem e config sem
+  idioma alvo não buscam; matriz parcial só sobe a saída
+  monolíngue e ``dl --force`` (sync e async) restaura a bilíngue
+  antiga se a rebusca entregar monolíngue. Testes em
+  `tests/unit/test_sonda_fase3_fatia_d.py`.
+
 - Sonda fase 3, fatia C -- multi_tags convertendo o existente
   (sem lançamento): completar o arquivo existente agora completa e
   converte todos os campos multi (artista, artista do álbum,

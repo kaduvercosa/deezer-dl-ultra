@@ -478,3 +478,21 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_sonda_fase3_fatia_c.py` (FLAC/MP3/M4A).
   Aparelho pendente: Pull, baixar existente só-principal/com
   vírgula nos dois multi e conferir artista/créditos.
+- 2026-12-29: sonda fase 3, fatia D (sem publicar): upgrade
+  monolíngue -> bilíngue sem `--force`. Helper único
+  `alvos_upgrade_bilingue` (`letras/servico.py`): saída presente
+  sincronizada com origem registrada nível 5/6 e idioma alvo;
+  manual sem origem e sem idioma não buscam. `completar_letra`
+  alvos ganham nível máximo exclusivo; cascata
+  (`buscar_e_gravar(nivel_maximo_exclusivo=)`) e fallback nativo
+  só aceitam bilíngue estritamente melhor (mono de provedor
+  "melhor" não troca); ausência/erro/prazo só-upgrade vira
+  preservada (`upgrade_sem_melhor`), nunca incompleto/retry.
+  `_completar_existente` classifica preservado com ação
+  `lyrics --force`, `_precisa_prefetch` pré-busca o upgrade e
+  dry-run do `lyrics` anuncia busca bilíngue/`--force`.
+  `dl --force` sync/async restaura snapshot se antiga registrada
+  é de nível melhor que a nova (`_letra_antiga_melhor`). Testes
+  em `tests/unit/test_sonda_fase3_fatia_d.py`. Aparelho pendente:
+  Pull, existente mono -> bilíngue Deezer e sem bilíngue =
+  preservado sem travar.
