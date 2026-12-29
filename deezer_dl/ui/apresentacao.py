@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import textwrap
 from typing import Any
@@ -40,12 +41,19 @@ def _detectar_cor_execucao() -> bool:
 
     Usa o mesmo reconhecimento iOS da linha viva, sem sobrepor
     ``NO_COLOR``, ``--no-color`` ou ``TERM=dumb`` (tratados antes
-    pelo detector do ultra-core).
+    pelo detector do ultra-core). Saídas do Atalho continuam em texto
+    puro; arquivos redirecionados também não herdam a exceção do iOS.
     """
+    if os.environ.get("DEEZER_DL_ATALHO") == "1" or "--atalho" in sys.argv or "--atalho-json" in sys.argv:
+        return False
+    try:
+        saida_regular = stat.S_ISREG(os.fstat(sys.stdout.fileno()).st_mode)
+    except (AttributeError, OSError, ValueError):
+        saida_regular = False
     return detectar_cor(
         os.environ,
         sys.argv,
-        isatty=True if paths_mod.eh_ios() else None,
+        isatty=True if paths_mod.eh_ios() and not saida_regular else None,
     )
 
 

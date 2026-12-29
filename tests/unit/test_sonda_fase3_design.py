@@ -102,9 +102,10 @@ def test_singleton_identidade_e_persistencia():
     assert terminal().accent.rgb != (255, 0, 0) and apresentacao().largura != 48
 
 
-def test_cores_no_ashell_mesmo_quando_stdout_nao_e_tty(monkeypatch):
+def test_cores_no_ashell_mesmo_quando_stdout_nao_e_tty(monkeypatch, tmp_path):
     monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.delenv("DEEZER_DL_ATALHO", raising=False)
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setattr("deezer_dl.ui.apresentacao.paths_mod.eh_ios", lambda: True)
     monkeypatch.setattr("sys.argv", ["deezer-dl"])
@@ -112,6 +113,18 @@ def test_cores_no_ashell_mesmo_quando_stdout_nao_e_tty(monkeypatch):
     reset_terminal()
     assert terminal().cor_ligada
 
+    monkeypatch.setenv("DEEZER_DL_ATALHO", "1")
+    assert not ui._detectar_cor_execucao()
+    monkeypatch.delenv("DEEZER_DL_ATALHO")
+    monkeypatch.setattr("sys.argv", ["deezer-dl", "config", "reset", "--atalho"])
+    assert not ui._detectar_cor_execucao()
+    monkeypatch.setattr("sys.argv", ["deezer-dl"])
+
+    with (tmp_path / "saida.txt").open("w", encoding="utf-8") as arquivo:
+        monkeypatch.setattr("sys.stdout", arquivo)
+        assert not ui._detectar_cor_execucao()
+
+    monkeypatch.setattr("sys.stdout", type("Pipe", (), {"isatty": lambda _self: False})())
     monkeypatch.setenv("NO_COLOR", "1")
     reset_terminal()
     assert not terminal().cor_ligada
