@@ -505,3 +505,26 @@ def test_repetida_faltante_nao_toma_arquivo_da_outra(tmp_path):
         ResultadoItem(faixa=faixas[1], caminho=segunda, posicao_lote=2),
     ]
     assert downloader.nomes_m3u_colecao(settings, plano, resultados) == ["01. Um.mp3", "02. Um.mp3"]
+
+
+def test_repetida_faltante_nao_toma_alias_caixa_da_outra(tmp_path):
+    # Devin #60: 03. Um.MP3 é o esperado da 3ª posição (alias de
+    # caixa que _existente reconhece); a 2ª faltante não o toma
+    # nem depois de o 1º candidato já estar ocupado.
+    settings = _settings(tmp_path, quality=1)
+    pasta = tmp_path / "Mix"
+    primeira = _gravar(pasta / "01. Um.mp3", _faixa("1", "Um", 1))
+    terceira = _gravar(pasta / "03. Um.MP3", _faixa("1", "Um", 3))
+    faixas = [_faixa("1", "Um", numero) for numero in (1, 2, 3)]
+    plano = PlanoLote(
+        faixas=faixas,
+        pasta=str(pasta),
+        tipo_destino="playlist",
+        ordem_completa=True,
+        colecao_completa=list(faixas),
+    )
+    destinos = downloader.reservar_destinos(settings, plano)
+    assert destinos[0] == primeira
+    assert destinos[1] == str(pasta / "02. Um.mp3")
+    assert not os.path.exists(destinos[1])
+    assert destinos[2] == terceira

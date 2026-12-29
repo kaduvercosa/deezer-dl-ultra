@@ -1144,28 +1144,58 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             for faixa in todas:
                 contagem[faixa.id] = contagem.get(faixa.id, 0) + 1
             repetidos = {faixa_id for faixa_id, total in contagem.items() if total > 1}
+            # Mesmo reconhecimento de _existente: alias de caixa/
+            # Unicode (.MP3, NFD) e nome com/sem [E] do esperado
+            # também é o arquivo daquela ocorrência (devin #60).
+            indices: dict[str, dict[str, str]] = {}
             for faixa in todas:
                 if faixa.id not in repetidos:
                     continue
                 subpasta = subpasta_disco_de(faixa)
                 pasta = os.path.join(plano.pasta, subpasta) if subpasta else plano.pasta
+                if pasta not in indices:
+                    try:
+                        indices[pasta] = {
+                            _chave_caminho(entrada): os.path.join(pasta, entrada)
+                            for entrada in os.listdir(pasta)
+                        }
+                    except OSError:
+                        indices[pasta] = {}
                 nome = nome_arquivo(settings, faixa)
-                for candidato in (nome, f"{nome} [{faixa.id}]"):
+                sem_explicito = nome[: -len(" [E]")] if nome.endswith(" [E]") else nome
+                candidatos = {
+                    nome,
+                    f"{nome} [{faixa.id}]",
+                    sem_explicito,
+                    f"{sem_explicito} [E]",
+                    f"{nome} [{faixa.id}] [E]",
+                }
+                for candidato in candidatos:
                     for extensao in _EXTENSOES_CONHECIDAS:
-                        caminho = os.path.join(pasta, candidato + extensao)
-                        if os.path.isfile(caminho):
+                        caminho = indices[pasta].get(_chave_caminho(candidato + extensao), "")
+                        if caminho and os.path.isfile(caminho):
                             protegidos_cache.setdefault(faixa.id, set()).add(_chave_caminho(caminho))
         return protegidos_cache
 
     def achado_por_id(pasta: str, faixa: Faixa, ocupados: set[str]) -> str:
         """Renomeado à mão com o DEEZER_ID desta faixa, ou ``""``."""
         nome = nome_arquivo(settings, faixa)
-        proprios = {nome, f"{nome} [{faixa.id}]"}
+        sem_explicito = nome[: -len(" [E]")] if nome.endswith(" [E]") else nome
+        proprios = {
+            _chave_caminho(candidato)
+            for candidato in (
+                nome,
+                f"{nome} [{faixa.id}]",
+                sem_explicito,
+                f"{sem_explicito} [E]",
+                f"{nome} [{faixa.id}] [E]",
+            )
+        }
         protegidos = protegidos_por_id().get(faixa.id, set())
         for achado in ids_da_pasta(pasta).get(faixa.id, []):
             if (
                 _chave_caminho(achado) in protegidos
-                and os.path.splitext(os.path.basename(achado))[0] not in proprios
+                and _chave_caminho(os.path.splitext(os.path.basename(achado))[0]) not in proprios
             ):
                 continue  # é o nome esperado de outra ocorrência
             if os.path.isfile(achado) and reutilizavel(achado) and _chave_caminho(achado) not in ocupados:
