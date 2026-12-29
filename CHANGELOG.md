@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Pipeline rede/pós + adaptativo AIMD + diário de erros (sem
+  lançamento): igual ao qobuz, ao terminar o áudio a faixa libera
+  a vaga de rede (a próxima transferência já começa) e segue no
+  pós (verificação/capa/tags/letra) com vaga própria limitada;
+  em andamento limitado a workers+post. ``--adaptive-workers``
+  vira AIMD de verdade: começa em ``ceil(sqrt(total))``, sobe com
+  sucesso até o teto e corta pela metade em 429/stall/timeout,
+  anunciando a mudança. Diário de erros do ultra-core (#100)
+  adotado em capa Apple/download/letra com shim p/ núcleo antigo
+  0.10.6 (``ULTRA_DIARIO_ERROS=off`` desliga). Testes em
+  `tests/unit/test_pipeline_rede_pos_adaptativo.py`.
+
 - Primeira linha sem silêncio (sem lançamento): o catálogo
   padrão com ARL passa pelo gateway, que não tinha vigia
   nenhum, e os caminhos async usavam o vigia síncrono (sem a

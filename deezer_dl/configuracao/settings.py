@@ -127,12 +127,17 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("filter_label", "texto", "", descricao="só lançamentos desta gravadora (nome)"),
     ChaveConfig("notificar", "bool", "false", descricao="notificação do sistema ao fim do download"),
     ChaveConfig("verify_after_download", "bool", "false", descricao="verificar após baixar"),
-    ChaveConfig("adaptive_workers", "bool", "false", descricao="workers adaptativos ao tamanho do lote"),
+    ChaveConfig(
+        "adaptive_workers",
+        "bool",
+        "false",
+        descricao="adaptativo AIMD: sobe com sucesso, corta em 429/stall (avisa)",
+    ),
     ChaveConfig(
         "pipeline",
         "bool",
         "true",
-        descricao="pipeline: pré-busca de letra junto do download, entrega fora do worker",
+        descricao="pipeline rede/pós: vaga de rede liberada ao fim do áudio; letra pré-buscada e entregue fora do worker",
     ),
     ChaveConfig(
         "catalog_provider",

@@ -251,7 +251,11 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   sem TTY/estreito, `-sq`), ResultadoBusca enriquecido + paginação;
   pipeline (cliente HTTP reutilizado, capas paralelas sobrepostas,
   letra em estágio próprio, planejamento paralelo,
-  adaptive/no-pipeline/limit-rate/delay honrados,
+  adaptive AIMD (sobe com sucesso, corta em 429/stall, avisa)/
+  pipeline rede/pós (vaga de rede liberada ao fim do áudio,
+  pós limitado, backpressure workers+post)/limit-rate/delay
+  honrados; diário de erros #100 em capa/download/letra com
+  shim p/ núcleo 0.10.6 (ULTRA_DIARIO_ERROS=off desliga),
   segment-workers/download-parts removidos); retroativos
   (retag M4A/Opus/Ogg, workers reais, duplicates ISRC, sync diff
   + `--every`, watch de letras na pasta, library ações, scan

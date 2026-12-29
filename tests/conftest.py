@@ -23,6 +23,13 @@ def _sem_rede_externa(monkeypatch, tmp_path):
     # pernas). Reset na mesma instância, como no início de comando.
     apresentacao_mod.reset_terminal()
 
+    # Diário de erros isolado por teste (arquivo temporário):
+    # aprendizado de um teste nunca pula fonte em outro.
+    monkeypatch.setenv("ULTRA_DIARIO_ERROS", str(tmp_path / "diario_erros.json"))
+    from deezer_dl.nucleo import diario as _diario_mod
+
+    _diario_mod.reiniciar()
+
     async def _sem_capa_apple(settings, faixa, faixas_album, total_album, upc, record_type=""):
         return "", "", "sem rede nos testes"
 
