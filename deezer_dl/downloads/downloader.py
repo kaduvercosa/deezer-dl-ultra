@@ -1964,8 +1964,11 @@ def _completar_existente(
         # Sincronizada monolíngue de provedor registrado busca
         # bilíngue melhor sem --force (fatia D); manual/sem idioma
         # alvo não entra e não vira incompleto eterno.
-        upgrade_bilingue = letra_aud.estado == "sincronizada" and bool(
-            alvos_upgrade_bilingue(settings, destino)
+        # Alvo é por saída: outra saída sem sincronia (config
+        # only_synced desligada) não bloqueia o upgrade da
+        # sincronizada monolíngue (devin PR #62).
+        upgrade_bilingue = bool(
+            alvos_upgrade_bilingue(settings, destino, saidas=letra_aud.saidas, origem=letra_aud.origem)
         )
         if letra_aud.estado == "ausente":
             faltava.append("sem letra")
@@ -2214,25 +2217,110 @@ def _chamar_com_progresso(
     return funcao(*args, **kwargs)
 
 
-def _letra_antiga_melhor(
-    settings: Settings, destino: str, letra_antiga: dict[str, Any], letra_origem: str
-) -> bool:
-    """Antiga registrada de nível melhor que a nova (dl --force).
+def _origem_restrita(origem: str, combos: set[tuple[str, str]]) -> str:
+    """Origem só das combinações pedidas, parte por combinação."""
+    from deezer_dl.letras.servico import _combo_da_origem, _combos_expandidos
 
-    Bilíngue antiga x monolíngue nova restaura o snapshot; igual
-    ou melhor nova fica (refresh/upgrade do ``--force``).
+    partes: list[str] = []
+    for parte in (origem or "").split("; "):
+        texto = parte.strip()
+        if not texto:
+            continue
+        formato_parte, local_parte = _combo_da_origem(texto)
+        cobertos = _combos_expandidos(formato_parte or "ambos", local_parte or "ambos")
+        intersecao = cobertos & combos
+        if not intersecao:
+            continue
+        if intersecao == cobertos and (formato_parte or local_parte):
+            partes.append(texto)
+            continue
+        base = texto.rsplit(" · ", 1)[0] if (formato_parte or local_parte) else texto
+        for formato, local in sorted(intersecao):
+            partes.append(f"{base} · {formato}/{local}")
+    return "; ".join(partes)
+
+
+def _restaurar_letra_antiga(
+    settings: Settings, destino: str, letra_antiga: dict[str, Any], letra_origem: str
+) -> tuple[bool, str]:
+    """Restaura só a saída antiga que a rebusca rebaixou (dl --force).
+
+    Por combinação formato×local: saída antiga volta se a nova
+    sumiu, perdeu a sincronia ou ficou de nível pior que a antiga
+    registrada (bilíngue antiga x monolíngue nova). Saída nova
+    igual/melhor fica -- restaurar a embutida não desfaz a
+    tradução nova do ``.lrc`` (devin PR #62). A origem final é
+    recomposta saída a saída. Devolve (restaurou, origem final).
     """
     from deezer_dl.downloads.existente import auditar_letra
     from deezer_dl.letras.servico import nivel_origem_registrada
 
-    nivel_antigo = nivel_origem_registrada(
-        str(letra_antiga.get("origem") or ""), settings.lyrics_format, settings.lyrics_location
-    )
-    if nivel_antigo is None:
-        return False
-    origem_nova = letra_origem or auditar_letra(settings, destino).origem
-    nivel_novo = nivel_origem_registrada(origem_nova, settings.lyrics_format, settings.lyrics_location)
-    return nivel_novo is None or nivel_antigo[0] < nivel_novo[0]
+    auditoria_nova = auditar_letra(settings, destino)
+    novas = {(s["formato"], s["local"]): s for s in auditoria_nova.saidas}
+    antigas = list(letra_antiga.get("saidas") or [])
+    if not antigas:
+        antigas = [
+            {
+                "formato": formato,
+                "local": local,
+                "existe": True,
+                "sincronizada": bool(letra_antiga.get("sincronizada")),
+            }
+            for formato, local in novas
+        ]
+    origem_antiga = str(letra_antiga.get("origem") or "")
+    origem_nova = letra_origem or auditoria_nova.origem
+    restaurar: set[tuple[str, str]] = set()
+    for saida_antiga in antigas:
+        if not saida_antiga.get("existe"):
+            continue
+        combo = (saida_antiga["formato"], saida_antiga["local"])
+        nova = novas.get(combo)
+        if nova is None:
+            continue
+        if not nova["existe"] or (saida_antiga.get("sincronizada") and not nova["sincronizada"]):
+            restaurar.add(combo)
+            continue
+        nivel_antigo = nivel_origem_registrada(origem_antiga, combo[0], combo[1])
+        if nivel_antigo is not None:
+            nivel_novo = nivel_origem_registrada(origem_nova, combo[0], combo[1])
+            if nivel_novo is None or nivel_antigo[0] < nivel_novo[0]:
+                restaurar.add(combo)
+    if not restaurar:
+        return False, letra_origem
+    valores_restaurar: dict[str, list[str]] = {}
+    if ("lrc", "embutida") in restaurar and letra_antiga.get("lyrics"):
+        valores_restaurar["LYRICS"] = list(letra_antiga["lyrics"])
+    if ("ttml", "embutida") in restaurar and letra_antiga.get("lyrics_ttml"):
+        valores_restaurar["LYRICS_TTML"] = list(letra_antiga["lyrics_ttml"])
+    if valores_restaurar:
+        tags_escrita.gravar_valores(destino, valores_restaurar)
+    base_nova = os.path.splitext(destino)[0]
+    for formato in ("lrc", "ttml"):
+        if (formato, "arquivo") not in restaurar:
+            continue
+        conteudo_sidecar = dict(letra_antiga.get("sidecars") or {}).get(f".{formato}")
+        if conteudo_sidecar is None:
+            continue
+        try:
+            with open(base_nova + f".{formato}", "wb") as fh_sidecar:
+                fh_sidecar.write(conteudo_sidecar)
+        except OSError:
+            pass  # sidecar somente leitura não derruba o re-download
+    origem_restaurada = _origem_restrita(origem_antiga, restaurar)
+    if origem_restaurada:
+        origem_final = "; ".join(
+            parte
+            for parte in (
+                _origem_restrita(origem_nova, set(novas) - restaurar),
+                origem_restaurada,
+            )
+            if parte
+        )
+        tags_escrita.atualizar_slot_comentario(destino, "letra", origem_final)
+    else:
+        origem_final = origem_nova or "anterior · sem sincronização"
+    return True, origem_final
 
 
 def baixar_faixa(
@@ -2347,6 +2435,7 @@ def baixar_faixa(
                     base_antiga = os.path.splitext(destino_existente)[0]
                     letra_sync_antiga = {
                         "sincronizada": auditoria_antiga.estado == "sincronizada",
+                        "saidas": [dict(saida) for saida in auditoria_antiga.saidas],
                         "origem": auditoria_antiga.origem,
                         "lyrics": [_letra_antiga(destino_existente)]
                         if _letra_antiga(destino_existente)
@@ -2649,39 +2738,14 @@ def baixar_faixa(
             pass
     letra_origem = _letra(destino, qualidade_real)
     if letra_sync_antiga and settings.lyrics:
-        from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_nova
-
-        estado_novo = _auditar_letra_nova(settings, destino).estado
-        # Sincronizada antiga volta se a nova não for sincronizada;
+        # Sincronizada antiga volta por saída se a nova rebaixou;
         # sem-sincronia antiga volta se a rebusca não gravou nada
         # (ex.: dl --force sob only_synced rejeitou a nativa plana):
-        # substituir o áudio nunca apaga a letra que já existia.
-        if (
-            estado_novo == "ausente"
-            or (letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada")
-            or _letra_antiga_melhor(settings, destino, letra_sync_antiga, letra_origem)
-        ):
-            valores_restaurar: dict[str, list[str]] = {}
-            if letra_sync_antiga.get("lyrics"):
-                valores_restaurar["LYRICS"] = list(letra_sync_antiga["lyrics"])
-            if letra_sync_antiga.get("lyrics_ttml"):
-                valores_restaurar["LYRICS_TTML"] = list(letra_sync_antiga["lyrics_ttml"])
-            if valores_restaurar:
-                tags_escrita.gravar_valores(destino, valores_restaurar)
-            base_nova = os.path.splitext(destino)[0]
-            if settings.lyrics_location in ("arquivo", "ambos"):
-                for ext, conteudo_sidecar in dict(letra_sync_antiga.get("sidecars") or {}).items():
-                    try:
-                        with open(base_nova + ext, "wb") as fh_sidecar:
-                            fh_sidecar.write(conteudo_sidecar)
-                    except OSError:
-                        pass  # sidecar somente leitura não derruba o re-download
-            if letra_sync_antiga.get("origem"):
-                tags_escrita.atualizar_slot_comentario(destino, "letra", str(letra_sync_antiga["origem"]))
-                letra_origem = str(letra_sync_antiga["origem"])
-            elif not letra_origem:
-                letra_origem = "anterior · sem sincronização"
-            letra_restaurada = True
+        # substituir o áudio nunca apaga a letra que já existia,
+        # nem desfaz tradução nova de outra saída (devin PR #62).
+        letra_restaurada, letra_origem = _restaurar_letra_antiga(
+            settings, destino, letra_sync_antiga, letra_origem
+        )
     estado = ""
     detalhe_estado = ""
     if motivo_rebaixar or forcar_existente:
@@ -2931,6 +2995,7 @@ async def baixar_faixa_async(
                     base_antiga = os.path.splitext(destino_existente)[0]
                     letra_sync_antiga = {
                         "sincronizada": auditoria_antiga.estado == "sincronizada",
+                        "saidas": [dict(saida) for saida in auditoria_antiga.saidas],
                         "origem": auditoria_antiga.origem,
                         "lyrics": [_letra_antiga(destino_existente)]
                         if _letra_antiga(destino_existente)
@@ -3243,44 +3308,15 @@ async def baixar_faixa_async(
             pass
     letra_origem = await _letra(destino, qualidade_real)
     if letra_sync_antiga and settings.lyrics:
-        from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_nova
-
-        estado_novo = (await rodar("scan", _auditar_letra_nova, settings, destino)).estado
-        # Sincronizada antiga volta se a nova não for sincronizada;
-        # sem-sincronia antiga volta se a rebusca não gravou nada
-        # (ex.: dl --force sob only_synced rejeitou a nativa plana):
-        # substituir o áudio nunca apaga a letra que já existia.
-        if (
-            estado_novo == "ausente"
-            or (letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada")
-            or _letra_antiga_melhor(settings, destino, letra_sync_antiga, letra_origem)
-        ):
-            valores_restaurar: dict[str, list[str]] = {}
-            if letra_sync_antiga.get("lyrics"):
-                valores_restaurar["LYRICS"] = list(letra_sync_antiga["lyrics"])
-            if letra_sync_antiga.get("lyrics_ttml"):
-                valores_restaurar["LYRICS_TTML"] = list(letra_sync_antiga["lyrics_ttml"])
-            if valores_restaurar:
-                await rodar("escrita", tags_escrita.gravar_valores, destino, valores_restaurar)
-            base_nova = os.path.splitext(destino)[0]
-            if settings.lyrics_location in ("arquivo", "ambos"):
-                for ext, conteudo_sidecar in dict(letra_sync_antiga.get("sidecars") or {}).items():
-                    try:
-                        await rodar("escrita", _escrever_bytes_caminho, base_nova + ext, conteudo_sidecar)
-                    except OSError:
-                        pass  # sidecar somente leitura não derruba o re-download
-            if letra_sync_antiga.get("origem"):
-                await rodar(
-                    "escrita",
-                    tags_escrita.atualizar_slot_comentario,
-                    destino,
-                    "letra",
-                    str(letra_sync_antiga["origem"]),
-                )
-                letra_origem = str(letra_sync_antiga["origem"])
-            elif not letra_origem:
-                letra_origem = "anterior · sem sincronização"
-            letra_restaurada = True
+        # Idem sync: restauração por saída, fora do laço.
+        letra_restaurada, letra_origem = await rodar(
+            "escrita",
+            _restaurar_letra_antiga,
+            settings,
+            destino,
+            letra_sync_antiga,
+            letra_origem,
+        )
     estado = ""
     detalhe_estado = ""
     if motivo_rebaixar or forcar_existente:

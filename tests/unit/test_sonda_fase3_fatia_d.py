@@ -453,3 +453,142 @@ def test_matriz_parcial_so_mono_sobe_bilingue_fica(tmp_path):
     assert resultado["success"] and resultado["alterada"]
     assert letra_embutida(caminho) == LRCRED_BILINGUE
     assert not resultado["upgrade_sem_melhor"]
+
+
+def _arquivo_duas_saidas(tmp_path):
+    """Embutida Deezer bilíngue (nível 1) + .lrc mono (nível 6)."""
+    caminho = _arquivo(
+        tmp_path,
+        letra=DEEZER_BILINGUE,
+        origem="Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida; "
+        "LrcRed · sincronizada · EN · lrc/arquivo",
+    )
+    with open(str(tmp_path / "03. Música.lrc"), "w", encoding="utf-8") as fh:
+        fh.write(MONO)
+    return caminho
+
+
+def _settings_ambos(tmp_path):
+    return Settings(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        embed_art=False,
+        save_cover_file=False,
+        lyrics_providers="deezer,lrcred",
+        lyrics_location="ambos",
+    )
+
+
+def test_dl_force_restaura_so_saida_rebaixada(tmp_path):
+    # Devin PR #62: preservar a embutida bilíngue antiga não pode
+    # devolver o .lrc novo traduzido ao estado monolíngue.
+    real = importlib.reload(servico)
+    settings = _settings_ambos(tmp_path)
+    caminho = _arquivo_duas_saidas(tmp_path)
+    motor = _motor(
+        real,
+        settings,
+        {"lrcred": _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")},
+    )
+
+    class Cliente(_ClienteNativo):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3, "MP3", ".mp3", "MP3 128kbps"
+
+    resultado = baixar_faixa(
+        settings,
+        Cliente(MONO_OUTRA, False),
+        _faixa(),
+        str(tmp_path),
+        destino_reservado=caminho,
+        forcar=True,
+        motor_letra=motor,
+    )
+    assert not resultado.erro
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+    sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
+    assert "Olá lrcred" in sidecar and "Hello mono" not in sidecar
+    assert "Deezer" in resultado.letra_origem and "lrc/embutida" in resultado.letra_origem
+    assert "LrcRed" in resultado.letra_origem and "lrc/arquivo" in resultado.letra_origem
+
+
+def test_dl_force_async_restaura_so_saida_rebaixada(tmp_path):
+    real = importlib.reload(servico)
+    settings = _settings_ambos(tmp_path)
+    caminho = _arquivo_duas_saidas(tmp_path)
+    motor = _motor(
+        real,
+        settings,
+        {"lrcred": _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")},
+    )
+
+    class Cliente(_ClienteNativo):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3, "MP3", ".mp3", "MP3 128kbps"
+
+    resultado = asyncio.run(
+        downloader.baixar_faixa_async(
+            settings,
+            Cliente(MONO_OUTRA, False),
+            _faixa(),
+            str(tmp_path),
+            destino_reservado=caminho,
+            forcar=True,
+            motor_letra=motor,
+        )
+    )
+    assert not resultado.erro
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+    sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
+    assert "Olá lrcred" in sidecar and "Hello mono" not in sidecar
+    assert "Deezer" in resultado.letra_origem and "lrc/embutida" in resultado.letra_origem
+    assert "LrcRed" in resultado.letra_origem and "lrc/arquivo" in resultado.letra_origem
+
+
+def test_upgrade_nao_bloqueado_por_saida_sem_sincronia(tmp_path):
+    # Devin PR #62: only_synced desligado, embutida plana não pode
+    # bloquear o upgrade bilíngue do .lrc sincronizado monolíngue.
+    real = importlib.reload(servico)
+    settings = Settings(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        embed_art=False,
+        save_cover_file=False,
+        lyrics_providers="deezer,lrcred",
+        lyrics_location="ambos",
+        only_synced_lyrics=False,
+    )
+    caminho = _arquivo(
+        tmp_path,
+        letra="Hello plain\nWorld plain",
+        origem="Manual · sem sincronização · lrc/embutida; LrcRed · sincronizada · EN · lrc/arquivo",
+    )
+    with open(str(tmp_path / "03. Música.lrc"), "w", encoding="utf-8") as fh:
+        fh.write(MONO)
+    motor = _motor(
+        real,
+        settings,
+        {"lrcred": _candidata(LRCRED_BILINGUE, "LrcRed", bilingue=True, tipo="humana")},
+    )
+    resultado, motivo = downloader._completar_existente(
+        settings,
+        _ClienteNativo(MONO_OUTRA, False),
+        _faixa(),
+        caminho,
+        capa=None,
+        capa_origem="",
+        capa_pendente=None,
+        apple_faixa="",
+        apple_album="",
+        etapa=None,
+        engine=motor,
+    )
+    assert resultado is not None, motivo
+    sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
+    assert "Olá lrcred" in sidecar and "Hello mono" not in sidecar
+    assert letra_embutida(caminho) == "Hello plain\nWorld plain"
