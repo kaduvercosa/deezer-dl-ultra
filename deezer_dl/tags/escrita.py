@@ -637,8 +637,8 @@ def _segmentos_remontados(atuais: list[str], catalogo: list[str]) -> list[str]:
     Nome com vírgula partido entre tags vizinhas volta a ser um
     segmento só, inclusive quando a segunda parte abre uma lista
     (``["Tyler", "The Creator, Feat"]`` vira ``["Tyler, The
-    Creator", "Feat"]``) ou a primeira fecha uma
-    (``["Extra, Tyler", "The Creator"]``).
+    Creator", "Feat"]``). Tag ambígua inteira nunca é consumida:
+    ``["Kowalski, Tyler", "The Creator"]`` fica como está.
     """
     protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
     segmentos = [
@@ -648,23 +648,27 @@ def _segmentos_remontados(atuais: list[str], catalogo: list[str]) -> list[str]:
     while indice < len(segmentos) - 1:
         esquerda = [parte.strip() for parte in segmentos[indice].split(",") if parte.strip()]
         direita = [parte.strip() for parte in segmentos[indice + 1].split(",") if parte.strip()]
-        casou: tuple[int, int] | None = None
-        for inicio in range(len(esquerda)):
+        # Só consome fronteira com prova independente: esquerda é um
+        # fragmento só (sem vírgula -- tag ambígua inteira como
+        # ``Kowalski, Tyler`` nunca é partida) e o resto da direita,
+        # se houver, é todo valor do catálogo/protegido (``Feat``).
+        casou: int | None = None
+        if len(esquerda) == 1:
             for fim in range(len(direita), 0, -1):
-                candidato = ", ".join([*esquerda[inicio:], *direita[:fim]])
-                if candidato.casefold() in protegidos:
-                    casou = (inicio, fim)
+                candidato = ", ".join([*esquerda, *direita[:fim]])
+                resto = direita[fim:]
+                if candidato.casefold() in protegidos and all(
+                    parte.casefold() in protegidos for parte in resto
+                ):
+                    casou = fim
                     break
-            if casou:
-                break
         if not casou:
             indice += 1
             continue
-        inicio, fim = casou
-        segmentos[indice] = ", ".join([*esquerda, *direita[:fim]])
-        resto = ", ".join(direita[fim:])
-        if resto:
-            segmentos[indice + 1] = resto
+        segmentos[indice] = ", ".join([*esquerda, *direita[:casou]])
+        resto_texto = ", ".join(direita[casou:])
+        if resto_texto:
+            segmentos[indice + 1] = resto_texto
         else:
             del segmentos[indice + 1]
     return segmentos
@@ -730,9 +734,19 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                     provados_vistos.add(token.casefold())
                 saida.append(token)
         for valor in catalogo:
-            if valor.strip() and valor.strip().casefold() not in provados_vistos:
-                provados_vistos.add(valor.strip().casefold())
-                saida.append(valor.strip())
+            limpo = valor.strip()
+            if not limpo or limpo.casefold() in provados_vistos:
+                continue
+            # Nome já presente como sequência contígua do texto
+            # juntado (fronteira de créditos locais) não duplica.
+            presente = any(
+                ", ".join(saida[inicio:fim]).casefold() == limpo.casefold()
+                for inicio in range(len(saida))
+                for fim in range(inicio + 1, len(saida) + 1)
+            )
+            if not presente:
+                provados_vistos.add(limpo.casefold())
+                saida.append(limpo)
         return [", ".join(saida)] if saida else []
     uniao = _dedup_casefold(
         [*_valores_presentes_multi(atuais, catalogo, genero=genero, multi=multi), *catalogo]

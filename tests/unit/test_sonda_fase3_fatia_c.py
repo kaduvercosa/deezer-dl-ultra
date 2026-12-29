@@ -470,3 +470,25 @@ def test_desligado_duplicata_completa_so_caixa_deduplica(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["producer"] == ["Ana Silva"]
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+@pytest.mark.parametrize("multi", (True, False))
+def test_kowalski_tyler_creditos_locais_preservados(tmp_path, multi):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Kowalski, Tyler", "The Creator"],
+        },
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Tyler, The Creator"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=multi)
+    esperado = (
+        ["Kowalski, Tyler", "The Creator", "Tyler, The Creator"]
+        if multi
+        else ["Kowalski, Tyler, The Creator"]
+    )
+    assert _tags(caminho)["producer"] == esperado
+    assert escrita.tags_faltantes(caminho, faixa, multi=multi) == {}
