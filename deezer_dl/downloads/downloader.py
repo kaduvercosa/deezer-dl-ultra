@@ -4398,16 +4398,25 @@ async def baixar_plano(
                 try:
                     async with trava_largada:
                         agora = time.monotonic()
-                        if not ultima_largada_real or agora >= ultima_largada_real + delay:
+                        espacamento_pronto = not ultima_largada_real or agora >= ultima_largada_real + delay
+                        # Corte entre a concessão da vaga e a largada:
+                        # quem ainda não largou não passa do limite
+                        # novo (devin PR #72). Devolver e readquirir
+                        # espera a capacidade vigente, sem polling.
+                        capacidade_ok = _limiter is None or _limiter.in_use <= _limiter.limit
+                        if espacamento_pronto and capacidade_ok:
                             ultima_largada_real = agora
                             return
-                        espera = ultima_largada_real + delay - agora
+                        espera = ultima_largada_real + delay - agora if not espacamento_pronto else 0.0
                 except BaseException:
                     _vaga_rede.release()
                     raise
-                # Pausa adicional sem vaga: devolve e dorme fora.
+                # Pausa adicional sem vaga: devolve e dorme fora;
+                # sem espera de espaçamento, o readquire bloqueia
+                # até caber no limite vigente.
                 _vaga_rede.release()
-                await asyncio.sleep(espera)
+                if espera > 0:
+                    await asyncio.sleep(espera)
         finally:
             async with condicao_admissao:
                 if ticket in fila_admissao:

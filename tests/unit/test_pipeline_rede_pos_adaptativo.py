@@ -291,3 +291,51 @@ def test_delay_pausa_adicional_sem_vaga_respeita_corte(monkeypatch, tmp_path):
     # A 4ª esperou a vaga sob o novo limite (1), sem largar junto
     # da 3ª durante a pausa adicional.
     assert instantes["inicio:4"] >= instantes["fim-audio:3"] - 0.01, eventos
+
+
+def test_recuperada_nao_conta_como_sucesso_limpo(monkeypatch, tmp_path):
+    # Devin PR #72: timeout recuperado corta 4->2 e a própria faixa
+    # não conta p/ subir; só o 4º sucesso limpo seguinte sobe 2->3.
+    from deezer_dl.downloads.transferencia import ProgressoTransferencia
+
+    concluidas: list[str] = []
+    subidas: list[int] = []
+
+    def _aviso(texto: str) -> None:
+        if "Aumentando downloads simultâneos: 2 -> 3" in texto:
+            subidas.append(len(concluidas))
+
+    async def _faixa_fake(settings, cliente, faixa, pasta, **kw):
+        if faixa.id == "1":
+            kw["progresso_download"](
+                ProgressoTransferencia(
+                    baixados=0,
+                    total=100,
+                    velocidade_bps=0,
+                    eta_s=0,
+                    tentativa=2,
+                    total_tentativas=4,
+                    estado="aguardando",
+                    motivo="nova tentativa",
+                    falha="sem_resposta",
+                )
+            )
+        else:
+            await asyncio.sleep(0.05)
+        concluidas.append(faixa.id)
+        await avisar_audio_baixado()
+        return ResultadoItem(faixa=faixa, caminho=str(tmp_path / f"{faixa.id}.flac"))
+
+    monkeypatch.setattr(downloader, "baixar_faixa_async", _faixa_fake)
+    settings = Settings(max_workers=8, pipeline=True, adaptive_workers=True, lyrics=False, delay=0)
+    asyncio.run(
+        baixar_plano(
+            settings,
+            object(),
+            PlanoLote(faixas=_faixas(16), pasta=str(tmp_path)),
+            aviso=_aviso,
+        )
+    )
+    # Recuperada (1) + 4 limpas = 5 conclusões até subir; contando a
+    # recuperada como limpa, subiria já na 4ª conclusão.
+    assert subidas and subidas[0] >= 5, subidas
