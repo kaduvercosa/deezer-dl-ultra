@@ -457,6 +457,12 @@ def gravar(
         # novo (senão a nota 08 some na substituição).
         tags["COMMENT"] = [deduplicar_comentario(comentario_anterior)]
     removidas = list(chaves_removidas(omitir))
+    # Catálogo sem título/álbum: TITLE/ALBUM local fica (vazio
+    # nunca apaga) e o sort é cópia exata dele, não do catálogo.
+    fontes_locais = _fontes_ordenacao(caminho)
+    for campo_sort in ("TITLESORT", "ALBUMSORT"):
+        if campo_sort not in tags and campo_sort not in removidas and fontes_locais.get(campo_sort):
+            tags[campo_sort] = [fontes_locais[campo_sort]]
     if faixa.explicita is False and "EXPLICIT" not in removidas:
         # Catálogo afirma "não explícita": resíduo de gravação
         # anterior sai (ausência é o valor, igual aos irmãos).
@@ -992,43 +998,49 @@ def _representacoes_duplicadas(caminho: str) -> set[str]:
     return duplicadas
 
 
-def _representacoes_ordenacao(caminho: str) -> dict[str, list[list[str]]]:
+def _representacoes_ordenacao(
+    caminho: str,
+) -> dict[str, tuple[list[list[str]], list[list[str]]]]:
     """Representações físicas de TITLESORT/ALBUMSORT, valor cru.
 
-    Canônica (TSOT/TSOA, sonm/soal, chave Vorbis) e velha
-    (``TXXX:<campo>``/freeform, qualquer caixa) separadas: código
-    antigo errado ou duplicado só aparece assim -- a leitura comum
-    funde tudo e apara espaços, escondendo a divergência exata.
+    ``{campo: (canônicas, velhas)}``: canônica é TSOT/TSOA,
+    sonm/soal ou a chave Vorbis; velha é ``TXXX:<campo>``/freeform
+    em qualquer caixa. Separadas porque legado sozinho com texto
+    certo ainda precisa migrar p/ a canônica (player que só lê a
+    padrão ficaria sem ordenação) -- a leitura comum funde tudo e
+    apara espaços, escondendo a divergência exata.
     """
-    representacoes: dict[str, list[list[str]]] = {campo: [] for campo in ("TITLESORT", "ALBUMSORT")}
+    representacoes: dict[str, tuple[list[list[str]], list[list[str]]]] = {
+        campo: ([], []) for campo in ("TITLESORT", "ALBUMSORT")
+    }
     minusculo = caminho.lower()
     try:
         if minusculo.endswith(".mp3"):
             from mutagen.id3 import ID3
 
             id3 = ID3(caminho)
-            for campo in representacoes:
+            for campo, (canonicas, velhas) in representacoes.items():
                 for quadro in id3.getall(_QUADROS_ORDENACAO_MP3[campo]):
-                    representacoes[campo].append([str(v) for v in quadro.text])
+                    canonicas.append([str(v) for v in quadro.text])
                 for quadro in id3.getall("TXXX"):
                     if str(getattr(quadro, "desc", "")).upper() == campo:
-                        representacoes[campo].append([str(v) for v in quadro.text])
+                        velhas.append([str(v) for v in quadro.text])
         elif minusculo.endswith((".m4a", ".mp4")):
             from mutagen.mp4 import MP4
 
             audio = MP4(caminho)
             if audio.tags:
-                for campo in representacoes:
+                for campo, (canonicas, velhas) in representacoes.items():
                     atomo = _ATOMOS_MP4[campo]
                     if atomo in audio.tags:
-                        representacoes[campo].append([str(v) for v in audio.tags[atomo]])
+                        canonicas.append([str(v) for v in audio.tags[atomo]])
                     for chave_atomo in audio.tags.keys():
                         texto_chave = str(chave_atomo)
                         if (
                             texto_chave.startswith("----:")
                             and texto_chave.rsplit(":", 1)[-1].upper() == campo
                         ):
-                            representacoes[campo].append(
+                            velhas.append(
                                 [
                                     v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
                                     for v in audio.tags[chave_atomo]
@@ -1048,12 +1060,85 @@ def _representacoes_ordenacao(caminho: str) -> dict[str, list[list[str]]]:
                 from mutagen.oggvorbis import OggVorbis
 
                 audio_vorbis = OggVorbis(caminho)
-            for campo in representacoes:
+            for campo, (canonicas, _velhas) in representacoes.items():
                 if campo in audio_vorbis:
-                    representacoes[campo].append([str(v) for v in audio_vorbis[campo]])
+                    canonicas.append([str(v) for v in audio_vorbis[campo]])
     except Exception:
         pass
     return representacoes
+
+
+def _fontes_ordenacao(caminho: str) -> dict[str, str]:
+    """TITLE/ALBUM locais crus por campo de ordenação (``""`` se não há).
+
+    Canônica primeiro (TIT2/TALB, ©nam/©alb, chave Vorbis); só em
+    tag livre (``TXXX:TITLE``/freeform, como a leitura da biblioteca
+    reconhece) vale a livre. Sem aparar: o sort copia o texto que
+    fica exibido no arquivo.
+    """
+    fontes = {"TITLESORT": "", "ALBUMSORT": ""}
+    minusculo = caminho.lower()
+    try:
+        if minusculo.endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            id3 = ID3(caminho)
+            for campo_sort, quadro_id, campo_fonte in (
+                ("TITLESORT", "TIT2", "TITLE"),
+                ("ALBUMSORT", "TALB", "ALBUM"),
+            ):
+                quadro = id3.get(quadro_id)
+                valores = [str(v) for v in quadro.text] if quadro is not None else []
+                if not valores or not valores[0].strip():
+                    valores = [
+                        str(v)
+                        for q in id3.getall("TXXX")
+                        if str(getattr(q, "desc", "")).upper() == campo_fonte
+                        for v in q.text
+                    ]
+                if valores and valores[0].strip():
+                    fontes[campo_sort] = valores[0]
+        elif minusculo.endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4
+
+            audio = MP4(caminho)
+            if audio.tags:
+                for campo_sort, atomo, campo_fonte in (
+                    ("TITLESORT", "\xa9nam", "TITLE"),
+                    ("ALBUMSORT", "\xa9alb", "ALBUM"),
+                ):
+                    valores = [str(v) for v in audio.tags.get(atomo, [])]
+                    if not valores or not valores[0].strip():
+                        valores = [
+                            v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                            for chave_atomo in audio.tags.keys()
+                            if str(chave_atomo).startswith("----:")
+                            and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
+                            for v in audio.tags[chave_atomo]
+                        ]
+                    if valores and valores[0].strip():
+                        fontes[campo_sort] = valores[0]
+        elif minusculo.endswith((".flac", ".opus", ".ogg")):
+            audio_vorbis: Any
+            if minusculo.endswith(".flac"):
+                from mutagen.flac import FLAC
+
+                audio_vorbis = FLAC(caminho)
+            elif minusculo.endswith(".opus"):
+                from mutagen.oggopus import OggOpus
+
+                audio_vorbis = OggOpus(caminho)
+            else:
+                from mutagen.oggvorbis import OggVorbis
+
+                audio_vorbis = OggVorbis(caminho)
+            for campo_sort, campo_fonte in (("TITLESORT", "TITLE"), ("ALBUMSORT", "ALBUM")):
+                valores = [str(v) for v in audio_vorbis.get(campo_fonte, [])]
+                if valores and valores[0].strip():
+                    fontes[campo_sort] = valores[0]
+    except Exception:
+        pass
+    return fontes
 
 
 def tags_faltantes(
@@ -1072,10 +1157,12 @@ def tags_faltantes(
 
     Valor presente diferente do catálogo fica (edição do usuário ou
     numeração de playlist não é "faltante"); vazio do catálogo nunca
-    apaga. Exceção: TITLESORT/ALBUMSORT são cópia exata de
-    TITLE/ALBUM do catálogo -- código antigo errado, duplicado ou
-    em representação velha (TXXX/freeform) é corrigido, senão o
-    player ordena pela letra errada p/ sempre. Parciais que
+    apaga. Exceção: TITLESORT/ALBUMSORT são cópia exata do
+    TITLE/ALBUM que fica no arquivo (local editado preservado
+    vence o catálogo; catálogo só quando o arquivo não tem) --
+    código antigo errado, duplicado ou só em representação velha
+    (TXXX/freeform) é corrigido/migrado, senão o player ordena
+    pela letra errada p/ sempre. Parciais que
     completam sem perder: data só com ano ganha
     a data completa do mesmo ano, todo campo multi (artista, artista
     do álbum, gênero, compositor e créditos) ganha os valores do
@@ -1106,15 +1193,26 @@ def tags_faltantes(
     catalogo_cru = montar_tags(faixa, multi=True, omitir=omitir)
     presentes = _presentes_tags(caminho)
     ordenacao_presente = _representacoes_ordenacao(caminho)
+    fontes_locais = _fontes_ordenacao(caminho)
+    fontes_finais = {
+        "TITLESORT": fontes_locais["TITLESORT"] or faixa.titulo,
+        "ALBUMSORT": fontes_locais["ALBUMSORT"] or faixa.album,
+    }
     faltantes: dict[str, list[str]] = {}
+
+    def _sort_faltante(campo: str) -> None:
+        fonte = fontes_finais[campo]
+        if not fonte.strip() or campo in chaves_removidas(omitir):
+            return
+        canonicas, velhas = ordenacao_presente[campo]
+        if canonicas != [[fonte]] or velhas:
+            faltantes[campo] = [fonte]
+
     for chave, valores in esperadas.items():
         if chave in CAMPOS_MULTI:
             continue  # união/conversão abaixo, não só completar ausente
         if chave in ("TITLESORT", "ALBUMSORT"):
-            # Exato ou corrige: uma representação só, igual ao
-            # título/álbum do catálogo; qualquer outra coisa entra.
-            if ordenacao_presente.get(chave) != [valores]:
-                faltantes[chave] = valores
+            _sort_faltante(chave)
             continue
         atuais = presentes.get(chave, [])
         if chave == "COMMENT":
@@ -1139,6 +1237,10 @@ def tags_faltantes(
             continue
         if not atuais:
             faltantes[chave] = valores
+    # Catálogo sem título/álbum: o sort nasce da fonte local.
+    for campo_sort in ("TITLESORT", "ALBUMSORT"):
+        if campo_sort not in esperadas:
+            _sort_faltante(campo_sort)
     removidas = set(chaves_removidas(omitir))
     duplicadas = _representacoes_duplicadas(caminho)
     for campo in CAMPOS_MULTI:

@@ -519,7 +519,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   pendente: Pull no Working Copy, reabrir a-Shell, repetir o EP.
 - 2026-12-29: TITLESORT/ALBUMSORT exatos (sem publicar): cópia
   exata de TITLE/ALBUM no download (`montar_tags`), existente
-  completado (`tags_faltantes` corrige código errado/duplicado,
+  completado (`tags_faltantes` corrige código errado/duplicado/
+  só-legado, fonte = TITLE/ALBUM final do arquivo,
   exceção à regra de não trocar presente) e `tags` retroativo
   local (`_normalizar_arquivo`, fonte = TITLE/ALBUM do arquivo) e
   de catálogo (`gravar`), em FLAC/MP3 TSOT/TSOA/M4A sonm/soal/

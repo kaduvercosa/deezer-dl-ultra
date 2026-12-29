@@ -1547,12 +1547,22 @@ def _normalizar_arquivo(
                 del audio_mp3.tags[quadro.HashKey]
                 audio_mp3.tags.add(TXXX(encoding=3, desc=desc, text=valores))
                 mudou = True
-        for campo_sort, quadro_fonte, quadro_sort, classe_sort, toggle in (
-            ("TITLESORT", "TIT2", "TSOT", TSOT, "no_track_title_tag"),
-            ("ALBUMSORT", "TALB", "TSOA", TSOA, "no_album_title_tag"),
+        for campo_sort, quadro_fonte, campo_fonte, quadro_sort, classe_sort, toggle in (
+            ("TITLESORT", "TIT2", "TITLE", "TSOT", TSOT, "no_track_title_tag"),
+            ("ALBUMSORT", "TALB", "ALBUM", "TSOA", TSOA, "no_album_title_tag"),
         ):
             quadro_titulo = audio_mp3.tags.get(quadro_fonte)
             fonte = str(quadro_titulo.text[0]) if quadro_titulo is not None and quadro_titulo.text else ""
+            if not fonte.strip():
+                # Título/álbum só em TXXX (leitura da biblioteca
+                # reconhece): fonte é a tag livre, texto exato.
+                livres = [
+                    str(v)
+                    for q in audio_mp3.tags.getall("TXXX")
+                    if str(getattr(q, "desc", "")).upper() == campo_fonte
+                    for v in q.text
+                ]
+                fonte = livres[0] if livres else ""
             if toggle in omitir or not fonte.strip():
                 continue  # vazio nunca apaga o código existente
             antigos = [str(v) for q in audio_mp3.tags.getall(quadro_sort) for v in q.text]
@@ -1636,12 +1646,23 @@ def _normalizar_arquivo(
                     diffs.append("COMMENT: ordem canônica/deduplicado")
                 tags_mp4["\xa9cmt"] = limpos
                 mudou = True
-        for campo_sort, atomo_fonte, atomo_sort, toggle in (
-            ("TITLESORT", "\xa9nam", "sonm", "no_track_title_tag"),
-            ("ALBUMSORT", "\xa9alb", "soal", "no_album_title_tag"),
+        for campo_sort, atomo_fonte, campo_fonte, atomo_sort, toggle in (
+            ("TITLESORT", "\xa9nam", "TITLE", "sonm", "no_track_title_tag"),
+            ("ALBUMSORT", "\xa9alb", "ALBUM", "soal", "no_album_title_tag"),
         ):
             valores_fonte = [str(v) for v in tags_mp4.get(atomo_fonte, [])]
             fonte = valores_fonte[0] if valores_fonte else ""
+            if not fonte.strip():
+                # Título/álbum só em freeform (leitura da biblioteca
+                # reconhece): fonte é a tag livre, texto exato.
+                livres = [
+                    v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                    for chave_atomo in tags_mp4.keys()
+                    if str(chave_atomo).startswith("----:")
+                    and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
+                    for v in tags_mp4[chave_atomo]
+                ]
+                fonte = livres[0] if livres else ""
             if toggle in omitir or not fonte.strip():
                 continue  # vazio nunca apaga o código existente
             antigos = [str(v) for v in tags_mp4.get(atomo_sort, [])]

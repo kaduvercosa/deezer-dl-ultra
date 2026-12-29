@@ -362,3 +362,137 @@ def test_tags_incremental_checkpoint_antigo_nao_pula_sort(tmp_path, monkeypatch)
     progresso.terminar()
     assert cli.main(["tags", str(raiz), "--offline", "--incremental", "--tags-only"]) == 0
     assert _tags(str(caminho))["titlesort"] == [TITULO]
+
+
+def test_completar_sort_segue_titulo_local_editado_nao_catalogo(tmp_path):
+    # Devin PR #74: existente preserva TITLE editado; o sort tem de
+    # copiar o título que fica no arquivo, não o do catálogo.
+    from mutagen.id3 import TALB, TIT2, TSOT
+    from mutagen.mp3 import MP3
+
+    caminho = _mp3(tmp_path / "a.mp3")
+    escrita.gravar(str(caminho), _faixa(titulo="On This Hill", album="Hill Album"))
+    audio = MP3(str(caminho))
+    audio.tags.delall("TIT2")
+    audio.tags.add(TIT2(encoding=3, text=TITULO))
+    audio.tags.delall("TALB")
+    audio.tags.add(TALB(encoding=3, text=ALBUM))
+    audio.tags.delall("TSOT")
+    audio.tags.add(TSOT(encoding=3, text="On This Hill"))
+    audio.save()
+    alteradas = escrita.completar_tags_faltantes(
+        str(caminho), _faixa(titulo="On This Hill", album="Hill Album")
+    )
+    assert "TITLESORT" in alteradas and "ALBUMSORT" in alteradas
+    tags = _tags(str(caminho))
+    assert tags["title"] == [TITULO] and tags["titlesort"] == [TITULO]
+    assert tags["album"] == [ALBUM] and tags["albumsort"] == [ALBUM]
+    assert (
+        escrita.completar_tags_faltantes(str(caminho), _faixa(titulo="On This Hill", album="Hill Album"))
+        == []
+    )
+
+
+def test_completar_sort_sem_titulo_no_catalogo_usa_local(tmp_path):
+    caminho = _mp3(tmp_path / "a.mp3")
+    escrita.gravar(str(caminho), _faixa())
+    from mutagen.mp3 import MP3
+
+    audio = MP3(str(caminho))
+    audio.tags.delall("TSOT")
+    audio.tags.delall("TSOA")
+    audio.save()
+    alteradas = escrita.completar_tags_faltantes(str(caminho), _faixa(titulo="", album=""))
+    assert "TITLESORT" in alteradas and "ALBUMSORT" in alteradas
+    tags = _tags(str(caminho))
+    assert tags["titlesort"] == [TITULO] and tags["albumsort"] == [ALBUM]
+
+
+def test_gravar_catalogo_vazio_sort_copia_titulo_local(tmp_path):
+    from mutagen.id3 import TSOT
+    from mutagen.mp3 import MP3
+
+    caminho = _mp3(tmp_path / "a.mp3")
+    escrita.gravar(str(caminho), _faixa())
+    audio = MP3(str(caminho))
+    audio.tags.delall("TSOT")
+    audio.tags.add(TSOT(encoding=3, text="On This Hill"))
+    audio.save()
+    escrita.gravar(str(caminho), _faixa(titulo="", album=""))
+    assert _tags(str(caminho))["titlesort"] == [TITULO]
+
+
+def test_completar_legado_correto_migra_para_canonica_mp3_m4a(tmp_path):
+    # Devin PR #74: TXXX/freeform sozinho com texto certo não é
+    # canônica; completar migra p/ TSOT/sonm e a 2ª passada cala.
+    from mutagen.id3 import TALB, TIT2, TXXX
+    from mutagen.mp3 import MP3
+    from mutagen.mp4 import MP4
+
+    mp3 = _mp3(tmp_path / "a.mp3")
+    audio = MP3(str(mp3))
+    audio.add_tags()
+    audio.tags.add(TIT2(encoding=3, text=TITULO))
+    audio.tags.add(TALB(encoding=3, text=ALBUM))
+    audio.tags.add(TXXX(encoding=3, desc="TITLESORT", text=TITULO))
+    audio.tags.add(TXXX(encoding=3, desc="ALBUMSORT", text=ALBUM))
+    audio.save()
+    escrita.completar_tags_faltantes(str(mp3), _faixa())
+    tags_mp3 = MP3(str(mp3)).tags
+    assert [str(v) for v in tags_mp3["TSOT"].text] == [TITULO]
+    assert [str(v) for v in tags_mp3["TSOA"].text] == [ALBUM]
+    assert not [q for q in tags_mp3.getall("TXXX") if str(q.desc).upper() in ("TITLESORT", "ALBUMSORT")]
+    assert escrita.completar_tags_faltantes(str(mp3), _faixa()) == []
+
+    m4a = _m4a_minimo(tmp_path / "b.m4a")
+    audio_m4a = MP4(str(m4a))
+    audio_m4a.add_tags()
+    audio_m4a.tags["\xa9nam"] = [TITULO]
+    audio_m4a.tags["\xa9alb"] = [ALBUM]
+    audio_m4a.tags["----:com.apple.iTunes:TITLESORT"] = [TITULO.encode()]
+    audio_m4a.tags["----:com.apple.iTunes:ALBUMSORT"] = [ALBUM.encode()]
+    audio_m4a.save()
+    escrita.completar_tags_faltantes(str(m4a), _faixa())
+    tags_m4a = MP4(str(m4a)).tags
+    assert tags_m4a["sonm"] == [TITULO] and tags_m4a["soal"] == [ALBUM]
+    assert "----:com.apple.iTunes:TITLESORT" not in tags_m4a
+    assert escrita.completar_tags_faltantes(str(m4a), _faixa()) == []
+
+
+def test_retag_local_titulo_so_em_tag_livre_mp3_m4a(tmp_path):
+    # Devin PR #74: TITLE/ALBUM só em TXXX/freeform também é fonte.
+    from mutagen.id3 import TSOT, TXXX
+    from mutagen.mp3 import MP3
+    from mutagen.mp4 import MP4
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    mp3 = _mp3(raiz / "a.mp3")
+    audio = MP3(str(mp3))
+    audio.add_tags()
+    audio.tags.add(TXXX(encoding=3, desc="TITLE", text=TITULO))
+    audio.tags.add(TXXX(encoding=3, desc="ALBUM", text=ALBUM))
+    audio.tags.add(TSOT(encoding=3, text="On This Hill"))
+    audio.save()
+
+    m4a = _m4a_minimo(raiz / "b.m4a")
+    audio_m4a = MP4(str(m4a))
+    audio_m4a.add_tags()
+    audio_m4a.tags["----:com.apple.iTunes:TITLE"] = [TITULO.encode()]
+    audio_m4a.tags["----:com.apple.iTunes:ALBUM"] = [ALBUM.encode()]
+    audio_m4a.tags["sonm"] = ["On This Hill"]
+    audio_m4a.save()
+
+    alterados, erros, _ = retag_agrupado(str(raiz))
+    assert not erros and alterados == 2
+    for caminho in (mp3, m4a):
+        tags = _tags(str(caminho))
+        assert tags["titlesort"] == [TITULO], caminho
+        assert tags["albumsort"] == [ALBUM], caminho
+    alterados2, erros2, _ = retag_agrupado(str(raiz))
+    assert alterados2 == 0 and not erros2
+    # Toggle de título: sort não nasce e o existente sai junto.
+    alterados3, erros3, _ = retag_agrupado(str(raiz), omitir=("no_track_title_tag",))
+    assert not erros3 and alterados3 == 2
+    for caminho in (mp3, m4a):
+        assert "titlesort" not in _tags(str(caminho)), caminho

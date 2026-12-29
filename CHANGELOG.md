@@ -4,7 +4,8 @@
 
 - TITLESORT/ALBUMSORT exatos (sem lançamento): download, existente
   completado e `tags` retroativo (local e catálogo) gravam cópia
-  exata de TITLE/ALBUM em FLAC/MP3 (TSOT/TSOA)/M4A (sonm/soal)/
+  exata do TITLE/ALBUM que fica no arquivo (local editado
+  preservado vence o catálogo) em FLAC/MP3 (TSOT/TSOA)/M4A (sonm/soal)/
   Opus/Ogg, sobrescrevendo código antigo errado/duplicado (ex.:
   "Die On This Hill" não ordena mais na letra O pelo artigo
   alemão), idempotente, vazio nunca apaga e toggle de título
