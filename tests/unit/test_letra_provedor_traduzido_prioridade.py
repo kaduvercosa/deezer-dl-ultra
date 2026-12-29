@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 
 import httpx
+import pytest
 from ultra_core.letras.engine import LyricsCandidate, LyricsEngine
 
 from deezer_dl.api.models import Faixa
@@ -59,6 +60,108 @@ def _arquivo(tmp_path, *, letra: str = "", letra_origem: str = "") -> str:
         letra_origem=letra_origem,
     )
     return caminho
+
+
+def test_adapter_letras_temporarias_mp3_limpa_e_restaura(tmp_path):
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    texto_ttml = (
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000">linha antiga</p></div></body></tt>'
+    )
+    original = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="LRCLIB · sincronizada · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        original,
+        {
+            "LYRICS_SOURCE": ["LRCLIB"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+            "LYRICS_TTML": [texto_ttml],
+        },
+    )
+    pasta_temp = tmp_path / "temporario"
+    pasta_temp.mkdir()
+    temporario = _arquivo(pasta_temp)
+
+    real._limpar_letras_embutidas_temporarias(original, limpar_lrc=False, limpar_ttml=False)
+    assert letra_embutida(original) == SYNC_SEM
+    real._limpar_letras_embutidas_temporarias(temporario, limpar_lrc=True, limpar_ttml=True)
+    assert letra_embutida(temporario) == ""
+    assert not _tags(temporario).get("lyrics_ttml")
+
+    real._restaurar_letras_embutidas_temporarias(
+        original, temporario, restaurar_lrc=True, restaurar_ttml=True
+    )
+    tags = _tags(temporario)
+    assert letra_embutida(temporario) == SYNC_SEM
+    assert tags["lyrics_ttml"] == [texto_ttml]
+    assert tags["lyrics_source"] == ["LRCLIB"]
+    assert tags["lyrics_bilingual"] == ["1"]
+    assert tags["lyrics_lang"] == ["en+pt"]
+
+
+def test_adapter_letras_temporarias_outros_formatos_e_falha(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import mutagen
+
+    real = importlib.reload(servico)
+
+    class AudioFake:
+        def __init__(self, tags):
+            self.tags = tags
+            self.salvo = False
+
+        def save(self):
+            self.salvo = True
+
+    real._limpar_letras_embutidas_temporarias(
+        str(tmp_path / "nao-suportado.wav"), limpar_lrc=True, limpar_ttml=False
+    )
+
+    # M4A remove os átomos específicos sem tocar metadados não relacionados.
+    tags_mp4 = {
+        "\xa9lyr": ["letra"],
+        "----:com.apple.iTunes:LYRICS_SOURCE": ["Deezer"],
+        "----:com.apple.iTunes:LYRICS_TTML": ["<tt/>"],
+        "----:com.apple.iTunes:COMMENT": ["nota"],
+    }
+    audio_mp4 = AudioFake(tags_mp4)
+    monkeypatch.setattr(mutagen, "File", lambda *_a, **_kw: audio_mp4)
+    real._limpar_letras_embutidas_temporarias(str(tmp_path / "faixa.m4a"), limpar_lrc=True, limpar_ttml=True)
+    assert tags_mp4 == {"----:com.apple.iTunes:COMMENT": ["nota"]}
+    assert audio_mp4.salvo
+
+    # FLAC/Vorbis usa chaves textuais e as limpa com a mesma seleção.
+    tags_flac = {
+        "LYRICS": ["letra"],
+        "LYRICS_SOURCE": ["Deezer"],
+        "LYRICS_TTML": ["<tt/>"],
+        "COMMENT": ["nota"],
+    }
+    audio_flac = AudioFake(tags_flac)
+    monkeypatch.setattr(mutagen, "File", lambda *_a, **_kw: audio_flac)
+    real._limpar_letras_embutidas_temporarias(str(tmp_path / "faixa.flac"), limpar_lrc=True, limpar_ttml=True)
+    assert tags_flac == {"COMMENT": ["nota"]}
+    assert audio_flac.salvo
+
+    # Arquivo vazio/sem tags é ignorado; falha de leitura aborta com segurança.
+    monkeypatch.setattr(mutagen, "File", lambda *_a, **_kw: SimpleNamespace(tags=None))
+    real._limpar_letras_embutidas_temporarias(str(tmp_path / "vazia.mp3"), limpar_lrc=True, limpar_ttml=False)
+
+    def arquivo_ilegivel(*_args, **_kwargs):
+        raise OSError("arquivo ilegível")
+
+    monkeypatch.setattr(mutagen, "File", arquivo_ilegivel)
+    with pytest.raises(RuntimeError, match="cópia temporária"):
+        real._limpar_letras_embutidas_temporarias(
+            str(tmp_path / "ruim.mp3"), limpar_lrc=True, limpar_ttml=False
+        )
 
 
 def _candidata(texto: str, fonte: str, *, bilingue: bool = False, tipo: str = ""):

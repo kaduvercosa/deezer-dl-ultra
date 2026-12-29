@@ -368,13 +368,29 @@ def test_arquivo_trocado_apos_selecao_nao_e_apagado(tmp_path, monkeypatch):
     casa = _casa(tmp_path)
     caminho = _entrada(casa, "troca.bin", idade_dias=30)
     apagar_real = lixeira._apagar
+    lstat_real = os.lstat
+    estado = {"entrada": None, "trocado": False}
+
+    def lstat_com_identidade_nova(path):
+        info = lstat_real(path)
+        entrada = estado["entrada"]
+        if estado["trocado"] and os.fspath(path) == entrada.caminho:
+            # Simula uma troca com identidade diferente em todos os SOs;
+            # Windows não garante que ctime/inode reflitam os.replace igual Unix.
+            from types import SimpleNamespace
+
+            return SimpleNamespace(st_ctime=entrada.ctime + 1, st_ino=info.st_ino)
+        return info
 
     def trocar_antes_de_apagar(entrada, agora=None):
+        estado["entrada"] = entrada
         substituto = caminho.with_name("substituto.bin")
         substituto.write_bytes(b"novo e recente")
         os.replace(substituto, caminho)
+        estado["trocado"] = True
         return apagar_real(entrada, agora)
 
+    monkeypatch.setattr(lixeira.os, "lstat", lstat_com_identidade_nova)
     monkeypatch.setattr(lixeira, "_apagar", trocar_antes_de_apagar)
     resultado = _limpar(casa, limite_itens=1)
     assert resultado.itens_removidos == 0

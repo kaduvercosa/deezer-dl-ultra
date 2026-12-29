@@ -1486,9 +1486,7 @@ def _chave_provedor_rotulo(rotulo: Any) -> str:
         return base.lower()
 
 
-def _limpar_letras_embutidas_temporarias(
-    caminho: str, *, limpar_lrc: bool, limpar_ttml: bool
-) -> None:
+def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limpar_ttml: bool) -> None:
     """Remove letras só da cópia isolada antes do ranking próprio do Deezer.
 
     ultra-core 0.10.8 protege letras existentes por origem, mas ainda não
@@ -1534,9 +1532,11 @@ def _limpar_letras_embutidas_temporarias(
         else:
             for chave in list(tags.keys()):
                 campo = str(chave).upper()
-                if (limpar_lrc and campo == "LYRICS") or (
-                    limpar_lrc and campo in campos_lrc
-                ) or (limpar_ttml and campo == "LYRICS_TTML"):
+                if (
+                    (limpar_lrc and campo == "LYRICS")
+                    or (limpar_lrc and campo in campos_lrc)
+                    or (limpar_ttml and campo == "LYRICS_TTML")
+                ):
                     del tags[chave]
                     alterado = True
         if alterado:
@@ -1664,9 +1664,7 @@ def _buscar_e_gravar_uma_vez(
             and settings.lyrics_location in ("embutida", "ambos")
         )
         if limpar_existente:
-            _limpar_letras_embutidas_temporarias(
-                caminho_tmp, limpar_lrc=limpar_lrc, limpar_ttml=limpar_ttml
-            )
+            _limpar_letras_embutidas_temporarias(caminho_tmp, limpar_lrc=limpar_lrc, limpar_ttml=limpar_ttml)
 
         teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
         espera_ref: list[Any] = [None]
