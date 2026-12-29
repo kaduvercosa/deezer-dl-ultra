@@ -819,11 +819,12 @@ def _destino_livre(
 
     # Pedido MP3/prévia nunca reserva FLAC completo p/ sobrescrever;
     # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
-    ordem_ext = (
-        (".mp3",)
-        if extensao == ".mp3"
-        else (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
-    )
+    if extensao == ".mp3" and alvo_escrita:
+        ordem_ext = (".mp3",)
+    elif extensao == ".mp3":
+        ordem_ext = _EXTENSOES_CONHECIDAS  # reutiliza FLAC íntegro
+    else:
+        ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
     existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
     if existente and _chave_caminho(existente) not in usados:
         return existente
