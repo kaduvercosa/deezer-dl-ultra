@@ -1,39 +1,33 @@
-# Integração com Ultra-Core 0.10.6
+# Integração com Ultra-Core 0.10.8
 
 Estado: deezer-dl-ultra 0.1.0 **não publicado no PyPI**;
-ultra-core 0.10.6 publicado no PyPI; a integração do Deezer no
-roteador/fila do `udl` está só na master do núcleo, depois da
-0.10.6. Nada aqui anuncia lançamento de nenhum dos dois.
+ultra-core 0.10.8 publicado no PyPI. A rota Deezer do `udl` e a
+fila universal foram publicadas no núcleo desde a 0.10.7. A
+primeira release do Deezer ainda aguarda trusted publisher no PyPI
+e validação no aparelho; nenhum lançamento é anunciado aqui.
 
 ## Integrado nesta etapa
 
-- Dependência alinhada em `ultra-core>=0.10.6,<0.11` (piso = versão
+- Dependência alinhada em `ultra-core>=0.10.8,<0.11` (piso = versão
   publicada; teto antes do próximo minor, que pode mudar a API
   interna 0.x).
 - Pool de downloads concorrentes permanece em `ultra_core.pool.run_pool`.
 - Tags e demais recursos compartilhados permanecem delegados ao núcleo.
 - Downloads de binários públicos usam `ultra_core.http_cliente.make_sync_client`.
 - Leitura de binários em blocos de 64 KiB, com limite defensivo de 25 MiB.
-- Na master do núcleo (ainda não no 0.10.6 do PyPI), o
-  orquestrador `udl` reconhece links do Deezer e delega ao
-  executável `dzdl`/`deezer-dl` ou ao módulo `deezer_dl`; com o
-  núcleo publicado, quem delega é o deezer (fila baixar/retry
-  consumindo a ordem global e chamando qobuz/tidal donos).
+- Desde o ultra-core 0.10.7 publicado no PyPI, o `udl` reconhece
+  links Deezer e delega a `dzdl`/`deezer-dl` ou ao módulo
+  `deezer_dl`. O núcleo 0.10.8 já está publicado; o Deezer usa a
+  mesma fila universal e delega Qobuz/Tidal ao programa dono.
 
 ## Ainda pendente
 
-- Publicar a integração do deezer no roteador do `udl` (hoje só
-  na master do núcleo; o 0.10.6 do PyPI ainda não reconhece
-  Deezer): até lá o deezer grava/lê os itens dele no mesmo
-  diretório/formato da fila única, com nome `Artista — Título`,
-  flags guardadas, Atalho de 32 caracteres ordenado por item
-  (1 tela/s) e resumo total em texto puro. `fila baixar`/`retry`
-  do deezer já consomem a ordem global delegando qobuz/tidal ao
-  programa dono (sessão/posição/anel no ambiente, JSON interno
-  agregado); o reconhecimento no `udl` publicado fecha o caminho
-  inverso e só então o pin pode subir.
 - Validar na conta real e no iPhone/a-Shell (ver
-  `docs/maintenance/todo.md`).
+  `docs/maintenance/todo.md`), incluindo delegação nos dois
+  sentidos. Manter o fallback local até a validação confirmar se
+  ele ainda é necessário; não remover por suposição.
+- Configurar e verificar o trusted publisher do Deezer no PyPI;
+  só então preparar a tag/release 0.1.0, com changelog integral.
 
 ## Mecanismo de mídia (main do Eduardo)
 

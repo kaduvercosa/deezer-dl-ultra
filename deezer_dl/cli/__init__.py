@@ -7549,12 +7549,10 @@ async def _cmd_completion(args: argparse.Namespace) -> int:
 def _fila_compartilhada():
     """Fila única do núcleo (udl/Qobuz/Tidal/Deezer, mesmo diretório).
 
-    Com ultra-core que já reconhece deezer, delega tudo a ele. Com o
-    0.10.6 publicado (ainda sem deezer no roteador), usa o mesmo
-    diretório/formato de item (``.link``/``.falhou`` JSON com
-    ``programa=deezer``) p/ os itens do Deezer e deixa os dos irmãos
-    intactos com aviso -- nada some nem duplica quando o núcleo novo
-    chegar.
+    Com ultra-core que reconhece Deezer, delega tudo a ele. Em
+    instalações antigas sem essa rota, usa o mesmo diretório/formato
+    de item (``.link``/``.falhou`` JSON com ``programa=deezer``) para
+    os itens do Deezer e deixa os dos irmãos intactos com aviso.
     """
     from ultra_core import fila as fila_core
 

@@ -1,8 +1,10 @@
 # TODO — deezer-dl-ultra
 
-Estado: 0.1.0 não publicado no PyPI; ultra-core 0.10.6 no PyPI,
-integração Deezer no `udl` só na master do núcleo. Lançamento,
-tag, release e wiki são decisão do Eduardo.
+Estado: 0.1.0 não publicado no PyPI; ultra-core 0.10.8
+publicado no PyPI; rota Deezer do `udl`/fila universal publicada
+desde o ultra-core 0.10.7. A release do Deezer continua bloqueada
+até o trusted publisher estar configurado e a validação no aparelho
+ser concluída; tag/release/wiki seguem decisão do Eduardo.
 
 - [ ] Validar na conta real e no iPhone/a-Shell: instalação
   editável pelo Working Copy (`python3 -m pip install -e .`, sem
@@ -22,10 +24,10 @@ tag, release e wiki são decisão do Eduardo.
   release; publicar só com decisão do Eduardo, notas do
   changelog automático integral, wiki só depois da versão
   lançada (o workflow exige a tag da release publicada).
-- [ ] Quando o ultra-core publicar a integração deezer no
-  udl/fila, subir o pin, remover o fallback de fila se ele ficar
-  obsoleto e validar delegação de ponta a ponta nas duas
-  direções.
+- [ ] O piso do ultra-core passa a 0.10.8 nesta atualização; a
+  integração Deezer no `udl`/fila está publicada desde 0.10.7.
+  Validar delegação de ponta a ponta nas duas direções e manter o
+  fallback local até os testes provarem que ele ficou obsoleto.
 - [ ] Codecov: conferir painel (branch padrão `main`) e metas
   (projeto 70%, patch 60%) subindo com testes de verdade, nunca
   baixando para fechar check.

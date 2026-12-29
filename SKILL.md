@@ -7,7 +7,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 
 ## Desenho
 
-- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.10.6,<0.11`:
+- Irmão do qobuz/tidal/amazon ultra sobre o `ultra-core>=0.10.8,<0.11`:
   mesma organização/complexidade, comandos `dzdl`/`deezer-dl`, visual
   em painéis com `accent_color` (só comandos e rótulos antes de `:`
   coloridos), assistente em 6 etapas, config unificada, pool com
@@ -23,8 +23,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - Estado de lançamento: 0.1.0 **não publicado no PyPI**
   (instalação pelo clone; a-Shell via Working Copy +
   `python3 -m pip install -e .`, nunca `--no-deps`);
-  ultra-core 0.10.6 no PyPI e integração Deezer no `udl` só na
-  master do núcleo. Tradução automática de letra é **opt-in**
+  ultra-core 0.10.8 no PyPI, com a integração Deezer no `udl`.
+  Tradução automática de letra é **opt-in**
   como nos irmãos (`lyrics_auto_translation=false` por padrão;
   quando ativada, linhas sem tradução humana vão ao Google
   Tradutor web) e `only_synced_lyrics=true`; capa Apple primeiro,
@@ -63,7 +63,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `ULTRA_TRASH_AUTO_CLEAN=0/1`; gatilhos dl/fila baixar/fila
   retry/retry/delegado, doctor item `Lixeira`+JSON `trash`,
   cleanup painel/JSON; dry-run nunca apaga, quiet/JSON/Atalho sem
-  linha solta. Motor do núcleo usado quando instalado o traz.
+  linha solta. Exclusão fica no motor local até o núcleo garantir
+  limite por execução e revalidação de identidade.
 - Design de download idêntico ao qobuz (2026-12-26, sem publicar):
   painel inicial é o header do núcleo (caixa de 48) em toda rota,
   emitido depois de planejar (`_resolver_painel` +
@@ -161,7 +162,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   timestamp/campo LYRICS, COMMENT slot 07 fonte/tradução,
   ISRC/UPC, só sincronizadas, `--force` sobrescreve nível
   igual/melhor e nunca apaga/rebaixa existente sem provedor
-  válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente,
+  válido (`nivel_letra`/`preservada_sem_rebaixar`), idempotente;
+  origem/tipo resolvidos por formato (captura das tags antes de
+  limpar a cópia protege tradução só nas tags sem COMMENT, MP3
+  principal antes do plano `UNSYNCEDLYRICS` preservado, M4A
+  COMMENT pelo átomo `©cmt`, LRC bilíngue não eleva TTML
+  monolíngue -- tipo por formato com marcador `nenhuma`),
   direto/fila/retry/delegado/Atalho/`lyrics`, painel conciso
   `Deezer traduzido > provedor traduzido > Deezer sincronizada >
   outros > Google`.

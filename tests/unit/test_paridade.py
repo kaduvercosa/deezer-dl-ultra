@@ -44,7 +44,7 @@ def test_pin_e_config_nova():
     import pathlib
 
     pyproject = pathlib.Path("pyproject.toml").read_text(encoding="utf-8")
-    assert "ultra-core>=0.10.6,<0.11" in pyproject
+    assert "ultra-core>=0.10.8,<0.11" in pyproject
     s = Settings()
     assert (s.lyrics_format, s.lyrics_location, s.max_workers) == ("lrc", "embutida", 3)
     with pytest.raises(Exception, match="lyrics_format"):
