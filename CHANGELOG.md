@@ -2,6 +2,10 @@
 
 ## Em desenvolvimento
 
+- Compatibilidade com ultra-core 0.10.8: as prioridades de letras
+  permanecem sob a política do Deezer, os campos não substituídos
+  ficam preservados e a limpeza da lixeira mantém limite e revalidação
+  de arquivo no motor local.
 - Atualizado o piso para `ultra-core>=0.10.8,<0.11`, já publicado
   no PyPI; o roteamento/fila Deezer no `udl` está publicado no
   núcleo desde a 0.10.7.

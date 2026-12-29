@@ -15,10 +15,7 @@ recusado na entrada sem bloquear os válidos.
   antiga não importa item já `baixado`.
 - `--dry-run` não grava nada, nem roda a migração da fila antiga.
 
-Com o ultra-core 0.10.6 publicado no PyPI (ainda sem deezer no
-roteador do `udl`; a integração está só na master do núcleo,
-depois da 0.10.6), o deezer grava/lê os itens dele no mesmo
-diretório/formato, delega qobuz/tidal ao programa dono e deixa os
-itens dos irmãos intactos com aviso; o caminho inverso (`udl`
-reconhecendo link do Deezer) só fecha quando o núcleo publicar a
-integração -- não é prometido pela versão instalada.
+Com o ultra-core 0.10.8 publicado no PyPI, o `udl` também reconhece
+links do Deezer e compartilha a fila universal. O deezer grava/lê os
+itens dele no mesmo diretório/formato, delega qobuz/tidal ao programa
+dono e deixa os itens dos irmãos intactos com aviso.

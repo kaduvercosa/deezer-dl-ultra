@@ -4,7 +4,7 @@
 # Recursos opcionais são extras do pyproject (crypto, browser,
 # cookies, speed, analyze, duplicates, keyring, all) -- no iOS os
 # compilados têm marker e valem as alternativas sem extra do README.
-ultra-core>=0.10.6,<0.11
+ultra-core>=0.10.8,<0.11
 httpx[http2,socks]>=0.24,<1
 mutagen>=1.45,<2
 colorama>=0.4.6,<1

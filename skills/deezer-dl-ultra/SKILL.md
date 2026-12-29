@@ -18,15 +18,15 @@ Comandos do usuário em [docs/COMANDOS.md](../../docs/COMANDOS.md), login em
 
 Pacote `deezer-dl-ultra` (import `deezer_dl`), comandos `dzdl` e
 `deezer-dl` (também `python -m deezer_dl`), sobre
-`ultra-core>=0.10.6,<0.11`, Python puro 3.10-3.15, branch padrão `main`
+`ultra-core>=0.10.8,<0.11`, Python puro 3.10-3.15, branch padrão `main`
 (os irmãos usam `master`: confira antes de abrir PR ou linkar). Mesmo
 nível e organização do qobuz/tidal: painéis com `accent_color`, assistente
 em 6 etapas, terminal igual ao qobuz, letras nos arquivos. Ainda sem
 publicação: versão do código 0.1.0 na última sincronização, lançamento é
 decisão do dono e nada se anuncia como lançado antes disso. A integração
-com o `udl` (fila/Atalho/nome/retry reconhecendo Deezer) está na `master`
-do ultra-core depois da 0.10.6 publicada; confira ao vivo o que o núcleo
-instalado conhece.
+com o `udl` (fila/Atalho/nome/retry reconhecendo Deezer) está no
+ultra-core 0.10.8 publicado; confira ao vivo o que o núcleo instalado
+conhece.
 
 ## Específico do Deezer (não generalizar para os irmãos)
 

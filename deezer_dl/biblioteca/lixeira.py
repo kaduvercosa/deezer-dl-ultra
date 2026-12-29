@@ -502,9 +502,9 @@ def formatar_bytes(n: int) -> str:
 def motor_do_nucleo() -> object | None:
     """``ultra_core.lixeira`` quando o núcleo instalado já o traz.
 
-    O pin publicado (0.10.6) ainda não tem o módulo: devolve ``None``
-    e vale a cópia local idêntica acima. Só aceita o motor do núcleo
-    com o contrato completo (as duas funções), nunca metade dele.
+    Descobrir o módulo não autoriza delegar exclusões: ultra-core 0.10.8
+    ainda não aceita limite por execução nem revalida inode/ctime antes
+    de apagar. A limpeza destrutiva sempre fica no motor local abaixo.
     """
     try:
         import importlib
@@ -547,26 +547,9 @@ def _limpar(
     limite_itens: int | None = None,
 ) -> ResultadoLimpezaLixeira:
     habilitado, retencao, teto = _config(settings)
-    motor = motor_do_nucleo()
-    funcao = motor.limpar_lixeira_automatica if motor is not None else limpar_lixeira_automatica  # type: ignore[attr-defined]
-    if motor is None:
-        # Reserva local aceita medir/limite; núcleo novo ainda não.
-        return limpar_lixeira_automatica(
-            casa=casa,
-            env=env,
-            sistema=sistema,
-            agora=agora,
-            forcar=forcar,
-            dry_run=dry_run,
-            habilitado=habilitado,
-            retention_days=retencao,
-            max_size_mb=teto,
-            espaco_livre=espaco_livre,
-            aviso=aviso,
-            medir_restantes=medir_restantes,
-            limite_itens=limite_itens,
-        )
-    resultado = funcao(
+    # O núcleo ainda não oferece as duas garantias exigidas para exclusão:
+    # limitar a quantidade e revalidar a identidade do arquivo selecionado.
+    return limpar_lixeira_automatica(
         casa=casa,
         env=env,
         sistema=sistema,
@@ -578,21 +561,8 @@ def _limpar(
         max_size_mb=teto,
         espaco_livre=espaco_livre,
         aviso=aviso,
-    )
-    if isinstance(resultado, ResultadoLimpezaLixeira):
-        return resultado
-    # Motor do núcleo: mesmo contrato, outra classe -- normaliza p/ a
-    # local para o resto do programa enxergar um tipo só.
-    return ResultadoLimpezaLixeira(
-        executou=bool(getattr(resultado, "executou", False)),
-        motivo=str(getattr(resultado, "motivo", "")),
-        itens_removidos=int(getattr(resultado, "itens_removidos", 0)),
-        bytes_liberados=int(getattr(resultado, "bytes_liberados", 0)),
-        bytes_restantes=int(getattr(resultado, "bytes_restantes", 0)),
-        itens_restantes=int(getattr(resultado, "itens_restantes", 0)),
-        erros=[str(e) for e in getattr(resultado, "erros", [])],
-        simulado=bool(getattr(resultado, "simulado", dry_run)),
-        pastas=[str(p) for p in getattr(resultado, "pastas", [])],
+        medir_restantes=medir_restantes,
+        limite_itens=limite_itens,
     )
 
 

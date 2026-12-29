@@ -235,8 +235,8 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
         campos["only_synced_lyrics"] = settings.only_synced_lyrics
-    # Diário de erros (#100) na letra, só se o núcleo instalado
-    # aceita (shim: núcleo 0.10.6 segue sem aprender).
+    # Diário de erros (#100) na letra, só se o núcleo instalado aceita;
+    # mantém compatibilidade com instalações antigas.
     _params_opcoes = inspect.signature(OpcoesLetra).parameters
     if "diario_erros" in _params_opcoes:
         from deezer_dl.nucleo.diario import diario as _diario
@@ -1002,7 +1002,9 @@ class MotorLetras(LyricsEngine):
             return "reserva"
         return "entregar"
 
-    def _com_traducao_automatica(self, candidate: Any, network_budget: Any = None) -> Any:
+    def _com_traducao_automatica(
+        self, candidate: Any, network_budget: Any = None, on_provider: Any = None
+    ) -> Any:
         """Google por último: só vencedora sincronizada sem humana.
 
         Bilíngue de provedor (tradução humana) nunca chama o Google;
@@ -1017,8 +1019,9 @@ class MotorLetras(LyricsEngine):
         ):
             return candidate
         traduz = bool(getattr(self.settings, "lyrics_auto_translation", False))
+        kwargs = {"on_provider": on_provider} if on_provider is not None else {}
         if not traduz:
-            return super()._com_traducao_automatica(candidate, network_budget)
+            return super()._com_traducao_automatica(candidate, network_budget, **kwargs)
         try:
             teto = float(network_budget) if network_budget else float(LYRICS_NETWORK_BUDGET)
         except (TypeError, ValueError):
@@ -1026,7 +1029,7 @@ class MotorLetras(LyricsEngine):
         rotulo = "Google Tradutor"
         self._notificar_etapa(f"letra:buscando:{rotulo}:{teto:g}")
         inicio = time.monotonic()
-        resultado = super()._com_traducao_automatica(candidate, network_budget)
+        resultado = super()._com_traducao_automatica(candidate, network_budget, **kwargs)
         if not getattr(resultado, "bilingual", False) and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
         return resultado
@@ -1483,6 +1486,95 @@ def _chave_provedor_rotulo(rotulo: Any) -> str:
         return base.lower()
 
 
+def _limpar_letras_embutidas_temporarias(
+    caminho: str, *, limpar_lrc: bool, limpar_ttml: bool
+) -> None:
+    """Remove letras só da cópia isolada antes do ranking próprio do Deezer.
+
+    ultra-core 0.10.8 protege letras existentes por origem, mas ainda não
+    conhece o rank da fonte Deezer. ``completar_letra`` mantém essa política
+    local e decide depois se publica a cópia; aqui removemos os campos de
+    letra apenas do temporário para o núcleo avaliar candidatos, sem tocar no
+    arquivo real nem em COMMENT/notas do usuário.
+    """
+    if not limpar_lrc and not limpar_ttml:
+        return
+    extensao = os.path.splitext(caminho)[1].lower()
+    if extensao not in {".mp3", ".flac", ".m4a", ".mp4"}:
+        return
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho, easy=False)
+        tags = getattr(audio, "tags", None) if audio is not None else None
+        if tags is None:
+            return
+
+        campos_lrc = {"LYRICS_SOURCE", "LYRICS_BILINGUAL", "LYRICS_LANG"}
+        alterado = False
+        if extensao == ".mp3":
+            if limpar_lrc and tags.getall("USLT"):
+                tags.delall("USLT")
+                alterado = True
+            for quadro in list(tags.getall("TXXX")):
+                campo = str(getattr(quadro, "desc", "")).upper()
+                if (limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo == "LYRICS_TTML"):
+                    tags.delall(quadro.HashKey)
+                    alterado = True
+        elif extensao in {".m4a", ".mp4"}:
+            for chave in list(tags.keys()):
+                nome = str(chave)
+                campo = nome.rsplit(":", 1)[-1].upper() if nome.startswith("----:") else ""
+                if (limpar_lrc and nome == "\xa9lyr") or (
+                    nome.startswith("----:")
+                    and ((limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo == "LYRICS_TTML"))
+                ):
+                    tags.pop(chave, None)
+                    alterado = True
+        else:
+            for chave in list(tags.keys()):
+                campo = str(chave).upper()
+                if (limpar_lrc and campo == "LYRICS") or (
+                    limpar_lrc and campo in campos_lrc
+                ) or (limpar_ttml and campo == "LYRICS_TTML"):
+                    del tags[chave]
+                    alterado = True
+        if alterado:
+            audio.save()
+    except Exception as exc:
+        raise RuntimeError("não foi possível preparar a cópia temporária de letras") from exc
+
+
+def _restaurar_letras_embutidas_temporarias(
+    original: str, temporario: str, *, restaurar_lrc: bool, restaurar_ttml: bool
+) -> None:
+    """Recoloca destinos antigos que o candidato novo não preencheu."""
+    if not restaurar_lrc and not restaurar_ttml:
+        return
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+    from deezer_dl.tags.escrita import gravar_valores
+
+    tags = _tags(original)
+    valores: dict[str, list[str]] = {}
+    if restaurar_lrc:
+        texto = letra_embutida(original)
+        if texto.strip():
+            valores["LYRICS"] = [texto]
+            for chave in ("LYRICS_SOURCE", "LYRICS_BILINGUAL", "LYRICS_LANG"):
+                encontrados = tags.get(chave.lower()) or []
+                if encontrados:
+                    valores[chave] = list(encontrados)
+            comentarios = tags.get("comment") or []
+            if comentarios:
+                valores["COMMENT"] = list(comentarios)
+    if restaurar_ttml:
+        ttml = tags.get("lyrics_ttml") or []
+        if ttml:
+            valores["LYRICS_TTML"] = list(ttml)
+    if valores:
+        gravar_valores(temporario, valores)
+
+
 def _buscar_e_gravar_uma_vez(
     settings: Settings,
     faixa: Faixa,
@@ -1498,6 +1590,7 @@ def _buscar_e_gravar_uma_vez(
     origem_registrada: str | None = None,
     provedores_escolhidos_usuario: tuple[str, ...] | None = None,
     nivel_maximo_exclusivo: int | None = None,
+    limpar_existente: bool = False,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -1560,6 +1653,20 @@ def _buscar_e_gravar_uma_vez(
             return textos
 
         textos_antes = _textos_entregues(caminho_tmp)
+        limpar_lrc = bool(
+            limpar_existente
+            and settings.lyrics_format in ("lrc", "ambos")
+            and settings.lyrics_location in ("embutida", "ambos")
+        )
+        limpar_ttml = bool(
+            limpar_existente
+            and settings.lyrics_format in ("ttml", "ambos")
+            and settings.lyrics_location in ("embutida", "ambos")
+        )
+        if limpar_existente:
+            _limpar_letras_embutidas_temporarias(
+                caminho_tmp, limpar_lrc=limpar_lrc, limpar_ttml=limpar_ttml
+            )
 
         teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
         espera_ref: list[Any] = [None]
@@ -1650,6 +1757,14 @@ def _buscar_e_gravar_uma_vez(
                 raise caixa["erro"]
             resultado = caixa.get("resultado")
             sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            if limpar_existente and sucesso:
+                textos_atuais = _textos_entregues(caminho_tmp)
+                _restaurar_letras_embutidas_temporarias(
+                    caminho,
+                    caminho_tmp,
+                    restaurar_lrc=limpar_lrc and not textos_atuais.get("lyrics", "").strip(),
+                    restaurar_ttml=limpar_ttml and not textos_atuais.get("lyrics_ttml", "").strip(),
+                )
             if (
                 sucesso
                 and exigir_sincronizada
@@ -1875,6 +1990,7 @@ def buscar_e_gravar(
     cliente: Any = None,
     origem_registrada: str | None = None,
     nivel_maximo_exclusivo: int | None = None,
+    limpar_existente: bool = False,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -1906,6 +2022,7 @@ def buscar_e_gravar(
             origem_registrada=origem_registrada,
             provedores_escolhidos_usuario=_provedores_escolhidos(settings.lyrics_providers),
             nivel_maximo_exclusivo=nivel_maximo_exclusivo,
+            limpar_existente=limpar_existente,
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
@@ -2877,6 +2994,7 @@ def completar_letra(
                     (limite for _f, _l, _e, limite in alvos if limite is not None),
                     default=None,
                 ),
+                limpar_existente=True,
             )
             if resultado.get("success"):
                 origem_acumulada = mesclar_origem_letra(origem_acumulada, origem_letra(resultado))
@@ -2908,6 +3026,7 @@ def completar_letra(
                     cliente=cliente,
                     origem_registrada=origem_registrada,
                     nivel_maximo_exclusivo=limite,
+                    limpar_existente=True,
                 )
                 if parcial_resultado.get("success"):
                     resultado = parcial_resultado
