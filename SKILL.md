@@ -517,3 +517,14 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   30/30/60 com aviso único no fecho. Testes em
   `tests/unit/test_primeira_linha_sem_silencio.py`. Aparelho
   pendente: Pull no Working Copy, reabrir a-Shell, repetir o EP.
+- 2026-12-29: devin PR #64/#68 (sem publicar): sinal estruturado
+  de falha por tentativa na transferência (``falha``/``status_http``
+  no progresso, estado ``falhou`` na definitiva) alimenta o AIMD --
+  429/``sem_dados``/``sem_resposta`` cortam mesmo com retentativa
+  recuperada, sucesso limpo sobe; admissão de rede coordenada com
+  o espaçamento do ``--delay`` (fila de admissão, pausa adicional
+  sem vaga, limite reconfirmado na largada). Tracklist de álbum:
+  ``faixas_catalogo`` no plano (lista completa do link de álbum)
+  alimenta só os créditos; blacklist filtra o plano, não o
+  Tracklist. Testes em `test_pipeline_rede_pos_adaptativo.py`,
+  `test_download_travado.py`, `test_preparo_antes_do_audio.py`.

@@ -5274,6 +5274,9 @@ async def _baixar_ref(
             cliente,
             faixas_album or album.faixas,
             completo=len(faixas_album) == len(album.faixas),
+            # Créditos listam o álbum inteiro do catálogo mesmo com
+            # blacklist filtrando o plano (devin PR #68).
+            faixas_catalogo=album.faixas,
         )
         await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
         for aviso_filtro in avisos_filtro:

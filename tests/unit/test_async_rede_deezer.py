@@ -44,6 +44,8 @@ def test_transferencia_async_retoma_range_e_respeita_retry_after() -> None:
             headers={"content-range": "bytes 4-9/10", "content-length": "6"},
         )
 
+    eventos = []
+
     async def cenario() -> bytes:
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as cliente:
             return await baixar_url_controlado_async(
@@ -52,10 +54,13 @@ def test_transferencia_async_retoma_range_e_respeita_retry_after() -> None:
                 limite_bytes=100,
                 politica=PoliticaTransferencia(tentativas=4, espera_base_s=0),
                 range_inicial=True,
+                progresso=eventos.append,
             )
 
     assert _rodar(cenario()) == corpo
     assert pedidos == ["bytes=0-", "bytes=4-", "bytes=4-"]
+    # 429 recuperado emite o sinal estruturado também no async.
+    assert any(e.falha == "limite" and e.status_http == 429 for e in eventos)
 
 
 def test_transferencia_async_cancelamento_evento_e_tarefa() -> None:

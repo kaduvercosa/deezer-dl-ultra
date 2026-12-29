@@ -116,6 +116,9 @@ def test_pingando_aborta_por_stall_e_retoma_com_range():
     assert pedidos[1].headers["range"].startswith("bytes=")
     assert int(pedidos[1].headers["range"].removeprefix("bytes=").rstrip("-")) > 0
     assert any(e.estado == "aguardando" and "pingando" in e.motivo for e in eventos)
+    # Sinal estruturado p/ o adaptativo: stall é ``sem_dados``,
+    # sem depender do texto do motivo (devin PR #64).
+    assert any(e.falha == "sem_dados" for e in eventos)
     assert eventos[-1].estado == "concluido"
 
 
@@ -167,6 +170,7 @@ def test_429_respeita_retry_after_e_progresso_avisa_espera():
     assert aguardando[0].motivo == "conectando"  # antes dos cabeçalhos
     espera_429 = [e for e in aguardando if "HTTP 429" in e.motivo]
     assert espera_429 and espera_429[0].tentativa == 2
+    assert espera_429[0].falha == "limite" and espera_429[0].status_http == 429
 
 
 def test_5xx_esgota_tentativas_com_erro_classificado_e_sem_url():
@@ -821,3 +825,39 @@ def test_capas_em_andamento_canceladas_nao_seguram_o_retorno(tmp_path):
     assert not thread.is_alive()
     assert time_mod.monotonic() - inicio < 5
     assert resultado == {}
+
+
+def test_timeout_recuperado_e_falha_definitiva_emitem_sinal_estruturado():
+    """Devin PR #64: cada tentativa que falha emite ``falha``.
+
+    Timeout recuperado emite ``sem_resposta`` na espera da
+    retentativa; falha definitiva emite estado ``falhou`` com a
+    categoria antes de a exceção subir.
+    """
+    pedidos = 0
+
+    def handler_timeout(request: httpx.Request) -> httpx.Response:
+        nonlocal pedidos
+        pedidos += 1
+        if pedidos == 1:
+            raise httpx.ReadTimeout("sem dados", request=request)
+        return _resposta_parcial(request, b"x" * 1000)
+
+    eventos: list[ProgressoTransferencia] = []
+    assert _baixar(handler_timeout, progresso=eventos.append) == b"x" * 1000
+    assert any(e.falha == "sem_resposta" and e.estado == "aguardando" for e in eventos)
+
+    def handler_429(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"retry-after": "0"}, content=b"limite")
+
+    eventos_definitiva: list[ProgressoTransferencia] = []
+    with pytest.raises(ErroTransferencia) as excinfo:
+        _baixar(
+            handler_429,
+            politica=PoliticaTransferencia(tentativas=2),
+            progresso=eventos_definitiva.append,
+        )
+    assert excinfo.value.categoria == "limite"
+    assert eventos_definitiva[-1].estado == "falhou"
+    assert eventos_definitiva[-1].falha == "limite"
+    assert eventos_definitiva[-1].status_http == 429
