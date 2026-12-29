@@ -379,12 +379,13 @@ def test_prazos_da_capa_curtos_e_coerentes():
         PRAZO_TRANSFERENCIA_CAPA_S,
     )
 
-    # Nada de 180/150/30 s: capa é extra pequeno.
-    assert PRAZO_BUSCA_CAPA_APPLE_S == 15.0
+    # Busca 30 s igual à espera do qobuz (15 s era pouco);
+    # transferência 30 s, lote 60 s, sem teto infinito.
+    assert PRAZO_BUSCA_CAPA_APPLE_S == 30.0
     assert PRAZO_TRANSFERENCIA_CAPA_S == 30.0
-    assert PRAZO_ESPERA_CAPA_S == 45.0
-    # Áudio espera a Apple + reserva do fallback, nem mais.
-    assert PRAZO_CAPA_ANTES_AUDIO_S == PRAZO_BUSCA_CAPA_APPLE_S + capa_mod.RESERVA_FALLBACK_CAPA_S
+    assert PRAZO_ESPERA_CAPA_S == 60.0
+    # Áudio espera a capa por 30 s com aviso, nem mais.
+    assert PRAZO_CAPA_ANTES_AUDIO_S == 30.0
     assert PRAZO_ESPERA_CAPA_S >= PRAZO_BUSCA_CAPA_APPLE_S + PRAZO_TRANSFERENCIA_CAPA_S
 
 

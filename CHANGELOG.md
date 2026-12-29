@@ -2,6 +2,24 @@
 
 ## Em desenvolvimento
 
+- Primeira linha sem silêncio (sem lançamento): o catálogo
+  padrão com ARL passa pelo gateway, que não tinha vigia
+  nenhum, e os caminhos async usavam o vigia síncrono (sem a
+  tarefa de tick do laço) -- gateway/token/API lentos antes do
+  painel eram espera muda por tempo indeterminado, diferente
+  do qobuz (``vigiar_async`` em toda chamada). Agora gateway,
+  API pública, link curto, limitador, cooldown da Media API e
+  stream usam ``vigiar_async``; a largada já nomeia a etapa
+  (``Áudio: Deezer · resolvendo stream``) sem esperar o limiar
+  nem o primeiro byte; linhas permanentes com flush (stdout
+  não-TTY no a-Shell). Espaçamento: um branco antes/depois do
+  painel, resumo/retry/retroativos/home/ajuda sem colar no
+  comando nem branco duplo. Capa: busca Apple 30 s (15 era
+  pouco), espera antes do áudio 30 s com aviso único no fecho
+  (demorou/chegou tardia), lote 60 s, transferência sem
+  espremer em busca+reserva. Testes em
+  `tests/unit/test_primeira_linha_sem_silencio.py`.
+
 - Sonda fase 3, fatia D -- letra monolíngue sobe p/ bilíngue
   (sem lançamento): existente sincronizado sem tradução, com
   origem de provedor registrada e idioma alvo configurado, agora

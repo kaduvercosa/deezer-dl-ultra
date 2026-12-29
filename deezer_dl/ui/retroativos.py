@@ -236,4 +236,4 @@ def emitir(*blocos: Any) -> None:
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[-\]", r"\1•", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[!\]", r"\1⚠", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[i\]", r"\1•", texto)
-        print(texto)
+        print("\n" + texto, flush=True)

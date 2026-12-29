@@ -74,20 +74,18 @@ __all__ = [
 # Capa é extra pequeno e nunca pode parecer travamento: a busca
 # Apple tem teto total próprio (cada consulta do núcleo leva até
 # 8 s e são várias em sequência -- sem teto, somavam minutos na
-# tela "Capa: Apple"), vencido ele cai para a capa Deezer. A
-# transferência dos bytes e a espera do lote também são curtas:
-# esperar 180 s por uma transferência com prazo de 150 s
-# abandonava a capa que ainda podia chegar e deixava a thread
-# segurando a saída (foto do Eduardo: 12 s na Apple sem prazo
-# visível nem fallback).
-PRAZO_BUSCA_CAPA_APPLE_S = 15.0
+# tela "Capa: Apple"), vencido ele cai para a capa Deezer. 30 s
+# de busca, igual à espera do qobuz (15 s era pouco p/ achar a
+# capa certa, Eduardo 2026-12-28); transferência 30 s e espera
+# do lote 60 s, sem copiar a ausência de teto do qobuz.
+PRAZO_BUSCA_CAPA_APPLE_S = 30.0
 PRAZO_TRANSFERENCIA_CAPA_S = 30.0
-PRAZO_ESPERA_CAPA_S = 45.0
+PRAZO_ESPERA_CAPA_S = 60.0
 # Capa primeiro: o áudio só larga depois de a capa resolver, mas
-# capa demorada não trava o lote -- vencido este prazo nomeado
-# (teto da Apple + reserva p/ o fallback Deezer), o áudio começa
-# e a busca segue em paralelo até o teto de espera.
-PRAZO_CAPA_ANTES_AUDIO_S = 20.0
+# capa demorada não trava o lote -- vencidos 30 s (igual qobuz,
+# com aviso único), o áudio começa e a busca segue em paralelo
+# até o teto de espera do lote; capa tardia é anunciada no fecho.
+PRAZO_CAPA_ANTES_AUDIO_S = 30.0
 
 _STATUS_RETENTAVEIS = frozenset({408, 425, 429, 500, 502, 503, 504})
 _STATUS_RENOVAR_URL = frozenset({401, 403, 410})

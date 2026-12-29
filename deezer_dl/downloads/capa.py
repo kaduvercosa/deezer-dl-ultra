@@ -536,11 +536,9 @@ def _buscar_capas_album_interno(
         inicio_fonte = time.monotonic()
         if fonte == "apple":
             prazo_apple = min(PRAZO_BUSCA_CAPA_APPLE_S, max(0.0, limite_fonte - inicio_fonte))
-            if posteriores_viaveis:
-                # Operação Apple inteira (busca + transferência)
-                # cabe na espera antes do áudio: teto da busca +
-                # reserva; vencida, o Deezer assume com o resto.
-                limite_fonte = min(limite_fonte, inicio_fonte + prazo_apple + reserva)
+            # Sem espremer a transferência em busca+reserva: a
+            # fonte usa até limite_fonte (prazo do lote menos a
+            # reserva do fallback); busca tem o teto próprio acima.
             _avisar_fonte("Apple", prazo_apple)
             url, origem, motivo_apple = _capa_apple_com_prazo(
                 settings, faixa, faixas_album, total_album, upc, record_type, prazo_apple
@@ -636,7 +634,7 @@ def buscar_capas_album(
     Roda a busca em fio daemon e devolve o controle no prazo
     absoluto (``prazo_s`` + folga curta de escalonamento), mesmo
     com leitura HTTP bloqueada: o retroativo ``tags --covers-only``
-    esperava além dos 45 s porque o evento de prazo não interrompe
+    esperava além dos 60 s porque o evento de prazo não interrompe
     chamada síncrona (devin PR #47). Resultado tardio é descartado;
     fio daemon não prende a saída do processo. A orquestração fica
     em fio próprio, fora do pool ``rede``: ela espera as buscas do

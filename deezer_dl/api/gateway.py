@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigiar, vigiar_async
 from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.api.models import Faixa
@@ -612,6 +612,25 @@ class ClienteGateway:
         }
 
     def _gw_call(
+        self,
+        metodo: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        permitir_renovar_token: bool = True,
+        prazo_s: float | None = None,
+    ) -> Any:
+        # Catálogo padrão com ARL passa por aqui: sem vigia, gateway/
+        # token lento era espera muda antes do painel (qobuz vigia
+        # toda chamada da API). Item é só o método, nunca token.
+        with vigiar("consultando o gateway do Deezer", servico="Deezer", item=metodo):
+            return self._gw_call_sem_vigia(
+                metodo,
+                payload,
+                permitir_renovar_token=permitir_renovar_token,
+                prazo_s=prazo_s,
+            )
+
+    def _gw_call_sem_vigia(
         self,
         metodo: str,
         payload: dict[str, Any] | None = None,
@@ -1424,6 +1443,25 @@ class ClienteGateway:
         permitir_renovar_token: bool = True,
         prazo_s: float | None = None,
     ) -> Any:
+        # Idem sync, com vigiar_async: a tarefa de tick do laço
+        # redesenha a viva aos 5 s mesmo sem baixar_plano tickando
+        # (fase pré-painel). Item é só o método, nunca token.
+        async with vigiar_async("consultando o gateway do Deezer", servico="Deezer", item=metodo):
+            return await self._gw_call_sem_vigia_async(
+                metodo,
+                payload,
+                permitir_renovar_token=permitir_renovar_token,
+                prazo_s=prazo_s,
+            )
+
+    async def _gw_call_sem_vigia_async(
+        self,
+        metodo: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        permitir_renovar_token: bool = True,
+        prazo_s: float | None = None,
+    ) -> Any:
         inicio = time.monotonic()
 
         def _restante() -> float | None:
@@ -1940,7 +1978,7 @@ class ClienteGateway:
                 return
             espera = min(espera, 30.0)
             if espera >= 4:
-                with vigiar(
+                async with vigiar_async(
                     "aguardando a Media API do Deezer",
                     servico="Deezer",
                     espera_conhecida=espera,

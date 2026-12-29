@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
-from ultra_core.demora import vigiar
+from ultra_core.demora import vigiar, vigiar_async
 from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.api.gateway import HEADERS_CDN, ClienteGateway, _capa_gw, classificar_erro_stream, faixa_de_gw
@@ -401,7 +401,7 @@ class _Limitador:
             espera, motivo = self._tentar_reservar()
             if espera <= 0:
                 return
-            with vigiar(
+            async with vigiar_async(
                 "aguardando limite da API do Deezer",
                 servico="Deezer",
                 espera_conhecida=espera,
@@ -1573,7 +1573,7 @@ class ClienteDeezer:
             consulta["access_token"] = self.access_token
         await self._limitador.esperar_async()
         try:
-            with vigiar("consultando a API do Deezer", servico="Deezer", item=caminho):
+            async with vigiar_async("consultando a API do Deezer", servico="Deezer", item=caminho):
                 resposta = await self._cliente_http_async(30).get(BASE + caminho, params=consulta)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha de rede na API do Deezer: {_erro_http_sem_url(exc)}") from exc
@@ -2196,7 +2196,7 @@ class ClienteDeezer:
         alvo = url if "://" in url else f"https://{url}"
         await self._limitador.esperar_async()
         try:
-            with vigiar("resolvendo link curto do Deezer", servico="Deezer"):
+            async with vigiar_async("resolvendo link curto do Deezer", servico="Deezer"):
                 resposta = await self._cliente_http_async(30).head(alvo)
                 final = str(resposta.url)
         except httpx.HTTPError as exc:
@@ -2361,7 +2361,7 @@ class ClienteDeezer:
         criptografia.exigir_backend()
         gw = self.gateway
         item = f"{faixa.artista} — {faixa.titulo}".strip(" —") or faixa.id
-        with vigiar("baixando faixa", servico="Deezer", item=item) as espera:
+        async with vigiar_async("baixando faixa", servico="Deezer", item=item) as espera:
             bytes_vistos = 0
 
             def _progresso(prog: ProgressoTransferencia) -> None:

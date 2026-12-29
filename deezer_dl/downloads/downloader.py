@@ -144,6 +144,9 @@ class PlanoLote:
     # Aviso conciso único quando a busca de capa é abandonada por
     # demora (quem chama exibe; abandono nunca é silencioso).
     aviso_capa: str = ""
+    # Espera da capa antes do áudio venceu (30 s): o fecho avisa
+    # uma vez (demorou ou chegou tardia), igual ao qobuz.
+    capa_demorou_antes_audio: bool = False
     apple_links: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Só coleção completa (playlist sincronizada, álbum inteiro)
     # substitui a ordem da sentinela; faixa avulsa e retry são
@@ -4624,12 +4627,12 @@ async def baixar_plano(
                 if capas_prontas and not plano.capas:
                     plano.capas = capas_prontas
             except asyncio.TimeoutError:
-                # Não é abandono nem aviso final: a busca segue até
-                # o teto de espera e entrega nas tags. Quem avisa é
-                # o fecho, com a fonte real (ex.: ``Capa: Deezer ·
-                # Apple: sem resposta em 15s``) -- presetar
-                # ``aviso_capa`` aqui escondia esse motivo.
-                pass
+                # Não é abandono: a busca segue até o teto de
+                # espera e entrega nas tags. O fecho avisa uma vez
+                # (demorou mais de 30 s / chegou tardia, com a
+                # fonte real) -- presetar ``aviso_capa`` aqui
+                # escondia o motivo do fallback.
+                plano.capa_demorou_antes_audio = True
             except asyncio.CancelledError:
                 evento_cancelar.set()
                 raise
