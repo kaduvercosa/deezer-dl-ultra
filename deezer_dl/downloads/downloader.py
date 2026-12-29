@@ -479,6 +479,7 @@ def _existente(
     faixa_id: str = "",
     reutilizavel: Callable[[str], bool] | None = None,
     faixa_isrc: str = "",
+    extensoes: tuple[str, ...] = _EXTENSOES_CONHECIDAS,
 ) -> str:
     # Nome legado sem [E] (e vice-versa) é o mesmo arquivo: template
     # novo não duplica biblioteca antiga; identidade por DEEZER_ID
@@ -491,20 +492,28 @@ def _existente(
         nomes.append(nome[: -len(" [E]")])
     else:
         nomes.append(nome + " [E]")
-    indice: dict[str, str] = {}
+    indice: dict[str, list[str]] = {}
     try:
         for entrada in os.listdir(pasta):
-            indice.setdefault(unicodedata.normalize("NFC", entrada).casefold(), entrada)
+            indice.setdefault(unicodedata.normalize("NFC", entrada).casefold(), []).append(entrada)
     except OSError:
         pass
     isrc_pedido = (faixa_isrc or "").strip().upper().replace("-", "")
     for nome_candidato in nomes:
-        for extensao in _EXTENSOES_CONHECIDAS:
+        for extensao in extensoes:
             alvo = nome_candidato + extensao
-            real = indice.get(unicodedata.normalize("NFC", alvo).casefold(), alvo)
-            caminho = os.path.join(pasta, real)
-            if os.path.isfile(caminho):
+            # Literal primeiro; aliases caixa/Unicode depois, e
+            # alias ambíguo só com identidade provada (devin #58).
+            reais = [alvo] + [
+                e for e in indice.get(unicodedata.normalize("NFC", alvo).casefold(), []) if e != alvo
+            ]
+            for real in reais:
+                caminho = os.path.join(pasta, real)
+                if not os.path.isfile(caminho):
+                    continue
                 tag = id_da_tag(caminho)
+                if real != alvo and len(reais) > 2 and tag != faixa_id:
+                    continue  # alias ambíguo sem identidade provada
                 if faixa_id and tag and tag != faixa_id:
                     continue
                 if isrc_pedido and not tag:
@@ -803,7 +812,8 @@ def _destino_livre(
     def _aceita(caminho: str) -> bool:
         return reutilizavel is None or reutilizavel(caminho)
 
-    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel)
+    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
     if existente and _chave_caminho(existente) not in usados:
         return existente
     candidato = os.path.join(pasta, nome + extensao)
@@ -1709,7 +1719,16 @@ def _completar_existente(
                     )
                     completado.append(f"letra {letra_origem_final}")
                 letra_depois = auditar_letra(settings, destino)
-                if letra_depois.estado in ("ausente", "parcial"):
+                _erro_letra = str(resultado_letra.get("error") or "")
+                _ausencia = any(
+                    marca in _erro_letra
+                    for marca in ("sem sincronia", "duração divergente", "existente melhor", "descartada")
+                )
+                if _erro_letra and not _ausencia and not letra_alterada:
+                    # Falha operacional (escrita/tempo): incompleto
+                    # p/ retry, não preservado (devin PR #58).
+                    restante.append(f"letra não completou ({_erro_letra}); ação: lyrics --force")
+                elif letra_depois.estado in ("ausente", "parcial"):
                     preservado.append(
                         "sem letra sincronizada (só havia sem sincronia; descartada)"
                         if resultado_letra.get("descartada_sem_sincronia")
