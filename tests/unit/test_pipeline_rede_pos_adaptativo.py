@@ -75,3 +75,62 @@ def test_diario_shim_registra_e_decide(tmp_path, monkeypatch):
     d.registrar_sucesso("capa", "apple", chave)
     assert not d.decisao("capa", "apple", chave).pular
     diario_mod.reiniciar()
+
+
+def test_adaptativo_sem_pipeline_comeca_no_inicial(monkeypatch, tmp_path):
+    # Devin PR #64: --adaptive-workers --no-pipeline não abre no teto.
+    import threading
+
+    atual = {"n": 0, "maximo": 0}
+    trava = threading.Lock()
+
+    async def _faixa_fake(settings, cliente, faixa, pasta, **kw):
+        with trava:
+            atual["n"] += 1
+            atual["maximo"] = max(atual["maximo"], atual["n"])
+        await asyncio.sleep(0.05)
+        with trava:
+            atual["n"] -= 1
+        return ResultadoItem(faixa=faixa, caminho=str(tmp_path / f"{faixa.id}.flac"))
+
+    monkeypatch.setattr(downloader, "baixar_faixa_async", _faixa_fake)
+    faixas = [Faixa(id=str(i), titulo=f"T{i}", artista="A", album="Al", album_id="a1") for i in range(1, 17)]
+    settings = Settings(max_workers=8, pipeline=False, adaptive_workers=True, lyrics=False, delay=0)
+    asyncio.run(baixar_plano(settings, object(), PlanoLote(faixas=faixas, pasta=str(tmp_path))))
+    assert atual["maximo"] <= 4  # ceil(sqrt(16)), não o teto 8
+
+
+def test_throttle_429_recuperado_corta_adaptativo(monkeypatch, tmp_path):
+    # Devin PR #64: 429 com retentativa bem-sucedida conta throttle.
+    from deezer_dl.downloads.transferencia import ProgressoTransferencia
+
+    avisos = []
+
+    async def _faixa_fake(settings, cliente, faixa, pasta, **kw):
+        kw["progresso_download"](
+            ProgressoTransferencia(
+                baixados=0,
+                total=100,
+                velocidade_bps=0,
+                eta_s=0,
+                tentativa=2,
+                total_tentativas=4,
+                estado="aguardando",
+                motivo="HTTP 429",
+            )
+        )
+        await avisar_audio_baixado()
+        return ResultadoItem(faixa=faixa, caminho=str(tmp_path / f"{faixa.id}.flac"))
+
+    monkeypatch.setattr(downloader, "baixar_faixa_async", _faixa_fake)
+    faixas = [Faixa(id=str(i), titulo=f"T{i}", artista="A", album="Al", album_id="a1") for i in range(1, 17)]
+    settings = Settings(max_workers=8, pipeline=True, adaptive_workers=True, lyrics=False, delay=0)
+    asyncio.run(
+        baixar_plano(
+            settings,
+            object(),
+            PlanoLote(faixas=faixas, pasta=str(tmp_path)),
+            aviso=avisos.append,
+        )
+    )
+    assert any("Reduzindo downloads simultâneos" in a for a in avisos)

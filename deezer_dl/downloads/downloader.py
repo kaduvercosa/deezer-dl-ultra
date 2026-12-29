@@ -4160,6 +4160,10 @@ async def baixar_plano(
     # [02/03] Baixando no meio dos ramos da [01/03]. A pré-busca da
     # cascata continua sobreposta ao áudio nos dois modos.
     pipeline = bool(settings.pipeline) and not dry_run and trabalhadores > 1
+    if not pipeline and settings.adaptive_workers and not dry_run:
+        # Sem pipeline não há limiter AIMD: o pool fixo usa a
+        # largada adaptativa (sqrt), não o teto (devin PR #64).
+        trabalhadores = trabalhadores_iniciais(settings, len(plano.faixas))
     # Pipeline rede/pós (igual qobuz): vaga de rede liberada ao
     # fim do áudio; pós com vaga própria limitada; em andamento
     # limitado a workers+post (backpressure). Adaptativo AIMD
@@ -4262,12 +4266,16 @@ async def baixar_plano(
 
         return _emitir
 
-    def _progresso_da_faixa(indice: int, faixa: Faixa) -> Callable[[ProgressoTransferencia], None] | None:
-        if progresso_download is None:
-            return None
-
+    def _progresso_da_faixa(indice: int, faixa: Faixa) -> Callable[[ProgressoTransferencia], None]:
         def _emitir(prog: ProgressoTransferencia) -> None:
-            progresso_download(indice, faixa, prog)
+            # 429/stall que a retentativa recupera também corta o
+            # adaptativo: sucesso final não esconde instabilidade
+            # (devin PR #64).
+            motivo = str(getattr(prog, "motivo", "") or "")
+            if "429" in motivo or "sem dados" in motivo or "stall" in motivo.lower():
+                reportar_throttle("limite do servidor ou rede instável")
+            if progresso_download is not None:
+                progresso_download(indice, faixa, prog)
 
         return _emitir
 
@@ -4276,6 +4284,25 @@ async def baixar_plano(
     # (antes todos dormiam o mesmo tempo e disparavam em rajada).
     trava_largada = asyncio.Lock()
     proxima_largada = 0.0
+    ultima_largada_real = 0.0
+
+    async def _respeitar_delay_na_largada() -> None:
+        """Espaça largadas reais de ``delay`` mesmo após fila na vaga.
+
+        A pausa pré-vaga pode terminar enquanto a rede está
+        ocupada; sem isto, vagas liberadas em sequência disparam
+        em rajada (devin PR #64).
+        """
+        nonlocal ultima_largada_real
+        delay = float(settings.delay or 0)
+        if delay <= 0 or dry_run:
+            return
+        async with trava_largada:
+            agora = time.monotonic()
+            espera = ultima_largada_real + delay - agora if ultima_largada_real else 0.0
+            ultima_largada_real = agora + max(0.0, espera)
+        if espera > 0:
+            await asyncio.sleep(espera)
 
     async def _esperar_delay(indice: int, faixa: Faixa) -> None:
         nonlocal proxima_largada
@@ -4313,6 +4340,7 @@ async def baixar_plano(
     prefetch_caixas: dict[int, dict[str, Any]] = {}
     tarefas_prefetch: list[asyncio.Task[Any]] = []
     tarefas_letra: list[asyncio.Task[Any]] = []
+    entrega_por_indice: dict[int, asyncio.Task[Any]] = {}
     if settings.lyrics and not dry_run and plano.faixas:
         try:
             from deezer_dl.letras import servico as _servico_letra
@@ -4541,6 +4569,7 @@ async def baixar_plano(
                     _handoff = current_handoff.get()
                     if _handoff is not None:
                         _handoff.segurar_rede()
+                    await _respeitar_delay_na_largada()
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
                 resultado = await baixar_faixa_async(
@@ -4591,7 +4620,9 @@ async def baixar_plano(
             # fora do worker de áudio: o lote nunca serializa
             # áudios -> letras (causa do travamento no iPad). Quem
             # fecha a faixa é a entrega (``concluido`` nela).
-            tarefas_letra.append(asyncio.ensure_future(_entregar_letra(resultado)))
+            _tarefa_letra = asyncio.ensure_future(_entregar_letra(resultado))
+            tarefas_letra.append(_tarefa_letra)
+            entrega_por_indice[indice] = _tarefa_letra
             if progresso is not None:
                 progresso(resultado)
         else:
@@ -4617,6 +4648,12 @@ async def baixar_plano(
                 token = current_handoff.set(handoff)
                 try:
                     resultados_lote[indice] = await worker(indice, faixa)
+                    # Entrega da letra conta no em-andamento/pós:
+                    # áudio rápido + letra lenta não escapa do
+                    # limite (devin PR #64).
+                    _entrega = entrega_por_indice.get(indice)
+                    if _entrega is not None:
+                        await _entrega
                 finally:
                     handoff.release()
                     current_handoff.reset(token)
