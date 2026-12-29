@@ -748,14 +748,26 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                         continue
                     grafia = vistos_segmento.get(token.casefold())
                     # ``SILVA, Ana`` após ``Silva, Ana``, com ``Ana``
-                    # no catálogo, guarda crédito local ``SILVA`` +
-                    # ``Ana`` acrescentado na passada anterior: o
-                    # sufixo com a grafia exata do catálogo denuncia
-                    # a fronteira fundida. Sem essa decomposição
-                    # (``TYLER, The Creator``), é duplicata de caixa.
+                    # no catálogo (qualquer caixa), guarda crédito
+                    # local ``SILVA`` + ``Ana`` da passada anterior:
+                    # sufixo do catálogo e parte com a mesma grafia
+                    # denunciam a fronteira fundida. Sem decomposição
+                    # (``TYLER, The Creator``; ``SILVA, ANA`` com
+                    # todas as partes em outra caixa), é duplicata.
                     partes_token = token.split(", ")
-                    decomposicao = any(
-                        ", ".join(partes_token[corte:]) in catalogo for corte in range(1, len(partes_token))
+                    catalogo_casefold = {nome.casefold() for nome in catalogo}
+                    decomposicao = (
+                        grafia is not None
+                        and any(
+                            ", ".join(partes_token[corte:]).casefold() in catalogo_casefold
+                            for corte in range(1, len(partes_token))
+                        )
+                        and any(
+                            parte_grafia == parte_token
+                            for parte_grafia, parte_token in zip(
+                                grafia.split(", "), partes_token, strict=True
+                            )
+                        )
                     )
                     if segmento_confirmado and grafia is not None and grafia != token and not decomposicao:
                         continue
