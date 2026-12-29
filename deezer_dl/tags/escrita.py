@@ -653,9 +653,10 @@ def _segmentos_remontados(atuais: list[str], catalogo: list[str]) -> list[str]:
         # Tyler`` nunca é partida) que completa nome protegido no
         # início da direita; o sufixo local da direita (``Clara
         # Costa``) fica como segmento separado, sem precisar constar
-        # do catálogo.
+        # do catálogo. Direita inteira já nome do catálogo/protegido
+        # (``Ana, Maria``) nunca é consumida pela fronteira.
         casou: int | None = None
-        if len(esquerda) == 1:
+        if len(esquerda) == 1 and segmentos[indice + 1].casefold() not in protegidos:
             for fim in range(len(direita), 0, -1):
                 candidato = ", ".join([*esquerda, *direita[:fim]])
                 if candidato.casefold() in protegidos:
@@ -736,12 +737,16 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
             limpo = valor.strip()
             if not limpo or limpo.casefold() in provados_vistos:
                 continue
-            # Nome já presente como sequência contígua do texto
-            # juntado (fronteira de créditos locais) não duplica.
-            presente = any(
-                ", ".join(saida[inicio:fim]).casefold() == limpo.casefold()
-                for inicio in range(len(saida))
-                for fim in range(inicio + 1, len(saida) + 1)
+            # Nome já presente como trecho contíguo do texto juntado
+            # (fronteira de créditos locais, inclusive sobreposto)
+            # não duplica.
+            texto = ", ".join(saida).casefold()
+            nome = limpo.casefold()
+            presente = (
+                texto == nome
+                or texto.startswith(nome + ", ")
+                or texto.endswith(", " + nome)
+                or f", {nome}, " in texto
             )
             if not presente:
                 provados_vistos.add(limpo.casefold())
