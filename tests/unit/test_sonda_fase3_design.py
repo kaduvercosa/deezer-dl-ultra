@@ -303,3 +303,69 @@ def test_resumo_qualidade_mista_agrupada_e_uniforme(tmp_path, monkeypatch, capsy
     assert "Qualidade entregue: FLAC 16bit/44,1kHz · 2 faixas" in junto
     # Uniforme: item só título, sem repetir qualidade no detalhe.
     assert "[01/03] Faixa 1 —" not in junto
+
+
+def test_quiet_paralelo_falha_e_estado_nao_calam(tmp_path, monkeypatch, capsys):
+    # Devin PR #59: vista única com quiet ligado não pode descartar
+    # o bloco da falha paralela nem o Estado acionável do existente.
+    from deezer_dl.ui.apresentacao import definir_quiet
+
+    faixas = [_faixa(id="1", titulo="Um", numero=1), _faixa(id="2", titulo="Dois", numero=2)]
+    resultados = {
+        0: ResultadoItem(faixa=faixas[0], erro="sem prévia oficial"),
+        1: ResultadoItem(
+            faixa=faixas[1],
+            caminho=str(tmp_path / "02. Dois.flac"),
+            pulada=True,
+            qualidade_real="FLAC 16bit/44,1kHz",
+            estado="existente incompleto",
+            detalhe_estado="restante capa; ação: dl --force",
+        ),
+    }
+    definir_quiet(True)
+    try:
+        codigo = _executar(tmp_path, monkeypatch, faixas, workers=4, resultados=resultados)
+    finally:
+        definir_quiet(False)
+    saida = _ANSI.sub("", capsys.readouterr().out)
+    assert codigo == 1
+    assert "Não concluída: Um" in saida and "sem prévia oficial" in saida
+    assert "Pulando: 02. Dois.flac" in saida and "dl --force" in saida
+    assert "Baixando:" not in saida and "RESUMO" not in saida
+
+
+def test_blacklist_primeira_faixa_nao_define_pasta(tmp_path, monkeypatch, capsys):
+    # Devin PR #59: plano definitivo depois da blacklist; modelo
+    # {artist}/{album} usa a primeira faixa mantida, não a excluída.
+    from deezer_dl.api.models import Album
+
+    faixas = [
+        _faixa(id="1", titulo="Excluída", artista="Ana", artista_album="Ana", album="Coletânea", numero=1),
+        _faixa(id="2", titulo="Mantida", artista="Beto", artista_album="Beto", album="Coletânea", numero=2),
+    ]
+    album = Album(id="a1", titulo="Coletânea", artista="Vários", faixas=faixas, total_faixas=2)
+    blacklist = tmp_path / "blacklist.txt"
+    blacklist.write_text("Excluída\n", encoding="utf-8")
+    settings = Settings(
+        directory=str(tmp_path),
+        check_storage=False,
+        folder_format="{artist}/{album}",
+        blacklist=str(blacklist),
+    )
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(cli, "_buscar_catalogo", lambda args_, cliente, tipo, item_id: album)
+    planos = []
+
+    async def executar_fake(args_, settings_, cliente, plano, **kw):
+        planos.append(plano)
+        return 0
+
+    monkeypatch.setattr(cli, "_executar_plano", executar_fake)
+    args = argparse.Namespace(atalho=False, quiet=False)
+    assert cli._baixar_ref(args, settings, object(), Referencia(tipo="album", id="a1")) == 0
+    assert planos and planos[0].pasta == os.path.join(str(tmp_path), "Beto", "Coletânea")
+    assert [f.titulo for f in planos[0].faixas] == ["Mantida"]
+    saida = _ANSI.sub("", capsys.readouterr().out)
+    # Ordem visual: painel (Destino da pasta definitiva) → aviso.
+    assert "Beto/Coletânea" in saida
+    assert saida.index("DESTINO") < saida.index("Pulado: Ana")

@@ -3237,6 +3237,13 @@ def _emitir_fecho_faixa(
     indice = indice.strip("[]")
     titulo = _titulo_faixa(resultado.faixa)
     token_indice = terminal.set_track_index(indice)
+    # Quiet cala largada/progresso/resumo, nunca falha nem o Estado
+    # acionável do existente: a vista única tem quiet ligado e o
+    # bloco do núcleo o respeita, então suspende só neste fecho
+    # (devin PR #59). Sucesso continua calado.
+    quiet_anterior = bool(getattr(terminal, "quiet", False))
+    if quiet_anterior and (resultado.erro or resultado.pulada):
+        terminal.configure(quiet=False)
     try:
         if resultado.pulada and not resultado.erro:
             nome_arquivo = os.path.basename(resultado.caminho) or titulo
@@ -3269,6 +3276,8 @@ def _emitir_fecho_faixa(
         finally:
             terminal.end_track_view(token_vista)
     finally:
+        if quiet_anterior and (resultado.erro or resultado.pulada):
+            terminal.configure(quiet=True)
         terminal.reset_track_index(token_indice)
 
 
@@ -4534,7 +4543,9 @@ async def _eventos_e_hooks(
     )
 
 
-def _palavras_blacklist(args: argparse.Namespace, settings: settings_mod.Settings) -> list[str]:
+def _palavras_blacklist(
+    args: argparse.Namespace, settings: settings_mod.Settings, avisos: list[str] | None = None
+) -> list[str]:
     """Blacklist da flag/config; arquivo explícito ausente avisa uma vez."""
     explicita = getattr(args, "blacklist", "")
     caminho = explicita or settings.blacklist
@@ -4544,19 +4555,34 @@ def _palavras_blacklist(args: argparse.Namespace, settings: settings_mod.Setting
     elif palavras and not getattr(args, "_blacklist_avisada", False):
         args._blacklist_avisada = True
         if not atalho_mod.ativo():
-            _linha(f"Blacklist: {len(palavras)} palavra(s) de {destino_curto(caminho)}")
+            linha = f"Blacklist: {len(palavras)} palavra(s) de {destino_curto(caminho)}"
+            if avisos is None:
+                _linha(linha)
+            else:
+                avisos.append(linha)
     return palavras
 
 
 def _filtrar_blacklist(
-    args: argparse.Namespace, settings: settings_mod.Settings, faixas: list[Faixa]
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    faixas: list[Faixa],
+    avisos: list[str] | None = None,
 ) -> list[Faixa]:
-    """Tira faixas/álbuns na blacklist (pulada não entra na sentinela)."""
-    palavras = _palavras_blacklist(args, settings)
+    """Tira faixas/álbuns na blacklist (pulada não entra na sentinela).
+
+    Com ``avisos``, acumula as linhas p/ quem chama emitir depois
+    do painel (ordem visual painel → avisos, plano já definitivo).
+    """
+    palavras = _palavras_blacklist(args, settings, avisos)
     mantidas, puladas = selecao_mod.filtrar_faixas(faixas, palavras)
     if puladas and not atalho_mod.ativo():
         for faixa, palavra in puladas:
-            _linha(f"Pulado: {faixa.artista} — {faixa.titulo} (blacklist '{palavra}')".strip(" —"))
+            linha = f"Pulado: {faixa.artista} — {faixa.titulo} (blacklist '{palavra}')".strip(" —")
+            if avisos is None:
+                _linha(linha)
+            else:
+                avisos.append(linha)
     return mantidas
 
 
@@ -4601,10 +4627,13 @@ async def _paralelo_limite_async(itens: list, funcao, trabalhadores: int, ao_con
 
 
 async def _filtrar_blacklist_async(
-    args: argparse.Namespace, settings: settings_mod.Settings, faixas: list[Faixa]
+    args: argparse.Namespace,
+    settings: settings_mod.Settings,
+    faixas: list[Faixa],
+    avisos: list[str] | None = None,
 ) -> list[Faixa]:
     """Blacklist (arquivo) fora do laço, avisos na mesma ordem."""
-    return await em_fio(_filtrar_blacklist, args, settings, faixas)
+    return await em_fio(_filtrar_blacklist, args, settings, faixas, avisos)
 
 
 def _cache_catalogo(args: argparse.Namespace) -> dict:
@@ -5049,16 +5078,16 @@ async def _baixar_ref(
         return await chamar(_baixar_artista, args, settings, cliente, ref)
     if ref.tipo == "playlist":
         playlist = await _buscar_catalogo_async(args, cliente, "playlist", ref.id)
-        plano = await em_fio(
-            planejar_playlist,
-            settings,
-            cliente,
-            playlist.titulo,
-            playlist.faixas,
-            playlist_id=str(playlist.id),
-        )
-        await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
         if getattr(args, "playlist_as_albums", False) or settings.playlist_as_albums:
+            plano = await em_fio(
+                planejar_playlist,
+                settings,
+                cliente,
+                playlist.titulo,
+                playlist.faixas,
+                playlist_id=str(playlist.id),
+            )
+            await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
             albuns = sorted({f.album_id for f in playlist.faixas if f.album_id})
             # Planejamento paralelo: álbuns buscados de uma vez,
             # downloads na ordem com o pool de cada plano.
@@ -5076,7 +5105,11 @@ async def _baixar_ref(
                     await chamar(_baixar_ref, args, settings, cliente, Referencia(tipo="album", id=album_id))
                 )
             return _combinar_codigos(*codigos_albuns)
-        faixas = await _filtrar_blacklist_async(args, settings, playlist.faixas)
+        # Filtros antes do plano definitivo (pasta/Máx./Modo do lote
+        # real); avisos acumulados saem depois do painel, na ordem
+        # visual de sempre (devin PR #59).
+        avisos_filtro: list[str] = []
+        faixas = await _filtrar_blacklist_async(args, settings, playlist.faixas, avisos_filtro)
         if settings.since_date or settings.before_date:
             # A resposta resumida da playlist não traz a data:
             # enriquece quem não tem pela faixa do catálogo antes de
@@ -5096,15 +5129,23 @@ async def _baixar_ref(
             antes = len(faixas)
             faixas = [f for f in faixas if _data_no_intervalo(f.data, f.ano, settings)]
             if len(faixas) < antes:
-                _linha(f"Playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
+                avisos_filtro.append(f"Playlist: {antes - len(faixas)} faixa(s) fora do intervalo de datas")
+        plano = await em_fio(
+            planejar_playlist,
+            settings,
+            cliente,
+            playlist.titulo,
+            faixas or playlist.faixas,
+            playlist_id=str(playlist.id),
+        )
+        await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
+        for aviso_filtro in avisos_filtro:
+            _linha(aviso_filtro)
         if not faixas:
             _linha(f"Playlist: {playlist.titulo} — nada a baixar após os filtros")
             # Bloqueio total é decisão permanente (0); filtro de
             # data é temporário, a fila mantém o link (3).
             return 3 if (settings.since_date or settings.before_date) else 0
-        # Plano já feito p/ o painel; filtros só trocam as faixas.
-        plano.faixas = faixas
-        plano.colecao_completa = list(faixas)
         return await chamar(
             _executar_plano,
             args,
@@ -5148,26 +5189,47 @@ async def _baixar_ref(
         )
     if ref.tipo == "album":
         album = await _buscar_catalogo_async(args, cliente, "album", ref.id)
-        plano = await em_fio(planejar_album, settings, cliente, album.faixas)
-        await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
+        # Filtros antes do plano definitivo: a pasta usa a primeira
+        # faixa mantida (modelo {artist} de coletânea não pode herdar
+        # a excluída pela blacklist, devin PR #59); avisos acumulados
+        # saem depois do painel, na ordem visual de sempre.
+        avisos_filtro = []
+        codigo_filtro: int | None = None
         if not _data_no_intervalo(album.data, album.ano, settings):
-            _linha(f"Álbum: fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar")
-            return 3  # filtrado: fila mantém o link
-        if not _gravadora_confere(album.gravadora, settings):
-            _linha(f"Álbum: fora da gravadora {settings.filter_label}; nada a baixar")
-            return 3  # filtrado: fila mantém o link
-        if settings.eps and album.record_type and album.record_type != "ep":
-            _linha(f"Álbum: {album.titulo} é {album.record_type}, não EP; nada a baixar (--eps)")
-            return 3  # filtrado: fila mantém o link
-        if not album.faixas:
+            avisos_filtro.append(
+                f"Álbum: fora do intervalo de datas ({album.data or 'sem data'}); nada a baixar"
+            )
+            codigo_filtro = 3  # filtrado: fila mantém o link
+        elif not _gravadora_confere(album.gravadora, settings):
+            avisos_filtro.append(f"Álbum: fora da gravadora {settings.filter_label}; nada a baixar")
+            codigo_filtro = 3
+        elif settings.eps and album.record_type and album.record_type != "ep":
+            avisos_filtro.append(
+                f"Álbum: {album.titulo} é {album.record_type}, não EP; nada a baixar (--eps)"
+            )
+            codigo_filtro = 3
+        elif not album.faixas:
             raise DeezerUltraError(f"álbum {ref.id} sem faixas na resposta da Deezer")
-        faixas_album = await _filtrar_blacklist_async(args, settings, album.faixas)
+        faixas_album = (
+            await _filtrar_blacklist_async(args, settings, album.faixas, avisos_filtro)
+            if codigo_filtro is None
+            else []
+        )
+        plano = await em_fio(
+            planejar_album,
+            settings,
+            cliente,
+            faixas_album or album.faixas,
+            completo=len(faixas_album) == len(album.faixas),
+        )
+        await _painel_apos_planejar(settings, ref, pares_painel, emitir_painel, plano)
+        for aviso_filtro in avisos_filtro:
+            _linha(aviso_filtro)
+        if codigo_filtro is not None:
+            return codigo_filtro
         if not faixas_album:
             _linha(f"Álbum: {album.titulo} — todas as faixas na blacklist; nada a baixar")
             return 0
-        # Plano já feito p/ o painel; blacklist só troca as faixas.
-        plano.faixas = faixas_album
-        plano.album_completo = len(faixas_album) == len(album.faixas)
         plano.ordem_completa = True  # álbum inteiro substitui a ordem
         return await chamar(
             _executar_plano,
