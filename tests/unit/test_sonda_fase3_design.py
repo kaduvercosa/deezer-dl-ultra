@@ -102,6 +102,21 @@ def test_singleton_identidade_e_persistencia():
     assert terminal().accent.rgb != (255, 0, 0) and apresentacao().largura != 48
 
 
+def test_cores_no_ashell_mesmo_quando_stdout_nao_e_tty(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr("deezer_dl.ui.apresentacao.paths_mod.eh_ios", lambda: True)
+    monkeypatch.setattr("sys.argv", ["deezer-dl"])
+    monkeypatch.setattr("sys.stdout", type("Pipe", (), {"isatty": lambda _self: False})())
+    reset_terminal()
+    assert terminal().cor_ligada
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    reset_terminal()
+    assert not terminal().cor_ligada
+
+
 def test_singleton_linha_aviso_prompt_mesma_vista(monkeypatch, capsys):
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
