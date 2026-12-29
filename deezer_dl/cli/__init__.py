@@ -2954,22 +2954,33 @@ def _indices_exibicao(plano: PlanoLote, contexto: str) -> list[str]:
 # igual ao juntar_blocos dos irmãos. O Atalho não usa isto (texto
 # puro próprio) e o primeiro bloco da execução não leva respiro.
 _bloco_emitido = False
+# Último bloco já terminou em linha em branco (núcleo publicado
+# põe branco depois da caixa; o editável novo, não): respiro/lead
+# seguinte não soma outro branco.
+_ultimo_branco_final = False
 # (comando, ação) do último parse, p/ o resumo do Atalho no main.
 _COMANDO_ATUAL: tuple[str, str] = ("", "")
 
 
-def _marcar_bloco_emitido() -> None:
-    """Bloco com lead próprio (painel/resumo): só marca, sem somar branco."""
-    global _bloco_emitido
+def _lead_bloco() -> bool:
+    """Lead do painel/resumo: um branco antes, salvo se já há um."""
+    return not _ultimo_branco_final
+
+
+def _marcar_bloco_emitido(terminal: Any = None) -> None:
+    """Bloco com lead próprio (painel/resumo): marca e lê o branco final."""
+    global _bloco_emitido, _ultimo_branco_final
     _bloco_emitido = True
+    _ultimo_branco_final = bool(getattr(terminal, "_ultima_linha_vazia", False))
 
 
 def _respiro() -> None:
-    global _bloco_emitido
+    global _bloco_emitido, _ultimo_branco_final
     _limpar_linha_transitoria()
-    if _bloco_emitido and not quiet_ativo():
+    if _bloco_emitido and not _ultimo_branco_final and not quiet_ativo():
         print(flush=True)
     _bloco_emitido = True
+    _ultimo_branco_final = False
 
 
 def _emitir_linhas(linhas: list[str]) -> None:
@@ -3378,7 +3389,6 @@ def _resumo_lote(
     terminal = ap.terminal
     with _TRAVA_TERMINAL:
         _limpar_linha_transitoria()
-        _marcar_bloco_emitido()
         terminal.summary_downloads(
             kind,
             nome_resumo,
@@ -3396,8 +3406,9 @@ def _resumo_lote(
             itens=itens,
             max_itens=5,
             qualidade=qualidade,
-            lead=True,
+            lead=_lead_bloco(),
         )
+        _marcar_bloco_emitido(terminal)
 
 
 def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -> tuple[str, str]:
@@ -3528,7 +3539,6 @@ async def _executar_plano(
         maximo_retry = _max_catalogo(settings, plano.faixas)
         with _TRAVA_TERMINAL:
             _limpar_linha_transitoria()
-            _marcar_bloco_emitido()
             ap.terminal.header(
                 "RETRY",
                 [
@@ -3539,8 +3549,9 @@ async def _executar_plano(
                     ("Modo", _rotulo_modo(settings, len(plano.faixas))),
                     ("Destino", destino_relativo(plano.pasta, settings.directory)),
                 ],
-                lead=True,
+                lead=_lead_bloco(),
             )
+            _marcar_bloco_emitido(ap.terminal)
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
     # playlist agrupa por álbum, álbum/faixa uma vez; reuso avisa uma
     # única vez (nunca por faixa). A capa só é esperada nas tags.
@@ -5000,7 +5011,6 @@ def _emitir_painel(
     _marco_debug("painel", f"tipo={ref.tipo} id={ref.id}")
     with _TRAVA_TERMINAL:
         _limpar_linha_transitoria()
-        _marcar_bloco_emitido()
         ap.terminal.header(
             {
                 "album": "ÁLBUM",
@@ -5009,8 +5019,9 @@ def _emitir_painel(
                 "artist": "ARTISTA",
             }.get(ref.tipo, "DEEZER"),
             _pares_painel(settings, ref, pares, plano),
-            lead=True,
+            lead=_lead_bloco(),
         )
+        _marcar_bloco_emitido(ap.terminal)
 
 
 async def _avisar_espaco(settings: settings_mod.Settings) -> None:
@@ -15418,8 +15429,9 @@ def _configurar_logging(argv: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
-    global _bloco_emitido, _COMANDO_ATUAL
+    global _bloco_emitido, _COMANDO_ATUAL, _ultimo_branco_final
     _bloco_emitido = False
+    _ultimo_branco_final = False
     _COMANDO_ATUAL = ("", "")
     bruto = list(sys.argv[1:] if argv is None else argv)
     # Vista única do comando: accent/densidade/layout/quiet do
