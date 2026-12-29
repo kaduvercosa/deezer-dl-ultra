@@ -185,7 +185,7 @@ def emitir(accent_color: str, *blocos: Any) -> None:
         configure(accent_color)
     texto = juntar_blocos(*blocos)
     if texto:
-        print(texto)
+        print("\n" + texto, flush=True)
 
 
 def definir_accent_atual(accent_color: str) -> None:

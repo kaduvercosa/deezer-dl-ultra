@@ -409,11 +409,11 @@ def test_viva_audio_travado_sem_resposta_e_spinner():
 
 def test_viva_capa_apple_e_letra_google_tradutor_nomeados():
     linha = _LinhaVivaEtapas(total=3, limiar_s=0.0)
-    linha.registrar(1, "Um", "Capa", provedor="Apple", teto=15, agora=0.0)
+    linha.registrar(1, "Um", "Capa", provedor="Apple", teto=30, agora=0.0)
     # Teto visível desde a largada: 12s na Apple sem prazo era o
-    # "travou" da foto; agora lê ``12s de 15s`` e o fallback vem.
-    assert linha.texto(agora=0.0) == "[|] Capa: Apple · 0s de 15s"
-    assert linha.texto(agora=12.0) == "[|] Capa: Apple · 12s de 15s"
+    # "travou" da foto; agora lê ``12s de 30s`` e o fallback vem.
+    assert linha.texto(agora=0.0) == "[|] Capa: Apple · 0s de 30s"
+    assert linha.texto(agora=12.0) == "[|] Capa: Apple · 12s de 30s"
     assert "sem resposta" in linha.texto(agora=18.0)
     linha.encerrar_etapa(1, "Capa")
     linha.provedor(1, "Um", "Google Tradutor", 15, agora=20.0)
@@ -525,7 +525,7 @@ def test_quebrar_viva_emoji_vs16_conta_duas_celulas():
 
 def test_viva_apple_andando_com_laco_do_plano_bloqueado(tmp_path, monkeypatch, capsys):
     # Vídeo do Eduardo (2026-12-27): ``[/] Capa: Apple · 2s de
-    # 15s`` congelado no a-Shell. O redesenho dependia só da
+    # 30s`` congelado no a-Shell. O redesenho dependia só da
     # tarefa assíncrona do plano; laço ocupado/bloqueado (ou o
     # vigia de demora na frente) e spinner/tempo não andavam,
     # mesmo com a busca Apple viva em fio daemon. O relógio
@@ -547,7 +547,7 @@ def test_viva_apple_andando_com_laco_do_plano_bloqueado(tmp_path, monkeypatch, c
     async def baixar_fake(settings_, cliente, plano_, **kw):
         faixa = plano_.faixas[0]
         kw["inicio"](0, faixa)
-        kw["etapa"](0, faixa, "capa")  # Capa: Apple · 0s de 15s
+        kw["etapa"](0, faixa, "capa")  # Capa: Apple · 0s de 30s
         time.sleep(2.3)  # laço bloqueado: nenhum tick assíncrono roda
         resultado = ResultadoItem(
             faixa=faixa, caminho=str(tmp_path / "0.flac"), posicao_lote=1, qualidade_real="FLAC 16/44.1"
@@ -563,7 +563,7 @@ def test_viva_apple_andando_com_laco_do_plano_bloqueado(tmp_path, monkeypatch, c
     args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=True, no_m3u=True)
     assert cli._executar_plano(args, settings, object(), plano, titulo="Disco", subtitulo="Artista") == 0
     err = capsys.readouterr().err
-    tempos = [int(t) for t in re.findall(r"Capa: Apple · (\d+)s de 15s", err)]
+    tempos = [int(t) for t in re.findall(r"Capa: Apple · (\d+)s de 30s", err)]
     assert tempos and max(tempos) >= 2, tempos  # contador andou, não congelou
     quadros = set(re.findall(r"\[([|/\\-])\] Capa: Apple", err))
     assert len(quadros) >= 3, quadros  # spinner girou

@@ -258,6 +258,12 @@ o fallback compatível, sem depender de API nova.
   ou config.ini escrito à mão, nunca exibidos — `dzdl hooks` mostra o estado)
 - `--ui auto|compact|comfortable`, `--layout auto|cartao|compacto|tabela` e
   `--log-level DEBUG|INFO|WARNING|ERROR|CRITICAL` valem antes ou depois do comando
+- Debug de travamento (opt-in): `python3 -m deezer_dl dl "LINK" --log-level DEBUG`
+  em uma linha no a-Shell registra no stderr cada etapa (painel, capa/booklet,
+  largada/barra, reserva/existente, gateway/API, stream, primeiro byte) com
+  tempo decorrido, thread/task e prazo, mais watchdog da etapa vencida — sem
+  ARL/JWT/cookie/URL assinada/token (tudo redigido). Se travar no aparelho,
+  cole de volta só as linhas `DEBUG deezer_dl.debug:` a partir da última etapa.
 
 ## Sistema
 - `completion [bash|zsh|fish|powershell|pwsh]` (gerado do parser:

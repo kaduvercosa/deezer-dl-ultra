@@ -354,7 +354,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `tests/unit/test_letra_provedor_traduzido_prioridade.py`.
   Sem publicar/tag/wiki; aparelho/conta real pendentes.
 
-- Capa primeiro (2026-12-27, sem publicar): capa do álbum (uma vez; playlist agrupa por álbum, avulsa só a dela) resolve e a informação dela sai antes do primeiro byte de áudio, com prazo nomeado de 20 s -- vencido, o áudio começa sem esperar (busca segue, entrega nas tags, fecho avisa com a fonte real); busca Apple com teto total de 15 s caindo p/ Deezer com motivo, enriquecer total/UPC 5 s, transferência 30 s e espera do lote 45 s, viva com teto visível e troca de fonte; letra em paralelo sem serializar, existente completo não paga a espera, sem ramo Capa na árvore (origem no COMMENT), painel/resumo idênticos ao qobuz.
+- Capa primeiro (2026-12-27, sem publicar): capa do álbum (uma vez; playlist agrupa por álbum, avulsa só a dela) resolve e a informação dela sai antes do primeiro byte de áudio, com prazo nomeado de 30 s -- vencido, o áudio começa sem esperar (busca segue, entrega nas tags, fecho avisa com a fonte real); busca Apple com teto total de 30 s caindo p/ Deezer com motivo, enriquecer total/UPC 5 s, transferência 30 s e espera do lote 60 s, viva com teto visível e troca de fonte; letra em paralelo sem serializar, existente completo não paga a espera, sem ramo Capa na árvore (origem no COMMENT), painel/resumo idênticos ao qobuz.
 
 - 2026-12-27: linha viva desde o início da etapa aprovada em
   vídeo (ver desenho acima), testes em
@@ -496,3 +496,13 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   em `tests/unit/test_sonda_fase3_fatia_d.py`. Aparelho pendente:
   Pull, existente mono -> bilíngue Deezer e sem bilíngue =
   preservado sem travar.
+- 2026-12-29: primeira linha sem silêncio (sem publicar):
+  gateway sem vigia + async com vigia síncrono (sem tick) era a
+  espera muda pré-painel específica do deezer; ``vigiar_async``
+  em gateway/API/link curto/limitador/cooldown/stream igual
+  qobuz, largada com motivo ``resolvendo stream`` já, flush nas
+  permanentes, espaçamento um branco antes/depois do painel
+  (resumo/retry/retroativos/home/ajuda idem, sem duplo) e capa
+  30/30/60 com aviso único no fecho. Testes em
+  `tests/unit/test_primeira_linha_sem_silencio.py`. Aparelho
+  pendente: Pull no Working Copy, reabrir a-Shell, repetir o EP.

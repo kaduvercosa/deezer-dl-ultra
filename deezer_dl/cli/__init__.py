@@ -253,7 +253,7 @@ def _linha(texto: Any, *, recuo: int = 0) -> None:
         else:
             _limpar_linha_transitoria()
         try:
-            print(_linha_texto(texto, recuo=recuo))
+            print(_linha_texto(texto, recuo=recuo), flush=True)
         finally:
             if barra is not None:
                 barra.retomar()
@@ -285,7 +285,7 @@ def _aviso(texto: Any, *, erro: bool = False) -> None:
         else:
             _limpar_linha_transitoria()
         try:
-            print(_aviso_texto(texto, erro=erro), file=sys.stderr)
+            print(_aviso_texto(texto, erro=erro), file=sys.stderr, flush=True)
         finally:
             if barra is not None:
                 barra.retomar()
@@ -515,6 +515,7 @@ _DEMORA_CURTA: dict[str, tuple[str, str]] = {
     "baixando faixa": ("Aguardando", "Deezer"),
     "baixando prévia oficial": ("Aguardando", "prévia Deezer"),
     "consultando a API do Deezer": ("Aguardando", "Deezer"),
+    "consultando o gateway do Deezer": ("Aguardando", "gateway Deezer"),
     "resolvendo link curto do Deezer": ("Aguardando", "link curto"),
     "aguardando limite da API do Deezer": ("Aguardando", "limite da API"),
     "aguardando a Media API do Deezer": ("Aguardando", "Media API"),
@@ -1147,8 +1148,13 @@ class _LinhaVivaEtapas:
         provedor: str = "",
         teto: float = 0.0,
         agora: float | None = None,
+        motivo: str = "",
     ) -> None:
-        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar."""
+        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar.
+
+        ``motivo`` conhecido (ex.: resolvendo stream na largada)
+        mostra já, sem esperar o limiar: é a causa da espera.
+        """
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             novo = (indice, etapa) not in self._itens
@@ -1160,6 +1166,8 @@ class _LinhaVivaEtapas:
                     item.inicio_fonte = momento
             if teto:
                 item.teto_fonte = max(0.0, float(teto))
+            if motivo:
+                item.motivo = motivo
             if etapa == "Áudio" and not item.ultimo_byte:
                 item.ultimo_byte = momento
 
@@ -2946,16 +2954,33 @@ def _indices_exibicao(plano: PlanoLote, contexto: str) -> list[str]:
 # igual ao juntar_blocos dos irmãos. O Atalho não usa isto (texto
 # puro próprio) e o primeiro bloco da execução não leva respiro.
 _bloco_emitido = False
+# Último bloco já terminou em linha em branco (núcleo publicado
+# põe branco depois da caixa; o editável novo, não): respiro/lead
+# seguinte não soma outro branco.
+_ultimo_branco_final = False
 # (comando, ação) do último parse, p/ o resumo do Atalho no main.
 _COMANDO_ATUAL: tuple[str, str] = ("", "")
 
 
-def _respiro() -> None:
-    global _bloco_emitido
-    _limpar_linha_transitoria()
-    if _bloco_emitido and not quiet_ativo():
-        print()
+def _lead_bloco() -> bool:
+    """Lead do painel/resumo: um branco antes, salvo se já há um."""
+    return not _ultimo_branco_final
+
+
+def _marcar_bloco_emitido(terminal: Any = None) -> None:
+    """Bloco com lead próprio (painel/resumo): marca e lê o branco final."""
+    global _bloco_emitido, _ultimo_branco_final
     _bloco_emitido = True
+    _ultimo_branco_final = bool(getattr(terminal, "_ultima_linha_vazia", False))
+
+
+def _respiro() -> None:
+    global _bloco_emitido, _ultimo_branco_final
+    _limpar_linha_transitoria()
+    if _bloco_emitido and not _ultimo_branco_final and not quiet_ativo():
+        print(flush=True)
+    _bloco_emitido = True
+    _ultimo_branco_final = False
 
 
 def _emitir_linhas(linhas: list[str]) -> None:
@@ -2964,7 +2989,7 @@ def _emitir_linhas(linhas: list[str]) -> None:
     if linhas:
         with _TRAVA_TERMINAL:
             _respiro()
-            print("\n".join(linhas))
+            print("\n".join(linhas), flush=True)
 
 
 def _nome_item_resumo(resultado: ResultadoItem) -> str:
@@ -3364,7 +3389,6 @@ def _resumo_lote(
     terminal = ap.terminal
     with _TRAVA_TERMINAL:
         _limpar_linha_transitoria()
-        _respiro()
         terminal.summary_downloads(
             kind,
             nome_resumo,
@@ -3382,8 +3406,9 @@ def _resumo_lote(
             itens=itens,
             max_itens=5,
             qualidade=qualidade,
-            lead=False,
+            lead=_lead_bloco(),
         )
+        _marcar_bloco_emitido(terminal)
 
 
 def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -> tuple[str, str]:
@@ -3513,7 +3538,7 @@ async def _executar_plano(
         # mesmo desenho (nome/faixas/qualidade/máx./modo/destino).
         maximo_retry = _max_catalogo(settings, plano.faixas)
         with _TRAVA_TERMINAL:
-            _respiro()
+            _limpar_linha_transitoria()
             ap.terminal.header(
                 "RETRY",
                 [
@@ -3524,8 +3549,9 @@ async def _executar_plano(
                     ("Modo", _rotulo_modo(settings, len(plano.faixas))),
                     ("Destino", destino_relativo(plano.pasta, settings.directory)),
                 ],
-                lead=False,
+                lead=_lead_bloco(),
             )
+            _marcar_bloco_emitido(ap.terminal)
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
     # playlist agrupa por álbum, álbum/faixa uma vez; reuso avisa uma
     # única vez (nunca por faixa). A capa só é esperada nas tags.
@@ -3750,12 +3776,24 @@ async def _executar_plano(
                 # do primeiro byte (catálogo/existente/capa) nunca
                 # é silêncio; capa/letra mais antigas mandam na
                 # viva agregada até terminarem.
-                linha_viva.registrar(posicao, _titulo_faixa(faixa), "Áudio", provedor="Deezer")
+                linha_viva.registrar(
+                    posicao,
+                    _titulo_faixa(faixa),
+                    "Áudio",
+                    provedor="Deezer",
+                    motivo="" if settings.preview else "resolvendo stream",
+                )
             if usar_barra:
                 # Barra desde o início, em linha própria: antes do
                 # primeiro byte ela já mostra vida, com a viva da
                 # etapa logo abaixo.
                 barra_sequencial.iniciar(indice)
+            from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+            _marco_debug(
+                "largada-barra",
+                f"faixa={faixa.id} barra={bool(usar_barra)} viva={bool(mostrar_linha_viva)}",
+            )
             _mostrar_viva()
 
     def progresso(resultado: ResultadoItem) -> None:
@@ -4159,8 +4197,10 @@ async def _executar_plano(
 
     def antes_do_audio() -> None:
         from deezer_dl.downloads.downloader import preparar_album
+        from deezer_dl.nucleo.debug_etapas import etapa as _etapa_debug
 
-        origem, booklet = preparar_album(settings, plano)
+        with _etapa_debug("capa-booklet"):
+            origem, booklet = preparar_album(settings, plano)
         if not humano or not (origem or booklet):
             return
         linha_viva.apagar()
@@ -4208,6 +4248,17 @@ async def _executar_plano(
     linha_viva.apagar()
     _LINHA_ETAPAS_ATUAL = None
     _limpar_linha_transitoria()
+    if getattr(plano, "capa_demorou_antes_audio", False) and not plano.aviso_capa:
+        # Timeout antes do áudio (30 s, igual qobuz): aviso único
+        # no fecho, com a fonte real se a capa chegou tardia.
+        origem_tardia = ""
+        if plano.capas:
+            origem_tardia = next(iter(plano.capas.values()))[1]
+        plano.aviso_capa = (
+            f"Capa: chegou depois de 30s ({origem_tardia})"
+            if origem_tardia
+            else "Capa: demorou mais de 30s; seguindo sem esperar"
+        )
     if plano.aviso_capa:
         # Abandono de capa nunca silencioso, uma vez, na superfície
         # certa: Atalho texto puro, JSONL estruturado, terminal aviso.
@@ -4955,8 +5006,11 @@ def _emitir_painel(
 ) -> None:
     """Header do núcleo com o tipo na borda, depois de planejar."""
     ap = _apresentacao(settings)
+    from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+    _marco_debug("painel", f"tipo={ref.tipo} id={ref.id}")
     with _TRAVA_TERMINAL:
-        _respiro()
+        _limpar_linha_transitoria()
         ap.terminal.header(
             {
                 "album": "ÁLBUM",
@@ -4965,8 +5019,9 @@ def _emitir_painel(
                 "artist": "ARTISTA",
             }.get(ref.tipo, "DEEZER"),
             _pares_painel(settings, ref, pares, plano),
-            lead=True,
+            lead=_lead_bloco(),
         )
+        _marcar_bloco_emitido(ap.terminal)
 
 
 async def _avisar_espaco(settings: settings_mod.Settings) -> None:
@@ -14117,7 +14172,6 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             if quer_json:
                 return
             from deezer_dl.ui import retroativos as _retro_bloco
-            from deezer_dl.ui.apresentacao import quiet_ativo
 
             while _proximo_bloco[0] < len(a_processar_letra):
                 caminho_b = a_processar_letra[_proximo_bloco[0]]
@@ -14133,8 +14187,6 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         indices=[posicoes_letra.get(caminho_b, _proximo_bloco[0])],
                     )
                 )
-                if not quiet_ativo():
-                    print(flush=True)
 
         def _checkpoint_letra(resultado) -> None:
             concluidas_letra[0] += 1
@@ -14757,7 +14809,7 @@ def _interceptar_ajuda(bruto: list[str]) -> int | None:
                 perfil=perfil_ajuda,
             )
             if texto is not None:
-                print(texto)
+                print("\n" + texto, flush=True)
                 return 0
             return None  # comando desconhecido: erro do argparse, como antes
         try:
@@ -14769,7 +14821,11 @@ def _interceptar_ajuda(bruto: list[str]) -> int | None:
         except Exception:
             accent, pasta, qualidade, logado = "", "", "", None
         print(
-            home_texto(accent, logado=logado, pasta=pasta, qualidade=qualidade, nova_versao=probe_update()())
+            "\n"
+            + home_texto(
+                accent, logado=logado, pasta=pasta, qualidade=qualidade, nova_versao=probe_update()()
+            ),
+            flush=True,
         )
         return 0
     finally:
@@ -15079,7 +15135,8 @@ async def _main_interno(argv: list[str] | None = None) -> int:
             if quiet_ativo():
                 return 0
             print(
-                home_texto(
+                "\n"
+                + home_texto(
                     settings.accent_color,
                     ui_density=settings.ui_density,
                     layout=settings.interactive_layout,
@@ -15087,7 +15144,8 @@ async def _main_interno(argv: list[str] | None = None) -> int:
                     pasta=settings.directory,
                     qualidade=QUALITY_LABELS[settings.quality],
                     nova_versao=await em_fio(esperar_update),
-                )
+                ),
+                flush=True,
             )
             return 0
         if comando == "dl":
@@ -15371,8 +15429,9 @@ def _configurar_logging(argv: list[str]) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """Porta única: no Atalho, resumo total em texto puro no fim."""
-    global _bloco_emitido, _COMANDO_ATUAL
+    global _bloco_emitido, _COMANDO_ATUAL, _ultimo_branco_final
     _bloco_emitido = False
+    _ultimo_branco_final = False
     _COMANDO_ATUAL = ("", "")
     bruto = list(sys.argv[1:] if argv is None else argv)
     # Vista única do comando: accent/densidade/layout/quiet do

@@ -144,6 +144,9 @@ class PlanoLote:
     # Aviso conciso único quando a busca de capa é abandonada por
     # demora (quem chama exibe; abandono nunca é silencioso).
     aviso_capa: str = ""
+    # Espera da capa antes do áudio venceu (30 s): o fecho avisa
+    # uma vez (demorou ou chegou tardia), igual ao qobuz.
+    capa_demorou_antes_audio: bool = False
     apple_links: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Só coleção completa (playlist sincronizada, álbum inteiro)
     # substitui a ordem da sentinela; faixa avulsa e retry são
@@ -4112,7 +4115,10 @@ async def baixar_plano(
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
     # Reserva varre a pasta e lê tags (mutagen) por faixa: fora do
     # laço, igual ao download -- lote grande não congela o tick.
-    await rodar("scan", reservar_destinos, settings, plano)
+    from deezer_dl.nucleo.debug_etapas import etapa_async as _etapa_debug_async
+
+    async with _etapa_debug_async("reserva-destinos-existente"):
+        await rodar("scan", reservar_destinos, settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     # Pipeline de entrega da letra só no paralelo: no sequencial a
     # faixa fecha inteira (áudio -> letra -> Concluído) antes da
@@ -4616,6 +4622,9 @@ async def baixar_plano(
                 with contextlib.suppress(Exception):
                     etapa(0, plano.faixas[0], "capa")
             espera_inicial = min(PRAZO_CAPA_ANTES_AUDIO_S, max(0.0, float(prazo_capa_s)))
+            from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+            _marco_debug("capa-espera-antes-audio", f"prazo={espera_inicial:.0f}s")
             try:
                 capas_prontas = await asyncio.wait_for(
                     asyncio.shield(asyncio.wrap_future(futuro_capas)),
@@ -4624,12 +4633,12 @@ async def baixar_plano(
                 if capas_prontas and not plano.capas:
                     plano.capas = capas_prontas
             except asyncio.TimeoutError:
-                # Não é abandono nem aviso final: a busca segue até
-                # o teto de espera e entrega nas tags. Quem avisa é
-                # o fecho, com a fonte real (ex.: ``Capa: Deezer ·
-                # Apple: sem resposta em 15s``) -- presetar
-                # ``aviso_capa`` aqui escondia esse motivo.
-                pass
+                # Não é abandono: a busca segue até o teto de
+                # espera e entrega nas tags. O fecho avisa uma vez
+                # (demorou mais de 30 s / chegou tardia, com a
+                # fonte real) -- presetar ``aviso_capa`` aqui
+                # escondia o motivo do fallback.
+                plano.capa_demorou_antes_audio = True
             except asyncio.CancelledError:
                 evento_cancelar.set()
                 raise

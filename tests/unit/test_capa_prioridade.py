@@ -379,12 +379,13 @@ def test_prazos_da_capa_curtos_e_coerentes():
         PRAZO_TRANSFERENCIA_CAPA_S,
     )
 
-    # Nada de 180/150/30 s: capa é extra pequeno.
-    assert PRAZO_BUSCA_CAPA_APPLE_S == 15.0
+    # Busca 30 s igual à espera do qobuz (15 s era pouco);
+    # transferência 30 s, lote 60 s, sem teto infinito.
+    assert PRAZO_BUSCA_CAPA_APPLE_S == 30.0
     assert PRAZO_TRANSFERENCIA_CAPA_S == 30.0
-    assert PRAZO_ESPERA_CAPA_S == 45.0
-    # Áudio espera a Apple + reserva do fallback, nem mais.
-    assert PRAZO_CAPA_ANTES_AUDIO_S == PRAZO_BUSCA_CAPA_APPLE_S + capa_mod.RESERVA_FALLBACK_CAPA_S
+    assert PRAZO_ESPERA_CAPA_S == 60.0
+    # Áudio espera a capa por 30 s com aviso, nem mais.
+    assert PRAZO_CAPA_ANTES_AUDIO_S == 30.0
     assert PRAZO_ESPERA_CAPA_S >= PRAZO_BUSCA_CAPA_APPLE_S + PRAZO_TRANSFERENCIA_CAPA_S
 
 
@@ -578,3 +579,24 @@ def test_capa_do_lote_prazo_esgotado_nem_chama():
 
     assert _capa_do_lote(_Cliente(), "https://x/c.jpg", Settings(), prazo_s=0.0) is None
     assert chamadas == []
+
+
+def test_capas_do_plano_cota_justa_por_album(monkeypatch):
+    # Devin PR #63: playlist sequencial -- transferência Apple longa
+    # do primeiro álbum não consome o saldo do segundo (que acabava
+    # com a capa do primeiro embutida). Cota = saldo / rodadas.
+    cotas = []
+
+    def _buscar(settings, cliente, grupo, cancelar=None, prazo_s=None, **kw):
+        cotas.append(prazo_s)
+        return (b"capa:" + grupo[0].album_id.encode(), None, "Deezer")
+
+    monkeypatch.setattr(capa_mod, "buscar_capas_album", _buscar)
+    faixas = [
+        Faixa(id="1", titulo="A", artista="X", album="Um", album_id="a1", capa_url="https://d/1.jpg"),
+        Faixa(id="2", titulo="B", artista="Y", album="Dois", album_id="a2", capa_url="https://d/2.jpg"),
+    ]
+    capas = capa_mod.capas_do_plano(Settings(), object(), faixas, trabalhadores=1, prazo_s=2.0)
+    assert len(capas) == 2
+    assert cotas[0] <= 1.05  # metade do saldo, não o saldo inteiro
+    assert cotas[1] >= 0.9  # segundo álbum mantém a sua janela
