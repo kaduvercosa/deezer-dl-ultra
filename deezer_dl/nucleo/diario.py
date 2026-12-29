@@ -15,6 +15,7 @@ sanitizados pelo núcleo; aqui nunca entra segredo/URL assinada.
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 
 
@@ -50,11 +51,12 @@ def diario() -> Any:
     if not _tentou:
         _tentou = True
         try:
-            from ultra_core.diario_erros import diario_compartilhado
+            # Dinâmico: núcleo 0.10.6 não tem o módulo (mypy/CI).
+            modulo = importlib.import_module("ultra_core.diario_erros")
 
             from deezer_dl.configuracao.settings import pasta_config_padrao
 
-            _diario = diario_compartilhado(pasta_config_padrao)
+            _diario = modulo.diario_compartilhado(pasta_config_padrao)
         except Exception:
             _diario = _DiarioNulo()
     return _diario
@@ -63,9 +65,9 @@ def diario() -> Any:
 def chave(*partes: Any) -> str:
     """Chave segura do núcleo; no antigo, junção simples sem segredo."""
     try:
-        from ultra_core.diario_erros import chave_segura
+        modulo = importlib.import_module("ultra_core.diario_erros")
 
-        return str(chave_segura(*partes))
+        return str(modulo.chave_segura(*partes))
     except Exception:
         return "|".join(str(p or "").strip().lower() for p in partes)
 
@@ -76,8 +78,8 @@ def reiniciar() -> None:
     _diario = None
     _tentou = False
     try:
-        from ultra_core.diario_erros import reiniciar_diarios_compartilhados
+        modulo = importlib.import_module("ultra_core.diario_erros")
 
-        reiniciar_diarios_compartilhados()
+        modulo.reiniciar_diarios_compartilhados()
     except Exception:
         pass
