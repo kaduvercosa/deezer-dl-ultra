@@ -437,3 +437,36 @@ def test_desligado_nomes_locais_com_fragmento_repetido_nao_perde(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["producer"] == ["Silva, Ana, Souza, Ana"]
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+@pytest.mark.parametrize("multi", (True, False))
+def test_tyler_partido_entre_tag_e_lista_nao_duplica(tmp_path, multi):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "ARTIST": ["Tyler", "The Creator, Feat"],
+        },
+    )
+    faixa = _faixa(artista="Tyler, The Creator", artistas=["Tyler, The Creator", "Feat"])
+    escrita.completar_tags_faltantes(caminho, faixa, multi=multi)
+    assert _tags(caminho)["artist"] == _esperado(["Tyler, The Creator", "Feat"], multi)
+    assert escrita.tags_faltantes(caminho, faixa, multi=multi) == {}
+
+
+def test_desligado_duplicata_completa_so_caixa_deduplica(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Ana Silva", "ANA SILVA"],
+        },
+    )
+    faixa = _faixa(creditos={})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Ana Silva"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

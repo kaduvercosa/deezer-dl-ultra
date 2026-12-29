@@ -631,17 +631,53 @@ def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool,
     ]
 
 
+def _segmentos_remontados(atuais: list[str], catalogo: list[str]) -> list[str]:
+    """Segmentos (``;``) com nome protegido remontado na fronteira.
+
+    Nome com vírgula partido entre tags vizinhas volta a ser um
+    segmento só, inclusive quando a segunda parte abre uma lista
+    (``["Tyler", "The Creator, Feat"]`` vira ``["Tyler, The
+    Creator", "Feat"]``) ou a primeira fecha uma
+    (``["Extra, Tyler", "The Creator"]``).
+    """
+    protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
+    segmentos = [
+        limpo for atual in atuais for segmento in str(atual).split(";") if (limpo := segmento.strip())
+    ]
+    indice = 0
+    while indice < len(segmentos) - 1:
+        esquerda = [parte.strip() for parte in segmentos[indice].split(",") if parte.strip()]
+        direita = [parte.strip() for parte in segmentos[indice + 1].split(",") if parte.strip()]
+        casou: tuple[int, int] | None = None
+        for inicio in range(len(esquerda)):
+            for fim in range(len(direita), 0, -1):
+                candidato = ", ".join([*esquerda[inicio:], *direita[:fim]])
+                if candidato.casefold() in protegidos:
+                    casou = (inicio, fim)
+                    break
+            if casou:
+                break
+        if not casou:
+            indice += 1
+            continue
+        inicio, fim = casou
+        segmentos[indice] = ", ".join([*esquerda, *direita[:fim]])
+        resto = ", ".join(direita[fim:])
+        if resto:
+            segmentos[indice + 1] = resto
+        else:
+            del segmentos[indice + 1]
+    return segmentos
+
+
 def _valores_presentes_multi(
     atuais: list[str], catalogo: list[str], *, genero: bool, multi: bool
 ) -> list[str]:
     """Valores reais do campo presente: ``;`` sempre separa, vírgula
     só com a prova do catálogo (ver ``_quebrar_segmento_multi``)."""
     valores: list[str] = []
-    for atual in atuais:
-        for segmento in str(atual).split(";"):
-            limpo = segmento.strip()
-            if limpo:
-                valores.extend(_quebrar_segmento_multi(limpo, catalogo, genero=genero, multi=multi))
+    for segmento in _segmentos_remontados(atuais, catalogo):
+        valores.extend(_quebrar_segmento_multi(segmento, catalogo, genero=genero, multi=multi))
     # Nome com vírgula partido em tags vizinhas por outro programa
     # (``["Tyler", "The Creator"]``) volta a ser um valor só quando a
     # junção é nome do catálogo/protegido.
@@ -678,29 +714,17 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
         # só valor provado do catálogo/protegido deduplica e o
         # faltante do catálogo entra no fim. Idempotente: rejuntar a
         # tag já juntada devolve o mesmo texto.
-        protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
-        segmentos = [
-            limpo for atual in atuais for segmento in str(atual).split(";") if (limpo := segmento.strip())
-        ]
-        remontados: list[str] = []
-        indice = 0
-        while indice < len(segmentos):
-            casou = 0
-            for fim in range(len(segmentos), indice + 1, -1):
-                if ", ".join(segmentos[indice:fim]).casefold() in protegidos:
-                    casou = fim
-                    break
-            if casou:
-                remontados.append(", ".join(segmentos[indice:casou]))
-                indice = casou
-            else:
-                remontados.append(segmentos[indice])
-                indice += 1
+        # Segmento inteiro repetido (só caixa muda) é duplicata de
+        # limite conhecido; fragmento ambíguo dentro de segmento
+        # distinto continua preservado.
+        remontados = _dedup_casefold(_segmentos_remontados(atuais, catalogo))
         saida: list[str] = []
         provados_vistos: set[str] = set()
         for segmento in remontados:
-            for token, provado in _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False):
-                if provado:
+            tokens = _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False)
+            for token, provado in tokens:
+                completo = provado or len(tokens) == 1
+                if completo:
                     if token.casefold() in provados_vistos:
                         continue
                     provados_vistos.add(token.casefold())
