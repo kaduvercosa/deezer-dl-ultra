@@ -2,6 +2,26 @@
 
 ## Em desenvolvimento
 
+- Sonda fase 3, fatia A -- design restante igual ao qobuz (sem
+  lançamento): terminal/vista únicos (`padrao` + `configure` uma
+  vez por comando; accent/densidade/layout/quiet persistem do
+  painel ao resumo, sem vazar entre comandos); índice de exibição
+  do núcleo em largada/ramos/fecho/existente/erro/resumo (álbum
+  `[01/03]`, multi-disco `[02.01]`, faixa avulsa `[03/12]`/`[03]`,
+  playlist `[01/20]`), sem sufixo `(faixa 08 do álbum)`; painel
+  depois de planejar com `Destino` = pasta do plano relativa à
+  base (legada adotada inclusa), `Máx. no catálogo` só com prova
+  `filesize_flac` (misto avisa, MP3/desconhecido omite, Hi-Res
+  nunca promete 24/192), ordem Qualidade pedida → Máx. → Modo →
+  Destino, rótulo único sem `FLAC (FLAC)` e sem `Espaço livre`
+  (aviso de espaço baixo fora do painel; doctor mantém o valor);
+  faixa avulsa sem Modo/Destino igual ao qobuz, mantendo
+  Qualidade pedida (divergência imposta: entregue desconhecida
+  antes de baixar); resumo com item só título, sem contadores
+  extras de estado e qualidade real agrupada com contagens
+  (misto sem ambiguidade, desconhecida própria, nunca o teto).
+  Testes em `tests/unit/test_sonda_fase3_design.py`.
+
 - Sonda fase 2, existente (sem lançamento): sem letra nos
   provedores, capa Apple sem prova/Deezer mantida/não encontrada
   e qualidade abaixo da pedida com fallback viram ``existente

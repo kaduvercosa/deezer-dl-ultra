@@ -142,7 +142,10 @@ def test_sequencial_ramos_ao_vivo_e_um_so_fecho(tmp_path, monkeypatch, capsys):
     # Resumo do núcleo, qualidade mista agrupada, sem [+].
     assert "RESUMO DO ÁLBUM" in saida and "Baixadas" in saida and "1/3" in saida
     assert "Já existentes" in saida and "Falhas" in saida
-    assert "Qualidade entregue: FLAC 24bit/192kHz · FLAC 16bit/44.1kHz" in saida
+    # Agregado misto agrupado com contagens (quebra na caixa de 72).
+    assert "Qualidade entregue: FLAC 24bit/192kHz · 1 faixa · FLAC 16bit/44,1kHz · 1 faixa" in " ".join(
+        saida.replace("│", " ").split()
+    )
     assert "[+]" not in saida
 
 

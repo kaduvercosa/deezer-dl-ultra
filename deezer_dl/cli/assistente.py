@@ -178,7 +178,7 @@ def executar(
             marcar(4)
             _etapa(4, "Qualidade", settings.accent_color)
             for codigo in sorted(QUALITY_NAMES):
-                emitir_linha(f"{codigo}. {QUALITY_NAMES[codigo]}: {QUALITY_LABELS[codigo]}", recuo=2)
+                emitir_linha(f"{codigo}. {QUALITY_LABELS[codigo]}", recuo=2)
             emitir_linha("Qualidade: a mostrada é sempre a real de cada faixa.", recuo=2)
             while True:
                 bruto = perguntar("Qualidade pedida", str(settings.quality)).strip()
@@ -277,7 +277,7 @@ def executar(
                     ("Pasta", settings.directory),
                     (
                         "Qualidade pedida",
-                        f"{QUALITY_NAMES[settings.quality]} ({QUALITY_LABELS[settings.quality]})",
+                        QUALITY_LABELS[settings.quality],
                     ),
                     ("Prévia oficial", "sim" if settings.preview else "não (stream completo é protegido)"),
                     ("Paralelos", str(settings.max_workers)),

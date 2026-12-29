@@ -129,7 +129,16 @@ mergeia com review/thread aberta. Cobertura com piso no
 `pyproject.toml` (`fail_under = 70` na última sincronização) e meta no
 `codecov.yml`: melhorar com teste de verdade, nunca baixar. Modelos em
 `docs/ci-colavel/` byte a byte com `.github/workflows/` têm teste próprio.
-Design de download idêntico ao qobuz: painel header do núcleo,
+Design de download idêntico ao qobuz: terminal/vista únicos
+(`ui.padrao` + `configure` por comando, reset no `main`/testes),
+índice de exibição do núcleo (`[01/03]`, multi `[02.01]`, avulsa
+`[03/12]`/`[03]`, playlist `[01/20]`, sem sufixo no título;
+barra/viva não repetem), painel header do núcleo depois de
+planejar (Destino = pasta do plano relativa à base, `Máx. no
+catálogo` só com prova `filesize_flac`, ordem Qualidade pedida →
+Máx. → Modo → Destino, sem `Espaço livre`; faixa sem Modo/Destino
+mantendo Qualidade pedida -- divergência imposta), resumo item só
+título sem contadores extras e qualidade real agrupada,
 sequencial com barra tqdm desde a largada e ramos ao vivo na
 árvore (`Procurando letras`/`Letras` dentro dela, um só
 `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão

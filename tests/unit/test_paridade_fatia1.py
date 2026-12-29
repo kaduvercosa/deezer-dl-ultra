@@ -236,9 +236,11 @@ def test_ui_layout_log_level_antes_e_depois_do_comando(tmp_path, monkeypatch, ca
 def test_apresentacao_densidade_encolhe_painel():
     from deezer_dl.ui.apresentacao import apresentacao
 
+    # Vista única: mesma instância, densidade configura a largura.
     compacto = apresentacao("", ui_density="compact")
+    assert compacto.largura == 48
     confortavel = apresentacao("", ui_density="comfortable")
-    assert compacto.largura == 48 and confortavel.largura == 72
+    assert confortavel is compacto and confortavel.largura == 72
 
 
 # ------------------------------------------------- hooks/webhook/ntfy

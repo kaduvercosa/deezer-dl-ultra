@@ -98,16 +98,15 @@ def _executar(
         if tipo == "playlist"
         else planejar_album(settings, _Cliente(), faixas)
     )
-    ap = cli._apresentacao(settings)
-    cli._emitir_linhas(
-        ap.painel(
-            "ÁLBUM",
-            pares=[
-                ("ID", "a1"),
-                ("Destino", destino_curto(settings.directory)),
-                ("Modo", "Sequencial" if workers == 1 else f"Paralelo ({workers} workers)"),
-            ],
-        )
+    # Painel real, depois de planejar: Destino é a pasta do plano
+    # relativa à base (qobuz), nunca a raiz com UUID do container.
+    from deezer_dl.api.referencia import Referencia
+
+    cli._emitir_painel(
+        settings,
+        Referencia(tipo=tipo, id="a1"),
+        [("Álbum", "Álbum Teste"), ("Artista", "Artista"), ("Faixas", str(total))],
+        plano,
     )
     args = argparse.Namespace(dry_run=False, atalho=False, no_sentinel=False, no_m3u=False)
     codigo = cli._executar_plano(
@@ -159,8 +158,9 @@ def test_render_album_playlist_sequencial_paralelo(
     assert "reutilizada nas faixas" not in junto
     assert "├─ Capa" not in saida and "└─ Capa" not in saida
     assert "Buscando letra" not in saida and "Aguardando:" not in saida
-    # Destino curto, sem UUID do container.
-    assert "~/Documents/Deezer" in saida
+    # Destino relativo à base (pasta do plano), sem raiz/UUID.
+    assert "DESTINO" in saida and "Álbum Teste" in saida
+    assert "~/Documents" not in saida
     assert "UUID-1234" not in saida
     # Letra com provedor/sincronia na árvore.
     assert "LRCLIB" in saida and "sincronizada" in saida

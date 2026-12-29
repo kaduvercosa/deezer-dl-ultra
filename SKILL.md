@@ -65,9 +65,19 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   cleanup painel/JSON; dry-run nunca apaga, quiet/JSON/Atalho sem
   linha solta. Motor do núcleo usado quando instalado o traz.
 - Design de download idêntico ao qobuz (2026-12-26, sem publicar):
-  painel inicial é o header do núcleo (caixa de 48) em toda rota
-  (`_emitir_painel_conteudo` em `_baixar_ref`; retry tem header
-  próprio; sync/import mantêm painéis próprios); largada
+  painel inicial é o header do núcleo (caixa de 48) em toda rota,
+  emitido depois de planejar (`_resolver_painel` +
+  `_painel_apos_planejar` em `_baixar_ref`, cache reaproveitado;
+  retry tem header próprio; sync/import mantêm painéis próprios):
+  Destino = pasta do plano relativa à base (`destino_relativo`,
+  legada adotada inclusa; `destino_curto` só fora da base), ordem
+  Qualidade pedida (rótulo único `QUALITY_LABELS`) → `Máx. no
+  catálogo` (só com prova `filesize_flac>0`; misto `· nem todas
+  as faixas`, MP3/desconhecido/prévia omite, Hi-Res nunca promete
+  24/192) → Modo → Destino, sem `Espaço livre` (aviso de espaço
+  baixo fora do painel, doctor mantém); faixa avulsa sem
+  Modo/Destino igual ao qobuz, mantendo Qualidade pedida
+  (divergência imposta: entregue desconhecida antes); largada
   `[01/03] Baixando: Título` sem nota de reuso da capa no tail;
   sequencial = barra tqdm em linha própria desde a largada +
   viva da etapa logo abaixo (ex. `[|] Letra: Musixmatch · 6s de
@@ -82,8 +92,23 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `Buscando letra` permanente; existente `Pulando: arquivo (Já
   existe · qualidade)` (+ Estado do existente completado/
   preservado/incompleto), falha `Não concluída`/`Erro:`; resumo
-  `summary_downloads` do núcleo (`RESUMO DO ÁLBUM` etc., itens
-  resumidos, qualidade mista agrupada, sem `[+]`); fallback de
+  `summary_downloads` do núcleo (`RESUMO DO ÁLBUM` etc., item só
+  título com índice de exibição, máx. 5 baixadas e falhas/
+  existentes todas, sem contadores extras de estado, qualidade
+  real agrupada com contagens -- misto sem ambiguidade,
+  desconhecida própria, nunca o teto --, sem `[+]`); índice de
+  exibição via `format_index` do núcleo em largada/ramos/fecho/
+  existente/erro/resumo (álbum `[01/03]`, multi-disco `[02.01]`
+  pelo máximo de discos do plano, faixa avulsa `[03/12]`/`[03]`
+  sem sufixo no título, playlist `[01/20]`; `posicao_lote`
+  continua interno p/ JSON/Atalho/fila; barra/viva aprovadas não
+  repetem índice); terminal/vista únicos (`ui.padrao` +
+  `configure` uma vez por comando, `terminal()`/`apresentacao()`
+  mesma instância, accent/densidade/layout/quiet persistindo
+  painel → árvore → resumo, `reset_terminal` no `main`/testes;
+  `_ramos_resultado`/`_meta_letra_*` recebem o terminal, fecho
+  sequencial/paralelo alimenta a vista do núcleo a partir dos
+  mesmos ramos); fallback de
   capa Apple→Deezer e sem-capa avisam uma vez (`plano.aviso_capa`);
   quiet só existente/erro, JSON sem desenho humano, Atalho sem
   vazar terminal. Não reintroduzir árvore pós-lote ordenada pela
@@ -196,7 +221,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Apple provada > Deezer, sincronizada nunca regride (nem
   `--force` dl/tags/lyrics, que sobrescreve pela config atual sem
   prompt), truncado/prévia/corrompido rebaixa mantendo original
-  em falha, resumo `[03/16] Música - Artista [E]` + estado/motivo.
+  em falha, resumo `[03/16] Música` (só título) + estado/motivo no detalhe.
 - Homônimos: destino reservado por faixa antes do lote (sufixo
   `[ID]` no desempate) e `DEEZER_ID` lido do quadro nativo (TXXX no
   MP3); existente de outro ID nunca é pulado nem retagado.
@@ -400,3 +425,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `deezer_dl/nucleo/arquivos.py` (`apagar_arvore`, symlink
   nunca seguido); teste de varredura em
   `tests/unit/test_rmtree_thread_ashell.py`. Sem publicar.
+- 2026-12-28: sonda fase 3, fatia A (design restante igual ao
+  qobuz, sem publicar): vista única, índice de exibição, painel
+  após planejar com Destino relativo/`Máx. no catálogo` provado
+  e resumo só título/agrupado (ver desenho acima); testes em
+  `tests/unit/test_sonda_fase3_design.py`. Aparelho pendente:
+  Pull no Working Copy, reabrir a-Shell.

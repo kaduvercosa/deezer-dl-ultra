@@ -171,7 +171,7 @@ def test_timeout_nao_fecha_motor_compartilhado(tmp_path):
 
 
 def test_ramo_arquivo_com_metricas_reais(tmp_path):
-    from deezer_dl.cli import _ramos_resultado
+    from deezer_dl.cli import _ramos_resultado, padrao
 
     settings = Settings(directory=str(tmp_path), lyrics=False, embed_art=False, save_cover_file=False)
     plano = PlanoLote(faixas=_faixas(1), pasta=str(tmp_path))
@@ -182,7 +182,7 @@ def test_ramo_arquivo_com_metricas_reais(tmp_path):
         tamanho_bytes=24_100_000,
         tempo_download_s=8.0,
     )
-    ramos = dict(_ramos_resultado(settings, plano, resultado))
+    ramos = dict(_ramos_resultado(padrao, settings, plano, resultado))
     # Ramo Arquivo idêntico ao qobuz: só métricas reais, sem nome do arquivo.
     assert ramos["Arquivo"] == "23,0 MB · 8,0 s · 2,9 MB/s"
     assert "Capa" not in ramos

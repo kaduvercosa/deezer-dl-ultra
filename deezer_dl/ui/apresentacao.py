@@ -4,6 +4,18 @@ Mesma regra dos irmãos: painel de até 72 colunas com conteúdo dentro,
 pares ``Rótulo: valor`` com rótulo em accent e valor/explicação na cor
 padrão, um respiro entre blocos, ``NO_COLOR`` sem ANSI. A implementação
 mora no ultra-core; aqui só ligamos terminal/accent do programa.
+
+Terminal/vista únicos, igual ao ``ui.padrao`` do qobuz: ``padrao`` é a
+única instância de :class:`TerminalUI` e ``_VISTA`` a única
+:class:`Apresentacao` dela. ``configure`` ajusta uma vez por comando
+(accent/densidade/layout/quiet/verbose/largura) e
+``terminal()``/``apresentacao()`` devolvem sempre a mesma instância,
+configurando só o que foi passado explicitamente -- accent, densidade,
+layout e quiet persistem do painel à árvore e ao resumo, sem cada
+chamada remontar um terminal novo e perder o ajuste. Linha solta,
+aviso, prompt e comando usam a mesma vista. ``reset_terminal`` volta
+ao padrão na mesma instância (início de comando e testes: accent de
+um teste/comando nunca vaza para o próximo).
 """
 
 from __future__ import annotations
@@ -21,56 +33,145 @@ from ultra_core.ui.cor import Accent, detectar_cor
 
 from deezer_dl.configuracao.accent import resolver_accent
 
+# Instância padrão única (mesmo nome do qobuz/tidal: ``ui.padrao``).
+padrao = TerminalUI(accent=Accent.de_texto("", cor=detectar_cor(os.environ, sys.argv)))
+_VISTA = Apresentacao(padrao)
 
-def terminal(
-    accent_color: str = "",
-    *,
-    ui_density: str = "auto",
-    layout: str = "auto",
-    quiet: bool = False,
-    verbose: bool = False,
-) -> TerminalUI:
-    definir_accent_atual(accent_color)
-    cor = detectar_cor(os.environ, sys.argv)
-    # Nome de cor básico ("red"/"vermelho") é resolvido para o RGB da
-    # cor e inválido cai na cor padrão com aviso -- nunca degrada em
-    # silêncio nem bloqueia a abertura (configuracao/accent.py).
-    # --ui (densidade) e --layout (seletor) vão ao TerminalUI do
-    # núcleo, igual aos irmãos; valor inválido já foi recusado antes.
-    return TerminalUI(
-        accent=Accent.de_texto(resolver_accent(accent_color), cor=cor),
-        quiet=quiet,
-        verbose=verbose,
-        ui_mode=None if ui_density == "auto" else ui_density,
-        layout_interativo=layout if layout in ("auto", "cartao", "compacto", "tabela") else "auto",
-    )
-
-
-def apresentacao(
-    accent_color: str = "",
-    *,
-    largura: int | None = None,
-    ui_density: str = "auto",
-    layout: str = "auto",
-) -> Apresentacao:
-    # Densidade compacta encolhe o painel (celular/iPad); comfortable
-    # privilegia detalhe no teto de 72. Largura explícita manda.
-    if largura is None and ui_density == "compact":
-        largura = 48
-    elif largura is None and ui_density == "comfortable":
-        largura = 72
-    return Apresentacao(terminal(accent_color, ui_density=ui_density, layout=layout), largura=largura)
-
+# Sentinela de "não passado": ``None`` explícito em ``largura`` volta
+# ao teto do terminal, enquanto omitir preserva o ajuste atual.
+_SEM_VALOR = object()
 
 # Quiet da execução: só avisos/erros (stderr) e saída pedida
 # (JSON/Atalho/completion/config get) falam; painel/resumo/linha
-# informativa calam. Quem liga é a CLI, uma vez por comando.
+# informativa calam. Quem liga é a CLI, uma vez por comando; o mesmo
+# valor mora no ``padrao`` (árvore/resumo do núcleo respeitam).
 _QUIET = False
+
+# Accent da execução atual, para as linhas soltas (status/aviso/erro/
+# prompt) saírem na mesma cor dos painéis sem cada comando repassar a
+# configuração. ``configure``/``terminal()``/``apresentacao()``
+# registram o accent resolvido; sem registro vale o padrão do núcleo.
+_ACCENT_ATUAL = ""
+
+
+def _atualizar_cor() -> None:
+    """Cor segue o ambiente/argv da execução (``NO_COLOR``/``FORCE_COLOR``).
+
+    Era o comportamento da fábrica antiga (detectar a cada chamada):
+    ``--no-color``/ajuda ligam ``NO_COLOR`` no meio do processo e a
+    próxima linha já sai sem ANSI. Accent/densidade/layout/quiet não
+    são tocados aqui -- esses persistem até o próximo ``configure``.
+    """
+    padrao.configure(cor=detectar_cor(os.environ, sys.argv))
+
+
+def configure(
+    accent_color: str | None = None,
+    *,
+    ui_density: str | None = None,
+    layout: str | None = None,
+    quiet: bool | None = None,
+    verbose: bool | None = None,
+    largura: Any = _SEM_VALOR,
+    cor: bool | None = None,
+) -> TerminalUI:
+    """Configura a vista única; só o passado explicitamente muda.
+
+    Nome de cor básico ("red"/"vermelho") é resolvido para o RGB da
+    cor e inválido cai na cor padrão com aviso -- nunca degrada em
+    silêncio nem bloqueia a abertura (configuracao/accent.py).
+    ``--ui`` (densidade) e ``--layout`` (seletor) vão ao TerminalUI do
+    núcleo, igual aos irmãos; valor inválido já foi recusado antes.
+    ``largura`` explícita manda no painel; densidade compacta encolhe
+    (48, celular/iPad), comfortable privilegia detalhe (72) e ``auto``
+    volta ao teto do terminal.
+    """
+    global _ACCENT_ATUAL, _QUIET
+    if accent_color is not None:
+        resolvido = resolver_accent(accent_color)
+        _ACCENT_ATUAL = resolvido
+        padrao.configure(accent=Accent.de_texto(resolvido, cor=detectar_cor(os.environ, sys.argv)))
+    if cor is not None:
+        padrao.configure(cor=cor)
+    else:
+        _atualizar_cor()
+    if ui_density is not None or layout is not None:
+        padrao.configure(
+            ui_mode=None if ui_density is None else (None if ui_density == "auto" else ui_density),
+            layout_interativo=(
+                None
+                if layout is None
+                else (layout if layout in ("auto", "cartao", "compacto", "tabela") else "auto")
+            ),
+        )
+        # configure(ui_mode=None) do núcleo mantém o atual: densidade
+        # ``auto`` explícita precisa voltar ao automático de verdade.
+        if ui_density == "auto":
+            padrao.ui_mode = None
+    if quiet is not None:
+        _QUIET = bool(quiet)
+        padrao.configure(quiet=_QUIET)
+    if verbose is not None:
+        padrao.configure(verbose=verbose)
+    if largura is not _SEM_VALOR:
+        _VISTA._largura = largura
+    elif ui_density is not None:
+        _VISTA._largura = {"compact": 48, "comfortable": 72}.get(ui_density)
+    return padrao
+
+
+def reset_terminal() -> TerminalUI:
+    """Volta a vista única ao padrão, na mesma instância.
+
+    Início de comando (``main``) e testes: accent/densidade/layout/
+    quiet/largura de um comando ou teste nunca vazam para o próximo,
+    sem trocar a identidade que painel/árvore/resumo já seguram.
+    """
+    global _ACCENT_ATUAL, _QUIET
+    _ACCENT_ATUAL = ""
+    _QUIET = False
+    padrao.configure(
+        accent=Accent.de_texto("", cor=detectar_cor(os.environ, sys.argv)),
+        quiet=False,
+        verbose=False,
+        layout_interativo="auto",
+    )
+    padrao.ui_mode = None
+    padrao._pending_status = False
+    padrao._ultima_linha_vazia = False
+    padrao._indice.set("")
+    padrao._vista.set(None)
+    _VISTA._largura = None
+    _atualizar_cor()
+    return padrao
+
+
+def terminal(
+    accent_color: str | None = None,
+    *,
+    ui_density: str | None = None,
+    layout: str | None = None,
+    quiet: bool | None = None,
+    verbose: bool | None = None,
+) -> TerminalUI:
+    """O terminal único (``padrao``), configurando só o explícito."""
+    return configure(accent_color, ui_density=ui_density, layout=layout, quiet=quiet, verbose=verbose)
+
+
+def apresentacao(
+    accent_color: str | None = None,
+    *,
+    largura: Any = _SEM_VALOR,
+    ui_density: str | None = None,
+    layout: str | None = None,
+) -> Apresentacao:
+    """A vista única ligada ao terminal único (mesma instância)."""
+    configure(accent_color, ui_density=ui_density, layout=layout, largura=largura)
+    return _VISTA
 
 
 def definir_quiet(quiet: bool) -> None:
-    global _QUIET
-    _QUIET = bool(quiet)
+    configure(quiet=quiet)
 
 
 def quiet_ativo() -> bool:
@@ -80,22 +181,24 @@ def quiet_ativo() -> bool:
 def emitir(accent_color: str, *blocos: Any) -> None:
     if _QUIET:
         return
+    if accent_color:
+        configure(accent_color)
     texto = juntar_blocos(*blocos)
     if texto:
         print(texto)
 
 
-# Accent da execução atual, para as linhas soltas (status/aviso/erro/
-# prompt) saírem na mesma cor dos painéis sem cada comando repassar a
-# configuração. ``terminal()``/``apresentacao()`` registram o accent
-# resolvido; sem registro vale o padrão do núcleo.
-_ACCENT_ATUAL = ""
-
-
 def definir_accent_atual(accent_color: str) -> None:
-    global _ACCENT_ATUAL
     if accent_color:
-        _ACCENT_ATUAL = resolver_accent(accent_color)
+        configure(accent_color)
+
+
+def _term(accent_color: str | None = None) -> TerminalUI:
+    """Vista única p/ linha/aviso/prompt/comando (accent explícito configura)."""
+    if accent_color is not None:
+        return configure(accent_color)
+    _atualizar_cor()
+    return padrao
 
 
 def largura_terminal() -> int:
@@ -145,7 +248,7 @@ def linha(
     bruto = str(texto or "")
     if not bruto.strip() or "\n" in bruto or "\x1b[" in bruto:
         return bruto
-    term = terminal(_ACCENT_ATUAL if accent_color is None else accent_color)
+    term = _term(accent_color)
     limite = _largura_linha(largura)
     margem = " " * max(0, recuo)
     cabeca, sep, _cauda = bruto.partition(":")
@@ -186,7 +289,7 @@ def aviso(
     bruto = str(texto or "").strip()
     if bruto.startswith("[!] "):
         bruto = bruto[4:].strip()
-    term = terminal(_ACCENT_ATUAL if accent_color is None else accent_color)
+    term = _term(accent_color)
     marcador = "[!]"
     if term.cor_ligada:
         tom = "\x1b[31m" if erro else "\x1b[33m"
@@ -199,7 +302,7 @@ def aviso(
 
 def comando(texto: str, accent_color: str | None = None) -> str:
     """Nome de comando solto (sem ``:``) em accent; resto padrão."""
-    term = terminal(_ACCENT_ATUAL if accent_color is None else accent_color)
+    term = _term(accent_color)
     if not term.cor_ligada:
         return texto
     return f"{term.accent.escape}{texto}{term.c(chr(27) + '[0m')}"
@@ -226,7 +329,7 @@ def prompt(rotulo: str, atual: str = "", accent_color: str | None = None) -> str
     idêntico ao de sempre (``Rótulo [atual]:\\n- ``).
     """
     sufixo = f" [{atual}]" if atual else ""
-    term = terminal(_ACCENT_ATUAL if accent_color is None else accent_color)
+    term = _term(accent_color)
     if not term.cor_ligada:
         return f"{rotulo}{sufixo}:\n- "
     escape = term.accent.escape
@@ -269,3 +372,25 @@ def destino_curto(caminho: str) -> str:
         if comparavel == prefixo or comparavel.startswith(prefixo + "/"):
             return "~" + texto[len(casa) :]
     return texto
+
+
+def destino_relativo(caminho: str, base: str = "") -> str:
+    """Destino do painel igual ao ``destination_label`` do qobuz.
+
+    Pasta do plano relativa à base de download (``Album/Artista -
+    Álbum (2026) [FLAC]``), nunca a raiz sozinha; fora da base (outro
+    drive, pasta legada adotada fora, retry em outra árvore) vale o
+    ``destino_curto`` (container iOS/home viram ``~/...``). Só
+    exibição: o destino real de gravação não muda.
+    """
+    texto = str(caminho or "")
+    if not texto:
+        return texto
+    if base:
+        try:
+            relativo = os.path.relpath(texto, str(base))
+        except ValueError:  # outro drive no Windows
+            relativo = ""
+        if relativo and relativo != "." and not relativo.startswith(".."):
+            return relativo.replace(os.sep, "/")
+    return destino_curto(texto)
