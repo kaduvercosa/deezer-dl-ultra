@@ -2,6 +2,9 @@
 
 ## Em desenvolvimento
 
+- Atualizado o piso para `ultra-core>=0.10.8,<0.11`, já publicado
+  no PyPI; o roteamento/fila Deezer no `udl` está publicado no
+  núcleo desde a 0.10.7.
 - Música já no idioma alvo (padrão ``pt``) não ganha mais a
   tradução da Deezer, nem entra tradução em idioma diferente do
   pedido.
