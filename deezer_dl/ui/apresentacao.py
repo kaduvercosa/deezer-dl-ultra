@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import sys
 import textwrap
 from typing import Any
@@ -31,10 +32,33 @@ from ultra_core.ui import TerminalUI
 from ultra_core.ui.apresentacao import Apresentacao, colorir_rotulo, juntar_blocos, parece_rotulo
 from ultra_core.ui.cor import Accent, detectar_cor
 
+from deezer_dl.configuracao import paths as paths_mod
 from deezer_dl.configuracao.accent import resolver_accent
 
+
+def _detectar_cor_execucao() -> bool:
+    """a-Shell pode não marcar stdout como TTY, embora seja terminal.
+
+    Usa o mesmo reconhecimento iOS da linha viva, sem sobrepor
+    ``NO_COLOR``, ``--no-color`` ou ``TERM=dumb`` (tratados antes
+    pelo detector do ultra-core). Saídas do Atalho continuam em texto
+    puro; arquivos redirecionados também não herdam a exceção do iOS.
+    """
+    if os.environ.get("DEEZER_DL_ATALHO") == "1" or "--atalho" in sys.argv or "--atalho-json" in sys.argv:
+        return False
+    try:
+        saida_regular = stat.S_ISREG(os.fstat(sys.stdout.fileno()).st_mode)
+    except (AttributeError, OSError, ValueError):
+        saida_regular = False
+    return detectar_cor(
+        os.environ,
+        sys.argv,
+        isatty=True if paths_mod.eh_ios() and not saida_regular else None,
+    )
+
+
 # Instância padrão única (mesmo nome do qobuz/tidal: ``ui.padrao``).
-padrao = TerminalUI(accent=Accent.de_texto("", cor=detectar_cor(os.environ, sys.argv)))
+padrao = TerminalUI(accent=Accent.de_texto("", cor=_detectar_cor_execucao()))
 _VISTA = Apresentacao(padrao)
 
 # Sentinela de "não passado": ``None`` explícito em ``largura`` volta
@@ -62,7 +86,7 @@ def _atualizar_cor() -> None:
     próxima linha já sai sem ANSI. Accent/densidade/layout/quiet não
     são tocados aqui -- esses persistem até o próximo ``configure``.
     """
-    padrao.configure(cor=detectar_cor(os.environ, sys.argv))
+    padrao.configure(cor=_detectar_cor_execucao())
 
 
 def configure(
@@ -90,7 +114,7 @@ def configure(
     if accent_color is not None:
         resolvido = resolver_accent(accent_color)
         _ACCENT_ATUAL = resolvido
-        padrao.configure(accent=Accent.de_texto(resolvido, cor=detectar_cor(os.environ, sys.argv)))
+        padrao.configure(accent=Accent.de_texto(resolvido, cor=_detectar_cor_execucao()))
     if cor is not None:
         padrao.configure(cor=cor)
     else:
@@ -131,7 +155,7 @@ def reset_terminal() -> TerminalUI:
     _ACCENT_ATUAL = ""
     _QUIET = False
     padrao.configure(
-        accent=Accent.de_texto("", cor=detectar_cor(os.environ, sys.argv)),
+        accent=Accent.de_texto("", cor=_detectar_cor_execucao()),
         quiet=False,
         verbose=False,
         layout_interativo="auto",
