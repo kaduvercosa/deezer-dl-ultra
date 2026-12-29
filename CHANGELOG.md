@@ -2,9 +2,12 @@
 
 ## Em desenvolvimento
 
-- Tela mais limpa: a linha viva só aparece com demora evidente (no
-  sequencial, a do áudio só se os bytes pararem ou houver nova
-  tentativa). Saiu o ramo ``Procurando letras``; fica a linha
+- Música já no idioma alvo (padrão ``pt``) não ganha mais a
+  tradução da Deezer, nem entra tradução em idioma diferente do
+  pedido.
+- Tela mais limpa: com a barra de progresso o áudio não tem linha
+  viva; as demais só aparecem com demora evidente. Saiu o ramo
+  ``Procurando letras``; fica a linha
   ``Letras:``. A linha viva da capa deixa uma linha em branco depois
   do painel.
 - Corrigido o travamento no a-Shell depois do áudio: a limpeza da

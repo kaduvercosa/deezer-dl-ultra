@@ -1126,6 +1126,8 @@ class _LinhaVivaEtapas:
     # Só a viva da capa, enquanto está colada no painel (antes da
     # primeira largada), pula uma linha.
     respiro_capa: bool = False
+    # Com a barra do tqdm o áudio não tem viva: barra parada já diz.
+    ocultar_audio: bool = False
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
     _ultimo_texto: str = ""
@@ -1249,15 +1251,12 @@ class _LinhaVivaEtapas:
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
                 continue
             limiar = self.LIMIAR_S if self.limiar_s is None else self.limiar_s
-            # Só demora evidente. Retry/espera com causa e timeout
-            # nomeado aparecem na hora; as fases normais da largada,
-            # só após o limiar. No sequencial a barra já mostra o
-            # áudio: a viva dele só volta se os bytes pararem.
+            if self.ocultar_audio and item.etapa == "Áudio":
+                continue
+            # Só demora evidente: retry/espera com causa e timeout
+            # nomeado aparecem na hora; o resto, após o limiar.
             espera = item.motivo not in ("", "resolvendo stream", "conectando")
-            desde = item.inicio_etapa
-            if self.sequencial and item.etapa == "Áudio" and item.ultimo_byte:
-                desde = item.ultimo_byte
-            if not espera and agora >= item.timeout_ate and agora - desde < limiar:
+            if not espera and agora >= item.timeout_ate and agora - item.inicio_etapa < limiar:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -3705,6 +3704,7 @@ async def _executar_plano(
             _desenhar_linha_viva()
 
     linha_viva.ao_repor = _mostrar_viva
+    linha_viva.ocultar_audio = usar_barra
 
     # Estado da árvore por posição: ramos da letra podem chegar
     # antes do fim do áudio (sem pipeline) e esperam o ramo
