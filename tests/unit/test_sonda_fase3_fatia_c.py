@@ -421,3 +421,19 @@ def test_desligado_com_extra_idempotente_e_ligado_converte(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=True)
     assert _tags(caminho)["artist"] == ["Tyler, The Creator", "Extra", "Feat"]
     assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}
+
+
+def test_desligado_nomes_locais_com_fragmento_repetido_nao_perde(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Silva, Ana", "Souza, Ana"],
+        },
+    )
+    faixa = _faixa(creditos={})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Souza, Ana"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

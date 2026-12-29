@@ -578,7 +578,9 @@ def _dedup_casefold(valores: Iterable[str]) -> list[str]:
     return saida
 
 
-def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool, multi: bool) -> list[str]:
+def _tokens_segmento_multi(
+    segmento: str, catalogo: list[str], *, genero: bool, multi: bool
+) -> list[tuple[str, bool]]:
     """Um valor presente vira os valores que ele realmente guarda.
 
     ``;`` já foi quebrado por quem chama. Nome só quebra com prova
@@ -595,10 +597,10 @@ def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool,
     """
     protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
     if segmento.casefold() in protegidos or "," not in segmento:
-        return [segmento]
+        return [(segmento, segmento.casefold() in protegidos)]
     partes = [parte.strip() for parte in segmento.split(",") if parte.strip()]
     if len(partes) < 2:
-        return [segmento]
+        return [(segmento, False)]
     # Remonta as partes casando o nome protegido mais longo em cada
     # posição; parte sem casamento é extra de um pedaço só.
     tokens: list[tuple[str, bool]] = []
@@ -616,11 +618,17 @@ def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool,
             tokens.append((partes[indice], False))
             indice += 1
     if genero or not multi:
-        return [token for token, _provado in tokens]
+        return tokens
     provados = [token for token, provado in tokens if provado]
     if len(provados) == len(tokens) or len(provados) >= 2 or any("," in t for t in provados):
-        return [token for token, _provado in tokens]
-    return [segmento]
+        return tokens
+    return [(segmento, False)]
+
+
+def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool, multi: bool) -> list[str]:
+    return [
+        token for token, _provado in _tokens_segmento_multi(segmento, catalogo, genero=genero, multi=multi)
+    ]
 
 
 def _valores_presentes_multi(
@@ -664,6 +672,44 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
     Catálogo vazio nunca apaga: sem catálogo, só reformata o
     presente (``;`` separa, lista junta quando desligado).
     """
+    if not multi and not genero:
+        # Tag única: fragmento ambíguo não deduplica (``Silva, Ana``
+        # + ``Souza, Ana`` junta inteiro, sem perder o segundo Ana);
+        # só valor provado do catálogo/protegido deduplica e o
+        # faltante do catálogo entra no fim. Idempotente: rejuntar a
+        # tag já juntada devolve o mesmo texto.
+        protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
+        segmentos = [
+            limpo for atual in atuais for segmento in str(atual).split(";") if (limpo := segmento.strip())
+        ]
+        remontados: list[str] = []
+        indice = 0
+        while indice < len(segmentos):
+            casou = 0
+            for fim in range(len(segmentos), indice + 1, -1):
+                if ", ".join(segmentos[indice:fim]).casefold() in protegidos:
+                    casou = fim
+                    break
+            if casou:
+                remontados.append(", ".join(segmentos[indice:casou]))
+                indice = casou
+            else:
+                remontados.append(segmentos[indice])
+                indice += 1
+        saida: list[str] = []
+        provados_vistos: set[str] = set()
+        for segmento in remontados:
+            for token, provado in _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False):
+                if provado:
+                    if token.casefold() in provados_vistos:
+                        continue
+                    provados_vistos.add(token.casefold())
+                saida.append(token)
+        for valor in catalogo:
+            if valor.strip() and valor.strip().casefold() not in provados_vistos:
+                provados_vistos.add(valor.strip().casefold())
+                saida.append(valor.strip())
+        return [", ".join(saida)] if saida else []
     uniao = _dedup_casefold(
         [*_valores_presentes_multi(atuais, catalogo, genero=genero, multi=multi), *catalogo]
     )
