@@ -1508,7 +1508,12 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
         if tags is None:
             return
 
-        campos_lrc = {"LYRICS_SOURCE", "LYRICS_BILINGUAL", "LYRICS_LANG"}
+        campos_lrc = {
+            "LYRICS_SOURCE",
+            "LYRICS_BILINGUAL",
+            "LYRICS_LANG",
+            "LYRICS_TRANSLATION_KIND",
+        }
         alterado = False
         if extensao == ".mp3":
             if limpar_lrc:
@@ -1562,7 +1567,12 @@ def _restaurar_letras_embutidas_temporarias(
         texto = letra_embutida(original)
         if texto.strip():
             valores["LYRICS"] = [texto]
-            for chave in ("LYRICS_SOURCE", "LYRICS_BILINGUAL", "LYRICS_LANG"):
+            for chave in (
+                "LYRICS_SOURCE",
+                "LYRICS_BILINGUAL",
+                "LYRICS_LANG",
+                "LYRICS_TRANSLATION_KIND",
+            ):
                 encontrados = tags.get(chave.lower()) or []
                 if encontrados:
                     valores[chave] = list(encontrados)
@@ -1765,6 +1775,16 @@ def _buscar_e_gravar_uma_vez(
                     restaurar_lrc=limpar_lrc and not textos_atuais.get("lyrics", "").strip(),
                     restaurar_ttml=limpar_ttml and not textos_atuais.get("lyrics_ttml", "").strip(),
                 )
+            if sucesso and isinstance(resultado, dict) and settings.lyrics_location in ("embutida", "ambos"):
+                textos_atuais = _textos_entregues(caminho_tmp)
+                if textos_atuais.get("lyrics", "").strip() or textos_atuais.get("lyrics_ttml", "").strip():
+                    from deezer_dl.tags.escrita import gravar_valores
+
+                    if resultado.get("bilingual"):
+                        tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
+                        gravar_valores(caminho_tmp, {"LYRICS_TRANSLATION_KIND": [tipo]})
+                    else:
+                        gravar_valores(caminho_tmp, {}, removidas=["LYRICS_TRANSLATION_KIND"])
             if (
                 sucesso
                 and exigir_sincronizada
@@ -2333,7 +2353,7 @@ def _corrigir_lang_uslt(caminho: str, idioma: str, bilingue: bool) -> None:
         return
     mudou = False
     for quadro in audio.tags.getall("USLT"):
-        if str(getattr(quadro, "lang", "")) != alvo:
+        if str(getattr(quadro, "desc", "")) != "UNSYNCEDLYRICS" and str(getattr(quadro, "lang", "")) != alvo:
             quadro.lang = alvo
             mudou = True
     if mudou:
@@ -2620,12 +2640,44 @@ def origem_letra_registrada(caminho: str) -> str:
         from deezer_dl.tags import escrita as tags_escrita
 
         origem = tags_escrita.origem_do_comentario(caminho, "letra")
-        if origem:
-            return origem
-
         from deezer_dl.biblioteca.local import _tags, letra_embutida
 
         tags = _tags(caminho)
+        tipo_tag = next(iter(tags.get("lyrics_translation_kind") or []), "").strip().lower()
+        tipo_rotulo = (
+            "automática"
+            if tipo_tag in ("automatica", "automática", "automatic")
+            else "humana"
+            if tipo_tag in ("humana", "human")
+            else ""
+        )
+        if origem:
+            if tipo_rotulo:
+                partes = []
+                for parte in origem.split("; "):
+                    baixo = parte.lower()
+                    bilingue = "+" in parte or any(
+                        marca in baixo for marca in ("bilingue", "bilingual", "tradução", "traducao")
+                    )
+                    tem_tipo = any(
+                        marca in baixo
+                        for marca in (
+                            "tradução humana",
+                            "tradução automática",
+                            "traducao humana",
+                            "traducao automatica",
+                        )
+                    )
+                    if bilingue and not tem_tipo:
+                        prefixo, separador, sufixo = parte.rpartition(" · ")
+                        if separador and ("/" in sufixo or sufixo.lower() in ("embutida", "arquivo")):
+                            parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
+                        else:
+                            parte = f"{parte} · tradução {tipo_rotulo}"
+                    partes.append(parte)
+                origem = "; ".join(partes)
+            return origem
+
         fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
         if not fonte:
             return ""
@@ -2638,9 +2690,8 @@ def origem_letra_registrada(caminho: str) -> str:
             return ""
 
         bilingue = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
-        tipo = next(iter(tags.get("lyrics_translation_kind") or []), "").strip().lower()
         fonte_normalizada = fonte.casefold()
-        automatica = tipo in ("automatica", "automática", "automatic") or any(
+        automatica = tipo_rotulo == "automática" or any(
             marca in fonte_normalizada for marca in ("google", "machine translation", "tradução automática")
         )
         marcas = " · sincronizada"

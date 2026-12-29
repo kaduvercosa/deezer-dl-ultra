@@ -111,19 +111,31 @@ def test_limpeza_mp3_preserva_letra_plana_de_outro_app(tmp_path):
     real = importlib.reload(servico)
     caminho = _arquivo(tmp_path, letra=SYNC_SEM)
     id3 = ID3(caminho)
-    id3.add(USLT(encoding=3, lang="eng", desc="UNSYNCEDLYRICS", text="letra plana"))
+    id3.add(USLT(encoding=3, lang="eng", desc="UNSYNCEDLYRICS", text="plain lyrics"))
+    id3.add(USLT(encoding=3, lang="fra", desc="UNSYNCEDLYRICS", text="paroles"))
     id3.save(caminho)
+
+    assert letra_embutida(caminho) == SYNC_SEM
+    real._corrigir_lang_uslt(caminho, "pt", False)
+    quadros = ID3(caminho).getall("USLT")
+    assert next(q.lang for q in quadros if q.desc != "UNSYNCEDLYRICS") == "por"
+    assert {q.lang for q in quadros if q.desc == "UNSYNCEDLYRICS"} == {"eng", "fra"}
 
     real._limpar_letras_embutidas_temporarias(caminho, limpar_lrc=True, limpar_ttml=False)
     quadros = ID3(caminho).getall("USLT")
-    assert [(q.desc, str(q.text)) for q in quadros] == [("UNSYNCEDLYRICS", "letra plana")]
+    assert {(q.desc, str(q.text)) for q in quadros} == {
+        ("UNSYNCEDLYRICS", "plain lyrics"),
+        ("UNSYNCEDLYRICS", "paroles"),
+    }
 
     escrita.gravar_valores(caminho, {"LYRICS": ["[00:02.00]nova sincronizada"]})
     quadros = ID3(caminho).getall("USLT")
     assert {(q.desc, str(q.text)) for q in quadros} == {
-        ("UNSYNCEDLYRICS", "letra plana"),
+        ("UNSYNCEDLYRICS", "plain lyrics"),
+        ("UNSYNCEDLYRICS", "paroles"),
         ("", "[00:02.00]nova sincronizada"),
     }
+    assert letra_embutida(caminho) == "[00:02.00]nova sincronizada"
 
 
 def test_adapter_letras_temporarias_outros_formatos_e_falha(tmp_path, monkeypatch):
@@ -506,6 +518,62 @@ def test_force_preserva_traducao_com_origem_apenas_nas_tags(tmp_path):
         {"LYRICS_SOURCE": ["LrcRed"], "LYRICS_BILINGUAL": ["1"]},
     )
     assert real.origem_letra_registrada(caminho_sem_letra) == ""
+
+
+def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
+    from deezer_dl.biblioteca.local import _tags
+
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_format="lrc", lyrics_location="embutida")
+    caminho = _arquivo(tmp_path)
+
+    class EngineFake:
+        def fetch_and_inject(self, file_path, *_args, **_kwargs):
+            escrita.gravar_valores(
+                file_path,
+                {
+                    "LYRICS": [LRCRED_BILINGUE],
+                    "LYRICS_SOURCE": ["Deezer"],
+                    "LYRICS_BILINGUAL": ["1"],
+                    "LYRICS_LANG": ["en+pt"],
+                },
+            )
+            return {
+                "success": True,
+                "source": "Deezer",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "automatica",
+                "language": "en+pt",
+            }
+
+    resultado = real._buscar_e_gravar_uma_vez(
+        settings, _faixa(), caminho, engine=EngineFake(), limpar_existente=True
+    )
+    assert resultado["success"]
+    assert _tags(caminho)["lyrics_translation_kind"] == ["automatica"]
+    origem = real.origem_letra_registrada(caminho)
+    assert "Deezer · sincronizada · tradução automática" in origem
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida")[0] == 3
+
+    pasta_comentario = tmp_path / "comentario"
+    pasta_comentario.mkdir()
+    caminho_comentario = _arquivo(
+        pasta_comentario,
+        letra=LRCRED_BILINGUE,
+        letra_origem="Deezer · sincronizada · EN+PT · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho_comentario,
+        {
+            "LYRICS_SOURCE": ["Deezer"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_TRANSLATION_KIND": ["automatica"],
+        },
+    )
+    origem_comentario = real.origem_letra_registrada(caminho_comentario)
+    assert "tradução automática" in origem_comentario
+    assert real.nivel_origem_registrada(origem_comentario, "lrc", "embutida")[0] == 3
 
 
 def test_lrc_apagado_recria_sem_barreira_da_origem(tmp_path):

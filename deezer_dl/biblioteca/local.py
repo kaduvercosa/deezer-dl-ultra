@@ -393,6 +393,25 @@ def letra_embutida(caminho: str, *, incluir_ttml: bool = False) -> str:
     """Letra embutida nas tags nativas (FLAC, MP3 USLT, M4A ©lyr)."""
     from mutagen import File, MutagenError
 
+    if caminho.lower().endswith(".mp3"):
+        try:
+            audio_mp3 = File(caminho, easy=False)
+            frames = audio_mp3.tags.getall("USLT") if audio_mp3 and audio_mp3.tags else []
+            principal = next(
+                (frame for frame in frames if getattr(frame, "desc", "") != "UNSYNCEDLYRICS"),
+                None,
+            )
+            if principal is not None and str(getattr(principal, "text", "") or "").strip():
+                return str(principal.text).strip()
+            plana = next(
+                (frame for frame in frames if getattr(frame, "desc", "") == "UNSYNCEDLYRICS"),
+                None,
+            )
+            if plana is not None and str(getattr(plana, "text", "") or "").strip():
+                return str(plana.text).strip()
+        except (MutagenError, OSError):
+            pass
+
     tags = _tags(caminho)
     simples = _primeira(tags, "lyrics", "unsyncedlyrics")
     if not simples and incluir_ttml:
