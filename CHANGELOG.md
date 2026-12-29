@@ -17,7 +17,10 @@
   `no_*_tag` remove sem reformatar e segunda passada sem diff.
   Representação velha ao lado da canônica (TEXT/TPE3 e TXXX em
   outra caixa no MP3, freeform em outra caixa no M4A) é lida na
-  união e sai ao gravar, sem campo faltante eterno; leitura local
+  união e sai ao gravar -- inclusive duplicada com valor igual --,
+  sem campo faltante eterno e sem apagar nota livre de COMMENT;
+  gênero extra adjacente separa tudo e nome local com fragmento do
+  catálogo (`Smith, John`) não parte (devin); leitura local
   do M4A enxerga o COMPOSER do átomo `©wrt`. Retroativo local
   offline converte os créditos também (Vorbis, TXXX/TEXT/TPE3 no
   MP3, freeform no M4A), split só por `;` sem catálogo. Gravar de

@@ -325,3 +325,99 @@ def test_retag_agrupado_offline_converte_creditos(tmp_path):
     assert tags["composer"] == ["CompA", "CompB"]
     alterados2, _erros2, _g2 = retag_agrupado(str(tmp_path), multi=True)
     assert alterados2 == 0
+
+
+# --- Apontamentos do devin no PR --------------------------------------
+
+
+def test_genero_extra_adjacente_separa_tudo(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "GENRE": ["Funk, Soul, Rock"]},
+    )
+    faixa = _faixa()
+    escrita.completar_tags_faltantes(caminho, faixa, multi=True)
+    assert _tags(caminho)["genre"] == ["Funk", "Soul", "Rock", "Pop"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}
+
+
+def test_nome_local_com_fragmento_do_catalogo_nao_parte(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "PRODUCER": ["Smith, John"]},
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Smith"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=True)
+    assert _tags(caminho)["producer"] == ["Smith, John", "Smith"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}
+
+
+def test_m4a_nota_livre_de_comment_preservada(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "m4a",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "COMMENT": ["Gerenciado"]},
+    )
+    from mutagen.mp4 import MP4
+
+    audio = MP4(caminho)
+    audio.tags["----:com.apple.iTunes:COMMENT"] = ["Edição da coleção pessoal".encode()]
+    audio.save()
+    escrita.atualizar_slot_comentario(caminho, "capa_embutida", "Apple HQ")
+    tags = MP4(caminho).tags
+    assert tags["----:com.apple.iTunes:COMMENT"] == ["Edição da coleção pessoal".encode()]
+    assert "Apple HQ" in tags["\xa9cmt"][0]
+
+
+def test_mp3_representacao_duplicada_igual_limpa(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "mp3",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "LYRICIST": ["LyrA"]},
+    )
+    from mutagen.id3 import TEXT
+    from mutagen.mp3 import MP3 as MutagenMP3
+
+    audio = MutagenMP3(caminho)
+    audio.tags.add(TEXT(encoding=3, text=["LyrA"]))
+    audio.save()
+    faixa = _faixa(creditos={"LYRICIST": ["LyrA"]})
+    assert escrita.tags_faltantes(caminho, faixa, multi=True)["LYRICIST"] == ["LyrA"]
+    escrita.completar_tags_faltantes(caminho, faixa, multi=True)
+    assert not MutagenMP3(caminho).tags.getall("TEXT")
+    assert _tags(caminho)["lyricist"] == ["LyrA"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}
+
+
+def test_m4a_representacao_duplicada_igual_limpa(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "m4a",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "PRODUCER": ["ProdA"]},
+    )
+    from mutagen.mp4 import MP4
+
+    audio = MP4(caminho)
+    audio.tags["----:com.apple.iTunes:producer"] = [b"ProdA"]
+    audio.save()
+    faixa = _faixa(creditos={"PRODUCER": ["ProdA"]})
+    assert escrita.tags_faltantes(caminho, faixa, multi=True)["PRODUCER"] == ["ProdA"]
+    escrita.completar_tags_faltantes(caminho, faixa, multi=True)
+    assert "----:com.apple.iTunes:producer" not in MP4(caminho).tags
+    assert _tags(caminho)["producer"] == ["ProdA"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}
+
+
+def test_desligado_com_extra_idempotente_e_ligado_converte(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "ARTIST": ["Tyler, The Creator, Extra, Feat"]},
+    )
+    faixa = _faixa(artista="Tyler, The Creator", artistas=["Tyler, The Creator", "Feat"])
+    assert "ARTIST" not in escrita.tags_faltantes(caminho, faixa, multi=False)
+    escrita.completar_tags_faltantes(caminho, faixa, multi=True)
+    assert _tags(caminho)["artist"] == ["Tyler, The Creator", "Extra", "Feat"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=True) == {}

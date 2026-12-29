@@ -578,16 +578,20 @@ def _dedup_casefold(valores: Iterable[str]) -> list[str]:
     return saida
 
 
-def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool) -> list[str]:
+def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool, multi: bool) -> list[str]:
     """Um valor presente vira os valores que ele realmente guarda.
 
-    ``;`` já foi quebrado por quem chama. Vírgula só quebra com prova:
-    o segmento é a junção exata (``", ".join``) de valores do catálogo
-    ou contém nome do catálogo/protegido (``Tyler, The Creator``)
-    remontável das partes -- nome com vírgula do catálogo nunca parte
-    ao meio e extra com vírgula sem prova fica intacto como um valor
-    só. Gênero mantém a quebra legada por vírgula (gênero não é nome
-    de pessoa). Sem prova nenhuma, o segmento volta como está.
+    ``;`` já foi quebrado por quem chama. Nome só quebra com prova
+    da lista inteira: o segmento é a junção exata (``", ".join``) de
+    valores do catálogo/protegidos (``Tyler, The Creator, Feat``) --
+    coincidência de um fragmento (``Smith, John`` com ``Smith`` no
+    catálogo) não parte o nome local; nome protegido/com vírgula do
+    catálogo ou dois valores provados também provam a fronteira
+    (``Tyler, The Creator, Extra``). Desligado, a tag única já é o
+    formato certo e a leitura solta só confere a união p/ rejuntar
+    igual (idempotente). Gênero mantém a quebra legada
+    por vírgula em todas as partes (gênero não é nome de pessoa),
+    respeitando gênero do catálogo com vírgula remontável.
     """
     protegidos = {nome.casefold() for nome in (*catalogo, *_NOMES_COM_VIRGULA)}
     if segmento.casefold() in protegidos or "," not in segmento:
@@ -596,8 +600,7 @@ def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool)
     if len(partes) < 2:
         return [segmento]
     # Remonta as partes casando o nome protegido mais longo em cada
-    # posição; parte sem casamento é extra de um pedaço só, e extras
-    # vizinhos voltam a juntar (``Doe, John, Main`` não parte o extra).
+    # posição; parte sem casamento é extra de um pedaço só.
     tokens: list[tuple[str, bool]] = []
     indice = 0
     while indice < len(partes):
@@ -612,20 +615,17 @@ def _quebrar_segmento_multi(segmento: str, catalogo: list[str], *, genero: bool)
         else:
             tokens.append((partes[indice], False))
             indice += 1
-    if not any(provado for _token, provado in tokens):
-        return partes if genero else [segmento]
-    saida: list[str] = []
-    for token, provado in tokens:
-        if provado or not saida or saida[-1] in catalogo:
-            saida.append(token)
-        elif saida[-1].casefold() in protegidos:
-            saida.append(token)
-        else:
-            saida[-1] = f"{saida[-1]}, {token}"
-    return saida
+    if genero or not multi:
+        return [token for token, _provado in tokens]
+    provados = [token for token, provado in tokens if provado]
+    if len(provados) == len(tokens) or len(provados) >= 2 or any("," in t for t in provados):
+        return [token for token, _provado in tokens]
+    return [segmento]
 
 
-def _valores_presentes_multi(atuais: list[str], catalogo: list[str], *, genero: bool) -> list[str]:
+def _valores_presentes_multi(
+    atuais: list[str], catalogo: list[str], *, genero: bool, multi: bool
+) -> list[str]:
     """Valores reais do campo presente: ``;`` sempre separa, vírgula
     só com a prova do catálogo (ver ``_quebrar_segmento_multi``)."""
     valores: list[str] = []
@@ -633,7 +633,7 @@ def _valores_presentes_multi(atuais: list[str], catalogo: list[str], *, genero: 
         for segmento in str(atual).split(";"):
             limpo = segmento.strip()
             if limpo:
-                valores.extend(_quebrar_segmento_multi(limpo, catalogo, genero=genero))
+                valores.extend(_quebrar_segmento_multi(limpo, catalogo, genero=genero, multi=multi))
     # Nome com vírgula partido em tags vizinhas por outro programa
     # (``["Tyler", "The Creator"]``) volta a ser um valor só quando a
     # junção é nome do catálogo/protegido.
@@ -664,7 +664,9 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
     Catálogo vazio nunca apaga: sem catálogo, só reformata o
     presente (``;`` separa, lista junta quando desligado).
     """
-    uniao = _dedup_casefold([*_valores_presentes_multi(atuais, catalogo, genero=genero), *catalogo])
+    uniao = _dedup_casefold(
+        [*_valores_presentes_multi(atuais, catalogo, genero=genero, multi=multi), *catalogo]
+    )
     if not uniao:
         return []
     return uniao if multi else [", ".join(uniao)]
@@ -745,6 +747,55 @@ def _presentes_tags(caminho: str) -> dict[str, list[str]]:
     return presentes
 
 
+def _representacoes_duplicadas(caminho: str) -> set[str]:
+    """Campos multi com mais de uma representação física no arquivo.
+
+    Valor igual na canônica e na velha (``TXXX:LYRICIST`` + ``TEXT``,
+    átomo + freeform, caixa variando) some no dedup da leitura; sem
+    este sinal o diff pareceria vazio e a cópia velha nunca sairia.
+    """
+    duplicadas: set[str] = set()
+    minusculo = caminho.lower()
+    try:
+        if minusculo.endswith(".mp3"):
+            from mutagen.id3 import ID3
+
+            id3 = ID3(caminho)
+            for campo in CAMPOS_MULTI:
+                representacoes = sum(
+                    1
+                    for quadro in id3.getall("TXXX")
+                    if str(getattr(quadro, "desc", "")).upper() == campo and quadro.text
+                )
+                quadro_id = _QUADROS_MULTI_MP3.get(campo)
+                if quadro_id and id3.get(quadro_id) is not None and id3.get(quadro_id).text:
+                    representacoes += 1
+                if representacoes > 1:
+                    duplicadas.add(campo)
+        elif minusculo.endswith((".m4a", ".mp4")):
+            from mutagen.mp4 import MP4
+
+            audio = MP4(caminho)
+            if audio.tags:
+                for campo in CAMPOS_MULTI:
+                    representacoes = 0
+                    atomo = _ATOMOS_MP4.get(campo)
+                    if atomo and audio.tags.get(atomo):
+                        representacoes += 1
+                    representacoes += sum(
+                        1
+                        for chave_atomo in audio.tags.keys()
+                        if str(chave_atomo).startswith("----:")
+                        and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo
+                        and audio.tags[chave_atomo]
+                    )
+                    if representacoes > 1:
+                        duplicadas.add(campo)
+    except Exception:
+        pass
+    return duplicadas
+
+
 def tags_faltantes(
     caminho: str,
     faixa: Faixa,
@@ -818,6 +869,7 @@ def tags_faltantes(
         if not atuais:
             faltantes[chave] = valores
     removidas = set(chaves_removidas(omitir))
+    duplicadas = _representacoes_duplicadas(caminho)
     for campo in CAMPOS_MULTI:
         if campo in removidas:
             continue  # toggle ligado remove; não reformata p/ regravar
@@ -826,7 +878,9 @@ def tags_faltantes(
         if not atuais and not catalogo:
             continue
         uniao = _uniao_multi(atuais, catalogo, multi=multi, genero=campo == "GENRE")
-        if uniao and uniao != atuais:
+        # Duplicada física entra mesmo com valor já canônico: gravar
+        # é o que apaga a representação velha (2ª passada limpa).
+        if uniao and (uniao != atuais or campo in duplicadas):
             faltantes[campo] = uniao
     return faltantes
 
@@ -1093,7 +1147,9 @@ def _gravar_mp4(
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
         if valores:
-            if _apagar_livres(chave) and chave not in mudancas:
+            # Só campo multi perde a representação livre velha; nota
+            # livre de COMMENT/TITLE de outro editor fica intacta.
+            if chave in CAMPOS_MULTI and _apagar_livres(chave) and chave not in mudancas:
                 mudancas.append(chave)
             if list(audio.tags.get(atomo, [])) != valores:
                 audio.tags[atomo] = valores
@@ -1230,7 +1286,7 @@ def _gravar_mp3(
     for chave, classe in simples.items():
         valores = tags.get(chave)
         if valores:
-            if _apagar_txxx(chave) and chave not in mudancas:
+            if chave in CAMPOS_MULTI and _apagar_txxx(chave) and chave not in mudancas:
                 mudancas.append(chave)
             novo = classe(encoding=3, text=valores)
             if str(id3.get(classe.__name__, "")) != str(novo):
