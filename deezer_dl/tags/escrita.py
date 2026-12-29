@@ -735,7 +735,11 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
             # deduplica: a sequência pode admitir créditos separados
             # (``Silva, Ana, Silva, Ana`` guarda o ``Silva`` local).
             # Duplicata só de caixa (``Main, Guest, main``) é o mesmo
-            # crédito e sai, preservando a primeira grafia.
+            # crédito e sai, preservando a primeira grafia — mas só
+            # com o segmento inteiro confirmado: havendo fragmento
+            # ambíguo (``Lima, Costa, LIMA, Ana``), o ``LIMA`` pode
+            # ser parte de crédito local e fica.
+            segmento_confirmado = all(provado or len(tokens) == 1 for _t, provado in tokens)
             vistos_segmento: dict[str, str] = {}
             for token, provado in tokens:
                 completo = provado or len(tokens) == 1
@@ -743,7 +747,16 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                     if token.casefold() in provados_vistos:
                         continue
                     grafia = vistos_segmento.get(token.casefold())
-                    if grafia is not None and grafia != token:
+                    # ``SILVA, Ana`` após ``Silva, Ana`` guarda crédito
+                    # local ``SILVA`` + ``Ana`` acrescentado: parte com
+                    # a mesma grafia denuncia a fronteira fundida.
+                    caixa_toda_diferente = grafia is not None and all(
+                        parte_grafia != parte_token
+                        for parte_grafia, parte_token in zip(
+                            grafia.split(", "), token.split(", "), strict=True
+                        )
+                    )
+                    if segmento_confirmado and caixa_toda_diferente:
                         continue
                     vistos_segmento.setdefault(token.casefold(), token)
                 unidades.append((token, completo))

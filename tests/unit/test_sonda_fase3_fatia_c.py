@@ -613,3 +613,33 @@ def test_desligado_duplicata_so_caixa_na_mesma_tag_sai(tmp_path):
     escrita.completar_tags_faltantes(caminho, faixa, multi=False)
     assert _tags(caminho)["artist"] == ["Main, Guest"]
     assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+
+
+def test_desligado_fragmento_local_caixa_diferente_preservado(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {
+            "TITLE": ["Song"],
+            "DEEZER_ID": ["1"],
+            "PRODUCER": ["Lima, Costa, LIMA, Ana"],
+        },
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Lima", "Costa"]})
+    assert "PRODUCER" not in escrita.tags_faltantes(caminho, faixa, multi=False)
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Lima, Costa, LIMA, Ana"]
+
+
+def test_desligado_local_caixa_diferente_segunda_passada(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "PRODUCER": ["Silva, Ana", "SILVA"]},
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Silva, Ana", "Ana"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, SILVA, Ana"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, SILVA, Ana"]
