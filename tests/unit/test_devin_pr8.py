@@ -389,13 +389,16 @@ def test_devin_lyrics_incremental_respeita_formato_local_e_force(tmp_path, monke
 
 
 def test_devin_logs_padrao_sem_url_assinada_nem_token():
-    niveis = {nome: logging.getLogger(nome).level for nome in ("deezer_dl", "httpx", "httpcore", "urllib3")}
+    nomes_http = ("httpx", "httpcore", "urllib3", "requests", "aiohttp", "hpack", "h2")
+    nomes = ("deezer_dl", *nomes_http, "httpcore.http2", "hpack.hpack")
+    niveis = {nome: logging.getLogger(nome).level for nome in nomes}
+    nivel_raiz = logging.getLogger().level
     try:
         cli._configurar_logging([])
         # INFO padrão é do programa; HTTP de terceiros fica fora.
         assert logging.getLogger("deezer_dl").level == logging.INFO
-        assert logging.getLogger("httpx").level == logging.WARNING
-        assert logging.getLogger("httpcore").level == logging.WARNING
+        for nome in nomes_http:
+            assert logging.getLogger(nome).getEffectiveLevel() >= logging.WARNING
         assert any(
             isinstance(filtro, cli._FiltroRedacaoLog)
             for manipulador in logging.getLogger().handlers
@@ -422,9 +425,15 @@ def test_devin_logs_padrao_sem_url_assinada_nem_token():
         assert "segredo" not in saida and "token-webhook" not in saida
         assert "https://cdn.exemplo/<redacted>" in saida
         assert "https://hooks.exemplo/<redacted>" in saida
+
+        cli._configurar_logging(["--log-level", "DEBUG"])
+        assert logging.getLogger("deezer_dl").level == logging.DEBUG
+        for nome in (*nomes_http, "httpcore.http2", "hpack.hpack"):
+            assert logging.getLogger(nome).getEffectiveLevel() >= logging.WARNING
     finally:
         for nome, nivel in niveis.items():
             logging.getLogger(nome).setLevel(nivel)
+        logging.getLogger().setLevel(nivel_raiz)
 
 
 # -- 10. completo não reaproveita prévia nem MP3 de fallback -------------------
