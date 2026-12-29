@@ -111,6 +111,24 @@ def test_viva_do_audio_no_sequencial_so_quando_os_bytes_param():
     assert "HTTP 429" in viva.texto(agora=126.0, indice_atual=1)  # retry aparece na hora
 
 
+def test_viva_da_capa_colada_no_painel_pula_uma_linha(monkeypatch, capsys):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    monkeypatch.setattr(cli, "_TRANSITORIA_LINHAS", 0)
+    viva = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
+    viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
+    viva.desenhar(agora=101.0)
+    assert "\r\n[" in capsys.readouterr().err  # linha vazia e depois a viva
+    assert cli._TRANSITORIA_LINHAS == 2  # apagar remove as duas
+    viva.apagar()
+    assert capsys.readouterr().err.count("\033[K") == 2
+
+    outra = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
+    outra.registrar(1, "Um", "Letra", agora=100.0)
+    assert not outra.texto(agora=101.0).startswith("\n")
+
+
 def _flac_minimo(bits, taxa):
     """FLAC mínimo com STREAMINFO válido p/ a sonda de qualidade."""
     streaminfo = bytearray(34)

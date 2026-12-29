@@ -758,7 +758,10 @@ def _apagar_bloco_transitorio() -> bool:
 def _escrever_bloco_transitorio(texto: str) -> None:
     """Substitui o bloco transitório pelo texto quebrado, flush."""
     global _TRANSITORIA_LINHAS
-    linhas = _quebrar_viva(texto, _largura_terminal())
+    respiro = texto.startswith("\n")  # linha em branco antes da viva
+    linhas = _quebrar_viva(texto.removeprefix("\n"), _largura_terminal())
+    if respiro and linhas:
+        linhas.insert(0, "")
     with _TRAVA_TERMINAL:
         apagou = _apagar_bloco_transitorio()
         if not linhas:
@@ -1120,6 +1123,9 @@ class _LinhaVivaEtapas:
     # reload do módulo nos testes de tags vazava entre classes).
     limiar_s: float | None = None
     ao_repor: Callable[[], None] | None = None
+    # Só a viva da capa, enquanto está colada no painel (antes da
+    # primeira largada), pula uma linha.
+    respiro_capa: bool = False
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
     _ultimo_texto: str = ""
@@ -1331,7 +1337,8 @@ class _LinhaVivaEtapas:
             faixas_esperando = len({i.indice for i in devidos})
             if faixas_esperando > 1:
                 partes.append(f"{faixas_esperando} esperas")
-            return " · ".join(partes)
+            salto = "\n" if self.respiro_capa and item.etapa == "Capa" else ""
+            return salto + " · ".join(partes)
 
     def postfix(self, indice: int | None, *, agora: float | None = None) -> str:
         """Etapa curta da faixa (compatível; a tela usa ``texto``)."""
@@ -3673,6 +3680,7 @@ async def _executar_plano(
         total,
         sequencial=sequencial,
         accent_escape=ap.terminal.accent.escape if getattr(ap.terminal, "cor_ligada", False) else "",
+        respiro_capa=True,
     )
 
     def _indice_atual_seq() -> int | None:
@@ -3770,6 +3778,7 @@ async def _executar_plano(
             if not iniciou:
                 _respiro()
                 iniciou = True
+                linha_viva.respiro_capa = False
             _limpar_linha_transitoria()
             terminal = ap.terminal
             posicao = indice + 1

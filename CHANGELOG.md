@@ -5,7 +5,8 @@
 - Tela mais limpa: a linha viva só aparece com demora evidente (no
   sequencial, a do áudio só se os bytes pararem ou houver nova
   tentativa). Saiu o ramo ``Procurando letras``; fica a linha
-  ``Letras:``.
+  ``Letras:``. A linha viva da capa deixa uma linha em branco depois
+  do painel.
 - Corrigido o travamento no a-Shell depois do áudio: a limpeza da
   pasta temporária da letra ficava presa em ``os.scandir(fd)``. No
   iOS a limpeza passa a listar por caminho.
