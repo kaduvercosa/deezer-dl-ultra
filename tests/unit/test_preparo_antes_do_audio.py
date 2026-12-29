@@ -102,6 +102,17 @@ def test_com_barra_o_audio_nao_tem_linha_viva():
     assert "Letra" in viva.texto(agora=101.0, indice_atual=1)
 
 
+def test_audio_fica_visivel_se_a_barra_falhar():
+    from deezer_dl import cli
+
+    barra = cli._BarraSequencial(fabrica=lambda **_kw: (_ for _ in ()).throw(RuntimeError("sem tqdm")))
+    barra.iniciar(0)
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=0.0)
+    viva.ocultar_audio = barra.ativa
+    viva.registrar(1, "Um", "Áudio", provedor="Deezer", motivo="HTTP 503", agora=100.0)
+    assert "Áudio" in viva.texto(agora=101.0, indice_atual=1)
+
+
 @pytest.mark.parametrize(
     ("originais", "traducoes", "alvo", "mantem"),
     [

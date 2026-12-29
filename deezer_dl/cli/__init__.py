@@ -1255,7 +1255,9 @@ class _LinhaVivaEtapas:
                 continue
             # Só demora evidente: retry/espera com causa e timeout
             # nomeado aparecem na hora; o resto, após o limiar.
-            espera = item.motivo not in ("", "resolvendo stream", "conectando")
+            espera = item.motivo not in ("", "resolvendo stream") and (
+                item.motivo != "conectando" or item.tentativa > 1
+            )
             if not espera and agora >= item.timeout_ate and agora - item.inicio_etapa < limiar:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
@@ -3698,6 +3700,9 @@ async def _executar_plano(
         """Viva no lugar certo: abaixo da barra ou bloco no fim."""
         if not mostrar_linha_viva:
             return
+        # Só suprime áudio enquanto a barra realmente está ativa.
+        # Se o tqdm falhar ao iniciar, a linha viva é a alternativa.
+        linha_viva.ocultar_audio = usar_barra and barra_sequencial.ativa
         if usar_barra and barra_sequencial.ativa:
             barra_sequencial.definir_etapa(linha_viva.texto(indice_atual=_indice_atual_seq()))
         else:
