@@ -599,3 +599,21 @@ def test_aviso_capa_agrega_fallback_e_reserva_playlist():
         "Deezer sincronizada bilíngue"
     )
     assert _letra_curta("Deezer · sincronizadas · BILINGUAL") == "Deezer sincronizada bilíngue"
+
+
+def test_linha_viva_encerrada_nao_redesenha_tick_tardio(capsys, monkeypatch):
+    # CI Windows 3.10 (main pós-#63): relógio de plano anterior
+    # redesenhou ``Capa: Deezer · 23s`` por cima da tela seguinte.
+    # Apagar é fecho definitivo: desenhar/repor tardios são no-op.
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m", limiar_s=0.0)
+    linha.registrar(1, "Um", "Capa", provedor="Deezer", agora=0.0)
+    linha.desenhar(agora=23.0)
+    assert "Capa:" in capsys.readouterr().err
+    linha.apagar()
+    capsys.readouterr()
+    linha.desenhar(agora=24.0)  # tick tardio do relógio vazado
+    linha.repor()
+    assert capsys.readouterr().err == ""

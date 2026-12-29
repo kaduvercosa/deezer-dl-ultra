@@ -1123,6 +1123,11 @@ class _LinhaVivaEtapas:
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
     _ultimo_texto: str = ""
+    # Encerrada no fecho do plano: relógio/tick tardio de plano
+    # anterior nunca redesenha por cima da tela seguinte (CI
+    # Windows 3.10: ``Capa: Deezer · 23s`` vazou p/ o teste
+    # seguinte). ``marcar_apagada`` é transitório; ``apagar`` é final.
+    _encerrada: bool = False
 
     LIMIAR_S = 5.0  # demora real aparece; espera curta não polui
     TIMEOUT_VISIVEL_S = 3.0
@@ -1343,7 +1348,7 @@ class _LinhaVivaEtapas:
 
     def desenhar(self, *, agora: float | None = None, indice_atual: int | None = None) -> None:
         """Substitui o bloco transitório; sem etapa, ele some."""
-        if _dono_stderr() == "barra":
+        if self._encerrada or _dono_stderr() == "barra":
             return
         texto = self.texto(agora=agora, indice_atual=indice_atual)
         with _TRAVA_TERMINAL:
@@ -1363,7 +1368,7 @@ class _LinhaVivaEtapas:
     def repor(self) -> None:
         """Volta embaixo da permanente se a etapa continua."""
         with _TRAVA_TERMINAL:
-            if self._visivel or not self._itens or self.ao_repor is None:
+            if self._encerrada or self._visivel or not self._itens or self.ao_repor is None:
                 return
             self.ao_repor()
 
@@ -1375,7 +1380,9 @@ class _LinhaVivaEtapas:
             _liberar_dono_stderr("etapa")
 
     def apagar(self) -> None:
+        """Fecho definitivo: some e nenhum tick tardio redesenha."""
         with _TRAVA_TERMINAL:
+            self._encerrada = True
             if self._visivel:
                 self.marcar_apagada()
                 _apagar_bloco_transitorio()
@@ -4193,6 +4200,7 @@ async def _executar_plano(
 
     def _parar_relogio_viva() -> None:
         parar_relogio_viva.set()
+        linha_viva.apagar()  # encerrada: tick tardio não redesenha
         if relogio_viva is not None:
             relogio_viva.join(timeout=2)
 
