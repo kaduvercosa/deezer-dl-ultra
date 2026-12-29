@@ -451,6 +451,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   vence base parcial, base/legada completa mantém fluxo atual,
   `--force` sobrescreve dentro da variante e gate de renomear
   etiqueta (`_pasta_qualidade_real`) segue só q3. Testes em
-  `tests/unit/test_sonda_fase3_fatia_b.py`. Aparelho pendente:
+  `tests/unit/test_sonda_fase3_fatia_b.py` (devin #60: prévia
+  forçada só mira prévia, candidatos por ID em lista p/ MP3 de
+  fallback não esconder FLAC renomeado, nome esperado da
+  repetida protegido na varredura). Aparelho pendente:
   Pull no Working Copy, reabrir a-Shell, repetir álbum já em
   `[FLAC 24／96]` em q2 e faixa renomeada à mão.

@@ -203,13 +203,13 @@ def test_retry_destino_salvo_ocupado_acha_renomeado(tmp_path):
 def test_scan_preguicoso_e_cache_unico(tmp_path, monkeypatch):
     settings, faixas, base, _variante = _album(tmp_path)
     chamadas: list[str] = []
-    original = downloader._existentes_por_id
+    original = downloader.os.walk
 
-    def contando(pasta):
+    def contando(pasta, *args, **kw):
         chamadas.append(pasta)
-        return original(pasta)
+        return original(pasta, *args, **kw)
 
-    monkeypatch.setattr(downloader, "_existentes_por_id", contando)
+    monkeypatch.setattr(downloader.os, "walk", contando)
     # Nome esperado resolve as duas: nenhuma varredura (a-Shell).
     for faixa in faixas:
         _gravar(_esperado(settings, faixa, base), faixa)
@@ -420,3 +420,88 @@ def test_etiqueta_nao_renomeia_fora_do_hires(tmp_path):
     downloader._pasta_qualidade_real(settings, plano, resultados)
     assert plano.pasta == variante
     assert not os.path.exists(base)
+
+
+# --- Devin PR #60 -------------------------------------------------------
+
+
+def test_previa_forcada_nao_apaga_completa_renomeada(tmp_path):
+    # Playlist: prévia e completa moram na mesma pasta; --preview
+    # --force só mira prévia existente, nunca a completa.
+    settings = _settings(tmp_path, preview=True)
+    pasta = tmp_path / "Mix"
+    completa = _gravar(pasta / "meu nome.mp3", _faixa("1", "Um", 1))
+    plano = PlanoLote(faixas=[_faixa("1", "Um", 1)], pasta=str(pasta), tipo_destino="playlist", forcar=True)
+    destino = downloader.reservar_destinos(settings, plano)[0]
+    assert destino != completa
+    assert destino == str(pasta / "01. Um.mp3")
+    assert not os.path.exists(destino)
+    assert os.path.isfile(completa)
+    # Completa no nome esperado também não é alvo: sufixo novo.
+    esperada = _gravar(pasta / "01. Um.mp3", _faixa("1", "Um", 1))
+    plano2 = PlanoLote(faixas=[_faixa("1", "Um", 1)], pasta=str(pasta), tipo_destino="playlist", forcar=True)
+    destino2 = downloader.reservar_destinos(settings, plano2)[0]
+    assert destino2 == str(pasta / "01. Um [1].mp3")
+    assert os.path.isfile(esperada)
+    # Prévia renomeada é o alvo legítimo do --force.
+    previa = _gravar(pasta / "previa minha.mp3", _faixa("2", "Dois", 2), "MP3 prévia 30s · 128 kbps")
+    plano3 = PlanoLote(
+        faixas=[_faixa("2", "Dois", 2)], pasta=str(pasta), tipo_destino="playlist", forcar=True
+    )
+    assert downloader.reservar_destinos(settings, plano3)[0] == previa
+
+
+def test_ajuste_extensao_previa_nao_aponta_completa(tmp_path):
+    settings = _settings(tmp_path, preview=True)
+    pasta = tmp_path / "Mix"
+    completa = _gravar(pasta / "renomeada.mp3", _faixa("1", "Um", 1))
+    destino = downloader._ajustar_extensao(
+        str(pasta / "renomeada.flac"), ".mp3", str(pasta), settings, _faixa("1", "Um", 1)
+    )
+    assert destino != completa
+    assert os.path.isfile(completa)
+
+
+def test_mp3_fallback_nao_esconde_flac_renomeado(tmp_path):
+    settings, faixas, base, _variante = _album(tmp_path, _settings(tmp_path, allow_quality_fallback=False))
+    _gravar(_esperado(settings, faixas[0], base), faixas[0])
+    flac = _gravar(Path(base) / "renomeada.flac", faixas[0], "FLAC 16bit/44,1kHz")
+    plano = PlanoLote(faixas=[faixas[0]], pasta=base, album_completo=False)
+    assert downloader.reservar_destinos(settings, plano)[0] == flac
+
+
+def test_variante_completa_mp3_fallback_e_flac_renomeado(tmp_path):
+    settings, faixas, base, variante = _album(tmp_path, _settings(tmp_path, allow_quality_fallback=False))
+    flacs = []
+    for faixa in faixas:
+        _gravar(_esperado(settings, faixa, variante), faixa)
+        flacs.append(_gravar(Path(variante) / f"renomeada {faixa.id}.flac", faixa, "FLAC 24bit/96kHz"))
+    plano = PlanoLote(faixas=faixas, pasta=base, album_completo=True)
+    destinos = downloader.reservar_destinos(settings, plano)
+    assert destinos == {0: flacs[0], 1: flacs[1]}
+    assert plano.pasta == variante
+
+
+def test_repetida_faltante_nao_toma_arquivo_da_outra(tmp_path):
+    settings = _settings(tmp_path)
+    pasta = tmp_path / "Mix"
+    segunda = _gravar(pasta / "02. Um.mp3", _faixa("1", "Um", 2))
+    faixas = [_faixa("1", "Um", 1), _faixa("1", "Um", 2)]
+    plano = PlanoLote(
+        faixas=faixas,
+        pasta=str(pasta),
+        tipo_destino="playlist",
+        ordem_completa=True,
+        colecao_completa=list(faixas),
+    )
+    destinos = downloader.reservar_destinos(settings, plano)
+    assert destinos[0] == str(pasta / "01. Um.flac")
+    assert not os.path.exists(destinos[0])
+    assert destinos[1] == segunda
+    # Entrega da 1ª em MP3 (fallback): M3U com caminhos distintos.
+    entregue = _gravar(pasta / "01. Um.mp3", faixas[0])
+    resultados = [
+        ResultadoItem(faixa=faixas[0], caminho=entregue, posicao_lote=1),
+        ResultadoItem(faixa=faixas[1], caminho=segunda, posicao_lote=2),
+    ]
+    assert downloader.nomes_m3u_colecao(settings, plano, resultados) == ["01. Um.mp3", "02. Um.mp3"]

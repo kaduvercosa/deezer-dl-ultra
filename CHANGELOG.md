@@ -23,7 +23,12 @@
   sem misturar, variante completa vence base parcial, base
   completa mantém o fluxo atual, `--force` sobrescreve dentro
   da variante e renomear etiqueta pela qualidade real segue só
-  Hi-Res. Testes em `tests/unit/test_sonda_fase3_fatia_b.py`.
+  Hi-Res. Prévia forçada só mira prévia existente (nunca apaga
+  a completa renomeada/esperada, ajuste de extensão incluso),
+  candidatos por ID em lista (MP3 de fallback não esconde o
+  FLAC renomeado com `--no-fallback`) e ocorrência faltante de
+  repetida não toma o arquivo da outra (M3U sem caminho
+  repetido). Testes em `tests/unit/test_sonda_fase3_fatia_b.py`.
 
 - Sonda fase 3, fatia A -- design restante igual ao qobuz (sem
   lançamento): terminal/vista únicos (`padrao` + `configure` uma

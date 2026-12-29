@@ -585,6 +585,20 @@ def _reutilizavel(settings: Settings, caminho: str) -> bool:
     return posto >= min(settings.quality, 2)
 
 
+def _reutilizavel_pedido(settings: Settings, caminho: str, *, forcar: bool = False) -> bool:
+    """``_reutilizavel`` com o alvo do ``--force``.
+
+    Com ``--force``, existente da mesma faixa é o alvo a
+    sobrescrever -- exceto prévia forçada: só prévia existente é
+    alvo, faixa completa (esperada ou renomeada, ex.: playlist,
+    onde prévia e completa moram na mesma pasta) nunca é apagada
+    por 30 segundos (devin PR #60).
+    """
+    if forcar:
+        return _arquivo_preview(caminho) if settings.preview else True
+    return _reutilizavel(settings, caminho)
+
+
 def _qualidade_plano(settings: Settings) -> str:
     # Qualidade real conhecida antes de baixar só a da prévia; o tier
     # pedido nunca é apresentado como qualidade entregue.
@@ -996,19 +1010,23 @@ def _existente_etiquetado(
     subpasta: str,
     usados: set[str],
     variantes: list[str],
+    reutilizavel: Callable[[str], bool] | None = None,
 ) -> str:
     """Arquivo desta faixa já entregue numa pasta etiquetada, ou ``""``.
 
     Identidade inequívoca: só vale com DEEZER_ID da tag igual ao da
     faixa (homônimo sem ID ou de outra faixa nunca é reconhecido).
     """
+    if reutilizavel is None:
+
+        def reutilizavel(caminho: str) -> bool:
+            return _reutilizavel(settings, caminho)
+
     nome = nome_arquivo(settings, faixa)
     for variante in variantes:
         pasta = os.path.join(variante, subpasta) if subpasta else variante
         for candidato_nome in (nome, f"{nome} [{faixa.id}]"):
-            achado = _existente(
-                pasta, candidato_nome, faixa.id, reutilizavel=lambda c: _reutilizavel(settings, c)
-            )
+            achado = _existente(pasta, candidato_nome, faixa.id, reutilizavel=reutilizavel)
             if achado and id_da_tag(achado) == faixa.id and _chave_caminho(achado) not in usados:
                 return achado
     return ""
@@ -1049,8 +1067,9 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
 
     def reutilizavel(caminho: str) -> bool:
         # --force: existente da mesma faixa é o alvo a sobrescrever
-        # (identidade por DEEZER_ID continua conferida à parte).
-        return True if plano.forcar else _reutilizavel(settings, caminho)
+        # (identidade por DEEZER_ID conferida à parte); prévia
+        # forçada só mira prévia, nunca a faixa completa.
+        return _reutilizavel_pedido(settings, caminho, forcar=plano.forcar)
 
     def subpasta_disco_de(faixa: Faixa) -> str:
         if (faixa.total_discos or 1) > 1 and not settings.multiple_disc_one_dir:
@@ -1063,26 +1082,94 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     # Varredura por DEEZER_ID com cache preguiçoso por pasta: só
     # varre quando o nome esperado não resolveu (a-Shell), e a
     # mesma varredura serve pasta do plano, variantes e legadas.
-    ids_cache: dict[str, dict[str, str]] = {}
+    # Lista de candidatos por ID (não o caminho único de
+    # _existentes_por_id, cujo contrato M3U/retag fica): MP3 de
+    # fallback e FLAC renomeado do mesmo ID coexistem, e rejeitar
+    # o primeiro por --no-fallback não pode esconder o segundo
+    # (devin PR #60). Ordem: completa antes de prévia, extensão
+    # pedida primeiro, depois caminho.
+    ids_cache: dict[str, dict[str, list[str]]] = {}
+    ordem_ext = (ext,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != ext)
 
-    def ids_da_pasta(pasta: str) -> dict[str, str]:
+    def ids_da_pasta(pasta: str) -> dict[str, list[str]]:
         if pasta not in ids_cache:
+            candidatos: dict[str, list[tuple[bool, int, str]]] = {}
+            if os.path.isdir(pasta):
+                for raiz, subpastas, arquivos in os.walk(pasta):
+                    if os.path.abspath(raiz) != os.path.abspath(pasta):
+                        subpastas[:] = []  # um nível (disco) basta
+                    for nome in sorted(arquivos):
+                        if not nome.lower().endswith(_EXTENSOES_CONHECIDAS):
+                            continue
+                        caminho = os.path.join(raiz, nome)
+                        faixa_id = id_da_tag(caminho)
+                        if not faixa_id:
+                            continue
+                        extensao = os.path.splitext(nome)[1].lower()
+                        candidatos.setdefault(faixa_id, []).append(
+                            (
+                                _arquivo_preview(caminho),
+                                ordem_ext.index(extensao) if extensao in ordem_ext else len(ordem_ext),
+                                caminho,
+                            )
+                        )
             ids_cache[pasta] = {
-                faixa_id: os.path.join(pasta, relativo)
-                for faixa_id, relativo in _existentes_por_id(pasta).items()
+                faixa_id: [caminho for _previa, _ordem, caminho in sorted(lista)]
+                for faixa_id, lista in candidatos.items()
             }
         return ids_cache[pasta]
 
+    # Nome esperado existente de cada ocorrência de ID repetido
+    # (lote + coleção completa) é protegido: ocorrência faltante
+    # não toma o arquivo da repetida na varredura, senão o ajuste
+    # de extensão do fallback aponta as duas p/ o mesmo arquivo
+    # e o M3U repete o caminho (devin PR #60). Sem ID repetido,
+    # nada é calculado (custo no a-Shell).
+    protegidos_cache: dict[str, set[str]] | None = None
+
+    def protegidos_por_id() -> dict[str, set[str]]:
+        nonlocal protegidos_cache
+        if protegidos_cache is None:
+            protegidos_cache = {}
+            # Lote e coleção trazem a mesma ocorrência: dedupe por
+            # (ID, número, disco) p/ repetida ser só ocorrência real.
+            vistas: set[tuple[str, int, int]] = set()
+            todas: list[Faixa] = []
+            for faixa in [*plano.faixas, *plano.colecao_completa]:
+                chave = (faixa.id, faixa.numero or 0, faixa.disco or 1)
+                if chave not in vistas:
+                    vistas.add(chave)
+                    todas.append(faixa)
+            contagem: dict[str, int] = {}
+            for faixa in todas:
+                contagem[faixa.id] = contagem.get(faixa.id, 0) + 1
+            repetidos = {faixa_id for faixa_id, total in contagem.items() if total > 1}
+            for faixa in todas:
+                if faixa.id not in repetidos:
+                    continue
+                subpasta = subpasta_disco_de(faixa)
+                pasta = os.path.join(plano.pasta, subpasta) if subpasta else plano.pasta
+                nome = nome_arquivo(settings, faixa)
+                for candidato in (nome, f"{nome} [{faixa.id}]"):
+                    for extensao in _EXTENSOES_CONHECIDAS:
+                        caminho = os.path.join(pasta, candidato + extensao)
+                        if os.path.isfile(caminho):
+                            protegidos_cache.setdefault(faixa.id, set()).add(_chave_caminho(caminho))
+        return protegidos_cache
+
     def achado_por_id(pasta: str, faixa: Faixa, ocupados: set[str]) -> str:
         """Renomeado à mão com o DEEZER_ID desta faixa, ou ``""``."""
-        achado = ids_da_pasta(pasta).get(faixa.id, "")
-        if (
-            achado
-            and os.path.isfile(achado)
-            and reutilizavel(achado)
-            and _chave_caminho(achado) not in ocupados
-        ):
-            return achado
+        nome = nome_arquivo(settings, faixa)
+        proprios = {nome, f"{nome} [{faixa.id}]"}
+        protegidos = protegidos_por_id().get(faixa.id, set())
+        for achado in ids_da_pasta(pasta).get(faixa.id, []):
+            if (
+                _chave_caminho(achado) in protegidos
+                and os.path.splitext(os.path.basename(achado))[0] not in proprios
+            ):
+                continue  # é o nome esperado de outra ocorrência
+            if os.path.isfile(achado) and reutilizavel(achado) and _chave_caminho(achado) not in ocupados:
+                return achado
         return ""
 
     def esperado_na_raiz(raiz: str, faixa: Faixa, ocupados: set[str], *, exigir_id: bool) -> str:
@@ -1261,7 +1348,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                     settings, plano.pasta, faixa, excluir_preview=not settings.preview
                 )
             destino = _existente_etiquetado(
-                settings, faixa, subpasta_disco, usados, variantes_cache[chave_album]
+                settings, faixa, subpasta_disco, usados, variantes_cache[chave_album], reutilizavel
             )
             if not destino and variantes_cache[chave_album]:
                 # Nome esperado não achou: varre a variante por
@@ -1302,7 +1389,9 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             )
             legadas_vistas.extend(x for x in legadas if x not in legadas_vistas)
             if legadas:
-                destino = _existente_etiquetado(settings, faixa, subpasta_disco, usados, legadas)
+                destino = _existente_etiquetado(
+                    settings, faixa, subpasta_disco, usados, legadas, reutilizavel
+                )
             if not destino and legadas:
                 for legada in legadas:
                     destino = achado_por_id(legada, faixa, usados)
@@ -1411,8 +1500,13 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
     if atual.lower() == extensao.lower():
         return destino
     candidato = base + extensao
+    # Prévia nunca grava por cima da faixa completa no ajuste de
+    # extensão (devin PR #60): completo existente bloqueia o
+    # candidato e o destino livre só aceita prévia como alvo.
     if os.path.isfile(candidato) and (
-        id_da_tag(candidato) not in ("", faixa.id) or not _reutilizavel(settings, candidato)
+        id_da_tag(candidato) not in ("", faixa.id)
+        or not _reutilizavel(settings, candidato)
+        or (settings.preview and not _arquivo_preview(candidato))
     ):
         return _destino_livre(
             pasta,
@@ -1420,7 +1514,7 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
             faixa.id,
             set(),
             extensao=extensao,
-            reutilizavel=lambda c: _reutilizavel(settings, c),
+            reutilizavel=lambda c: _arquivo_preview(c) if settings.preview else _reutilizavel(settings, c),
         )
     return candidato
 
@@ -2229,7 +2323,7 @@ def baixar_faixa(
                 faixa.id,
                 set(),
                 extensao=ext_padrao,
-                reutilizavel=lambda c: _reutilizavel(settings, c),
+                reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
@@ -2244,7 +2338,7 @@ def baixar_faixa(
             faixa.id,
             set(),
             extensao=ext_padrao,
-            reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
+            reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
         )
         if os.path.isfile(destino) and (forcar or _reutilizavel(settings, destino)):
             resultado_existente = _existente(destino)
@@ -2814,7 +2908,7 @@ async def baixar_faixa_async(
                 faixa.id,
                 set(),
                 extensao=ext_padrao,
-                reutilizavel=lambda c: _reutilizavel(settings, c),
+                reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and (await rodar("scan", id_da_tag, destino)) in ("", faixa.id):
@@ -2831,7 +2925,7 @@ async def baixar_faixa_async(
             faixa.id,
             set(),
             extensao=ext_padrao,
-            reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
+            reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
         )
         if os.path.isfile(destino) and (forcar or await rodar("scan", _reutilizavel, settings, destino)):
             resultado_existente = await rodar("escrita", _existente, destino)
