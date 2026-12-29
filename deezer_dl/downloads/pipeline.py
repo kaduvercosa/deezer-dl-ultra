@@ -152,6 +152,9 @@ class PipelineHandoff:
         self._event = asyncio.Event()
         self._rede_held = False
         self._post_held = False
+        # Faixa que sinalizou throttle (mesmo recuperando) não é
+        # sucesso limpo: não conta p/ subir o limite (devin PR #72).
+        self._throttle = False
 
     def segurar_rede(self) -> None:
         self._rede_held = True
@@ -161,7 +164,7 @@ class PipelineHandoff:
         if self._event.is_set():
             return
         self._event.set()
-        if self._limiter is not None:
+        if self._limiter is not None and not self._throttle:
             self._limiter.on_success()
         if self._rede_held:
             self._rede_held = False
@@ -170,6 +173,7 @@ class PipelineHandoff:
         self._post_held = True
 
     def report_throttle(self, reason: str = "falha no download") -> None:
+        self._throttle = True
         if self._limiter is not None:
             self._limiter.on_throttle(reason)
 

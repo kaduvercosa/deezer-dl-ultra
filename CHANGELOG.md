@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Adaptativo aprende com retentativa recuperada e delay não segura
+  vaga (devin PR #64): 429/stall (``sem_dados``)/timeout de cada
+  tentativa que falha cortam o limite AIMD na hora, mesmo quando a
+  retentativa recupera; falha definitiva também. A pausa adicional
+  do ``--delay`` acontece sem vaga de rede e a largada reconfirma o
+  limite vigente, então corte durante a pausa vale p/ quem ainda
+  não largou. Tracklist de álbum com blacklist lista o álbum
+  inteiro do catálogo (devin PR #68): o plano baixa só o
+  subconjunto, os créditos listam todas as faixas.
+
 - Compatibilidade com ultra-core 0.10.8: as prioridades de letras
   permanecem sob a política do Deezer, os campos não substituídos
   ficam preservados e a limpeza da lixeira mantém limite e revalidação

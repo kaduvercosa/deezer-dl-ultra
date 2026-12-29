@@ -126,8 +126,14 @@ class ProgressoTransferencia:
     eta_s: float | None
     tentativa: int
     total_tentativas: int
-    estado: str = "baixando"  # baixando | aguardando | concluido
+    estado: str = "baixando"  # baixando | aguardando | concluido | falhou
     motivo: str = ""  # conciso, sem URL (ex.: "HTTP 429")
+    # Sinal estruturado da tentativa que acabou de falhar (categoria
+    # estável: limite/sem_dados/sem_resposta/...), p/ o limitador
+    # adaptativo aprender mesmo quando a retentativa recupera --
+    # sem depender do texto do motivo. Vazio = sem falha agora.
+    falha: str = ""
+    status_http: int | None = None
 
     @property
     def fracao(self) -> float | None:
@@ -284,7 +290,15 @@ def baixar_url_controlado(
         t1, b1 = janela[-1]
         return (b1 - b0) / (t1 - t0) if t1 > t0 else 0.0
 
-    def emitir(tentativa: int, estado: str = "baixando", motivo: str = "", *, forcar: bool = False) -> None:
+    def emitir(
+        tentativa: int,
+        estado: str = "baixando",
+        motivo: str = "",
+        *,
+        forcar: bool = False,
+        falha: str = "",
+        status_http: int | None = None,
+    ) -> None:
         nonlocal ultimo_progresso
         if progresso is None:
             return
@@ -305,6 +319,8 @@ def baixar_url_controlado(
                     total_tentativas=tentativas_max,
                     estado=estado,
                     motivo=motivo,
+                    falha=falha,
+                    status_http=status_http,
                 )
             )
         except Exception:
@@ -421,6 +437,17 @@ def baixar_url_controlado(
         except _FalhaTentativa as falha:
             ultima_falha = falha
             if not falha.retentavel or tentativa >= tentativas_max:
+                # Falha definitiva também é sinal imediato (estado
+                # ``falhou``): quem orquestra corta o adaptativo sem
+                # esperar a exceção subir a pilha inteira.
+                emitir(
+                    tentativa,
+                    "falhou",
+                    falha.motivo,
+                    forcar=True,
+                    falha=falha.categoria,
+                    status_http=falha.status,
+                )
                 raise ErroTransferencia(
                     _mensagem_final(falha, tentativa, len(buffer), total),
                     categoria=falha.categoria,
@@ -439,6 +466,8 @@ def baixar_url_controlado(
                 "aguardando",
                 f"{falha.motivo} · nova tentativa em {espera:.0f}s",
                 forcar=True,
+                falha=falha.categoria,
+                status_http=falha.status,
             )
             dormir_controlado(espera, tentativa)
             continue
@@ -751,7 +780,15 @@ async def baixar_url_controlado_async(
         t1, b1 = janela[-1]
         return (b1 - b0) / (t1 - t0) if t1 > t0 else 0.0
 
-    def emitir(tentativa: int, estado: str = "baixando", motivo: str = "", *, forcar: bool = False) -> None:
+    def emitir(
+        tentativa: int,
+        estado: str = "baixando",
+        motivo: str = "",
+        *,
+        forcar: bool = False,
+        falha: str = "",
+        status_http: int | None = None,
+    ) -> None:
         nonlocal ultimo_progresso
         if progresso is None:
             return
@@ -772,6 +809,8 @@ async def baixar_url_controlado_async(
                     total_tentativas=tentativas_max,
                     estado=estado,
                     motivo=motivo,
+                    falha=falha,
+                    status_http=status_http,
                 )
             )
         except Exception:
@@ -890,6 +929,17 @@ async def baixar_url_controlado_async(
         except _FalhaTentativa as falha:
             ultima_falha = falha
             if not falha.retentavel or tentativa >= tentativas_max:
+                # Falha definitiva também é sinal imediato (estado
+                # ``falhou``): quem orquestra corta o adaptativo sem
+                # esperar a exceção subir a pilha inteira.
+                emitir(
+                    tentativa,
+                    "falhou",
+                    falha.motivo,
+                    forcar=True,
+                    falha=falha.categoria,
+                    status_http=falha.status,
+                )
                 raise ErroTransferencia(
                     _mensagem_final(falha, tentativa, len(buffer), total),
                     categoria=falha.categoria,
@@ -908,6 +958,8 @@ async def baixar_url_controlado_async(
                 "aguardando",
                 f"{falha.motivo} · nova tentativa em {espera:.0f}s",
                 forcar=True,
+                falha=falha.categoria,
+                status_http=falha.status,
             )
             await dormir_controlado(espera, tentativa)
             continue
