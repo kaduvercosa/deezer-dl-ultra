@@ -803,7 +803,6 @@ def _destino_livre(
     *,
     extensao: str = ".mp3",
     reutilizavel: Callable[[str], bool] | None = None,
-    alvo_escrita: bool = False,
 ) -> str:
     """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
 
@@ -819,13 +818,9 @@ def _destino_livre(
 
     # Pedido MP3/prévia nunca reserva FLAC completo p/ sobrescrever;
     # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
-    ordem_ext: tuple[str, ...]
-    if extensao == ".mp3" and alvo_escrita:
-        ordem_ext = (".mp3",)
-    elif extensao == ".mp3":
-        ordem_ext = _EXTENSOES_CONHECIDAS  # reutiliza FLAC íntegro
-    else:
-        ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    # Extensão pedida primeiro (MP3 íntegro vence FLAC truncado
+    # homônimo; FLAC pedido vence MP3), demais como reutilização.
+    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
     existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
     if existente and _chave_caminho(existente) not in usados:
         return existente
@@ -1068,7 +1063,6 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 usados,
                 extensao=ext,
                 reutilizavel=reutilizavel,
-                alvo_escrita=bool(plano.forcar),
             )
             antigos = {os.path.basename(destino), os.path.relpath(destino, plano.pasta)}
             plano.m3u_ordem = [
@@ -1141,7 +1135,6 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                     usados,
                     extensao=ext,
                     reutilizavel=reutilizavel,
-                    alvo_escrita=bool(plano.forcar),
                 )
         if not destino and plano.tipo_destino == "album":
             # Entrega antiga em pasta com () de ano vazio é a mesma
@@ -1172,7 +1165,6 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 usados,
                 extensao=ext,
                 reutilizavel=reutilizavel,
-                alvo_escrita=bool(plano.forcar),
             )
         plano.destinos[indice] = destino
         usados.add(_chave_caminho(destino))
@@ -2094,7 +2086,6 @@ def baixar_faixa(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel(settings, c),
-                alvo_escrita=bool(forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
@@ -2110,7 +2101,6 @@ def baixar_faixa(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
-            alvo_escrita=bool(forcar),
         )
         if os.path.isfile(destino) and (forcar or _reutilizavel(settings, destino)):
             resultado_existente = _existente(destino)
@@ -2156,6 +2146,9 @@ def baixar_faixa(
             raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
         qualidade_real = QUALIDADE_PREVIEW
         extensao = ".mp3"
+        # Reparo de existente FLAC truncado: prévia MP3 nunca
+        # grava no caminho .flac (devin PR #58).
+        destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         codec = "MP3"
         letra = ""
     elif getattr(cliente, "tem_arl", False):
@@ -2678,7 +2671,6 @@ async def baixar_faixa_async(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel(settings, c),
-                alvo_escrita=bool(forcar),
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and (await rodar("scan", id_da_tag, destino)) in ("", faixa.id):
@@ -2696,7 +2688,6 @@ async def baixar_faixa_async(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: True if forcar else _reutilizavel(settings, c),
-            alvo_escrita=bool(forcar),
         )
         if os.path.isfile(destino) and (forcar or await rodar("scan", _reutilizavel, settings, destino)):
             resultado_existente = await rodar("escrita", _existente, destino)
@@ -2743,6 +2734,9 @@ async def baixar_faixa_async(
             raise DownloadError(f"{faixa.titulo or faixa.id}: prévia vazia")
         qualidade_real = QUALIDADE_PREVIEW
         extensao = ".mp3"
+        # Reparo de existente FLAC truncado: prévia MP3 nunca
+        # grava no caminho .flac (devin PR #58).
+        destino = _ajustar_extensao(destino, extensao, pasta, settings, faixa)
         codec = "MP3"
         letra = ""
     elif getattr(cliente, "tem_arl", False):
