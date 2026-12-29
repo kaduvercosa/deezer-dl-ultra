@@ -512,7 +512,11 @@ def _existente(
                 if not os.path.isfile(caminho):
                     continue
                 tag = id_da_tag(caminho)
-                if real != alvo and len(reais) > 2 and tag != faixa_id:
+                if (
+                    real != alvo
+                    and sum(os.path.isfile(os.path.join(pasta, r)) for r in reais) > 1
+                    and tag != faixa_id
+                ):
                     continue  # alias ambíguo sem identidade provada
                 if faixa_id and tag and tag != faixa_id:
                     continue
@@ -812,7 +816,13 @@ def _destino_livre(
     def _aceita(caminho: str) -> bool:
         return reutilizavel is None or reutilizavel(caminho)
 
-    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    # Pedido MP3/prévia nunca reserva FLAC completo p/ sobrescrever;
+    # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
+    ordem_ext = (
+        (".mp3",)
+        if extensao == ".mp3"
+        else (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    )
     existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
     if existente and _chave_caminho(existente) not in usados:
         return existente
