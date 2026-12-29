@@ -819,6 +819,7 @@ def _destino_livre(
 
     # Pedido MP3/prévia nunca reserva FLAC completo p/ sobrescrever;
     # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
+    ordem_ext: tuple[str, ...]
     if extensao == ".mp3" and alvo_escrita:
         ordem_ext = (".mp3",)
     elif extensao == ".mp3":
