@@ -67,7 +67,8 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
 ## Biblioteca local
 
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg
-  (gênero unificado, COMMENT nas 8 categorias, relatório;
+  (gênero unificado, COMMENT nas 8 categorias,
+  TITLESORT/ALBUMSORT exatos, relatório;
   `--offline`, `--suggest-names`, `--continuous-track-numbers`,
   `--covers-only`/`--both`/`--force-covers`, `--calcular-replaygain`,
   `--resume`/`--incremental`, `--max-workers`, `--limit`)

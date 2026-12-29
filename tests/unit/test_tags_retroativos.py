@@ -18,13 +18,17 @@ from deezer_dl.configuracao.settings import Settings
 def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", comentario="nota"):
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
-    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TXXX
+    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TSOA, TSOT, TXXX
 
     tags = ID3()
     tags.add(TIT2(encoding=3, text="Faixa"))
     tags.add(TPE1(encoding=3, text="Artista"))
     tags.add(TPE2(encoding=3, text="Artista"))
     tags.add(TALB(encoding=3, text="Álbum"))
+    # Sort exato como o download atual grava: sem ele o retag
+    # local alteraria o arquivo (TITLESORT/ALBUMSORT faltantes).
+    tags.add(TSOT(encoding=3, text="Faixa"))
+    tags.add(TSOA(encoding=3, text="Álbum"))
     tags.add(TCON(encoding=3, text=genero))
     tags.add(COMM(encoding=3, lang="por", desc="", text=comentario))
     tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=deezer_id))

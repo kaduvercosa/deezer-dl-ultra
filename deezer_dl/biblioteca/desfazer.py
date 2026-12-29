@@ -592,6 +592,10 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
             TPOS,
             TPUB,
             TRCK,
+            TSO2,
+            TSOA,
+            TSOP,
+            TSOT,
             TXXX,
             USLT,
         )
@@ -612,6 +616,10 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
             "COMPOSER": TCOM,
             "LABEL": TPUB,
             "COPYRIGHT": TCOP,
+            "TITLESORT": TSOT,
+            "ALBUMSORT": TSOA,
+            "ARTISTSORT": TSOP,
+            "ALBUMARTISTSORT": TSO2,
         }
         for quadro_id in [c.__name__ for c in simples.values()] + ["TRCK", "TPOS", "COMM", "USLT", "APIC"]:
             id3.delall(quadro_id)

@@ -166,7 +166,8 @@ o fallback compatível, sem depender de API nova.
 
 ## Biblioteca local
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
-  unificado, COMMENT 8 categorias, relatório; `--offline`, `--suggest-names`,
+  unificado, COMMENT 8 categorias, TITLESORT/ALBUMSORT cópia exata
+  de TITLE/ALBUM corrigindo código antigo, relatório; `--offline`, `--suggest-names`,
   `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
   `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
   deduplicado pela config atual, sem prompt e ignorando

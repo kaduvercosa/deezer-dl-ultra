@@ -140,6 +140,12 @@ conhece.
   inteiro. Testes: `test_pipeline_rede_pos_adaptativo.py`,
   `test_preparo_antes_do_audio.py`.
 
+- **TITLESORT/ALBUMSORT exatos** (2026-12-29): cópia exata de
+  TITLE/ALBUM no download, existente completado e `tags` local/
+  catálogo (FLAC/MP3 TSOT/TSOA/M4A sonm/soal/Opus/Ogg), código
+  antigo errado/duplicado corrigido, vazio nunca apaga, toggle de
+  título remove o sort, ARTISTSORT/ALBUMARTISTSORT como hoje.
+  Testes: `tests/unit/test_titlesort_albumsort_exatos.py`.
 - **Upgrade bilíngue** (fatia D, 2026-12-29): existente
   sincronizado monolíngue de provedor registrado, com idioma
   alvo, busca bilíngue melhor sem ``--force`` (existente,
