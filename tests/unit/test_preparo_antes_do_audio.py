@@ -3,6 +3,8 @@
 import asyncio
 import os
 
+import pytest
+
 from deezer_dl.api.models import Faixa
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads import downloader as dl
@@ -88,6 +90,86 @@ def test_linha_viva_so_aparece_quando_parece_travado():
     viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
     assert viva.texto(agora=104.0, indice_atual=1) == ""
     assert "Capa" in viva.texto(agora=106.0, indice_atual=1)
+
+
+def test_com_barra_o_audio_nao_tem_linha_viva():
+    from deezer_dl import cli
+
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=0.0, ocultar_audio=True)
+    viva.registrar(1, "Um", "Áudio", provedor="Deezer", motivo="HTTP 429", agora=100.0)
+    assert viva.texto(agora=130.0, indice_atual=1) == ""
+    viva.registrar(1, "Um", "Letra", agora=100.0)
+    assert "Letra" in viva.texto(agora=101.0, indice_atual=1)
+
+
+def test_audio_fica_visivel_se_a_barra_falhar():
+    from deezer_dl import cli
+
+    barra = cli._BarraSequencial(fabrica=lambda **_kw: (_ for _ in ()).throw(RuntimeError("sem tqdm")))
+    barra.iniciar(0)
+    viva = cli._LinhaVivaEtapas(1, sequencial=True, limiar_s=0.0)
+    viva.ocultar_audio = barra.ativa
+    viva.registrar(1, "Um", "Áudio", provedor="Deezer", motivo="HTTP 503", agora=100.0)
+    assert "Áudio" in viva.texto(agora=101.0, indice_atual=1)
+
+
+@pytest.mark.parametrize(
+    ("originais", "traducoes", "alvo", "mantem"),
+    [
+        (
+            ["eu não sei o que você quer de mim", "mas eu sei que é com você que eu vou"],
+            ["i don't know what you want from me", "but i know that it is with you"],
+            "pt",
+            False,
+        ),
+        (
+            ["eu não sei o que você quer de mim", "mas eu sei que é com você que eu vou"],
+            ["i don't know what you want from me", "but i know that it is with you"],
+            "en",
+            True,
+        ),
+        (
+            ["i don't know what you want from me", "but i know that it is with you"],
+            ["eu não sei o que você quer de mim", "mas eu sei que é com você que eu vou"],
+            "pt",
+            True,
+        ),
+    ],
+)
+def test_traducao_da_deezer_so_quando_pedida(originais, traducoes, alvo, mantem):
+    from deezer_dl.letras import servico
+
+    pares = tuple((i * 1000, o, t) for i, (o, t) in enumerate(zip(originais, traducoes, strict=True)))
+    texto = "\n".join(f"[00:0{i}.00]{v}" for i in (0, 1) for v in (originais[i], traducoes[i]))
+
+    class Cliente:
+        def buscar_letra_detalhada(self, faixa_id, *, idioma, prazo_s=None):
+            return texto, True, True, pares
+
+    saida, _sinc, bilingue, novos = servico._chamar_nativa(Cliente(), "1", idioma=alvo, prazo_s=None)
+    assert bilingue is mantem
+    assert (saida == texto) is mantem
+    if not mantem:
+        assert saida == f"[00:00.00]{originais[0]}\n[00:01.00]{originais[1]}"
+        assert all(tr == "" for _ms, _o, tr in novos)
+
+
+def test_viva_da_capa_colada_no_painel_pula_uma_linha(monkeypatch, capsys):
+    from deezer_dl import cli
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    monkeypatch.setattr(cli, "_TRANSITORIA_LINHAS", 0)
+    viva = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
+    viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
+    viva.desenhar(agora=101.0)
+    assert "\r\n[" in capsys.readouterr().err  # linha vazia e depois a viva
+    assert cli._TRANSITORIA_LINHAS == 2  # apagar remove as duas
+    viva.apagar()
+    assert capsys.readouterr().err.count("\033[K") == 2
+
+    outra = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
+    outra.registrar(1, "Um", "Letra", agora=100.0)
+    assert not outra.texto(agora=101.0).startswith("\n")
 
 
 def _flac_minimo(bits, taxa):

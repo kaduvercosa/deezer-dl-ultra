@@ -245,6 +245,33 @@ def opcoes(settings: Settings) -> OpcoesLetra:
     return OpcoesLetra(**campos)
 
 
+def _sem_traducao_indevida(resultado: Any, idioma: str) -> Any:
+    """Descarta a tradução da Deezer que ninguém pediu.
+
+    Música já no idioma alvo não ganha tradução (a Deezer manda a
+    inglesa em faixa em português), nem tradução que veio em outro
+    idioma. Pedir explicitamente = mudar o idioma alvo. Sem
+    detecção forte, mantém o que veio.
+    """
+    alvo = str(idioma or "").strip().lower().replace("_", "-").split("-")[0]
+    if not alvo or len(resultado) < 4 or not resultado[2] or not resultado[3]:
+        return resultado
+    texto, sincronizada, _bilingue, pares = resultado[:4]
+    originais = idioma_real("\n".join(original for _ms, original, _tr in pares))
+    traducoes = idioma_real("\n".join(tr for _ms, _original, tr in pares if tr))
+    if originais != alvo and traducoes in ("", alvo):
+        return resultado
+    linhas = texto.split("\n")
+    if len(linhas) != len(pares) + sum(1 for par in pares if par[2]):
+        return resultado
+    mantidas: list[str] = []
+    posicao = 0
+    for _ms, _original, traducao in pares:
+        mantidas.append(linhas[posicao])
+        posicao += 2 if traducao else 1
+    return "\n".join(mantidas), sincronizada, False, tuple((ms, original, "") for ms, original, _ in pares)
+
+
 def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float | None) -> Any:
     """Nativa detalhada com idioma alvo e prazo absoluto da fonte.
 
@@ -280,7 +307,7 @@ def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float |
         return detalhada(faixa_id, **kwargs)
 
     if prazo_s is None:
-        return executar()
+        return _sem_traducao_indevida(executar(), idioma)
     caixa: dict[str, Any] = {}
 
     def alvo() -> None:
@@ -296,7 +323,7 @@ def _chamar_nativa(cliente: Any, faixa_id: str, *, idioma: str, prazo_s: float |
         return "", False, False, ()
     if "erro" in caixa:
         raise caixa["erro"]
-    return caixa.get("resultado", ("", False, False, ()))
+    return _sem_traducao_indevida(caixa.get("resultado", ("", False, False, ())), idioma)
 
 
 def _prazo_restante_fonte() -> float | None:

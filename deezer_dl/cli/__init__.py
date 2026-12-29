@@ -758,7 +758,10 @@ def _apagar_bloco_transitorio() -> bool:
 def _escrever_bloco_transitorio(texto: str) -> None:
     """Substitui o bloco transitório pelo texto quebrado, flush."""
     global _TRANSITORIA_LINHAS
-    linhas = _quebrar_viva(texto, _largura_terminal())
+    respiro = texto.startswith("\n")  # linha em branco antes da viva
+    linhas = _quebrar_viva(texto.removeprefix("\n"), _largura_terminal())
+    if respiro and linhas:
+        linhas.insert(0, "")
     with _TRAVA_TERMINAL:
         apagou = _apagar_bloco_transitorio()
         if not linhas:
@@ -1120,6 +1123,11 @@ class _LinhaVivaEtapas:
     # reload do módulo nos testes de tags vazava entre classes).
     limiar_s: float | None = None
     ao_repor: Callable[[], None] | None = None
+    # Só a viva da capa, enquanto está colada no painel (antes da
+    # primeira largada), pula uma linha.
+    respiro_capa: bool = False
+    # Com a barra do tqdm o áudio não tem viva: barra parada já diz.
+    ocultar_audio: bool = False
     _itens: dict[tuple[int, str], _EtapaViva] = field(default_factory=dict)
     _visivel: bool = False
     _ultimo_texto: str = ""
@@ -1156,11 +1164,7 @@ class _LinhaVivaEtapas:
         agora: float | None = None,
         motivo: str = "",
     ) -> None:
-        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar.
-
-        ``motivo`` conhecido (ex.: resolvendo stream na largada)
-        mostra já, sem esperar o limiar: é a causa da espera.
-        """
+        """Abre etapa nomeada (Capa/Letra/Áudio/Tags/Pausa); visível após o limiar."""
         with _TRAVA_TERMINAL:
             momento = time.monotonic() if agora is None else agora
             novo = (indice, etapa) not in self._itens
@@ -1247,11 +1251,14 @@ class _LinhaVivaEtapas:
             if self.sequencial and indice_atual is not None and item.indice != indice_atual:
                 continue
             limiar = self.LIMIAR_S if self.limiar_s is None else self.limiar_s
-            # Motivo conhecido (resolvendo/conectando/retry) e
-            # timeout nomeado não esperam o limiar: são a causa da
-            # espera, não demora genérica -- sem isto a fase antes
-            # do primeiro byte ficava muda (foto 2026-12-28).
-            if agora - item.inicio_etapa < limiar and not item.motivo and agora >= item.timeout_ate:
+            if self.ocultar_audio and item.etapa == "Áudio":
+                continue
+            # Só demora evidente: retry/espera com causa e timeout
+            # nomeado aparecem na hora; o resto, após o limiar.
+            espera = item.motivo not in ("", "resolvendo stream") and (
+                item.motivo != "conectando" or item.tentativa > 1
+            )
+            if not espera and agora >= item.timeout_ate and agora - item.inicio_etapa < limiar:
                 continue
             if agora < item.timeout_ate or not item.encerrada:
                 devidos.append(item)
@@ -1331,7 +1338,8 @@ class _LinhaVivaEtapas:
             faixas_esperando = len({i.indice for i in devidos})
             if faixas_esperando > 1:
                 partes.append(f"{faixas_esperando} esperas")
-            return " · ".join(partes)
+            salto = "\n" if self.respiro_capa and item.etapa == "Capa" else ""
+            return salto + " · ".join(partes)
 
     def postfix(self, indice: int | None, *, agora: float | None = None) -> str:
         """Etapa curta da faixa (compatível; a tela usa ``texto``)."""
@@ -3673,6 +3681,7 @@ async def _executar_plano(
         total,
         sequencial=sequencial,
         accent_escape=ap.terminal.accent.escape if getattr(ap.terminal, "cor_ligada", False) else "",
+        respiro_capa=True,
     )
 
     def _indice_atual_seq() -> int | None:
@@ -3691,12 +3700,16 @@ async def _executar_plano(
         """Viva no lugar certo: abaixo da barra ou bloco no fim."""
         if not mostrar_linha_viva:
             return
+        # Só suprime áudio enquanto a barra realmente está ativa.
+        # Se o tqdm falhar ao iniciar, a linha viva é a alternativa.
+        linha_viva.ocultar_audio = usar_barra and barra_sequencial.ativa
         if usar_barra and barra_sequencial.ativa:
             barra_sequencial.definir_etapa(linha_viva.texto(indice_atual=_indice_atual_seq()))
         else:
             _desenhar_linha_viva()
 
     linha_viva.ao_repor = _mostrar_viva
+    linha_viva.ocultar_audio = usar_barra
 
     # Estado da árvore por posição: ramos da letra podem chegar
     # antes do fim do áudio (sem pipeline) e esperam o ramo
@@ -3731,9 +3744,7 @@ async def _executar_plano(
             else:
                 token_vista = terminal._vista.set(estado["vista"])
             try:
-                if kind == "search":
-                    terminal.search(mensagem)
-                elif kind == "lyrics":
+                if kind == "lyrics":
                     terminal.lyrics(mensagem)
                 elif kind == "done":
                     terminal.done(mensagem)
@@ -3772,6 +3783,7 @@ async def _executar_plano(
             if not iniciou:
                 _respiro()
                 iniciou = True
+                linha_viva.respiro_capa = False
             _limpar_linha_transitoria()
             terminal = ap.terminal
             posicao = indice + 1
@@ -3963,7 +3975,7 @@ async def _executar_plano(
             return
         if not atalho:
             # Terminal idêntico ao qobuz: no sequencial, ramos ao
-            # vivo da árvore (Procurando letras/Letras em cinza,
+            # vivo da árvore (Letras em cinza,
             # dentro da árvore); no paralelo, nada permanente --
             # o resultado entra no bloco atômico do fecho e a
             # demora é a linha viva única de etapas.
@@ -4044,15 +4056,10 @@ async def _executar_plano(
                 _mostrar_viva()
                 return
             if texto == "letra:inicio":
+                # Sem ramo "Procurando letras": se demorar, a viva
+                # mostra e dá lugar à linha "Letras:".
                 if mostrar_linha_viva:
                     linha_viva.registrar(indice, _titulo_faixa(faixa), "Letra")
-                if humano and arvore_ao_vivo and not dry_run:
-                    mensagem = "Procurando letras"
-                    estado = _estado_arvore(indice)
-                    if estado["audio"]:
-                        _ramo_seq(indice, "search", mensagem)
-                    else:
-                        estado["pendentes"].append(("search", mensagem))
                 _mostrar_viva()
                 return
             if texto.startswith("tags:erro:"):

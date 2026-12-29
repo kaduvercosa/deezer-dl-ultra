@@ -101,7 +101,7 @@ def test_largada_sai_antes_do_stream_quando_vai_baixar(tmp_path):
     assert ordem == ["largada", "stream"]
 
 
-def test_viva_motivo_conhecido_aparece_sem_esperar_limiar():
+def test_viva_da_largada_so_aparece_com_demora():
     viva = cli._LinhaVivaEtapas(total=2, sequencial=True, limiar_s=5.0)
     viva.registrar(2, "AGAIN", "Áudio", provedor="Deezer", agora=100.0)
     assert viva.texto(agora=101.0, indice_atual=2) == ""
@@ -111,8 +111,29 @@ def test_viva_motivo_conhecido_aparece_sem_esperar_limiar():
         ProgressoTransferencia(0, None, 0.0, None, 1, 5, "aguardando", "resolvendo stream"),
         agora=101.0,
     )
-    texto = viva.texto(agora=101.0, indice_atual=2)
+    assert viva.texto(agora=101.0, indice_atual=2) == ""  # fase normal
+    texto = viva.texto(agora=106.0, indice_atual=2)
     assert "Áudio: Deezer" in texto and "resolvendo stream" in texto
+
+
+def test_conectando_nova_tentativa_nao_some_da_viva():
+    viva = cli._LinhaVivaEtapas(total=1, sequencial=True, limiar_s=5.0)
+    viva.registrar(1, "Faixa", "Áudio", provedor="Deezer", agora=100.0)
+    viva.atualizar_audio(
+        1,
+        "Faixa",
+        ProgressoTransferencia(0, None, 0.0, None, 1, 4, "aguardando", "HTTP 503"),
+        agora=101.0,
+    )
+    assert "HTTP 503" in viva.texto(agora=101.0, indice_atual=1)
+    viva.atualizar_audio(
+        1,
+        "Faixa",
+        ProgressoTransferencia(0, None, 0.0, None, 2, 4, "aguardando", "conectando"),
+        agora=102.0,
+    )
+    texto = viva.texto(agora=102.0, indice_atual=1)
+    assert "conectando" in texto and "tentativa 2/4" in texto
 
 
 def test_barra_que_falha_nao_tenta_tqdm_de_novo():

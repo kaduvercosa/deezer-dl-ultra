@@ -180,7 +180,8 @@ def test_ep_s_segue_com_a_tua_vida_barra_e_etapa_na_largada(tmp_path, monkeypatc
     # Barra desde a largada e etapa nomeada já (motivo conhecido),
     # sem esperar 5 s nem o primeiro progresso do cliente.
     assert "⬇️" in captura.err
-    assert "Áudio: Deezer" in captura.err and "resolvendo stream" in captura.err
+    assert "Áudio: Deezer" not in captura.err  # com barra, sem viva do áudio
+    assert "⬇️" in captura.err
 
 
 def test_multi_painel_sem_branco_duplo(tmp_path, capsys):

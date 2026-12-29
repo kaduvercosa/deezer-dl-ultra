@@ -172,7 +172,7 @@ def test_render_album_playlist_sequencial_paralelo(
     if workers == 1:
         # Sequencial: ramos ao vivo e um só └─ por faixa.
         assert "├─ Áudio transferido" in saida
-        assert "├─ Procurando letras" in saida
+        assert "Procurando letras" not in saida
         assert "├─ Letras:" in saida and "├─ Qualidade" in saida
         # Álbum tem também o fecho do booklet, antes das faixas.
         assert saida.count("└─ Concluído:") == (3 if tipo == "album" else 2)
