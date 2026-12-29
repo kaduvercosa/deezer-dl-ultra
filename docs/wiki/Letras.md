@@ -7,7 +7,12 @@ identidade e MusicBrainz como fallback de identidade quando ligado
 Deezer (gateway, com login ARL) entra como fallback — sempre na
 mesma matriz formato × local, nunca embutida à força. Faixa já
 existente completa só as saídas de letra que faltam, sem rebaixar o
-áudio.
+áudio. Letra sincronizada sem tradução, com origem de provedor
+registrada e idioma alvo configurado, busca bilíngue melhor mesmo
+sem `--force`: só candidata bilíngue de nível estritamente melhor
+entra (Deezer traduzido > externo traduzido > Deezer sincronizada
+> outros sincronizada > Google); sem bilíngue melhor, a existente
+fica como preservada, sem loop de retry.
 
 ## Só sincronizada por padrão
 

@@ -1423,6 +1423,7 @@ def _buscar_e_gravar_uma_vez(
     cliente: Any = None,
     origem_registrada: str | None = None,
     provedores_escolhidos_usuario: tuple[str, ...] | None = None,
+    nivel_maximo_exclusivo: int | None = None,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -1656,6 +1657,21 @@ def _buscar_e_gravar_uma_vez(
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
                 )
+                if nivel_maximo_exclusivo is not None and (
+                    not resultado.get("bilingual") or novo >= nivel_maximo_exclusivo
+                ):
+                    # Upgrade monolíngue -> bilíngue sem --force:
+                    # candidata sem tradução (mesmo de provedor de
+                    # nível "melhor") não troca a existente; só
+                    # bilíngue estritamente melhor publica.
+                    return {
+                        "success": False,
+                        "source": existente[1] if existente is not None else resultado.get("source"),
+                        "synchronized": True,
+                        "bilingual": existente[2] if existente is not None else False,
+                        "preservada_sem_rebaixar": True,
+                        "error": "letra existente preservada (sem bilíngue melhor)",
+                    }
                 # Seleção ORIGINAL do usuário: a retentativa sem a
                 # fonte divergente troca settings.lyrics_providers
                 # por filtro interno, que não é ``--provedor``.
@@ -1784,6 +1800,7 @@ def buscar_e_gravar(
     cancelar: Any = None,
     cliente: Any = None,
     origem_registrada: str | None = None,
+    nivel_maximo_exclusivo: int | None = None,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -1814,6 +1831,7 @@ def buscar_e_gravar(
             cliente=cliente,
             origem_registrada=origem_registrada,
             provedores_escolhidos_usuario=_provedores_escolhidos(settings.lyrics_providers),
+            nivel_maximo_exclusivo=nivel_maximo_exclusivo,
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
@@ -2240,6 +2258,35 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
     return melhor
 
 
+def alvos_upgrade_bilingue(
+    settings: Settings,
+    caminho: str,
+    saidas: list[dict[str, Any]] | None = None,
+    origem: str | None = None,
+) -> list[tuple[str, str, int]]:
+    """Saídas sincronizadas monolíngues que buscam bilíngue melhor.
+
+    ``(formato, local, nível existente)`` só p/ saída presente e
+    sincronizada com origem de provedor registrada sem tradução
+    (nível 5/6) e idioma alvo configurado. Manual sem origem nunca
+    é alvo sem ``--force``; bilíngue automática/humana já entregue
+    também não (sem loop de rebusca). Aceitação é estrita em
+    ``completar_letra``: só candidata bilíngue de nível menor.
+    """
+    if not settings.lyrics or not idioma_alvo(settings):
+        return []
+    saidas_efetivas = saidas if saidas is not None else saidas_letra(settings, caminho)
+    origem_efetiva = origem_letra_registrada(caminho) if origem is None else origem
+    alvos: list[tuple[str, str, int]] = []
+    for saida in saidas_efetivas:
+        if not (saida.get("existe") and saida.get("sincronizada")):
+            continue
+        nivel = nivel_origem_registrada(origem_efetiva, saida["formato"], saida["local"])
+        if nivel is not None and nivel[0] >= 5:
+            alvos.append((saida["formato"], saida["local"], nivel[0]))
+    return alvos
+
+
 def provedor_sem_sync_saida(origem: str, formato: str, local: str) -> bool:
     """Origem prova provedor sem sincronia p/ esta saída?
 
@@ -2573,7 +2620,9 @@ def completar_letra(
 ) -> dict[str, Any]:
     """Completa faltantes e sobe letra sem sincronia p/ sincronizada.
 
-    Alvos: saída ausente sempre; saída presente sem sincronia
+    Alvos: saída ausente sempre; sincronizada monolíngue de provedor
+    registrado busca bilíngue estritamente melhor sem ``--force``
+    (sem bilíngue melhor, preservada sem loop); saída sem sincronia
     (plana/metadata, de provedor ou manual) busca upgrade quando a
     config quer sincronizada -- só substitui se achar sincronizada
     válida no mesmo formato/local; sem ela, a existente fica
@@ -2599,19 +2648,50 @@ def completar_letra(
     quer_sync = bool(settings.only_synced_lyrics)
     origem_registrada = origem_letra_registrada(caminho)
 
-    def alvos_de(saidas: list[dict[str, Any]]) -> list[tuple[str, str, bool]]:
-        """(formato, local, exigir_sincronizada) a buscar agora."""
-        alvos: list[tuple[str, str, bool]] = []
+    def alvos_de(
+        saidas: list[dict[str, Any]], origem: str | None = None
+    ) -> list[tuple[str, str, bool, int | None]]:
+        """(formato, local, exigir_sincronizada, nível máximo) agora.
+
+        Nível máximo só no upgrade monolíngue -> bilíngue sem
+        ``--force``: candidata precisa ser bilíngue e de nível
+        estritamente menor que o da existente registrada.
+        """
+        upgrades = (
+            {}
+            if force
+            else {
+                (formato, local): nivel
+                for formato, local, nivel in alvos_upgrade_bilingue(
+                    settings,
+                    caminho,
+                    saidas=saidas,
+                    origem=origem_registrada if origem is None else origem,
+                )
+            }
+        )
+        alvos: list[tuple[str, str, bool, int | None]] = []
         for saida in saidas:
             if force:
-                alvos.append((saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync)))
+                alvos.append(
+                    (saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync), None)
+                )
             elif not saida["existe"]:
-                alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics)))
+                alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics), None))
+            elif (saida["formato"], saida["local"]) in upgrades:
+                alvos.append(
+                    (
+                        saida["formato"],
+                        saida["local"],
+                        True,
+                        upgrades[(saida["formato"], saida["local"])],
+                    )
+                )
             elif quer_sync and not saida["sincronizada"]:
                 # Plana/metadata/manual: upgrade só com sincronizada
                 # válida (exigir=True descarta o resto sem publicar);
                 # sem ela, a existente permanece como está.
-                alvos.append((saida["formato"], saida["local"], True))
+                alvos.append((saida["formato"], saida["local"], True, None))
         return alvos
 
     saidas_antes = saidas_letra(settings, caminho)
@@ -2623,6 +2703,9 @@ def completar_letra(
             "ja_completa": True,
             "alterada": False,
             "synchronized": all(s["sincronizada"] for s in saidas_antes),
+            "upgrade_bilingue": False,
+            "somente_upgrade_bilingue": False,
+            "upgrade_sem_melhor": False,
         }
     total_saidas = len(saidas_antes)
 
@@ -2693,11 +2776,13 @@ def completar_letra(
                 "letra_tempo_esgotado": True,
                 "error": f"letra: tempo esgotado ({int(TEMPO_MAXIMO_LETRA_S)}s)",
             }
-        exigir_uniforme = {exigir for _f, _l, exigir in alvos}
+        exigir_uniforme = {exigir for _f, _l, exigir, _n in alvos}
+        limites = {limite for _f, _l, _e, limite in alvos}
+        somente_upgrade = bool(alvos) and all(limite is not None for _f, _l, _e, limite in alvos)
         # Force na matriz inteira é por combinação: nível de saída
         # ausente/manual não bloqueia as outras nem a origem de
         # arquivo apagado protege saída que não existe (devin #45).
-        dividir = force and len(alvos) > 1
+        dividir = len(alvos) > 1 and (force or len(limites) > 1)
         origem_acumulada = origem_registrada
         if expirada:
             pass  # cascata já gastou o prazo na pré-busca: só nativa
@@ -2714,6 +2799,10 @@ def completar_letra(
                 cancelar=cancelar,
                 cliente=cliente,
                 origem_registrada=origem_registrada,
+                nivel_maximo_exclusivo=min(
+                    (limite for _f, _l, _e, limite in alvos if limite is not None),
+                    default=None,
+                ),
             )
             if resultado.get("success"):
                 origem_acumulada = mesclar_origem_letra(origem_acumulada, origem_letra(resultado))
@@ -2721,7 +2810,7 @@ def completar_letra(
             # Só as combinações alvo recebem gravação: passar a matriz
             # completa sobrescrevia saída existente (ex.: letra embutida
             # editada à mão) ao completar só o .lrc (review devin PR #7).
-            for indice_alvo, (formato_alvo, local_alvo, exigir) in enumerate(alvos):
+            for indice_alvo, (formato_alvo, local_alvo, exigir, limite) in enumerate(alvos):
                 # Orçamento dividido entre combinações restantes: a
                 # primeira não consome o prazo inteiro e a reserva
                 # entregue no limite ainda grava as outras saídas
@@ -2744,6 +2833,7 @@ def completar_letra(
                     cancelar=cancelar,
                     cliente=cliente,
                     origem_registrada=origem_registrada,
+                    nivel_maximo_exclusivo=limite,
                 )
                 if parcial_resultado.get("success"):
                     resultado = parcial_resultado
@@ -2758,7 +2848,7 @@ def completar_letra(
                     resultado = parcial_resultado
         # Fallback nativo nas mesmas regras: só alvo ainda pendente, e
         # sem sincronia só entra em saída ausente sem only_synced.
-        pendentes = alvos_de(saidas_letra(settings, caminho)) if not force else []
+        pendentes = alvos_de(saidas_letra(settings, caminho), origem=origem_acumulada) if not force else []
         if force and not resultado.get("success"):
             # Sem pré-filtrar saída sincronizada: a nativa pode
             # MELHORAR a existente (humana > automática) e só a
@@ -2865,8 +2955,14 @@ def completar_letra(
                 # grava, igual/melhor sobrescreve com --force.
                 nivel_nativo = nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "")
                 saidas_originais = {(saida["formato"], saida["local"]): saida for saida in saidas_antes}
-                elegiveis = []
-                for formato_alvo, local_alvo, exigir in pendentes:
+                elegiveis: list[tuple[str, str, bool, int | None]] = []
+                for formato_alvo, local_alvo, exigir, limite in pendentes:
+                    if limite is not None:
+                        # Upgrade sem --force: nativa só bilíngue e
+                        # estritamente melhor que a monolíngue atual.
+                        if bilingue_nativa and nivel_nativo < limite:
+                            elegiveis.append((formato_alvo, local_alvo, exigir, limite))
+                        continue
                     saida_original = saidas_originais.get((formato_alvo, local_alvo), {})
                     existente_combo = (
                         nivel_origem_registrada(origem_registrada, formato_alvo, local_alvo)
@@ -2874,11 +2970,11 @@ def completar_letra(
                         else None
                     )
                     if existente_combo is None or existente_combo[0] >= nivel_nativo:
-                        elegiveis.append((formato_alvo, local_alvo, exigir))
+                        elegiveis.append((formato_alvo, local_alvo, exigir, limite))
                 pendentes = elegiveis
             if texto and not (cancelar is not None and cancelar.is_set()):
                 nativo: dict[str, Any] = {"success": False, "source": None}
-                for formato_alvo, local_alvo, exigir in pendentes:
+                for formato_alvo, local_alvo, exigir, _limite in pendentes:
                     if exigir and not sincronizada:
                         continue
                     parcial = dataclasses.replace(
@@ -2910,7 +3006,7 @@ def completar_letra(
                     resultado = nativo
                 elif nativo.get("descartada_duracao_divergente") and not resultado.get("success"):
                     resultado = {**resultado, **nativo}
-                elif not sincronizada and any(exigir for _f, _l, exigir in pendentes):
+                elif not sincronizada and any(exigir for _f, _l, exigir, _n in pendentes):
                     # Só havia nativa sem sincronia e ela foi descartada:
                     # o resultado diz isso (resumo/Atalho/COMMENT não
                     # fingem provedor sincronizado nem sucesso).
@@ -2959,6 +3055,31 @@ def completar_letra(
             resultado["origem_mesclada"] = origem_registrada
         else:
             resultado["alterada"] = bool(resultado.get("success"))
+        if (
+            somente_upgrade
+            and not resultado.get("success")
+            and saidas_depois
+            and all(s["existe"] and s["sincronizada"] for s in saidas_depois)
+        ):
+            # Upgrade opcional sem bilíngue melhor (ausência, erro
+            # de provedor ou prazo): monolíngue sincronizada fica
+            # como preservada, nunca incompleto eterno/retry.
+            resultado["success"] = True
+            resultado["ja_completa"] = True
+            resultado["alterada"] = False
+            resultado["synchronized"] = True
+            resultado["preservada_sem_rebaixar"] = True
+            resultado["origem_mesclada"] = origem_registrada
+            resultado.pop("error", None)
+        resultado["upgrade_bilingue"] = any(limite is not None for _f, _l, _e, limite in alvos)
+        resultado["somente_upgrade_bilingue"] = somente_upgrade
+        combos_upgrade = {(formato, local) for formato, local, _e, limite in alvos if limite is not None}
+        resultado["upgrade_sem_melhor"] = bool(combos_upgrade) and any(
+            (formato, local) in combos_upgrade
+            for formato, local, _nivel in alvos_upgrade_bilingue(
+                settings, caminho, saidas=saidas_depois, origem=origem_acumulada
+            )
+        )
         existentes = [s for s in saidas_depois if s["existe"]]
         # Origem é do provedor que gravou agora: saída manual antiga
         # sem sincronia em outro local não marca o resultado como

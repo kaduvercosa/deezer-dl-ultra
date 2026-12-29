@@ -10167,7 +10167,7 @@ def _processar_letra_arquivo(
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
     from deezer_dl.downloads.existente import auditar_letra
-    from deezer_dl.letras.servico import completar_letra, origem_letra
+    from deezer_dl.letras.servico import alvos_upgrade_bilingue, completar_letra, origem_letra
 
     try:
         tags_arquivo = _tags(caminho)
@@ -10190,7 +10190,11 @@ def _processar_letra_arquivo(
             faltantes = _saidas_letra_faltantes(settings, caminho, tags_arquivo)
             if refazer_pausas:
                 return "dry-run", "pausas seriam refeitas pela regra atual"
+            if force:
+                return "dry-run", "letra seria rebuscada com --force (nível igual/melhor, sem rebaixar)"
             if not faltantes and auditoria.estado == "sincronizada":
+                if alvos_upgrade_bilingue(settings, caminho):
+                    return "dry-run", "letra sincronizada sem tradução seria buscada bilíngue"
                 return "existente", auditoria.origem or "já sincronizada"
             if not faltantes and auditoria.estado == "sem_sincronia":
                 if settings.only_synced_lyrics or settings.synced_lyrics:

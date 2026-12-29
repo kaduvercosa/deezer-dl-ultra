@@ -48,6 +48,15 @@ def _provedor_fake(monkeypatch, *, sincronizada: bool, fonte: str = "Genius"):
     """Cascata falsa com o mesmo contrato de descarte do serviço."""
 
     def buscar(settings, faixa, caminho, **kwargs):
+        if kwargs.get("nivel_maximo_exclusivo") is not None:
+            # Fake monolíngue nunca vence upgrade bilíngue estrito.
+            return {
+                "success": False,
+                "source": fonte,
+                "synchronized": True,
+                "preservada_sem_rebaixar": True,
+                "error": "letra existente preservada (sem bilíngue melhor)",
+            }
         exigir = kwargs.get("exigir_sincronizada") or settings.only_synced_lyrics
         if exigir and not sincronizada:
             return {

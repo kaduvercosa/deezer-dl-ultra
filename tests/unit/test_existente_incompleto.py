@@ -67,7 +67,16 @@ def _faixa(**kwargs) -> Faixa:
 
 
 def _settings(tmp_path, **kwargs) -> Settings:
-    base = dict(directory=str(tmp_path), quality=0, max_workers=1, check_storage=False)
+    # Sem idioma alvo: estes testes isolam capa/tags/integridade;
+    # upgrade monolíngue -> bilíngue tem suíte própria (fatia D).
+    base = dict(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        lyrics_translation_lang="",
+        lyrics_auto_translation=False,
+    )
     base.update(kwargs)
     return Settings(**base)
 
@@ -121,6 +130,15 @@ def _letra_fake(monkeypatch, *, sincronizada: bool = True, fonte: str = "LRCLIB"
     import deezer_dl.letras.servico as servico
 
     def buscar(settings, faixa, caminho, **kwargs):
+        if kwargs.get("nivel_maximo_exclusivo") is not None:
+            # Fake monolíngue nunca vence upgrade bilíngue estrito.
+            return {
+                "success": False,
+                "source": fonte,
+                "synchronized": True,
+                "preservada_sem_rebaixar": True,
+                "error": "letra existente preservada (sem bilíngue melhor)",
+            }
         if kwargs.get("exigir_sincronizada") and not sincronizada:
             return {"success": False, "source": fonte, "descartada_sem_sincronia": True}
         texto = LETRA_SYNC if sincronizada else LETRA_SEM_SYNC

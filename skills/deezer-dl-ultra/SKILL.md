@@ -123,6 +123,15 @@ instalado conhece.
   (Vorbis/TXXX/TEXT/TPE3/freeform), split só por `;`. Testes:
   `tests/unit/test_sonda_fase3_fatia_c.py`.
 
+- **Upgrade bilíngue** (fatia D, 2026-12-29): existente
+  sincronizado monolíngue de provedor registrado, com idioma
+  alvo, busca bilíngue melhor sem ``--force`` (existente,
+  pré-busca e `lyrics`); só candidata bilíngue de nível
+  estritamente melhor entra, sem bilíngue vira preservado com
+  ação, manual/sem idioma não busca e `dl --force` nunca
+  rebaixa bilíngue antiga. Testes:
+  `tests/unit/test_sonda_fase3_fatia_d.py`.
+
 ## Validar
 
 ```sh

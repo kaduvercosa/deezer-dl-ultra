@@ -1959,6 +1959,14 @@ def _completar_existente(
         _etapa("letra:inicio")
         letra_aud = auditar_letra(settings, destino)
         quer_sync = bool(settings.only_synced_lyrics)
+        from deezer_dl.letras.servico import alvos_upgrade_bilingue
+
+        # Sincronizada monolíngue de provedor registrado busca
+        # bilíngue melhor sem --force (fatia D); manual/sem idioma
+        # alvo não entra e não vira incompleto eterno.
+        upgrade_bilingue = letra_aud.estado == "sincronizada" and bool(
+            alvos_upgrade_bilingue(settings, destino)
+        )
         if letra_aud.estado == "ausente":
             faltava.append("sem letra")
         elif letra_aud.estado == "parcial":
@@ -1968,7 +1976,13 @@ def _completar_existente(
             # upgrade só entra se achar sincronizada válida, senão
             # a existente fica intacta (sem apagar/rebaixar).
             faltava.append(f"letra sem sincronia ({letra_aud.origem or 'manual'})")
-        if letra_aud.estado in ("ausente", "parcial") or (letra_aud.estado == "sem_sincronia" and quer_sync):
+        elif upgrade_bilingue:
+            faltava.append("letra sincronizada sem tradução")
+        if (
+            letra_aud.estado in ("ausente", "parcial")
+            or (letra_aud.estado == "sem_sincronia" and quer_sync)
+            or upgrade_bilingue
+        ):
             try:
                 from deezer_dl.letras.servico import completar_letra, origem_letra
 
@@ -2000,7 +2014,12 @@ def _completar_existente(
                     marca in _erro_letra
                     for marca in ("sem sincronia", "duração divergente", "existente melhor", "descartada")
                 )
-                if _erro_letra and not _ausencia and not letra_alterada:
+                if (
+                    _erro_letra
+                    and not _ausencia
+                    and not letra_alterada
+                    and not resultado_letra.get("somente_upgrade_bilingue")
+                ):
                     # Falha operacional (escrita/tempo): incompleto
                     # p/ retry, não preservado (devin PR #58).
                     restante.append(f"letra não completou ({_erro_letra}); ação: lyrics --force")
@@ -2013,6 +2032,13 @@ def _completar_existente(
                 elif letra_depois.estado == "sem_sincronia" and quer_sync:
                     preservado.append(
                         "letra sem sincronia mantida (nenhum provedor sincronizado); ação: lyrics"
+                    )
+                elif upgrade_bilingue and resultado_letra.get("upgrade_sem_melhor"):
+                    # Sem bilíngue melhor: preservado com ação, fora
+                    # de incompleto/retry (ausência não é falha).
+                    preservado.append(
+                        "letra sincronizada sem tradução mantida "
+                        "(nenhum provedor bilíngue); ação: lyrics --force"
                     )
                 elif letra_depois.origem and not letra_alterada:
                     letra_origem_final = letra_depois.origem
@@ -2186,6 +2212,27 @@ def _chamar_com_progresso(
     if cancelar is not None and (aceita_tudo or "cancelar" in parametros):
         kwargs["cancelar"] = cancelar
     return funcao(*args, **kwargs)
+
+
+def _letra_antiga_melhor(
+    settings: Settings, destino: str, letra_antiga: dict[str, Any], letra_origem: str
+) -> bool:
+    """Antiga registrada de nível melhor que a nova (dl --force).
+
+    Bilíngue antiga x monolíngue nova restaura o snapshot; igual
+    ou melhor nova fica (refresh/upgrade do ``--force``).
+    """
+    from deezer_dl.downloads.existente import auditar_letra
+    from deezer_dl.letras.servico import nivel_origem_registrada
+
+    nivel_antigo = nivel_origem_registrada(
+        str(letra_antiga.get("origem") or ""), settings.lyrics_format, settings.lyrics_location
+    )
+    if nivel_antigo is None:
+        return False
+    origem_nova = letra_origem or auditar_letra(settings, destino).origem
+    nivel_novo = nivel_origem_registrada(origem_nova, settings.lyrics_format, settings.lyrics_location)
+    return nivel_novo is None or nivel_antigo[0] < nivel_novo[0]
 
 
 def baixar_faixa(
@@ -2609,8 +2656,10 @@ def baixar_faixa(
         # sem-sincronia antiga volta se a rebusca não gravou nada
         # (ex.: dl --force sob only_synced rejeitou a nativa plana):
         # substituir o áudio nunca apaga a letra que já existia.
-        if estado_novo == "ausente" or (
-            letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada"
+        if (
+            estado_novo == "ausente"
+            or (letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada")
+            or _letra_antiga_melhor(settings, destino, letra_sync_antiga, letra_origem)
         ):
             valores_restaurar: dict[str, list[str]] = {}
             if letra_sync_antiga.get("lyrics"):
@@ -2670,9 +2719,9 @@ def baixar_faixa(
         if letra_origem:
             completado.append(
                 (
-                    f"letra sincronizada mantida ({letra_origem}; rebusca sem sincronizada)"
+                    f"letra sincronizada mantida ({letra_origem}; rebusca sem melhor)"
                     if letra_sync_antiga.get("sincronizada")
-                    else f"letra anterior mantida ({letra_origem}; rebusca sem sincronizada)"
+                    else f"letra anterior mantida ({letra_origem}; rebusca sem melhor)"
                 )
                 if letra_restaurada
                 else f"letra {letra_origem}"
@@ -3201,8 +3250,10 @@ async def baixar_faixa_async(
         # sem-sincronia antiga volta se a rebusca não gravou nada
         # (ex.: dl --force sob only_synced rejeitou a nativa plana):
         # substituir o áudio nunca apaga a letra que já existia.
-        if estado_novo == "ausente" or (
-            letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada"
+        if (
+            estado_novo == "ausente"
+            or (letra_sync_antiga.get("sincronizada") and estado_novo != "sincronizada")
+            or _letra_antiga_melhor(settings, destino, letra_sync_antiga, letra_origem)
         ):
             valores_restaurar: dict[str, list[str]] = {}
             if letra_sync_antiga.get("lyrics"):
@@ -3267,9 +3318,9 @@ async def baixar_faixa_async(
         if letra_origem:
             completado.append(
                 (
-                    f"letra sincronizada mantida ({letra_origem}; rebusca sem sincronizada)"
+                    f"letra sincronizada mantida ({letra_origem}; rebusca sem melhor)"
                     if letra_sync_antiga.get("sincronizada")
-                    else f"letra anterior mantida ({letra_origem}; rebusca sem sincronizada)"
+                    else f"letra anterior mantida ({letra_origem}; rebusca sem melhor)"
                 )
                 if letra_restaurada
                 else f"letra {letra_origem}"
@@ -4199,13 +4250,16 @@ async def baixar_plano(
         destino = plano.destinos.get(indice, "")
         if destino and os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
             try:
-                from deezer_dl.letras.servico import saidas_letra
+                from deezer_dl.letras.servico import alvos_upgrade_bilingue, saidas_letra
 
                 saidas = saidas_letra(settings, destino)
                 if (
                     saidas
                     and all(saida["existe"] for saida in saidas)
                     and (not settings.only_synced_lyrics or all(saida["sincronizada"] for saida in saidas))
+                    # Monolíngue sincronizada ainda busca bilíngue:
+                    # pré-busca junto do áudio, igual letra faltante.
+                    and not alvos_upgrade_bilingue(settings, destino, saidas=saidas)
                 ):
                     return False
             except Exception:
