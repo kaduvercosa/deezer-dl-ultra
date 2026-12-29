@@ -592,3 +592,47 @@ def test_upgrade_nao_bloqueado_por_saida_sem_sincronia(tmp_path):
     sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
     assert "Olá lrcred" in sidecar and "Hello mono" not in sidecar
     assert letra_embutida(caminho) == "Hello plain\nWorld plain"
+
+
+def test_dl_force_so_arquivo_preserva_embutida(tmp_path):
+    # Devin PR #62: buscar só o .lrc não apaga a embutida antiga.
+    real = importlib.reload(servico)
+    settings = Settings(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        embed_art=False,
+        save_cover_file=False,
+        lyrics_providers="lrcred",
+        lyrics_location="arquivo",
+    )
+    caminho = _arquivo(
+        tmp_path,
+        letra=DEEZER_BILINGUE,
+        origem="Deezer · sincronizada · EN+PT · tradução humana no mesmo campo "
+        "LYRICS, timestamps iguais · lrc/embutida; "
+        "Deezer · sincronizada · EN+PT · tradução humana · lrc/arquivo",
+    )
+    with open(str(tmp_path / "03. Música.lrc"), "w", encoding="utf-8") as fh:
+        fh.write(DEEZER_BILINGUE)
+    motor = _motor(real, settings, {"lrcred": _candidata(MONO_OUTRA, "LrcRed")})
+
+    class Cliente(_ClienteNativo):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3, "MP3", ".mp3", "MP3 128kbps"
+
+    resultado = baixar_faixa(
+        settings,
+        Cliente(MONO_OUTRA, False),
+        _faixa(),
+        str(tmp_path),
+        destino_reservado=caminho,
+        forcar=True,
+        motor_letra=motor,
+    )
+    assert not resultado.erro
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+    sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
+    assert sidecar == DEEZER_BILINGUE  # .lrc antigo restaurado, sem rebaixar
+    assert "lrc/embutida" in resultado.letra_origem

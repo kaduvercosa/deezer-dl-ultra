@@ -2217,6 +2217,19 @@ def _chamar_com_progresso(
     return funcao(*args, **kwargs)
 
 
+def _settings_preservacao_letra(settings: Settings) -> Settings:
+    """Matriz completa p/ preservar, separada da matriz de busca.
+
+    ``--lyrics-location arquivo`` busca/grava só o ``.lrc`` nesta
+    execução, mas substituir o áudio não pode apagar a letra
+    embutida que já existia (devin PR #62): snapshot e
+    restauração auditam formato×local inteiros.
+    """
+    import dataclasses
+
+    return dataclasses.replace(settings, lyrics=True, lyrics_format="ambos", lyrics_location="ambos")
+
+
 def _origem_restrita(origem: str, combos: set[tuple[str, str]]) -> str:
     """Origem só das combinações pedidas, parte por combinação."""
     from deezer_dl.letras.servico import _combo_da_origem, _combos_expandidos
@@ -2255,7 +2268,7 @@ def _restaurar_letra_antiga(
     from deezer_dl.downloads.existente import auditar_letra
     from deezer_dl.letras.servico import nivel_origem_registrada
 
-    auditoria_nova = auditar_letra(settings, destino)
+    auditoria_nova = auditar_letra(_settings_preservacao_letra(settings), destino)
     novas = {(s["formato"], s["local"]): s for s in auditoria_nova.saidas}
     antigas = list(letra_antiga.get("saidas") or [])
     if not antigas:
@@ -2421,7 +2434,7 @@ def baixar_faixa(
                 }
             except Exception:
                 comentario_antigo, tags_antigas = "", {}
-        if settings.lyrics and os.path.isfile(destino_existente):
+        if os.path.isfile(destino_existente):
             # Sincronizada nunca regride, nem com --force: se a
             # rebusca não entregar sincronizada, a antiga volta.
             try:
@@ -2429,7 +2442,9 @@ def baixar_faixa(
                 from deezer_dl.biblioteca.local import letra_embutida as _letra_antiga
                 from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_antiga
 
-                auditoria_antiga = _auditar_letra_antiga(settings, destino_existente)
+                auditoria_antiga = _auditar_letra_antiga(
+                    _settings_preservacao_letra(settings), destino_existente
+                )
                 if auditoria_antiga.estado != "ausente":
                     tags_antigas = _tags_antigas(destino_existente)
                     base_antiga = os.path.splitext(destino_existente)[0]
@@ -2737,7 +2752,7 @@ def baixar_faixa(
         except OSError:
             pass
     letra_origem = _letra(destino, qualidade_real)
-    if letra_sync_antiga and settings.lyrics:
+    if letra_sync_antiga:
         # Sincronizada antiga volta por saída se a nova rebaixou;
         # sem-sincronia antiga volta se a rebusca não gravou nada
         # (ex.: dl --force sob only_synced rejeitou a nativa plana):
@@ -2784,7 +2799,7 @@ def baixar_faixa(
             completado.append(
                 (
                     f"letra sincronizada mantida ({letra_origem}; rebusca sem melhor)"
-                    if letra_sync_antiga.get("sincronizada")
+                    if any(saida.get("sincronizada") for saida in letra_sync_antiga.get("saidas") or [])
                     else f"letra anterior mantida ({letra_origem}; rebusca sem melhor)"
                 )
                 if letra_restaurada
@@ -2981,7 +2996,7 @@ async def baixar_faixa_async(
                 }
             except Exception:
                 comentario_antigo, tags_antigas = "", {}
-        if settings.lyrics and os.path.isfile(destino_existente):
+        if os.path.isfile(destino_existente):
             # Sincronizada nunca regride, nem com --force: se a
             # rebusca não entregar sincronizada, a antiga volta.
             try:
@@ -2989,7 +3004,9 @@ async def baixar_faixa_async(
                 from deezer_dl.biblioteca.local import letra_embutida as _letra_antiga
                 from deezer_dl.downloads.existente import auditar_letra as _auditar_letra_antiga
 
-                auditoria_antiga = _auditar_letra_antiga(settings, destino_existente)
+                auditoria_antiga = _auditar_letra_antiga(
+                    _settings_preservacao_letra(settings), destino_existente
+                )
                 if auditoria_antiga.estado != "ausente":
                     tags_antigas = _tags_antigas(destino_existente)
                     base_antiga = os.path.splitext(destino_existente)[0]
@@ -3307,7 +3324,7 @@ async def baixar_faixa_async(
         except OSError:
             pass
     letra_origem = await _letra(destino, qualidade_real)
-    if letra_sync_antiga and settings.lyrics:
+    if letra_sync_antiga:
         # Idem sync: restauração por saída, fora do laço.
         letra_restaurada, letra_origem = await rodar(
             "escrita",
@@ -3355,7 +3372,7 @@ async def baixar_faixa_async(
             completado.append(
                 (
                     f"letra sincronizada mantida ({letra_origem}; rebusca sem melhor)"
-                    if letra_sync_antiga.get("sincronizada")
+                    if any(saida.get("sincronizada") for saida in letra_sync_antiga.get("saidas") or [])
                     else f"letra anterior mantida ({letra_origem}; rebusca sem melhor)"
                 )
                 if letra_restaurada
