@@ -514,10 +514,10 @@ def test_rotulo_letra_identico_qobuz_e_legado_bilingue():
         assert cli._meta_letra_origem(term, settings, origem) == ("BILINGUAL · sincronizadas · via LrcRed"), (
             origem
         )
-        assert cli._meta_letra_retroativa(settings, origem) == ("BILINGUAL · sincronizadas · via LrcRed"), (
-            origem
-        )
-    assert cli._meta_letra_retroativa(settings, "nenhuma encontrada") == ""
+        assert cli._meta_letra_retroativa(term, settings, origem) == (
+            "BILINGUAL · sincronizadas · via LrcRed"
+        ), origem
+    assert cli._meta_letra_retroativa(term, settings, "nenhuma encontrada") == ""
     # Legado bilíngue também conta como humana na barreira de nível.
     real = importlib.reload(servico)
     assert real.nivel_origem_registrada(
@@ -685,7 +685,9 @@ def test_json_fonte_so_nome_e_agora_rotulo_qobuz(tmp_path, monkeypatch):
     )
     estado, fonte = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho)
     assert (estado, fonte) == ("gravada", "LrcRed")
-    assert cli._meta_letra_arquivo(Settings(), caminho, fonte) == ("BILINGUAL · sincronizadas · via LrcRed")
+    assert cli._meta_letra_arquivo(cli.padrao, Settings(), caminho, fonte) == (
+        "BILINGUAL · sincronizadas · via LrcRed"
+    )
 
 
 def test_force_ambos_formatos_orcamento_dividido(tmp_path, monkeypatch):

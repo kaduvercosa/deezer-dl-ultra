@@ -210,7 +210,7 @@ def test_download_sem_sincronia_descartada_e_resumo_verdadeiro(tmp_path, monkeyp
     # Árvore/resumo: sem fingir sucesso.
     plano = PlanoLote(faixas=[_faixa()], pasta=str(tmp_path))
     item = ResultadoItem(faixa=_faixa(), caminho=caminho, letra_origem="")
-    ramos = dict(cli._ramos_resultado(Settings(), plano, item))
+    ramos = dict(cli._ramos_resultado(cli.padrao, Settings(), plano, item))
     assert ramos["Letras"] == "sem sincronizada"
 
 
@@ -365,26 +365,30 @@ def test_buscar_e_gravar_real_exige_pelo_padrao_e_prova_no_conteudo(tmp_path):
     assert not os.path.isfile(os.path.splitext(caminho)[0] + ".ttml")
 
 
-def test_indice_lote_nunca_maior_que_total_e_album_separado():
-    from deezer_dl.cli import _indice_faixa, _nome_item_resumo, _rotulo_faixa_album
+def test_indice_exibicao_igual_qobuz_e_nome_resumo_so_titulo():
+    from deezer_dl.cli import _indice_exibicao, _nome_item_resumo
     from deezer_dl.cli.colecoes import indice_texto
     from deezer_dl.downloads.downloader import ResultadoItem
 
-    # Link único/fila com 1 item, faixa 8 do álbum: [01/01], nunca [08/01].
-    assert _indice_faixa(1, 1) == "[01/01]"
-    assert _indice_faixa(8, 1) == "[01/01]"
+    # Atalho/coleções: posição/total do lote continua (interno).
     assert indice_texto(8, 1) == "[01/01]"
-    faixa8 = Faixa(id="8", titulo="Oitava", artista="Artista", numero=8, total_faixas_album=16)
-    assert _rotulo_faixa_album(faixa8, 1) == "faixa 08 do álbum"
-    nome = _nome_item_resumo(ResultadoItem(faixa=faixa8), 1)
-    assert nome == "Oitava - Artista (faixa 08 do álbum)"
-    # Álbum inteiro: posição do lote coincide com o número no álbum.
-    assert _indice_faixa(3, 16) == "[03/16]"
-    assert _rotulo_faixa_album(Faixa(id="3", titulo="Terceira", numero=3), 3) == ""
-    # Multi-disco: disco/faixa do álbum separados do índice do lote.
+    # Faixa avulsa igual ao qobuz: [08/16] com total do álbum, [08]
+    # sem total -- nunca [01/01] nem sufixo "(faixa 08 do álbum)".
+    faixa8 = Faixa(
+        id="8", titulo="Oitava", artista="Artista", numero=8, total_faixas_album=16, explicita=True
+    )
+    assert _indice_exibicao(faixa8, 1, 1, contexto="faixa") == "[08/16]"
+    assert _indice_exibicao(Faixa(id="8", titulo="Oitava", numero=8), 1, 1, contexto="faixa") == "[08]"
+    assert _nome_item_resumo(ResultadoItem(faixa=faixa8)) == "Oitava"
+    # Álbum 1 disco e multi-disco.
+    assert _indice_exibicao(Faixa(id="3", titulo="Terceira", numero=3, total_faixas=16), 3, 16) == "[03/16]"
     faixa_disco = Faixa(id="9", titulo="Nona", numero=5, disco=2, total_discos=2)
-    assert _rotulo_faixa_album(faixa_disco, 1) == "disco 2, faixa 05 do álbum"
-    assert _indice_faixa(1, 1) == "[01/01]"
+    assert _indice_exibicao(faixa_disco, 1, 1) == "[02.05]"
+    # Playlist: posição/total da playlist.
+    assert (
+        _indice_exibicao(Faixa(id="1", titulo="Um", numero=1, total_faixas=20), 1, 20, contexto="playlist")
+        == "[01/20]"
+    )
 
 
 def test_atalho_fila_um_item_faixa8_indice_coerente():

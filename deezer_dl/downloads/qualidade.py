@@ -269,3 +269,48 @@ def etiqueta_pasta(qualidades: Iterable[QualidadeReal | None]) -> str:
 def etiqueta_pasta_de_rotulo(rotulo: str, codec: str = "") -> str:
     """Etiqueta de um rótulo real (ex.: COMMENT), ou ``""``."""
     return etiqueta_pasta([_qualidade_de_rotulo(rotulo, codec)])
+
+
+def agregado_resumo(rotulos: Iterable[str | None]) -> tuple[str, bool]:
+    """``(texto, misto)`` do resumo, agrupado pelo agregado real.
+
+    Igual ao ``dados_resumo`` do qobuz: uniforme vira uma linha
+    (``FLAC 16bit/44,1kHz · 3 faixas``), misto uma por qualidade com
+    contagem, da maior p/ a menor, desconhecida (``None``/rótulo sem
+    prova) por último -- nunca a maior faixa como o álbum inteiro.
+    Prévia é grupo próprio (``MP3 prévia 30s · 128 kbps``): agrupar
+    com MP3 completo de mesmo bitrate esconderia que é prévia.
+    ``misto`` diz se o detalhe por item precisa repetir a qualidade.
+    """
+    normais: list[QualidadeReal | None] = []
+    previas: dict[str, int] = {}
+    for rotulo in rotulos:
+        texto = str(rotulo or "").strip()
+        if "prévia" in texto.lower():
+            previas[texto] = previas.get(texto, 0) + 1
+        elif texto:
+            qualidade = _qualidade_de_rotulo(texto)
+            normais.append(qualidade if qualidade.conhecida else None)
+        else:
+            normais.append(None)
+    partes: list[str] = []
+    grupos = 0
+    if normais:
+        agregado = agregar_qualidades(normais)
+        # Desconhecida sai do agregado p/ entrar depois da prévia.
+        conhecidas = [q for q in normais if q is not None]
+        if conhecidas:
+            partes.append(agregar_qualidades(conhecidas).texto_resumo())
+            grupos += len(agregar_qualidades(conhecidas).grupos)
+        desconhecidas = agregado.desconhecidas
+    else:
+        desconhecidas = 0
+    for texto, total in sorted(previas.items()):
+        unidade = "faixa" if total == 1 else "faixas"
+        partes.append(f"{texto} · {total} {unidade}")
+        grupos += 1
+    if desconhecidas:
+        unidade = "faixa" if desconhecidas == 1 else "faixas"
+        partes.append(f"qualidade desconhecida · {desconhecidas} {unidade}")
+        grupos += 1
+    return " · ".join(partes), grupos > 1

@@ -453,7 +453,11 @@ def test_resumo_item_indice_nome_estado_sem_caminho(tmp_path, capsys, monkeypatc
     cli._resumo_lote(cli._apresentacao(settings), "Álbum", "", str(tmp_path), resultados)
     saida = capsys.readouterr().out
     plano_texto = " ".join(saida.replace("│", " ").split())
-    assert "[03/16] Música - Artista [E]" in plano_texto
+    # Item só título (qobuz): sem artista/[E]; estado no detalhe.
+    assert "[03/16] Música — incompleto" in plano_texto
+    assert "Música - Artista" not in plano_texto
+    for extra in ("Completados", "Preservados", "Incompletos", "Corrompidos"):
+        assert extra not in plano_texto
     assert "incompleto · capa Deezer" in plano_texto
     assert "sem prova" in plano_texto
     assert "[+]" not in saida
