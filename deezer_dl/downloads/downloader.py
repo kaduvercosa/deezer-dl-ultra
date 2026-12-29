@@ -189,6 +189,13 @@ class PlanoLote:
     # Pedido de uma faixa só (link/ID de faixa): sem Tracklist. Álbum
     # reduzido por filtro a uma faixa continua sendo álbum.
     faixa_avulsa: bool = False
+    # Lista completa do álbum no catálogo quando a origem é link de
+    # álbum e ``faixas`` é só o subconjunto a baixar (blacklist
+    # filtrou): o Tracklist de créditos lista o álbum inteiro, o
+    # plano de download continua sendo o subconjunto (devin PR #68).
+    # Vazia = ``faixas`` já é a lista dos créditos. Não reconcilia
+    # sentinela/M3U (isso é ``colecao_completa``).
+    faixas_catalogo: list[Faixa] = field(default_factory=list)
     # ``dl --force``: rebaixa e sobrescreve o existente pela config
     # atual (áudio/capa/letra/tags), sem prompt; original só é
     # substituído após download íntegro gravado no temporário.
@@ -620,13 +627,20 @@ def _qualidade_plano(settings: Settings) -> str:
 
 
 def planejar_album(
-    settings: Settings, cliente: Any, faixas: list[Faixa], *, completo: bool = True
+    settings: Settings,
+    cliente: Any,
+    faixas: list[Faixa],
+    *,
+    completo: bool = True,
+    faixas_catalogo: list[Faixa] | None = None,
 ) -> PlanoLote:
     """Plano na pasta do álbum; ``completo=False`` é faixa avulsa.
 
     A faixa avulsa mora na pasta do álbum, mas o pedido é parcial:
     não consolida nem renomeia pasta etiquetada com base só nela
-    (review devin PR #8).
+    (review devin PR #8). ``faixas_catalogo`` é a lista completa do
+    álbum quando ``faixas`` é subconjunto filtrado (blacklist): só
+    o Tracklist de créditos a usa (devin PR #68).
     """
     qualidade = _qualidade_plano(settings)
     etiqueta = "MP3 prévia" if settings.preview else ""
@@ -649,6 +663,7 @@ def planejar_album(
         pasta=pasta,
         qualidades={f.id: qualidade for f in faixas},
         album_completo=completo,
+        faixas_catalogo=list(faixas_catalogo) if faixas_catalogo else [],
     )
 
 
@@ -1703,10 +1718,40 @@ def _completar_letra(
     return origem
 
 
+# Categorias estruturadas que cortam o adaptativo (AIMD): 429
+# (``limite``), stall/pingando (``sem_dados``) e timeout
+# (``sem_resposta``). O sinal vem da transferência a cada tentativa
+# que falha -- recuperada ou definitiva (devin PR #64).
+_CATEGORIAS_THROTTLE = frozenset({"limite", "sem_dados", "sem_resposta"})
+
+
+def _sinal_throttle(falha: str, status_http: int | None = None) -> bool:
+    return falha in _CATEGORIAS_THROTTLE or status_http == 429
+
+
 def _reportar_throttle_download(exc: BaseException) -> None:
-    """429/stall/timeout de rede corta o adaptativo (AIMD)."""
+    """429/stall/timeout de rede corta o adaptativo (AIMD).
+
+    Categoria estruturada primeiro (``ErroTransferencia.categoria``,
+    incl. ``sem_dados``); o texto só é reserva p/ erro sem categoria
+    (gateway resolvendo stream, cliente compatível).
+    """
+    if _sinal_throttle(str(getattr(exc, "categoria", "") or "")):
+        reportar_throttle("limite do servidor ou rede instável")
+        return
     texto = f"{type(exc).__name__} {exc}".lower()
-    if any(m in texto for m in ("429", "timeout", "timed out", "stall", "sem dados", "rate")):
+    marcadores = (
+        "429",
+        "timeout",
+        "timed out",
+        "stall",
+        "sem_dados",
+        "sem_resposta",
+        "servidor pingando",
+        "rate limit",
+        "limite de requisições",
+    )
+    if any(m in texto for m in marcadores):
         reportar_throttle("limite do servidor ou rede instável")
 
 
@@ -3566,13 +3611,24 @@ def _booklet_provisorio(plano: PlanoLote) -> str:
     return caminho if re.search(r"(?m)^QUALIDADE : pedida ", texto) else ""
 
 
+def _faixas_creditos(plano: PlanoLote) -> list[Faixa]:
+    """Faixas do Tracklist: catálogo completo do álbum, se houver.
+
+    Origem link de álbum com blacklist: ``faixas`` é o subconjunto
+    a baixar, mas os créditos listam o álbum inteiro -- senão o
+    Tracklist nasce incompleto e continua assim quando o álbum
+    inteiro é baixado depois na mesma pasta (devin PR #68).
+    """
+    return plano.faixas_catalogo or plano.faixas
+
+
 def _booklet_cobre_plano(plano: PlanoLote, texto: str) -> bool:
-    """O Tracklist lista todas as faixas do plano atual?"""
+    """O Tracklist lista todas as faixas dos créditos atuais?"""
     listadas: dict[str, int] = {}
     for titulo in re.findall(r"(?m)^\[\d+(?:\.\d+)?\] (.+?)\s{2,}\[\d+:\d+\]\s*$", texto):
         titulo = titulo.removesuffix(" [E]").strip()
         listadas[titulo] = listadas.get(titulo, 0) + 1
-    for faixa in plano.faixas:
+    for faixa in _faixas_creditos(plano):
         if not listadas.get(faixa.titulo, 0):
             return False
         listadas[faixa.titulo] -= 1
@@ -3662,17 +3718,18 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
         from ultra_core.auxiliares import tracklist as _tracklist
 
         primeira = plano.faixas[0]
+        creditos = _faixas_creditos(plano)
         qualidade = next((r.qualidade_real for r in prontas if r.qualidade_real), "")
         album = {
             "titulo": primeira.album or primeira.titulo,
             "artista": primeira.artista_album or primeira.artista,
-            "compositor": ", ".join(dict.fromkeys(c for f in plano.faixas for c in f.compositores)),
+            "compositor": ", ".join(dict.fromkeys(c for f in creditos for c in f.compositores)),
             "rotulo": primeira.gravadora or "Independent",
             "genero": primeira.genero or ", ".join(primeira.generos),
             "data_lancamento": primeira.data or (str(primeira.ano) if primeira.ano else ""),
             "qualidade": qualidade,
-            "explicito": any(f.explicita for f in plano.faixas),
-            "total_discos": max((f.total_discos or 1) for f in plano.faixas),
+            "explicito": any(f.explicita for f in creditos),
+            "total_discos": max((f.total_discos or 1) for f in creditos),
             "descricao": "",
             "faixas": [
                 {
@@ -3684,7 +3741,7 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
                     "creditos": list(f.compositores),
                     "artista": f.artista,
                 }
-                for f in plano.faixas
+                for f in creditos
             ],
         }
         os.makedirs(plano.pasta, exist_ok=True)
@@ -4280,12 +4337,20 @@ async def baixar_plano(
 
     def _progresso_da_faixa(indice: int, faixa: Faixa) -> Callable[[ProgressoTransferencia], None]:
         def _emitir(prog: ProgressoTransferencia) -> None:
-            # 429/stall que a retentativa recupera também corta o
-            # adaptativo: sucesso final não esconde instabilidade
-            # (devin PR #64).
-            motivo = str(getattr(prog, "motivo", "") or "")
-            if "429" in motivo or "sem dados" in motivo or "stall" in motivo.lower():
+            # 429/stall/timeout que a retentativa recupera também
+            # corta o adaptativo: sucesso final não esconde a
+            # instabilidade (devin PR #64). Sinal estruturado da
+            # tentativa (``falha``/``status_http``, incl.
+            # ``sem_dados``); motivo é só reserva compatível.
+            if _sinal_throttle(
+                str(getattr(prog, "falha", "") or ""),
+                getattr(prog, "status_http", None),
+            ):
                 reportar_throttle("limite do servidor ou rede instável")
+            else:
+                motivo = str(getattr(prog, "motivo", "") or "").lower()
+                if any(m in motivo for m in ("429", "sem dados", "stall", "servidor pingando")):
+                    reportar_throttle("limite do servidor ou rede instável")
             if progresso_download is not None:
                 progresso_download(indice, faixa, prog)
 
@@ -4297,24 +4362,57 @@ async def baixar_plano(
     trava_largada = asyncio.Lock()
     proxima_largada = 0.0
     ultima_largada_real = 0.0
+    # Fila de admissão do delay (ordem de chegada após a pausa
+    # inicial): só a cabeça tenta a vaga/espaçamento, as demais
+    # esperam sem vaga nenhuma.
+    condicao_admissao = asyncio.Condition()
+    fila_admissao: list[int] = []
+    proximo_ticket_admissao = 0
 
-    async def _respeitar_delay_na_largada() -> None:
-        """Espaça largadas reais de ``delay`` mesmo após fila na vaga.
+    async def _admitir_rede() -> None:
+        """Admissão de rede coordenada com o espaçamento do delay.
 
-        A pausa pré-vaga pode terminar enquanto a rede está
-        ocupada; sem isto, vagas liberadas em sequência disparam
-        em rajada (devin PR #64).
+        A pausa adicional (vagas liberadas em sequência depois de a
+        pausa inicial já ter vencido) nunca segura vaga de rede: a
+        faixa devolve a vaga, dorme o espaçamento restante e só
+        então readquire -- reconfirmando o limite vigente naquele
+        momento. Corte do adaptativo durante a pausa vale p/ quem
+        ainda não largou (devin PR #64); sem isto, a faixa em pausa
+        largava acima do novo limite segurando a vaga antiga.
         """
-        nonlocal ultima_largada_real
+        nonlocal ultima_largada_real, proximo_ticket_admissao
+        assert _vaga_rede is not None
         delay = float(settings.delay or 0)
         if delay <= 0 or dry_run:
+            await _vaga_rede.acquire()
             return
-        async with trava_largada:
-            agora = time.monotonic()
-            espera = ultima_largada_real + delay - agora if ultima_largada_real else 0.0
-            ultima_largada_real = agora + max(0.0, espera)
-        if espera > 0:
-            await asyncio.sleep(espera)
+        async with condicao_admissao:
+            ticket = proximo_ticket_admissao
+            proximo_ticket_admissao += 1
+            fila_admissao.append(ticket)
+        try:
+            async with condicao_admissao:
+                await condicao_admissao.wait_for(lambda: bool(fila_admissao) and fila_admissao[0] == ticket)
+            while True:
+                await _vaga_rede.acquire()
+                try:
+                    async with trava_largada:
+                        agora = time.monotonic()
+                        if not ultima_largada_real or agora >= ultima_largada_real + delay:
+                            ultima_largada_real = agora
+                            return
+                        espera = ultima_largada_real + delay - agora
+                except BaseException:
+                    _vaga_rede.release()
+                    raise
+                # Pausa adicional sem vaga: devolve e dorme fora.
+                _vaga_rede.release()
+                await asyncio.sleep(espera)
+        finally:
+            async with condicao_admissao:
+                if ticket in fila_admissao:
+                    fila_admissao.remove(ticket)
+                condicao_admissao.notify_all()
 
     async def _esperar_delay(indice: int, faixa: Faixa) -> None:
         nonlocal proxima_largada
@@ -4575,13 +4673,12 @@ async def baixar_plano(
                 await _esperar_delay(indice, faixa)
                 _marco_debug("faixa-worker-apos-delay", f"posicao={indice + 1}")
                 if pipeline and _vaga_rede is not None:
-                    # Vaga de rede só depois da pausa: delay não
-                    # segura transferência de outra faixa.
-                    await _vaga_rede.acquire()
+                    # Admissão coordenada: pausa adicional do delay
+                    # sem vaga e limite reconfirmado na largada.
+                    await _admitir_rede()
                     _handoff = current_handoff.get()
                     if _handoff is not None:
                         _handoff.segurar_rede()
-                    await _respeitar_delay_na_largada()
                 _marco_debug("faixa-worker-chamando-audio", f"posicao={indice + 1}")
                 capa_faixa, origem_capa = plano.capas.get(chave_capa(faixa), (capa, plano.capa_origem))
                 apple_faixa, apple_album = plano.apple_links.get(faixa.album_id, ("", ""))
@@ -4608,6 +4705,12 @@ async def baixar_plano(
             except TransferenciaCancelada as exc:
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
             except Exception as exc:
+                # Rede de segurança do AIMD: falha definitiva que
+                # não passou pelo sinal da transferência (resolução
+                # do stream, cliente compatível) também corta. Se o
+                # sinal já veio, o cooldown do limiter evita corte
+                # dobrado.
+                _reportar_throttle_download(exc)
                 resultado = ResultadoItem(faixa=faixa, erro=str(exc))
         resultado.posicao_lote = indice + 1
         if not dry_run:

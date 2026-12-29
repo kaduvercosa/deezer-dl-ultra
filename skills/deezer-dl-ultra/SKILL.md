@@ -122,6 +122,17 @@ instalado conhece.
   (Vorbis/TXXX/TEXT/TPE3/freeform), split só por `;`. Testes:
   `tests/unit/test_sonda_fase3_fatia_c.py`.
 
+- **Adaptativo/delay/Tracklist** (devin PR #64/#68, 2026-12-29):
+  falha de tentativa emite sinal estruturado (`falha`/`status_http`
+  no `ProgressoTransferencia`, `falhou` na definitiva) e o AIMD
+  corta em 429/`sem_dados`/`sem_resposta` mesmo recuperando;
+  admissão de rede coordenada com o `--delay` (pausa adicional sem
+  vaga, limite reconfirmado na largada, fila de admissão em ordem).
+  `PlanoLote.faixas_catalogo` (link de álbum) alimenta só o
+  Tracklist: blacklist filtra o plano, créditos listam o álbum
+  inteiro. Testes: `test_pipeline_rede_pos_adaptativo.py`,
+  `test_preparo_antes_do_audio.py`.
+
 - **Upgrade bilíngue** (fatia D, 2026-12-29): existente
   sincronizado monolíngue de provedor registrado, com idioma
   alvo, busca bilíngue melhor sem ``--force`` (existente,

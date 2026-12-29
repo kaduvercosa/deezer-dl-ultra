@@ -409,3 +409,49 @@ def test_playlist_sync_nao_sobrescreve_cover_personalizado(tmp_path):
     resultado = dl.ResultadoItem(faixa=plano.faixas[0], caminho=plano.destinos[0])
     dl.gravar_capa_e_sentinela(settings, plano, [resultado], b"apple-album", sentinela=False)
     assert open(destino, "rb").read() == b"personalizada"
+
+
+def test_tracklist_album_filtrado_lista_catalogo_completo(tmp_path):
+    """Devin PR #68: blacklist filtra 1 de 2; Tracklist lista as 2.
+
+    Depois, álbum inteiro sem filtro na mesma pasta: o Tracklist
+    continua listando as 2 (não nasce incompleto nem encolhe).
+    """
+    settings = Settings(directory=str(tmp_path), check_storage=False)
+    catalogo = [
+        Faixa(id="1", titulo="Um", artista="Art", album="Disco", album_id="a1", numero=1, total_faixas=2),
+        Faixa(id="2", titulo="Dois", artista="Art", album="Disco", album_id="a1", numero=2, total_faixas=2),
+    ]
+    pasta = str(tmp_path / "Disco")
+    # 1ª execução: blacklist deixou só a faixa 1 no plano; a lista
+    # completa do catálogo vai só p/ os créditos.
+    filtrado = dl.planejar_album(settings, None, [catalogo[0]], completo=False, faixas_catalogo=catalogo)
+    filtrado.pasta = pasta
+    filtrado.destinos = {0: os.path.join(pasta, "01. Um.flac")}
+    _origem, booklet = dl.preparar_album(settings, filtrado)
+    assert booklet.endswith("Tracklist.txt")
+    texto = open(filtrado.booklet, encoding="utf-8").read()
+    assert "[01] Um" in texto and "[02] Dois" in texto
+    feito = dl.ResultadoItem(
+        faixa=catalogo[0], caminho=filtrado.destinos[0], qualidade_real="FLAC 16bit/44,1kHz"
+    )
+    dl.gravar_capa_e_sentinela(settings, filtrado, [feito], None, sentinela=False)
+    texto = open(filtrado.booklet, encoding="utf-8").read()
+    assert "[01] Um" in texto and "[02] Dois" in texto
+    assert "QUALIDADE : FLAC 16bit/44,1kHz" in texto
+
+    # 2ª execução: álbum inteiro, sem filtro, mesma pasta.
+    inteiro = dl.planejar_album(settings, None, catalogo, faixas_catalogo=catalogo)
+    inteiro.pasta = pasta
+    inteiro.destinos = {
+        0: os.path.join(pasta, "01. Um.flac"),
+        1: os.path.join(pasta, "02. Dois.flac"),
+    }
+    dl.preparar_album(settings, inteiro)
+    resultados = [
+        dl.ResultadoItem(faixa=f, caminho=inteiro.destinos[i], qualidade_real="FLAC 16bit/44,1kHz")
+        for i, f in enumerate(catalogo)
+    ]
+    dl.gravar_capa_e_sentinela(settings, inteiro, resultados, None, sentinela=False)
+    texto = open(filtrado.booklet, encoding="utf-8").read()
+    assert "[01] Um" in texto and "[02] Dois" in texto
