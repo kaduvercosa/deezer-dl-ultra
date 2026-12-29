@@ -51,7 +51,7 @@ def diario() -> Any:
     if not _tentou:
         _tentou = True
         try:
-            # Dinâmico: núcleo 0.10.6 não tem o módulo (mypy/CI).
+            # Dinâmico para manter compatibilidade com núcleos sem o módulo.
             modulo = importlib.import_module("ultra_core.diario_erros")
 
             from deezer_dl.configuracao.settings import pasta_config_padrao

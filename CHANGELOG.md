@@ -12,6 +12,16 @@
   inteiro do catálogo (devin PR #68): o plano baixa só o
   subconjunto, os créditos listam todas as faixas.
 
+- Compatibilidade com ultra-core 0.10.8: as prioridades de letras
+  permanecem sob a política do Deezer, os campos não substituídos
+  ficam preservados e a limpeza da lixeira mantém limite e revalidação
+  de arquivo no motor local. A origem/tipo da letra é resolvida por
+  formato (LRC/TTML): tradução humana identificada só nas tags não
+  é rebaixada pelo ``--force``, letra plana de outro app no MP3 não
+  bloqueia a sincronizada e LRC bilíngue não eleva TTML monolíngue.
+- Atualizado o piso para `ultra-core>=0.10.8,<0.11`, já publicado
+  no PyPI; o roteamento/fila Deezer no `udl` está publicado no
+  núcleo desde a 0.10.7.
 - Música já no idioma alvo (padrão ``pt``) não ganha mais a
   tradução da Deezer, nem entra tradução em idioma diferente do
   pedido.

@@ -6,19 +6,19 @@
 
 Terminal para o Deezer, irmão do `qobuz-dl-ultra`, `tidal-dl-ultra` e
 `amazon-music-ultra`, sobre o núcleo compartilhado `ultra-core`
-(`ultra-core>=0.10.6,<0.11`, Python 3.10–3.15): mesma organização,
+(`ultra-core>=0.10.8,<0.11`, Python 3.10–3.15): mesma organização,
 mesmos modos, mesmo visual (painéis e caixas com `accent_color`),
 mesma config, pool de downloads paralelos com backpressure, cliente
 HTTP compartilhado, tags/letras/biblioteca e assistente de primeira
 configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 
 > **Ainda não publicado no PyPI** (versão do código: 0.1.0):
-> instalação é pelo clone do repositório (ver Instalação abaixo);
-> publicar é decisão do dono. O `ultra-core` 0.10.6 já está no
-> PyPI e o pip instala ele junto; a integração do Deezer no
-> roteador/fila do `udl` está só na master do núcleo, depois da
-> 0.10.6 -- com o núcleo publicado, o deezer grava/lê a fila única
-> no mesmo diretório/formato e delega qobuz/tidal ao dono.
+> instale pelo clone do repositório (ver Instalação). A primeira
+> publicação aguarda a configuração do trusted publisher do PyPI e
+> validação no aparelho. O `ultra-core` 0.10.8 já está publicado e o
+> pip o instala junto; a rota Deezer do `udl` e a fila universal
+> chegaram ao núcleo publicado na 0.10.7. Deezer e `udl` usam o
+> mesmo diretório/formato de fila e delegam Qobuz/Tidal ao dono.
 
 ## O que funciona
 
@@ -148,7 +148,7 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 ## Instalação
 
 Ainda sem PyPI: é pelo clone. Requer Python 3.10–3.15; o pip
-instala `ultra-core>=0.10.6,<0.11` e as demais dependências puras
+instala `ultra-core>=0.10.8,<0.11` e as demais dependências puras
 junto (nada de `--no-deps`: sem elas o programa nem abre).
 
 Desktop (Windows/macOS/Linux):

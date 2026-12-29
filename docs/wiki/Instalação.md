@@ -3,7 +3,7 @@
 Ainda não publicado no PyPI (versão do código 0.1.0; pending
 publisher é passo manual do Eduardo e publicar é decisão dele):
 instalação é pelo clone. Requer Python 3.10–3.15; o pip instala
-`ultra-core>=0.10.6,<0.11` (já no PyPI) e as demais dependências
+`ultra-core>=0.10.8,<0.11` (já no PyPI) e as demais dependências
 puras junto -- nada de `--no-deps`.
 
 Desktop (Windows/macOS/Linux):

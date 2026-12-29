@@ -233,34 +233,34 @@ def test_executar_linha_e_silencioso(tmp_path):
     assert linhas == []  # silencioso limpa sem linha solta
 
 
-def test_motor_do_nucleo_ausente_e_presente(monkeypatch):
-    assert lixeira.motor_do_nucleo() is None  # 0.10.6 publicado
+def test_limpeza_nao_delega_exclusao_ao_nucleo(monkeypatch, tmp_path):
+    casa = _casa(tmp_path)
+    primeiro = _entrada(casa, "primeiro.bin", idade_dias=30)
+    segundo = _entrada(casa, "segundo.bin", idade_dias=29)
 
     class MotorFake:
         @staticmethod
         def limpar_lixeira_automatica(**kw):
-            from types import SimpleNamespace
-
-            return SimpleNamespace(
-                executou=True,
-                motivo="automática",
-                itens_removidos=2,
-                bytes_liberados=10,
-                bytes_restantes=0,
-                itens_restantes=0,
-                erros=[],
-                simulado=False,
-                pastas=["/x/.Trash"],
-            )
+            raise AssertionError("exclusão do núcleo não tem limite/identidade seguros")
 
         @staticmethod
         def inspecionar_lixeira(**kw):
             return None
 
     monkeypatch.setattr(lixeira, "motor_do_nucleo", lambda: MotorFake)
-    resultado = lixeira._limpar(Settings(), forcar=False, dry_run=False, aviso=None)
-    assert isinstance(resultado, lixeira.ResultadoLimpezaLixeira)
-    assert resultado.itens_removidos == 2 and resultado.pastas == ["/x/.Trash"]
+    resultado = lixeira._limpar(
+        Settings(),
+        forcar=True,
+        dry_run=False,
+        aviso=None,
+        casa=str(casa),
+        sistema="ios",
+        agora=AGORA,
+        env={},
+        limite_itens=1,
+    )
+    assert resultado.itens_removidos == 1 and resultado.itens_restantes == 1
+    assert sum(caminho.exists() for caminho in (primeiro, segundo)) == 1
 
 
 def test_gatilhos_dl_fila_retry_e_silencioso(monkeypatch):
@@ -362,6 +362,39 @@ def test_limite_itens_e_troca_na_varredura(tmp_path):
     caminho = casa / "Documents" / ".Trash" / "b.bin"
     entrada = lixeira._Entrada(str(caminho), AGORA - 29 * DIA, 10, ctime=AGORA - 29 * DIA, inode=999999)
     assert lixeira._apagar(entrada, AGORA) is False and caminho.exists()
+
+
+def test_arquivo_trocado_apos_selecao_nao_e_apagado(tmp_path, monkeypatch):
+    casa = _casa(tmp_path)
+    caminho = _entrada(casa, "troca.bin", idade_dias=30)
+    apagar_real = lixeira._apagar
+    lstat_real = os.lstat
+    estado = {"entrada": None, "trocado": False}
+
+    def lstat_com_identidade_nova(path):
+        info = lstat_real(path)
+        entrada = estado["entrada"]
+        if estado["trocado"] and os.fspath(path) == entrada.caminho:
+            # Simula uma troca com identidade diferente em todos os SOs;
+            # Windows não garante que ctime/inode reflitam os.replace igual Unix.
+            from types import SimpleNamespace
+
+            return SimpleNamespace(st_ctime=entrada.ctime + 1, st_ino=info.st_ino)
+        return info
+
+    def trocar_antes_de_apagar(entrada, agora=None):
+        estado["entrada"] = entrada
+        substituto = caminho.with_name("substituto.bin")
+        substituto.write_bytes(b"novo e recente")
+        os.replace(substituto, caminho)
+        estado["trocado"] = True
+        return apagar_real(entrada, agora)
+
+    monkeypatch.setattr(lixeira.os, "lstat", lstat_com_identidade_nova)
+    monkeypatch.setattr(lixeira, "_apagar", trocar_antes_de_apagar)
+    resultado = _limpar(casa, limite_itens=1)
+    assert resultado.itens_removidos == 0
+    assert caminho.read_bytes() == b"novo e recente"
 
 
 def test_throttle_sem_medir_nao_varre(tmp_path, monkeypatch):

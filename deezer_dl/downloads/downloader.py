@@ -2383,8 +2383,27 @@ def _restaurar_letra_antiga(
         valores_restaurar["LYRICS"] = list(letra_antiga["lyrics"])
     if ("ttml", "embutida") in restaurar and letra_antiga.get("lyrics_ttml"):
         valores_restaurar["LYRICS_TTML"] = list(letra_antiga["lyrics_ttml"])
-    if valores_restaurar:
-        tags_escrita.gravar_valores(destino, valores_restaurar)
+    # Identificação antiga nas tags volta junto do formato
+    # restaurado (tipo/marcador do formato; fonte/bilinguismo/
+    # idioma quando o LRC embutido volta): marcador ``nenhuma`` da
+    # candidata monolíngue rebaixada não pode ficar rotulando a
+    # tradução humana restaurada.
+    tags_letra_antiga = dict(letra_antiga.get("tags_letra") or {})
+    remover_tags_letra: list[str] = []
+    for formato in ("lrc", "ttml"):
+        if (formato, "embutida") not in restaurar:
+            continue
+        campo_tipo = f"lyrics_translation_kind_{formato}"
+        if tags_letra_antiga.get(campo_tipo):
+            valores_restaurar[campo_tipo.upper()] = list(tags_letra_antiga[campo_tipo])
+        else:
+            remover_tags_letra.append(campo_tipo.upper())
+    if ("lrc", "embutida") in restaurar:
+        for campo in ("lyrics_source", "lyrics_bilingual", "lyrics_lang"):
+            if tags_letra_antiga.get(campo):
+                valores_restaurar[campo.upper()] = list(tags_letra_antiga[campo])
+    if valores_restaurar or remover_tags_letra:
+        tags_escrita.gravar_valores(destino, valores_restaurar, removidas=remover_tags_letra)
     base_nova = os.path.splitext(destino)[0]
     for formato in ("lrc", "ttml"):
         if (formato, "arquivo") not in restaurar:
@@ -2533,6 +2552,22 @@ def baixar_faixa(
                         if _letra_antiga(destino_existente)
                         else list(tags_antigas.get("lyrics") or []),
                         "lyrics_ttml": list(tags_antigas.get("lyrics_ttml") or []),
+                        # Origem/tipo por formato capturados antes de
+                        # substituir o áudio: restaurar a letra antiga
+                        # também restaura a identificação dela nas
+                        # tags (fonte/bilinguismo/tipo/marcador), sem
+                        # deixar o marcador da candidata rebaixada.
+                        "tags_letra": {
+                            chave: list(tags_antigas[chave])
+                            for chave in (
+                                "lyrics_source",
+                                "lyrics_bilingual",
+                                "lyrics_lang",
+                                "lyrics_translation_kind_lrc",
+                                "lyrics_translation_kind_ttml",
+                            )
+                            if tags_antigas.get(chave)
+                        },
                         "sidecars": {
                             ext: open(base_antiga + ext, "rb").read()
                             for ext in (".lrc", ".ttml")
@@ -3097,6 +3132,22 @@ async def baixar_faixa_async(
                         if _letra_antiga(destino_existente)
                         else list(tags_antigas.get("lyrics") or []),
                         "lyrics_ttml": list(tags_antigas.get("lyrics_ttml") or []),
+                        # Origem/tipo por formato capturados antes de
+                        # substituir o áudio: restaurar a letra antiga
+                        # também restaura a identificação dela nas
+                        # tags (fonte/bilinguismo/tipo/marcador), sem
+                        # deixar o marcador da candidata rebaixada.
+                        "tags_letra": {
+                            chave: list(tags_antigas[chave])
+                            for chave in (
+                                "lyrics_source",
+                                "lyrics_bilingual",
+                                "lyrics_lang",
+                                "lyrics_translation_kind_lrc",
+                                "lyrics_translation_kind_ttml",
+                            )
+                            if tags_antigas.get(chave)
+                        },
                         "sidecars": {
                             ext: open(base_antiga + ext, "rb").read()
                             for ext in (".lrc", ".ttml")

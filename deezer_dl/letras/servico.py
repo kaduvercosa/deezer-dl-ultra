@@ -235,8 +235,8 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
         campos["only_synced_lyrics"] = settings.only_synced_lyrics
-    # Diário de erros (#100) na letra, só se o núcleo instalado
-    # aceita (shim: núcleo 0.10.6 segue sem aprender).
+    # Diário de erros (#100) na letra, só se o núcleo instalado aceita;
+    # mantém compatibilidade com instalações antigas.
     _params_opcoes = inspect.signature(OpcoesLetra).parameters
     if "diario_erros" in _params_opcoes:
         from deezer_dl.nucleo.diario import diario as _diario
@@ -1002,7 +1002,9 @@ class MotorLetras(LyricsEngine):
             return "reserva"
         return "entregar"
 
-    def _com_traducao_automatica(self, candidate: Any, network_budget: Any = None) -> Any:
+    def _com_traducao_automatica(
+        self, candidate: Any, network_budget: Any = None, on_provider: Any = None
+    ) -> Any:
         """Google por último: só vencedora sincronizada sem humana.
 
         Bilíngue de provedor (tradução humana) nunca chama o Google;
@@ -1017,8 +1019,9 @@ class MotorLetras(LyricsEngine):
         ):
             return candidate
         traduz = bool(getattr(self.settings, "lyrics_auto_translation", False))
+        kwargs = {"on_provider": on_provider} if on_provider is not None else {}
         if not traduz:
-            return super()._com_traducao_automatica(candidate, network_budget)
+            return super()._com_traducao_automatica(candidate, network_budget, **kwargs)
         try:
             teto = float(network_budget) if network_budget else float(LYRICS_NETWORK_BUDGET)
         except (TypeError, ValueError):
@@ -1026,7 +1029,7 @@ class MotorLetras(LyricsEngine):
         rotulo = "Google Tradutor"
         self._notificar_etapa(f"letra:buscando:{rotulo}:{teto:g}")
         inicio = time.monotonic()
-        resultado = super()._com_traducao_automatica(candidate, network_budget)
+        resultado = super()._com_traducao_automatica(candidate, network_budget, **kwargs)
         if not getattr(resultado, "bilingual", False) and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
         return resultado
@@ -1483,6 +1486,111 @@ def _chave_provedor_rotulo(rotulo: Any) -> str:
         return base.lower()
 
 
+def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limpar_ttml: bool) -> None:
+    """Remove letras só da cópia isolada antes do ranking próprio do Deezer.
+
+    ultra-core 0.10.8 protege letras existentes por origem, mas ainda não
+    conhece o rank da fonte Deezer. ``completar_letra`` mantém essa política
+    local e decide depois se publica a cópia; aqui removemos os campos de
+    letra apenas do temporário para o núcleo avaliar candidatos, sem tocar no
+    arquivo real nem em COMMENT/notas do usuário.
+    """
+    if not limpar_lrc and not limpar_ttml:
+        return
+    extensao = os.path.splitext(caminho)[1].lower()
+    if extensao not in {".mp3", ".flac", ".m4a", ".mp4"}:
+        return
+    try:
+        from mutagen import File as MutagenFile
+
+        audio = MutagenFile(caminho, easy=False)
+        tags = getattr(audio, "tags", None) if audio is not None else None
+        if tags is None:
+            return
+
+        campos_lrc = {
+            "LYRICS_SOURCE",
+            "LYRICS_BILINGUAL",
+            "LYRICS_LANG",
+            "LYRICS_TRANSLATION_KIND_LRC",
+        }
+        campos_ttml = {"LYRICS_TTML", "LYRICS_TRANSLATION_KIND_TTML"}
+        alterado = False
+        if extensao == ".mp3":
+            if limpar_lrc:
+                for quadro in list(tags.getall("USLT")):
+                    if getattr(quadro, "desc", "") != "UNSYNCEDLYRICS":
+                        tags.delall(quadro.HashKey)
+                        alterado = True
+            for quadro in list(tags.getall("TXXX")):
+                campo = str(getattr(quadro, "desc", "")).upper()
+                if (limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo in campos_ttml):
+                    tags.delall(quadro.HashKey)
+                    alterado = True
+        elif extensao in {".m4a", ".mp4"}:
+            for chave in list(tags.keys()):
+                nome = str(chave)
+                campo = nome.rsplit(":", 1)[-1].upper() if nome.startswith("----:") else ""
+                if (limpar_lrc and nome == "\xa9lyr") or (
+                    nome.startswith("----:")
+                    and ((limpar_lrc and campo in campos_lrc) or (limpar_ttml and campo in campos_ttml))
+                ):
+                    tags.pop(chave, None)
+                    alterado = True
+        else:
+            for chave in list(tags.keys()):
+                campo = str(chave).upper()
+                if (
+                    (limpar_lrc and campo == "LYRICS")
+                    or (limpar_lrc and campo in campos_lrc)
+                    or (limpar_ttml and campo in campos_ttml)
+                ):
+                    del tags[chave]
+                    alterado = True
+        if alterado:
+            audio.save()
+    except Exception as exc:
+        raise RuntimeError("não foi possível preparar a cópia temporária de letras") from exc
+
+
+def _restaurar_letras_embutidas_temporarias(
+    original: str, temporario: str, *, restaurar_lrc: bool, restaurar_ttml: bool
+) -> None:
+    """Recoloca destinos antigos que o candidato novo não preencheu."""
+    if not restaurar_lrc and not restaurar_ttml:
+        return
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+    from deezer_dl.tags.escrita import gravar_valores
+
+    tags = _tags(original)
+    valores: dict[str, list[str]] = {}
+    if restaurar_lrc:
+        texto = letra_embutida(original)
+        if texto.strip():
+            valores["LYRICS"] = [texto]
+            for chave in (
+                "LYRICS_SOURCE",
+                "LYRICS_BILINGUAL",
+                "LYRICS_LANG",
+                "LYRICS_TRANSLATION_KIND_LRC",
+            ):
+                encontrados = tags.get(chave.lower()) or []
+                if encontrados:
+                    valores[chave] = list(encontrados)
+            comentarios = tags.get("comment") or []
+            if comentarios:
+                valores["COMMENT"] = list(comentarios)
+    if restaurar_ttml:
+        ttml = tags.get("lyrics_ttml") or []
+        if ttml:
+            valores["LYRICS_TTML"] = list(ttml)
+        tipo_ttml = tags.get("lyrics_translation_kind_ttml") or []
+        if tipo_ttml:
+            valores["LYRICS_TRANSLATION_KIND_TTML"] = list(tipo_ttml)
+    if valores:
+        gravar_valores(temporario, valores)
+
+
 def _buscar_e_gravar_uma_vez(
     settings: Settings,
     faixa: Faixa,
@@ -1498,6 +1606,7 @@ def _buscar_e_gravar_uma_vez(
     origem_registrada: str | None = None,
     provedores_escolhidos_usuario: tuple[str, ...] | None = None,
     nivel_maximo_exclusivo: int | None = None,
+    limpar_existente: bool = False,
 ) -> dict[str, Any]:
     """Busca e grava a letra da faixa; devolve o resultado do motor.
 
@@ -1560,6 +1669,24 @@ def _buscar_e_gravar_uma_vez(
             return textos
 
         textos_antes = _textos_entregues(caminho_tmp)
+        # Origem/tipo das tags originais por destino, capturados
+        # ANTES de limpar a cópia: a cópia limpa chega ao núcleo sem
+        # letra nem LYRICS_SOURCE/LYRICS_BILINGUAL, e a comparação
+        # local de não-rebaixamento usa esta captura quando o
+        # COMMENT não identifica a tradução (devin PR #71).
+        origem_tags_original = origem_letra_registrada(caminho) if existia else ""
+        limpar_lrc = bool(
+            limpar_existente
+            and settings.lyrics_format in ("lrc", "ambos")
+            and settings.lyrics_location in ("embutida", "ambos")
+        )
+        limpar_ttml = bool(
+            limpar_existente
+            and settings.lyrics_format in ("ttml", "ambos")
+            and settings.lyrics_location in ("embutida", "ambos")
+        )
+        if limpar_existente:
+            _limpar_letras_embutidas_temporarias(caminho_tmp, limpar_lrc=limpar_lrc, limpar_ttml=limpar_ttml)
 
         teto = TEMPO_MAXIMO_LETRA_S if tempo_maximo is None else max(0.0, tempo_maximo)
         espera_ref: list[Any] = [None]
@@ -1650,6 +1777,59 @@ def _buscar_e_gravar_uma_vez(
                 raise caixa["erro"]
             resultado = caixa.get("resultado")
             sucesso = resultado.get("success") if isinstance(resultado, dict) else bool(resultado)
+            formatos_restaurados: set[str] = set()
+            if limpar_existente and sucesso:
+                textos_atuais = _textos_entregues(caminho_tmp)
+                restaurar_lrc = limpar_lrc and not textos_atuais.get("lyrics", "").strip()
+                restaurar_ttml = limpar_ttml and not textos_atuais.get("lyrics_ttml", "").strip()
+                if restaurar_lrc:
+                    formatos_restaurados.add("lrc")
+                if restaurar_ttml:
+                    formatos_restaurados.add("ttml")
+                _restaurar_letras_embutidas_temporarias(
+                    caminho,
+                    caminho_tmp,
+                    restaurar_lrc=restaurar_lrc,
+                    restaurar_ttml=restaurar_ttml,
+                )
+            if sucesso and isinstance(resultado, dict) and settings.lyrics_location in ("embutida", "ambos"):
+                textos_atuais = _textos_entregues(caminho_tmp)
+                formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+                valores_tipo: dict[str, list[str]] = {}
+                for formato in formatos:
+                    chave_texto = "lyrics" if formato == "lrc" else "lyrics_ttml"
+                    if not textos_atuais.get(chave_texto, "").strip():
+                        continue
+                    if formato in formatos_restaurados:
+                        # Formato restaurado da cópia não é entrega
+                        # nova: o tipo dele continua o antigo (já
+                        # recolocado pela restauração).
+                        continue
+                    if (
+                        limpar_existente
+                        and textos_atuais[chave_texto] == textos_antes.get(chave_texto, "")
+                        and not resultado.get(f"embedded_{formato}")
+                    ):
+                        # Texto igual sem prova de regravação do motor
+                        # (``embedded_lrc/ttml``) é preservação, não
+                        # entrega: não relabelar. Regravação idêntica
+                        # provada grava o tipo de novo -- a limpeza da
+                        # cópia o removeu (devin PR #71).
+                        continue
+                    campo_tipo = f"LYRICS_TRANSLATION_KIND_{formato.upper()}"
+                    if resultado.get("bilingual"):
+                        tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
+                        valores_tipo[campo_tipo] = [tipo]
+                    else:
+                        # Marcador monolíngue explícito por formato:
+                        # sem ele, o bilinguismo global do outro
+                        # formato elevaria este a tradução humana na
+                        # releitura pelas tags (devin PR #71).
+                        valores_tipo[campo_tipo] = ["nenhuma"]
+                if valores_tipo:
+                    from deezer_dl.tags.escrita import gravar_valores
+
+                    gravar_valores(caminho_tmp, valores_tipo)
             if (
                 sucesso
                 and exigir_sincronizada
@@ -1714,16 +1894,32 @@ def _buscar_e_gravar_uma_vez(
                 # Origem ORIGINAL da matriz (snapshot de quem chama):
                 # gravar uma combinação troca o COMMENT e a próxima
                 # não pode perder a barreira da saída ainda presente
-                # (devin PR #45, LRC+TTML embutidos).
-                existente = (
-                    nivel_origem_registrada(
-                        origem_registrada
-                        if origem_registrada is not None
-                        else origem_letra_registrada(caminho),
-                        settings.lyrics_format,
-                        settings.lyrics_location,
+                # (devin PR #45, LRC+TTML embutidos). A captura das
+                # tags originais (antes da limpeza da cópia) entra
+                # junto: COMMENT sem a origem/tradução não apaga a
+                # barreira da tradução humana só nas tags -- vale o
+                # melhor nível provado p/ esta combinação, com a
+                # prioridade Deezer e a exceção de provedor explícito
+                # abaixo intactas (devin PR #71).
+                niveis_existentes = [
+                    nivel
+                    for nivel in (
+                        nivel_origem_registrada(
+                            origem_registrada or "",
+                            settings.lyrics_format,
+                            settings.lyrics_location,
+                        ),
+                        nivel_origem_registrada(
+                            origem_tags_original,
+                            settings.lyrics_format,
+                            settings.lyrics_location,
+                        ),
                     )
-                    if presente
+                    if nivel is not None
+                ]
+                existente = (
+                    min(niveis_existentes, key=lambda nivel: nivel[0])
+                    if presente and niveis_existentes
                     else None
                 )
                 novo = nivel_letra(
@@ -1875,6 +2071,7 @@ def buscar_e_gravar(
     cliente: Any = None,
     origem_registrada: str | None = None,
     nivel_maximo_exclusivo: int | None = None,
+    limpar_existente: bool = False,
 ) -> dict[str, Any]:
     """Cascata com nova tentativa sem a fonte divergente.
 
@@ -1906,6 +2103,7 @@ def buscar_e_gravar(
             origem_registrada=origem_registrada,
             provedores_escolhidos_usuario=_provedores_escolhidos(settings.lyrics_providers),
             nivel_maximo_exclusivo=nivel_maximo_exclusivo,
+            limpar_existente=limpar_existente,
         )
         captura = None  # pré-busca só na primeira tentativa
         if not resultado.get("descartada_duracao_divergente"):
@@ -2216,7 +2414,7 @@ def _corrigir_lang_uslt(caminho: str, idioma: str, bilingue: bool) -> None:
         return
     mudou = False
     for quadro in audio.tags.getall("USLT"):
-        if str(getattr(quadro, "lang", "")) != alvo:
+        if str(getattr(quadro, "desc", "")) != "UNSYNCEDLYRICS" and str(getattr(quadro, "lang", "")) != alvo:
             quadro.lang = alvo
             mudou = True
     if mudou:
@@ -2498,11 +2696,209 @@ def saidas_letra(settings: Settings, caminho: str) -> list[dict[str, Any]]:
 
 
 def origem_letra_registrada(caminho: str) -> str:
-    """Slot LETRA do COMMENT (provedor · sincronia), ``""`` se ausente."""
+    """Origem por formato/local: COMMENT, recuando p/ as tags.
+
+    O COMMENT gerenciado é a origem por combinação; formato
+    embutido presente sem parte no COMMENT (ou sem COMMENT) é
+    resolvido pelas tags daquele formato -- fonte, tipo de
+    tradução próprio (``LYRICS_TRANSLATION_KIND_LRC/TTML``,
+    inclusive o marcador monolíngue ``nenhuma``) e evidência do
+    próprio conteúdo. O sinal global ``LYRICS_BILINGUAL`` nunca
+    eleva o outro formato quando o tipo explícito de um formato
+    já o explica: LRC automático não transforma TTML sem tradução
+    em tradução humana (devin PR #71). Legado sem tipo por formato
+    mantém o bilinguismo global nos dois formatos.
+    """
     try:
+        import re
+
+        from deezer_dl.biblioteca.local import _tags, letra_embutida
         from deezer_dl.tags import escrita as tags_escrita
 
-        return tags_escrita.origem_do_comentario(caminho, "letra")
+        origem = tags_escrita.origem_do_comentario(caminho, "letra")
+        tags = _tags(caminho)
+        fonte = next(iter(tags.get("lyrics_source") or []), "").strip()
+        texto_lrc = letra_embutida(caminho)
+        texto_ttml = next((str(valor) for valor in tags.get("lyrics_ttml") or [] if str(valor).strip()), "")
+        textos = {"lrc": texto_lrc, "ttml": texto_ttml}
+        formatos = [formato for formato in ("lrc", "ttml") if textos[formato].strip()]
+        bilingue_global = next(iter(tags.get("lyrics_bilingual") or []), "") == "1"
+        automatica_fonte = any(
+            marca in fonte.casefold() for marca in ("google", "machine translation", "tradução automática")
+        )
+
+        def kind_bruto(formato: str) -> str:
+            valores = tags.get(f"lyrics_translation_kind_{formato}") or []
+            return str(next(iter(valores), "")).strip().lower()
+
+        def tipo_para(formato: str) -> str:
+            tipo = kind_bruto(formato)
+            if tipo in ("automatica", "automática", "automatic"):
+                return "automática"
+            if tipo in ("humana", "human"):
+                return "humana"
+            return ""
+
+        def marcador_monolingue(formato: str) -> bool:
+            return kind_bruto(formato) in (
+                "nenhuma",
+                "none",
+                "mono",
+                "monolingue",
+                "monolíngue",
+                "sem tradução",
+                "sem traducao",
+            )
+
+        def evidencia_bilingue(formato: str) -> str:
+            """Tipo provado pelo conteúdo embutido, "" sem prova.
+
+            Horário repetido sozinho não prova tradução: dueto
+            monolíngue também tem duas vozes no mesmo início. Só
+            conta marcação semântica de tradução no TTML, ou pares
+            intercalados maioria com idiomas distintos detectados
+            (ou ``LYRICS_LANG`` bilíngue explícito) -- igual à
+            prova de ``_promover_bilingue_intercalado``.
+            """
+            texto = textos.get(formato, "")
+            if formato == "ttml":
+                baixo = texto.lower()
+                if any(
+                    marca in baixo for marca in ("<ttm:translation", "x-translation", 'role="translation"')
+                ):
+                    if 'automaticallycreated="true"' in baixo.replace(" ", ""):
+                        return "automática"
+                    return "humana"
+                por_inicio: dict[str, list[str]] = {}
+                for inicio, linha in re.findall(r'begin="([^"]+)"[^>]*>([^<]+)', texto):
+                    if linha.strip():
+                        por_inicio.setdefault(inicio, []).append(linha.strip())
+                pares = [
+                    linhas
+                    for linhas in por_inicio.values()
+                    if len(linhas) == 2 and linhas[0].casefold() != linhas[1].casefold()
+                ]
+                total = len(por_inicio)
+            else:
+                por_tempo: dict[str, list[str]] = {}
+                for tempo, linha in re.findall(r"(?m)^\[(\d+:\d{2}(?:\.\d+)?)\](.*)$", texto):
+                    if linha.strip():
+                        por_tempo.setdefault(tempo, []).append(linha.strip())
+                pares = [
+                    linhas
+                    for linhas in por_tempo.values()
+                    if len(linhas) == 2 and linhas[0].casefold() != linhas[1].casefold()
+                ]
+                total = len(por_tempo)
+            idioma_tag = next(iter(tags.get("lyrics_lang") or []), "")
+            if "+" in idioma_tag and len(formatos) == 1:
+                # Declaração bilíngue explícita com um só formato
+                # embutido ao qual atribuí-la: tradução parcial
+                # (minoria de pares) continua protegida, sem usar
+                # a proporção de pares contra a declaração.
+                return "automática" if automatica_fonte else "humana"
+            if not pares or len(pares) * 5 < total * 3:
+                return ""
+            if "+" in idioma_tag:
+                return "automática" if automatica_fonte else "humana"
+            if len(pares) < 3:
+                return ""
+            try:
+                from ultra_core.letras.mxm_traducao import detect_language
+
+                idioma_primeiras, evidencia_primeiras = detect_language([par[0] for par in pares])
+                idioma_segundas, evidencia_segundas = detect_language([par[1] for par in pares])
+            except Exception:
+                return ""
+            if (
+                idioma_primeiras
+                and idioma_segundas
+                and idioma_primeiras != idioma_segundas
+                and evidencia_primeiras >= 3
+                and evidencia_segundas >= 3
+            ):
+                return "automática" if automatica_fonte else "humana"
+            return ""
+
+        def parte_das_tags(formato: str) -> str:
+            """Parte ``formato/embutida`` resolvida só pelas tags."""
+            if formato not in formatos:
+                return ""
+            if not fonte and not kind_bruto(formato):
+                # Sem fonte nem tipo/marcador do formato, a letra
+                # pode ser manual: nenhuma origem é inventada.
+                return ""
+            outro = "ttml" if formato == "lrc" else "lrc"
+            outro_explicito = bool(kind_bruto(outro))
+            if tipo_para(formato):
+                traducao = f" · tradução {tipo_para(formato)}"
+            elif marcador_monolingue(formato):
+                traducao = ""
+            elif evidencia_bilingue(formato):
+                traducao = f" · tradução {evidencia_bilingue(formato)}"
+            elif bilingue_global and not outro_explicito:
+                # Legado: bilinguismo global sem tipo por formato
+                # vale p/ os formatos presentes (protege a tradução
+                # identificada só nas tags, devin PR #71).
+                traducao = " · tradução automática" if automatica_fonte else " · tradução humana"
+            else:
+                # Global explicado pelo outro formato (ou ausente):
+                # este formato é monolíngue -- TTML sem bloco de
+                # tradução e LRC sem intercalação não herdam o
+                # bilinguismo do irmão.
+                traducao = ""
+            return f"{fonte or 'provedor'} · sincronizada{traducao} · {formato}/embutida"
+
+        if origem:
+            partes = []
+            cobertos: set[tuple[str, str]] = set()
+            for parte in origem.split("; "):
+                texto_parte = parte.strip()
+                if not texto_parte:
+                    continue
+                baixo = texto_parte.lower()
+                formato, local = _combo_da_origem(texto_parte)
+                if formato or local:
+                    cobertos |= _combos_expandidos(formato or "ambos", local or "ambos")
+                else:
+                    cobertos |= _combos_expandidos("ambos", "ambos")
+                # Tipo do próprio formato (tag ou conteúdo embutido)
+                # completa parte sem tipo: automática nunca vira
+                # humana e tradução provada não fica monolíngue.
+                tipo_rotulo = ""
+                if formato and local in ("", "embutida") and not marcador_monolingue(formato):
+                    tipo_rotulo = tipo_para(formato) or evidencia_bilingue(formato)
+                    if not tipo_rotulo and "+" in texto_parte and bilingue_global and len(formatos) <= 1:
+                        # COMMENT EN+PT + bilinguismo global, formato
+                        # único: tradução (parcial inclusive) provada
+                        # pela declaração, não pela proporção de pares.
+                        tipo_rotulo = "automática" if automatica_fonte else "humana"
+                tem_tipo = any(
+                    marca in baixo
+                    for marca in (
+                        "tradução humana",
+                        "tradução automática",
+                        "traducao humana",
+                        "traducao automatica",
+                    )
+                )
+                if tipo_rotulo and not tem_tipo:
+                    prefixo, separador, sufixo = texto_parte.rpartition(" · ")
+                    if separador and ("/" in sufixo or sufixo.lower() in ("embutida", "arquivo")):
+                        texto_parte = f"{prefixo} · tradução {tipo_rotulo} · {sufixo}"
+                    else:
+                        texto_parte = f"{texto_parte} · tradução {tipo_rotulo}"
+                partes.append(texto_parte)
+            # Formato embutido presente fora do COMMENT entra pela
+            # resolução das tags, sem herdar a parte do irmão.
+            for formato in formatos:
+                if (formato, "embutida") not in cobertos:
+                    parte_tags = parte_das_tags(formato)
+                    if parte_tags:
+                        partes.append(parte_tags)
+            return "; ".join(partes)
+
+        return "; ".join(parte for formato in formatos if (parte := parte_das_tags(formato)))
     except Exception:
         return ""
 
@@ -2643,12 +3039,16 @@ def gravar_letra_nativa(
                         continue
                     if not force and not (sincronizada and not texto_sincronizado(existente, formato)):
                         continue
-                # Só o campo da letra: retag completo trocava tag
-                # editada à mão ao completar a letra do existente.
-                tags_escrita.gravar_valores(
-                    caminho,
-                    {"LYRICS": [texto]} if formato == "lrc" else {"LYRICS_TTML": [ttml]},
-                )
+                # Só o campo da letra (+ tipo do formato entregue:
+                # humana ou marcador monolíngue ``nenhuma``, p/ a
+                # releitura pelas tags não herdar o bilinguismo do
+                # outro formato): retag completo trocava tag editada
+                # à mão ao completar a letra do existente.
+                valores_nativa = {"LYRICS": [texto]} if formato == "lrc" else {"LYRICS_TTML": [ttml]}
+                valores_nativa[f"LYRICS_TRANSLATION_KIND_{formato.upper()}"] = [
+                    "humana" if bilingue else "nenhuma"
+                ]
+                tags_escrita.gravar_valores(caminho, valores_nativa)
                 gravou = True
     if not gravou:
         if descartada:
@@ -2877,6 +3277,7 @@ def completar_letra(
                     (limite for _f, _l, _e, limite in alvos if limite is not None),
                     default=None,
                 ),
+                limpar_existente=True,
             )
             if resultado.get("success"):
                 origem_acumulada = mesclar_origem_letra(origem_acumulada, origem_letra(resultado))
@@ -2908,6 +3309,7 @@ def completar_letra(
                     cliente=cliente,
                     origem_registrada=origem_registrada,
                     nivel_maximo_exclusivo=limite,
+                    limpar_existente=True,
                 )
                 if parcial_resultado.get("success"):
                     resultado = parcial_resultado
