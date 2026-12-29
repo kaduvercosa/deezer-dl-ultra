@@ -496,3 +496,84 @@ def test_retag_local_titulo_so_em_tag_livre_mp3_m4a(tmp_path):
     assert not erros3 and alterados3 == 2
     for caminho in (mp3, m4a):
         assert "titlesort" not in _tags(str(caminho)), caminho
+
+
+def test_fonte_livre_conflitante_ultima_vence_mp3_m4a(tmp_path):
+    # Devin PR #74: leitura da biblioteca usa a última tag livre
+    # equivalente; o sort copia essa, não a primeira.
+    from mutagen.id3 import TXXX
+    from mutagen.mp3 import MP3
+    from mutagen.mp4 import MP4
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    mp3 = _mp3(raiz / "a.mp3")
+    audio = MP3(str(mp3))
+    audio.add_tags()
+    audio.tags.add(TXXX(encoding=3, desc="TITLE", text="On This Hill"))
+    audio.tags.add(TXXX(encoding=3, desc="title", text=TITULO))
+    audio.tags.add(TXXX(encoding=3, desc="ALBUM", text="Hill Album"))
+    audio.tags.add(TXXX(encoding=3, desc="album", text=ALBUM))
+    audio.save()
+    assert _tags(str(mp3))["title"] == [TITULO]
+
+    m4a = _m4a_minimo(raiz / "b.m4a")
+    audio_m4a = MP4(str(m4a))
+    audio_m4a.add_tags()
+    audio_m4a.tags["----:com.apple.iTunes:TITLE"] = [b"On This Hill"]
+    audio_m4a.tags["----:outro:TITLE"] = [TITULO.encode()]
+    audio_m4a.tags["----:com.apple.iTunes:ALBUM"] = [b"Hill Album"]
+    audio_m4a.tags["----:outro:ALBUM"] = [ALBUM.encode()]
+    audio_m4a.save()
+    assert _tags(str(m4a))["title"] == [TITULO]
+
+    alterados, erros, _ = retag_agrupado(str(raiz))
+    assert not erros and alterados == 2
+    for caminho in (mp3, m4a):
+        tags = _tags(str(caminho))
+        assert tags["titlesort"] == [TITULO], caminho
+        assert tags["albumsort"] == [ALBUM], caminho
+    # Completar existente segue a mesma seleção.
+    escrita.completar_tags_faltantes(str(mp3), _faixa(titulo="On This Hill", album="Hill Album"))
+    assert _tags(str(mp3))["titlesort"] == [TITULO]
+
+
+class _ClienteSemAlbum:
+    def faixa(self, faixa_id):
+        return _faixa(id=faixa_id, titulo="", album="")
+
+
+def test_tags_catalogo_dry_run_mostra_sort_planejado_local(tmp_path):
+    # Devin PR #74: simulação mostra o valor que entraria, mesmo
+    # vindo do TITLE/ALBUM local, sem gravar nada.
+    from mutagen.id3 import TALB, TIT2, TXXX
+    from mutagen.mp3 import MP3
+
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "a.mp3")
+    audio = MP3(str(caminho))
+    audio.add_tags()
+    audio.tags.add(TIT2(encoding=3, text=TITULO))
+    audio.tags.add(TALB(encoding=3, text=ALBUM))
+    audio.tags.add(TXXX(encoding=3, desc="DEEZER_ID", text="1"))
+    audio.save()
+    detalhes: dict = {}
+    alterados, erros, _ = cli._tags_catalogo_retroativas(
+        argparse.Namespace(),
+        Settings(),
+        str(raiz),
+        [str(caminho)],
+        multi=False,
+        dry_run=True,
+        omitir=(),
+        trabalhadores=1,
+        detalhes=detalhes,
+        cliente=_ClienteSemAlbum(),
+    )
+    assert alterados == 1 and not erros
+    diffs = [d for itens in detalhes.values() for _rel, ds in itens for d in ds]
+    assert f"TITLESORT: (vazio) -> {TITULO}" in diffs
+    assert f"ALBUMSORT: (vazio) -> {ALBUM}" in diffs
+    assert "titlesort" not in _tags(str(caminho))

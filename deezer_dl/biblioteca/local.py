@@ -1552,17 +1552,18 @@ def _normalizar_arquivo(
             ("ALBUMSORT", "TALB", "ALBUM", "TSOA", TSOA, "no_album_title_tag"),
         ):
             quadro_titulo = audio_mp3.tags.get(quadro_fonte)
-            fonte = str(quadro_titulo.text[0]) if quadro_titulo is not None and quadro_titulo.text else ""
-            if not fonte.strip():
-                # Título/álbum só em TXXX (leitura da biblioteca
-                # reconhece): fonte é a tag livre, texto exato.
-                livres = [
-                    str(v)
+            if quadro_titulo is not None:
+                valores_fonte = [str(v) for v in quadro_titulo.text]
+            else:
+                # Título/álbum só em TXXX: mesma seleção da leitura
+                # da biblioteca, a última representação equivalente.
+                representacoes = [
+                    [str(v) for v in q.text]
                     for q in audio_mp3.tags.getall("TXXX")
                     if str(getattr(q, "desc", "")).upper() == campo_fonte
-                    for v in q.text
                 ]
-                fonte = livres[0] if livres else ""
+                valores_fonte = representacoes[-1] if representacoes else []
+            fonte = next((v for v in valores_fonte if v.strip()), "")
             if toggle in omitir or not fonte.strip():
                 continue  # vazio nunca apaga o código existente
             antigos = [str(v) for q in audio_mp3.tags.getall(quadro_sort) for v in q.text]
@@ -1650,19 +1651,22 @@ def _normalizar_arquivo(
             ("TITLESORT", "\xa9nam", "TITLE", "sonm", "no_track_title_tag"),
             ("ALBUMSORT", "\xa9alb", "ALBUM", "soal", "no_album_title_tag"),
         ):
-            valores_fonte = [str(v) for v in tags_mp4.get(atomo_fonte, [])]
-            fonte = valores_fonte[0] if valores_fonte else ""
-            if not fonte.strip():
-                # Título/álbum só em freeform (leitura da biblioteca
-                # reconhece): fonte é a tag livre, texto exato.
-                livres = [
-                    v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+            if atomo_fonte in tags_mp4:
+                valores_fonte = [str(v) for v in tags_mp4[atomo_fonte]]
+            else:
+                # Título/álbum só em freeform: mesma seleção da
+                # leitura da biblioteca, a última representação.
+                representacoes = [
+                    [
+                        v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                        for v in tags_mp4[chave_atomo]
+                    ]
                     for chave_atomo in tags_mp4.keys()
                     if str(chave_atomo).startswith("----:")
                     and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
-                    for v in tags_mp4[chave_atomo]
                 ]
-                fonte = livres[0] if livres else ""
+                valores_fonte = representacoes[-1] if representacoes else []
+            fonte = next((v for v in valores_fonte if v.strip()), "")
             if toggle in omitir or not fonte.strip():
                 continue  # vazio nunca apaga o código existente
             antigos = [str(v) for v in tags_mp4.get(atomo_sort, [])]

@@ -10735,10 +10735,17 @@ def _tags_catalogo_retroativas(
         alterados += 1
         por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
         depois = _tags(caminho) if not dry_run else antes
-        valores = _escrita.montar_tags(
-            faixa,
-            multi=multi,
-            omitir=omitir,
+        # Plano igual ao da escrita, inclusive sort derivado do
+        # TITLE/ALBUM local quando o catálogo não traz o campo:
+        # a simulação mostra o valor que realmente entraria.
+        valores = _escrita.completar_sort_fonte_local(
+            _escrita.montar_tags(
+                faixa,
+                multi=multi,
+                omitir=omitir,
+            ),
+            caminho,
+            omitir,
         )
         diffs = []
         for chave in mudancas:
@@ -10746,7 +10753,9 @@ def _tags_catalogo_retroativas(
                 diffs.append(f"COVER: {estado_capa} -> {capa_origem or 'embutida'}")
                 continue
             antigo = "; ".join(antes.get(chave.lower(), [])) or "(vazio)"
-            novo = "; ".join(depois.get(chave.lower(), valores.get(chave, []))) or "(vazio)"
+            novo = "; ".join(valores.get(chave) or depois.get(chave.lower(), [])) or "(vazio)"
+            if chave in _escrita.chaves_removidas(omitir):
+                novo = "(removida)"
             if chave == "COMMENT" and antigo != "(vazio)":
                 diffs.append("COMMENT: slots atualizados/deduplicados (notas 08 mantidas)")
             else:

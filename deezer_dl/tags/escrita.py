@@ -459,10 +459,7 @@ def gravar(
     removidas = list(chaves_removidas(omitir))
     # Catálogo sem título/álbum: TITLE/ALBUM local fica (vazio
     # nunca apaga) e o sort é cópia exata dele, não do catálogo.
-    fontes_locais = _fontes_ordenacao(caminho)
-    for campo_sort in ("TITLESORT", "ALBUMSORT"):
-        if campo_sort not in tags and campo_sort not in removidas and fontes_locais.get(campo_sort):
-            tags[campo_sort] = [fontes_locais[campo_sort]]
+    completar_sort_fonte_local(tags, caminho, omitir)
     if faixa.explicita is False and "EXPLICIT" not in removidas:
         # Catálogo afirma "não explícita": resíduo de gravação
         # anterior sai (ausência é o valor, igual aos irmãos).
@@ -1071,10 +1068,11 @@ def _representacoes_ordenacao(
 def _fontes_ordenacao(caminho: str) -> dict[str, str]:
     """TITLE/ALBUM locais crus por campo de ordenação (``""`` se não há).
 
-    Canônica primeiro (TIT2/TALB, ©nam/©alb, chave Vorbis); só em
-    tag livre (``TXXX:TITLE``/freeform, como a leitura da biblioteca
-    reconhece) vale a livre. Sem aparar: o sort copia o texto que
-    fica exibido no arquivo.
+    Mesma seleção da leitura da biblioteca (``_tags``): canônica
+    presente manda (TIT2/TALB, ©nam/©alb, chave Vorbis); sem ela,
+    a última tag livre equivalente (``TXXX:TITLE``/freeform em
+    qualquer caixa/namespace) é a exibida e é dela que o sort
+    copia, sem aparar.
     """
     fontes = {"TITLESORT": "", "ALBUMSORT": ""}
     minusculo = caminho.lower()
@@ -1088,16 +1086,18 @@ def _fontes_ordenacao(caminho: str) -> dict[str, str]:
                 ("ALBUMSORT", "TALB", "ALBUM"),
             ):
                 quadro = id3.get(quadro_id)
-                valores = [str(v) for v in quadro.text] if quadro is not None else []
-                if not valores or not valores[0].strip():
-                    valores = [
-                        str(v)
+                if quadro is not None:
+                    valores = [str(v) for v in quadro.text]
+                else:
+                    representacoes = [
+                        [str(v) for v in q.text]
                         for q in id3.getall("TXXX")
                         if str(getattr(q, "desc", "")).upper() == campo_fonte
-                        for v in q.text
                     ]
-                if valores and valores[0].strip():
-                    fontes[campo_sort] = valores[0]
+                    valores = representacoes[-1] if representacoes else []
+                fonte = next((v for v in valores if v.strip()), "")
+                if fonte:
+                    fontes[campo_sort] = fonte
         elif minusculo.endswith((".m4a", ".mp4")):
             from mutagen.mp4 import MP4
 
@@ -1107,17 +1107,22 @@ def _fontes_ordenacao(caminho: str) -> dict[str, str]:
                     ("TITLESORT", "\xa9nam", "TITLE"),
                     ("ALBUMSORT", "\xa9alb", "ALBUM"),
                 ):
-                    valores = [str(v) for v in audio.tags.get(atomo, [])]
-                    if not valores or not valores[0].strip():
-                        valores = [
-                            v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                    if atomo in audio.tags:
+                        valores = [str(v) for v in audio.tags[atomo]]
+                    else:
+                        representacoes = [
+                            [
+                                v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+                                for v in audio.tags[chave_atomo]
+                            ]
                             for chave_atomo in audio.tags.keys()
                             if str(chave_atomo).startswith("----:")
                             and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
-                            for v in audio.tags[chave_atomo]
                         ]
-                    if valores and valores[0].strip():
-                        fontes[campo_sort] = valores[0]
+                        valores = representacoes[-1] if representacoes else []
+                    fonte = next((v for v in valores if v.strip()), "")
+                    if fonte:
+                        fontes[campo_sort] = fonte
         elif minusculo.endswith((".flac", ".opus", ".ogg")):
             audio_vorbis: Any
             if minusculo.endswith(".flac"):
@@ -1134,11 +1139,29 @@ def _fontes_ordenacao(caminho: str) -> dict[str, str]:
                 audio_vorbis = OggVorbis(caminho)
             for campo_sort, campo_fonte in (("TITLESORT", "TITLE"), ("ALBUMSORT", "ALBUM")):
                 valores = [str(v) for v in audio_vorbis.get(campo_fonte, [])]
-                if valores and valores[0].strip():
-                    fontes[campo_sort] = valores[0]
+                fonte = next((v for v in valores if v.strip()), "")
+                if fonte:
+                    fontes[campo_sort] = fonte
     except Exception:
         pass
     return fontes
+
+
+def completar_sort_fonte_local(
+    tags: dict[str, list[str]], caminho: str, omitir: Collection[str] = ()
+) -> dict[str, list[str]]:
+    """Preenche TITLESORT/ALBUMSORT ausentes do plano pela fonte local.
+
+    Catálogo sem título/álbum não apaga o TITLE/ALBUM do arquivo;
+    o sort planejado é cópia exata dele. Mesmo plano p/ gravar e
+    p/ a simulação/diff mostrarem o valor que realmente entra.
+    """
+    removidas = chaves_removidas(omitir)
+    fontes = _fontes_ordenacao(caminho)
+    for campo_sort in ("TITLESORT", "ALBUMSORT"):
+        if campo_sort not in tags and campo_sort not in removidas and fontes.get(campo_sort):
+            tags[campo_sort] = [fontes[campo_sort]]
+    return tags
 
 
 def tags_faltantes(
