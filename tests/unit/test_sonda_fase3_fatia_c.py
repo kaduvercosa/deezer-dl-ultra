@@ -527,3 +527,15 @@ def test_fronteira_nao_consome_direita_inteira_do_catalogo(tmp_path, multi):
     esperado = ["Silva", "Ana, Maria", "Silva, Ana"] if multi else ["Silva, Ana, Maria"]
     assert _tags(caminho)["producer"] == esperado
     assert escrita.tags_faltantes(caminho, faixa, multi=multi) == {}
+
+
+def test_desligado_credito_contido_em_outro_acrescenta(tmp_path):
+    caminho = _arquivo(
+        tmp_path,
+        "flac",
+        {"TITLE": ["Song"], "DEEZER_ID": ["1"], "PRODUCER": ["Silva, Ana"]},
+    )
+    faixa = _faixa(creditos={"PRODUCER": ["Silva, Ana", "Ana"]})
+    escrita.completar_tags_faltantes(caminho, faixa, multi=False)
+    assert _tags(caminho)["producer"] == ["Silva, Ana, Ana"]
+    assert escrita.tags_faltantes(caminho, faixa, multi=False) == {}

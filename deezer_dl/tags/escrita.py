@@ -722,7 +722,12 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
         # limite conhecido; fragmento ambíguo dentro de segmento
         # distinto continua preservado.
         remontados = _dedup_casefold(_segmentos_remontados(atuais, catalogo))
-        saida: list[str] = []
+        # Unidades com limite conhecido (provado ou segmento de um
+        # token só) x fragmentos ambíguos: presença do catálogo só
+        # atravessando fronteira entre unidades, nunca contida num
+        # crédito reconhecido (``Ana`` dentro de ``Silva, Ana`` não
+        # comprova o crédito separado ``Ana``).
+        unidades: list[tuple[str, bool]] = []
         provados_vistos: set[str] = set()
         for segmento in remontados:
             tokens = _tokens_segmento_multi(segmento, catalogo, genero=False, multi=False)
@@ -732,25 +737,32 @@ def _uniao_multi(atuais: list[str], catalogo: list[str], *, multi: bool, genero:
                     if token.casefold() in provados_vistos:
                         continue
                     provados_vistos.add(token.casefold())
-                saida.append(token)
+                unidades.append((token, completo))
         for valor in catalogo:
             limpo = valor.strip()
             if not limpo or limpo.casefold() in provados_vistos:
                 continue
-            # Nome já presente como trecho contíguo do texto juntado
-            # (fronteira de créditos locais, inclusive sobreposto)
-            # não duplica.
-            texto = ", ".join(saida).casefold()
+            texto = ", ".join(token for token, _completo in unidades).casefold()
             nome = limpo.casefold()
-            presente = (
-                texto == nome
-                or texto.startswith(nome + ", ")
-                or texto.endswith(", " + nome)
-                or f", {nome}, " in texto
-            )
+            fronteiras: set[int] = set()
+            posicao = 0
+            for token, _completo in unidades[:-1]:
+                posicao += len(token) + 2
+                fronteiras.add(posicao - 2)
+            presente = False
+            inicio = texto.find(nome)
+            while inicio >= 0 and not presente:
+                fim = inicio + len(nome)
+                borda = (inicio == 0 or texto[inicio - 2 : inicio] == ", ") and (
+                    fim == len(texto) or texto[fim : fim + 2] == ", "
+                )
+                if borda and any(inicio < fronteira < fim for fronteira in fronteiras):
+                    presente = True
+                inicio = texto.find(nome, inicio + 1)
             if not presente:
                 provados_vistos.add(limpo.casefold())
-                saida.append(limpo)
+                unidades.append((limpo, True))
+        saida = [token for token, _completo in unidades]
         return [", ".join(saida)] if saida else []
     uniao = _dedup_casefold(
         [*_valores_presentes_multi(atuais, catalogo, genero=genero, multi=multi), *catalogo]
