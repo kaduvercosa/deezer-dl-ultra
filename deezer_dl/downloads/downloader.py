@@ -4115,7 +4115,10 @@ async def baixar_plano(
     evento_cancelar = cancelar if cancelar is not None else threading.Event()
     # Reserva varre a pasta e lê tags (mutagen) por faixa: fora do
     # laço, igual ao download -- lote grande não congela o tick.
-    await rodar("scan", reservar_destinos, settings, plano)
+    from deezer_dl.nucleo.debug_etapas import etapa_async as _etapa_debug_async
+
+    async with _etapa_debug_async("reserva-destinos-existente"):
+        await rodar("scan", reservar_destinos, settings, plano)
     trabalhadores = trabalhadores_efetivos(settings, len(plano.faixas))
     # Pipeline de entrega da letra só no paralelo: no sequencial a
     # faixa fecha inteira (áudio -> letra -> Concluído) antes da
@@ -4619,6 +4622,9 @@ async def baixar_plano(
                 with contextlib.suppress(Exception):
                     etapa(0, plano.faixas[0], "capa")
             espera_inicial = min(PRAZO_CAPA_ANTES_AUDIO_S, max(0.0, float(prazo_capa_s)))
+            from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+            _marco_debug("capa-espera-antes-audio", f"prazo={espera_inicial:.0f}s")
             try:
                 capas_prontas = await asyncio.wait_for(
                     asyncio.shield(asyncio.wrap_future(futuro_capas)),

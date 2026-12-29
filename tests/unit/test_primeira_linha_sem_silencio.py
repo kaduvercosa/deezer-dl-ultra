@@ -236,3 +236,35 @@ def test_prazos_capa_iguais_qobuz_sem_travar():
     assert PRAZO_BUSCA_CAPA_APPLE_S == 30.0
     assert PRAZO_CAPA_ANTES_AUDIO_S == 30.0
     assert PRAZO_ESPERA_CAPA_S == 60.0
+
+
+def test_debug_sanitiza_segredos():
+    from deezer_dl.nucleo.debug_etapas import sanitizar
+
+    texto = sanitizar(
+        "https://cdn.exemplo/audio.flac?sig=abc123 arl=segredo "
+        "Authorization: Bearer xyz token=abc license_token=def"
+    )
+    assert "abc123" not in texto and "segredo" not in texto
+    assert "xyz" not in texto and "def" not in texto
+    assert "cdn.exemplo" in texto
+
+
+def test_debug_etapa_e_watchdog_so_no_debug(caplog):
+    import logging
+    import time
+
+    from deezer_dl.nucleo import debug_etapas
+
+    with caplog.at_level(logging.INFO, logger="deezer_dl.debug"):
+        with debug_etapas.etapa("gateway deezer.getAlbumPage"):
+            pass
+    assert "etapa inicio" not in caplog.text  # terminal normal limpo
+
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG, logger="deezer_dl.debug"):
+        with debug_etapas.etapa("gateway deezer.getAlbumPage", prazo_s=0.05):
+            time.sleep(1.3)  # watchdog registra a etapa vencida
+    assert "etapa inicio=gateway deezer.getAlbumPage" in caplog.text
+    assert "watchdog etapa=gateway deezer.getAlbumPage" in caplog.text
+    assert "etapa fim=gateway deezer.getAlbumPage" in caplog.text

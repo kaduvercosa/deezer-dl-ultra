@@ -1399,6 +1399,10 @@ class ClienteDeezer:
 
             def _progresso(prog: ProgressoTransferencia) -> None:
                 nonlocal bytes_vistos
+                if prog.baixados > 0 and not bytes_vistos:
+                    from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+                    _marco_debug("primeiro-byte", f"faixa={faixa.id}")
                 # Bytes fluindo não é demora (igual qobuz/tidal: a
                 # árvore/progresso já mostra vida); "Aguardando" só
                 # em stall/retry real, sem byte novo.
@@ -1573,7 +1577,12 @@ class ClienteDeezer:
             consulta["access_token"] = self.access_token
         await self._limitador.esperar_async()
         try:
-            async with vigiar_async("consultando a API do Deezer", servico="Deezer", item=caminho):
+            from deezer_dl.nucleo.debug_etapas import etapa_async as _etapa_debug_async
+
+            async with (
+                vigiar_async("consultando a API do Deezer", servico="Deezer", item=caminho),
+                _etapa_debug_async(f"api-publica {caminho}"),
+            ):
                 resposta = await self._cliente_http_async(30).get(BASE + caminho, params=consulta)
         except httpx.HTTPError as exc:
             raise DeezerUltraError(f"falha de rede na API do Deezer: {_erro_http_sem_url(exc)}") from exc
@@ -2391,6 +2400,9 @@ class ClienteDeezer:
                     progresso(prog)
 
             async def _resolver() -> tuple[str, str, str, str, str]:
+                from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+                _marco_debug("stream-resolver", f"faixa={faixa.id}")
                 _progresso(
                     ProgressoTransferencia(
                         0, None, 0.0, None, 1, self.retries, "aguardando", "resolvendo stream"

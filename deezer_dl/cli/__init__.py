@@ -3777,6 +3777,12 @@ async def _executar_plano(
                 # primeiro byte ela já mostra vida, com a viva da
                 # etapa logo abaixo.
                 barra_sequencial.iniciar(indice)
+            from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+            _marco_debug(
+                "largada-barra",
+                f"faixa={faixa.id} barra={bool(usar_barra)} viva={bool(mostrar_linha_viva)}",
+            )
             _mostrar_viva()
 
     def progresso(resultado: ResultadoItem) -> None:
@@ -4180,8 +4186,10 @@ async def _executar_plano(
 
     def antes_do_audio() -> None:
         from deezer_dl.downloads.downloader import preparar_album
+        from deezer_dl.nucleo.debug_etapas import etapa as _etapa_debug
 
-        origem, booklet = preparar_album(settings, plano)
+        with _etapa_debug("capa-booklet"):
+            origem, booklet = preparar_album(settings, plano)
         if not humano or not (origem or booklet):
             return
         linha_viva.apagar()
@@ -4987,6 +4995,9 @@ def _emitir_painel(
 ) -> None:
     """Header do núcleo com o tipo na borda, depois de planejar."""
     ap = _apresentacao(settings)
+    from deezer_dl.nucleo.debug_etapas import marco as _marco_debug
+
+    _marco_debug("painel", f"tipo={ref.tipo} id={ref.id}")
     with _TRAVA_TERMINAL:
         _limpar_linha_transitoria()
         _marcar_bloco_emitido()

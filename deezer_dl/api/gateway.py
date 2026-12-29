@@ -622,7 +622,12 @@ class ClienteGateway:
         # Catálogo padrão com ARL passa por aqui: sem vigia, gateway/
         # token lento era espera muda antes do painel (qobuz vigia
         # toda chamada da API). Item é só o método, nunca token.
-        with vigiar("consultando o gateway do Deezer", servico="Deezer", item=metodo):
+        from deezer_dl.nucleo.debug_etapas import etapa as _etapa_debug
+
+        with (
+            vigiar("consultando o gateway do Deezer", servico="Deezer", item=metodo),
+            _etapa_debug(f"gateway {metodo}"),
+        ):
             return self._gw_call_sem_vigia(
                 metodo,
                 payload,
@@ -1446,7 +1451,12 @@ class ClienteGateway:
         # Idem sync, com vigiar_async: a tarefa de tick do laço
         # redesenha a viva aos 5 s mesmo sem baixar_plano tickando
         # (fase pré-painel). Item é só o método, nunca token.
-        async with vigiar_async("consultando o gateway do Deezer", servico="Deezer", item=metodo):
+        from deezer_dl.nucleo.debug_etapas import etapa_async as _etapa_debug_async
+
+        async with (
+            vigiar_async("consultando o gateway do Deezer", servico="Deezer", item=metodo),
+            _etapa_debug_async(f"gateway {metodo}"),
+        ):
             return await self._gw_call_sem_vigia_async(
                 metodo,
                 payload,
