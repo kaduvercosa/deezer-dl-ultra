@@ -44,7 +44,8 @@ conhece.
   pública pode parar em 2027 (aviso no doctor): não construir caminho novo
   só sobre ela, e não inventar método de gateway não provado.
 - **Qualidade e entitlement tri-state**: tier pedido 0/1/2/3 nunca é
-  promessa; 3 é teto Hi-Res até 24/192 pedindo `FLAC_24` primeiro
+  promessa; padrão 3 (valor salvo no config preservado,
+  `--quality 2` força FLAC CD), teto Hi-Res até 24/192 pedindo `FLAC_24` primeiro
   (provado na conta Premium BR em 2026-12-30; token fresco
   principal/substituta, formato por fora, resposta rebaixada
   recusada, `FILESIZE_FLAC_24` só dica). HQ/lossless/Hi-Res

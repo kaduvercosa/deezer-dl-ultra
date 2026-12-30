@@ -233,7 +233,7 @@ def test_config_reset_force_sem_prompt_idempotente(tmp_path, monkeypatch, capsys
     capsys.readouterr()
     assert cli.main(["config", "reset", "--force", "--atalho"]) == 0
     primeira = (tmp_path / "cfg" / "config.ini").read_bytes()
-    assert b"quality = 2" in primeira
+    assert b"quality = 3" in primeira
     assert cli.main(["config", "reset", "--force", "--atalho"]) == 0
     assert (tmp_path / "cfg" / "config.ini").read_bytes() == primeira
     assert "baixada(s)" not in capsys.readouterr().out

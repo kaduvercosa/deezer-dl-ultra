@@ -10,7 +10,8 @@ FLAC até 24-bit/192 kHz) nunca é prometido como entregue: o 3
 pede `FLAC_24` primeiro (token fresco principal e substituta,
 formato por fora), cai p/ `FLAC`/MP3 com aviso e só o arquivo
 sondado prova se veio acima de
-16-bit/44,1 kHz. Com `quality = 3` a pasta do álbum/faixa ganha a
+16-bit/44,1 kHz. O padrão é `quality = 3` (valor já salvo no
+config é preservado; `--quality 2` força FLAC CD). Com ele a pasta do álbum/faixa ganha a
 etiqueta real (`[FLAC 24／192]` uniforme, `[FLAC 24／192 · 16／44.1]`
 misto; `／` porque `/` é separador de caminho), qualidade
 desconhecida não etiqueta e playlist não renomeia. Sem login ARL
@@ -87,7 +88,7 @@ vira falso), sonda o arquivo entregue, dá o veredito acima ou não
 de 16-bit/44,1 kHz, mostra só headers sanitizados (allowlist sem
 cookie/token/URL assinada), relata marcador de DRM sem contorno e
 avisa fallback; entitlement lossless/HQ não confirmado não baixa
-nada. Para baixar com o teto: `dzdl dl "<URL>" --quality 3` (ou
-`quality = 3` no config). No CI, o workflow `canary.yaml` roda o
+nada. Baixar já usa o teto por padrão (`quality = 3`); para
+forçar FLAC CD numa rodada: `dzdl dl "<URL>" --quality 2`. No CI, o workflow `canary.yaml` roda o
 mesmo contrato só com mock/fixture, sem segredo, e a sonda pública
 diária avisa se a API pública desligar (fim anunciado para 2027).

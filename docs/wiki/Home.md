@@ -14,7 +14,8 @@ Sem comando, abre a home; `dzdl <comando> --help` detalha cada um.
   oficial de desenvolvedor (`--oauth`, aplicativo próprio, só
   leitura): favoritos e playlists privadas. Ver [[Login]].
 - Com ARL, download completo conforme o plano da conta
-  (FLAC → MP3 320 → MP3 128, qualidade real sondada do arquivo).
+  (padrão Hi-Res: FLAC_24 → FLAC → MP3 320 → MP3 128,
+  qualidade real sondada do arquivo; valor salvo preservado).
   Sem login, `--preview` baixa a prévia oficial de 30s
   (`MP3 prévia 30s · N kbps`). Confira os termos do Deezer para
   salvar/usar a prévia.

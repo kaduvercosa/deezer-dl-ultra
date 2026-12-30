@@ -9,8 +9,9 @@
   `--no-fallback` tenta só `FLAC_24`. Resposta da Media API com
   formato diferente do pedido é recusada; `FILESIZE_FLAC_24` entra
   só como dica de canário/debug. Sem aviso de fallback quando o
-  `FLAC` entregue sonda 24-bit. Padrão segue `quality = 2` e
-  existente 16-bit é reutilizado sem `--force`.
+  `FLAC` entregue sonda 24-bit. Padrão passa a `quality = 3`
+  (valor já salvo no config é preservado; `--quality 2` força
+  FLAC CD) e existente 16-bit é reutilizado sem `--force`.
 
 - Auditoria semanal compartilhada (sem lançamento): novo chamador
   `auditoria-semanal.yml` (segunda 09:00 America/Recife + manual,

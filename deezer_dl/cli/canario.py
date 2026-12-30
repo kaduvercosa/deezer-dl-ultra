@@ -5,6 +5,8 @@ lossless provado pede o teto Hi-Res (``quality=3`` = ``FLAC_24``
 primeiro, com fallback avisado) para o veredito sair do arquivo
 sondado (acima ou não de
 16-bit/44,1 kHz); Hi-Res provado ``False`` limita ao FLAC comum.
+O download padrão também é ``quality=3``, mas o canário continua
+guiado pela prova de entitlement, não pela config.
 HQ -> MP3 320, padrão provado -> MP3 128 sem tentar maior,
 desconhecido -> não baixa nada. Saída sanitizada: nenhum
 ARL/cookie/token/URL assinada aparece; headers só pela allowlist
