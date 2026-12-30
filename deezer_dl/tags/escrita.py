@@ -336,8 +336,10 @@ def montar_tags(
 
     def lista(chave: str, valores: list[str]) -> None:
         # multi_tags: uma tag por valor; desligado: todos numa tag só,
-        # separados por vírgula (nunca só o principal).
-        limpos = list(dict.fromkeys(v.strip() for v in valores if v and v.strip()))
+        # separados por vírgula (nunca só o principal). A mesma
+        # deduplicação casefold do retag local evita que o catálogo
+        # reintroduza o mesmo crédito com variação apenas de caixa.
+        limpos = _dedup_casefold([v.strip() for v in valores if v and v.strip()])
         if limpos:
             tags[chave] = limpos if multi else [", ".join(limpos)]
 

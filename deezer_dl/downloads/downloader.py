@@ -3450,12 +3450,12 @@ async def baixar_faixa_async(
         if not settings.lyrics:
             _etapa("tags")
     finally:
-        if temporario and os.path.exists(temporario):
+        if temporario and await rodar("disco", os.path.exists, temporario):
             await rodar("escrita", os.remove, temporario)
     if (
         substituir_antigo
         and os.path.abspath(substituir_antigo) != os.path.abspath(destino)
-        and os.path.isfile(substituir_antigo)
+        and (await rodar("disco", os.path.isfile, substituir_antigo))
         and (await rodar("scan", id_da_tag, substituir_antigo)) in ("", faixa.id)
     ):
         # Extensão mudou (prévia/truncado .mp3 -> FLAC): o antigo
