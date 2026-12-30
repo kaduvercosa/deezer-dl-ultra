@@ -3286,6 +3286,16 @@ def _parear_lrc_local(
         return None  # campo não casa: ambíguo, não adivinhar
     # Sem campo separado: pares declarados ou provados por idioma.
     if sincronizada and len(uteis) >= 2:
+        # Par mesmo timestamp já prova o pareamento: verso solto
+        # entre pares é sem tradução, nunca vira par alternado com
+        # o seguinte (tradução parcial, devin PR #84). Alternado
+        # (tempos diferentes) só quando nenhum par mesmo tempo há.
+        tem_par_mesmo_tempo = any(
+            uteis[i][0] is not None
+            and uteis[i][0] == uteis[i + 1][0]
+            and _texto_visivel_linha(uteis[i][1]) != _texto_visivel_linha(uteis[i + 1][1])
+            for i in range(len(uteis) - 1)
+        )
         pares_tempo: list[tuple[int | None, str, str | None]] = []
         indice = 0
         total_pares = 0
@@ -3296,6 +3306,7 @@ def _parear_lrc_local(
                 mesmo_tempo = ms is not None and ms_seguinte == ms
                 alternado = (
                     declarado_bilingue
+                    and not tem_par_mesmo_tempo
                     and ms is not None
                     and ms_seguinte is not None
                     and ms < ms_seguinte
@@ -3312,7 +3323,7 @@ def _parear_lrc_local(
             indice += 1
         if total_pares:
             maioria = total_pares * 5 >= len(pares_tempo) * 3
-            provado = declarado_bilingue and maioria
+            provado = declarado_bilingue and (maioria or tem_par_mesmo_tempo)
             if not provado and maioria and idioma_traducao:
                 originais_texto = [texto for _ms, texto, traducao in pares_tempo if traducao]
                 traducoes_texto = [str(traducao) for _ms, _texto, traducao in pares_tempo if traducao]
@@ -3394,25 +3405,34 @@ def converter_letra_local(
     tags = _tags(caminho)
     origem = origem_letra_registrada(caminho)
     nivel_origem = nivel_origem_registrada(origem, "ambos", "ambos")
-    declarado = bool(
-        (tags.get("lyrics_bilingual") or [""])[0] == "1"
-        or "+" in (tags.get("lyrics_lang") or [""])[0]
-        or (nivel_origem is not None and nivel_origem[2])
-    )
     idioma_tag = (tags.get("lyrics_lang") or [""])[0].strip().lower()
     idioma_original = idioma_tag.split("+")[0].split("-")[0] if idioma_tag else ""
     idioma_traducao_tag = idioma_tag.split("+")[1].split("-")[0] if "+" in idioma_tag else ""
-    tipo = ""
+    # Tipo/declaração por formato: TTML bilíngue não classifica o
+    # LRC monolíngue (tipo ``nenhuma`` no LRC) como bilíngue, nem o
+    # contrário (devin PR #84). Marca global (LYRICS_BILINGUAL/
+    # LYRICS_LANG com +) só vale p/ formato sem tipo próprio.
+    tipo_por_formato: dict[str, str] = {}
     for formato_tipo in ("lrc", "ttml"):
         valores_tipo = tags.get(f"lyrics_translation_kind_{formato_tipo}") or []
-        if valores_tipo and valores_tipo[0].strip().lower() in (
-            "humana",
-            "automatica",
-            "automática",
-        ):
-            tipo = valores_tipo[0].strip().lower()
-            declarado = True
-            break
+        tipo_por_formato[formato_tipo] = valores_tipo[0].strip().lower() if valores_tipo else ""
+    declarado_global = bool((tags.get("lyrics_bilingual") or [""])[0] == "1" or "+" in idioma_tag)
+
+    def _declarado(formato: str, local: str) -> bool:
+        nivel_combo = nivel_origem_registrada(origem, formato, local)
+        if nivel_combo is not None and nivel_combo[2]:
+            return True
+        tipo_formato = tipo_por_formato.get(formato, "")
+        if tipo_formato in ("humana", "automatica", "automática"):
+            return True
+        if tipo_formato == "nenhuma":
+            return False
+        return declarado_global
+
+    def _tipo(formato: str) -> str:
+        tipo_formato = tipo_por_formato.get(formato, "")
+        return tipo_formato if tipo_formato in ("humana", "automatica", "automática") else ""
+
     alvo = idioma_alvo(settings) or idioma_traducao_tag
     campos_separados = {
         chave: valores[0]
@@ -3461,10 +3481,10 @@ def converter_letra_local(
         _parear_lrc_local(
             embutida,
             campo_separado,
-            declarado_bilingue=declarado,
+            declarado_bilingue=_declarado("lrc", "embutida"),
             idioma_original=idioma_original,
             idioma_traducao=idioma_campo or alvo,
-            tipo_traducao=tipo,
+            tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
         if embutida.strip()
@@ -3475,10 +3495,10 @@ def converter_letra_local(
         1,
         _parear_lrc_local(
             sidecar_lrc,
-            declarado_bilingue=declarado,
+            declarado_bilingue=_declarado("lrc", "arquivo"),
             idioma_original=idioma_original,
             idioma_traducao=alvo,
-            tipo_traducao=tipo,
+            tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
         if sidecar_lrc.strip()
@@ -3495,7 +3515,7 @@ def converter_letra_local(
 
                 _registrar(
                     preferencia,
-                    letra_de_ttml(texto_ttml, idioma_traducao=alvo, tipo_traducao=tipo),
+                    letra_de_ttml(texto_ttml, idioma_traducao=alvo, tipo_traducao=_tipo("ttml")),
                     descricao,
                 )
             except Exception:
@@ -3521,7 +3541,7 @@ def converter_letra_local(
                     estruturada,
                     traducao_completa=True,
                     idioma_traducao=estruturada.idioma_traducao or alvo,
-                    tipo_traducao=tipo or "humana",
+                    tipo_traducao=_tipo("lrc") or "humana",
                 )
         promovidas.append((preferencia, estruturada, descricao))
     fontes = promovidas
@@ -3551,15 +3571,36 @@ def converter_letra_local(
             linhas_lrc.append(f"{marca}{linha.texto}")
         if linha.traducao:
             linhas_lrc.append(f"{marca}{linha.traducao}")
+    # Pausas (timestamp sem texto) e cabeçalho -- inclusive
+    # [offset:], que ajusta os tempos brutos -- vêm da fonte LRC
+    # que gerou o conteúdo; descartar mudaria tempo/exibição
+    # (devin PR #84). Fonte TTML não herda offset de LRC alheio.
+    texto_fonte_lrc = {"embutida": embutida, "sidecar .lrc": sidecar_lrc}.get(descricao_fonte, "")
+    if texto_fonte_lrc:
+        linhas_fonte, cabecalho = _linhas_lrc_local(texto_fonte_lrc)
+        pausas = sorted(
+            ms for ms, texto_pausa in linhas_fonte if ms is not None and not _texto_visivel_linha(texto_pausa)
+        )
+        for ms_pausa in pausas:
+            minutos, resto = divmod(max(0, ms_pausa), 60000)
+            marca_pausa = f"[{minutos:02d}:{resto / 1000:06.3f}]"
+            if marca_pausa not in linhas_lrc:
+                posicao = next(
+                    (
+                        i
+                        for i, linha_lrc in enumerate(linhas_lrc)
+                        if linha_lrc.startswith("[")
+                        and _linhas_lrc_local(linha_lrc)[0]
+                        and (_linhas_lrc_local(linha_lrc)[0][0][0] or 0) > ms_pausa
+                    ),
+                    len(linhas_lrc),
+                )
+                linhas_lrc.insert(posicao, marca_pausa)
+    else:
+        cabecalho = []
     texto_lrc = "\n".join(linhas_lrc)
     if not texto_lrc.strip():
         return {"success": False, "alterada": False, "source": None}
-    cabecalho: list[str] = []
-    for texto_fonte in (embutida, sidecar_lrc):
-        _linhas, cab = _linhas_lrc_local(texto_fonte)
-        cabecalho = [linha for linha in cab if not linha.lower().startswith("[offset:")]
-        if cabecalho:
-            break
     if cabecalho:
         texto_lrc = "\n".join([*cabecalho, texto_lrc])
     texto_ttml = ""
@@ -3608,10 +3649,10 @@ def converter_letra_local(
             atual_estruturada = _parear_lrc_local(
                 atual,
                 "",
-                declarado_bilingue=declarado,
+                declarado_bilingue=_declarado(formato, local),
                 idioma_original=idioma_original,
                 idioma_traducao=idioma_campo or alvo,
-                tipo_traducao=tipo,
+                tipo_traducao=_tipo(formato),
                 manter_word_sync=settings.lyrics_word_sync,
             )
             atual_bilingue = bool(atual_estruturada is not None and atual_estruturada.bilingue)
@@ -3624,11 +3665,21 @@ def converter_letra_local(
                 # fonte local diferente não troca a saída à toa.
                 linhas_atuais_ws, _cab_ws = _linhas_lrc_local(atual)
                 linhas_novas_ws, _cab2_ws = _linhas_lrc_local(conteudo)
-                mesmos_textos = [_texto_visivel_linha(t) for _ms, t in linhas_atuais_ws if t] == [
-                    _texto_visivel_linha(t) for _ms, t in linhas_novas_ws if t
-                ]
+                mesmos_textos = [
+                    _texto_visivel_linha(t) for _ms, t in linhas_atuais_ws if _texto_visivel_linha(t)
+                ] == [_texto_visivel_linha(t) for _ms, t in linhas_novas_ws if _texto_visivel_linha(t)]
                 if mesmos_textos or (melhor.bilingue and not atual_bilingue):
-                    alteracoes.append((formato, local, conteudo))
+                    # Mesmos tempos de linha: limpa o próprio atual
+                    # (pausa/cabeçalho/tempos ficam); subida ou
+                    # realinhamento usa o conteúdo convertido.
+                    tempos_atuais = [ms for ms, t in linhas_atuais_ws if _texto_visivel_linha(t)]
+                    tempos_novos = [ms for ms, t in linhas_novas_ws if _texto_visivel_linha(t)]
+                    limpo = (
+                        _sem_sincronia_palavra(atual)
+                        if mesmos_textos and tempos_atuais == tempos_novos
+                        else conteudo
+                    )
+                    alteracoes.append((formato, local, limpo))
                     continue
             if melhor.bilingue and not atual_bilingue:
                 # Monolíngue presente sobe p/ bilíngue local, sem

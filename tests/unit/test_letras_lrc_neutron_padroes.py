@@ -245,7 +245,7 @@ def test_force_remove_word_sync_existente_neutron_linha(tmp_path, monkeypatch):
     )
     resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
     assert resultado["success"] and resultado["alterada"]
-    assert letra_embutida(caminho) == BILINGUE
+    assert letra_embutida(caminho) == BILINGUE.replace(".000]", ".00]")
     assert "<00:" not in letra_embutida(caminho)
 
 
@@ -300,3 +300,104 @@ def test_candidata_word_sync_entrega_linha_por_linha(tmp_path, monkeypatch):
     assert resultado["success"], resultado
     # Marcas por palavra saem; tempos de linha da candidata ficam.
     assert letra_embutida(caminho) == BILINGUE.replace(".000]", ".00]")
+
+
+def test_ttml_bilingue_nao_classifica_lrc_mono(tmp_path, monkeypatch):
+    # Devin PR #84: tipo nenhuma no LRC + TTML bilíngue: conversão
+    # importa a tradução do TTML, não pareia versos originais.
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [MONO],
+            "LYRICS_TTML": [TTML_BILINGUE],
+            "LYRICS_TRANSLATION_KIND_LRC": ["nenhuma"],
+            "LYRICS_TRANSLATION_KIND_TTML": ["humana"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"], resultado
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_parcial_nao_realinha_verso_sem_traducao(tmp_path, monkeypatch):
+    # Devin PR #84: pares mesmo tempo + versos soltos: force não
+    # antecipa o verso sem tradução p/ junto do anterior.
+    caminho = _arquivo(tmp_path)
+    parcial = (
+        "[00:01.00]Hello world\n[00:01.00]Ola mundo\n"
+        "[00:02.00]Second line\n[00:03.00]Third line\n"
+        "[00:04.00]Goodbye world\n[00:04.00]Adeus mundo"
+    )
+    gravar_valores(caminho, {"LYRICS": [parcial], "LYRICS_BILINGUAL": ["1"]})
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert letra_embutida(caminho) == parcial
+
+
+def test_sidecar_offset_e_pausa_preservados(tmp_path, monkeypatch):
+    # Devin PR #84: [offset:] e pausa sem texto sobrevivem à
+    # conversão sidecar -> embutida.
+    caminho = _arquivo(tmp_path)
+    sidecar = tmp_path / "03. Música.lrc"
+    sidecar.write_text(
+        "[offset:750]\n[00:01.00]Hello world\n[00:03.00]\n[00:05.00]Goodbye world",
+        encoding="utf-8",
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"], resultado
+    embutida = letra_embutida(caminho)
+    assert "[offset:750]" in embutida
+    assert "[00:03.000]" in embutida
+
+
+def test_pausa_word_sync_nao_bloqueia_limpeza(tmp_path, monkeypatch):
+    # Devin PR #84: pausa só com marca por palavra não impede
+    # entregar linha por linha; a pausa fica.
+    caminho = _arquivo(tmp_path)
+    com_pausa = (
+        "[00:01.00]<00:01.00>Hel<00:01.20>lo world\n[00:03.00]<00:03.00>\n[00:05.00]<00:05.00>Goodbye world"
+    )
+    gravar_valores(caminho, {"LYRICS": [com_pausa]})
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"], resultado
+    embutida = letra_embutida(caminho)
+    assert "<00:" not in embutida
+    assert "[00:03.00]" in embutida
+
+
+def test_download_existente_converte_bilingue_local(tmp_path, monkeypatch):
+    # Devin PR #84: baixar de novo existente manual monolíngue com
+    # .lrc bilíngue ao lado sobe a embutida sem rede.
+    from deezer_dl.downloads import downloader
+
+    caminho = _arquivo(tmp_path, letra=MONO)
+    (tmp_path / "03. Música.lrc").write_text(BILINGUE, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    settings = Settings(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        embed_art=False,
+        save_cover_file=False,
+    )
+    resultado, motivo = downloader._completar_existente(
+        settings,
+        None,
+        _faixa(),
+        caminho,
+        capa=None,
+        capa_origem="",
+        capa_pendente=None,
+        apple_faixa="",
+        apple_album="",
+        etapa=None,
+    )
+    assert resultado is not None, motivo
+    assert letra_embutida(caminho) == BILINGUE
