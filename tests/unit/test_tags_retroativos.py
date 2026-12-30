@@ -136,7 +136,7 @@ def test_painel_tags_examinados_sem_alteracao_caminho_curto(tmp_path, monkeypatc
     assert cli.main(["tags", str(raiz), "--offline"]) == 0
     saida = capsys.readouterr().out
     assert "Examinados" in saida and "1 arquivo(s)" in saida
-    assert "Sem alteração" in saida
+    assert "sem alteração" in saida and "Já corretos" in saida
     assert "Multi-tags" in saida
     assert str(tmp_path) not in saida  # nada de caminho absoluto gigante
 

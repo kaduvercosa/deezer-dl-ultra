@@ -1402,7 +1402,11 @@ def _normalizar_arquivo(
     ligado não grava e a remoção é de quem chama). Nunca apaga
     valor existente com vazio; sem diff não regrava.
     """
-    from deezer_dl.tags.escrita import comentarios_sem_duplicata, deduplicar_comentario
+    from deezer_dl.tags.escrita import (
+        comentarios_sem_duplicata,
+        deduplicar_comentario,
+        diffs_comentario_slots,
+    )
 
     genero_lista = genero_lista or []
     genero_album = ", ".join(genero_lista)
@@ -1424,12 +1428,17 @@ def _normalizar_arquivo(
             if limpos != valores:
                 mudou = True
                 if diffs is not None:
-                    rotulo = (
-                        "COMMENT (ordem canônica)"
-                        if chave.upper() in ("COMMENT", "DESCRIPTION")
-                        else chave.upper()
-                    )
-                    diffs.append(f"{rotulo}: {_resumo_valores(valores)} -> {_resumo_valores(limpos)}")
+                    if chave.upper() in ("COMMENT", "DESCRIPTION"):
+                        # Por slot, igual qobuz: só o que mudou de
+                        # valor; reordenação pura vira uma linha.
+                        diffs.extend(
+                            diffs_comentario_slots(valores[0] if valores else "", limpos[0] if limpos else "")
+                            or ["COMMENT: ordem canônica aplicada (categorias 01–08)"]
+                        )
+                    else:
+                        diffs.append(
+                            f"{chave.upper()}: {_resumo_valores(valores)} -> {_resumo_valores(limpos)}"
+                        )
                 if limpos:
                     audio[chave] = limpos
                 else:
@@ -1483,7 +1492,10 @@ def _normalizar_arquivo(
             ]
             if canonico != str(gerenciado.text[0]) or extras != [str(v) for v in gerenciado.text[1:]]:
                 if diffs is not None:
-                    diffs.append("COMMENT: ordem canônica/deduplicado")
+                    diffs.extend(
+                        diffs_comentario_slots(str(gerenciado.text[0]), canonico)
+                        or ["COMMENT: ordem canônica aplicada (categorias 01–08)"]
+                    )
                 gerenciado.text = [canonico, *extras]
                 mudou = True
             for quadro in quadros_comm[1:]:
@@ -1583,6 +1595,8 @@ def _normalizar_arquivo(
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
             if str(audio_mp3.tags.get("TRCK", "")) != texto:
+                if diffs is not None:
+                    diffs.append(f"TRACKNUMBER: {audio_mp3.tags.get('TRCK', '') or '(vazio)'} -> {texto}")
                 audio_mp3.tags.delall("TRCK")
                 audio_mp3.tags.add(TRCK(encoding=3, text=texto))
                 mudou = True
@@ -1644,7 +1658,10 @@ def _normalizar_arquivo(
             limpos = comentarios_sem_duplicata(comentarios, deduplicar_comentario(comentarios[0]))
             if limpos != comentarios:
                 if diffs is not None:
-                    diffs.append("COMMENT: ordem canônica/deduplicado")
+                    diffs.extend(
+                        diffs_comentario_slots(comentarios[0], limpos[0] if limpos else "")
+                        or ["COMMENT: ordem canônica aplicada (categorias 01–08)"]
+                    )
                 tags_mp4["\xa9cmt"] = limpos
                 mudou = True
         for campo_sort, atomo_fonte, campo_fonte, atomo_sort, toggle in (
@@ -1692,6 +1709,13 @@ def _normalizar_arquivo(
         if numero_continuo:
             par = [(numero_continuo, total_continuo or 0)]
             if list(tags_mp4.get("trkn", [])) != par:
+                if diffs is not None:
+                    antes_trkn = list(tags_mp4.get("trkn", []))
+                    texto_antes = f"{antes_trkn[0][0]}/{antes_trkn[0][1]}" if antes_trkn else "(vazio)"
+                    texto_depois = (
+                        f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
+                    )
+                    diffs.append(f"TRACKNUMBER: {texto_antes} -> {texto_depois}")
                 tags_mp4["trkn"] = par
                 mudou = True
         if mudou and not dry_run:
@@ -1827,54 +1851,25 @@ def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tupl
     return (rotulo, "pasta", _pasta_edicao(caminho))
 
 
-def retag_agrupado(
+def preparar_retag_agrupado(
     raiz: str,
     *,
-    dry_run: bool = False,
     multi: bool = False,
     limite: int | None = None,
     workers: int = 1,
     continuo: bool = False,
     arquivos: list[str] | None = None,
     omitir: tuple[str, ...] = (),
-    ao_processar: object = None,
     catalogo: list[str] | None = None,
-    detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
     arquivos_sem_voto: set[str] | None = None,
-) -> tuple[int, list[str], dict[str, int]]:
-    """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
+) -> list[tuple[str, str, list[str], int | None, int | None]]:
+    """Tarefas do retag agrupado, calculadas uma vez p/ o lote.
 
-    - Exibição/relatório agrupados por ``Artista — Álbum``;
-    - gênero unifica o álbum: o gênero não-vazio mais comum do grupo
-      substitui os divergentes (respeitando ``multi``);
-    - COMMENT força a ordem canônica das 8 categorias mesmo quando
-      só reordena, notas do usuário preservadas na categoria 08;
-    - TITLESORT/ALBUMSORT cópia exata do TITLE/ALBUM local (código
-      antigo errado/duplicado corrigido, toggle de título respeitado);
-    - ``continuo`` renumera as faixas do álbum em sequência única
-      entre discos (``--continuous-track-numbers``), por edição
-      (UPC/link do álbum/pasta), nunca misturando edições homônimas;
-    - ``limite`` corta só as gravações: posição/total e voto de
-      gênero calculam sobre o álbum inteiro, senão ``--limit 3``
-      gravava ``1/3`` num álbum de dez (review devin PR #7);
-    - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
-      reais; nunca apaga valor com vazio; segunda passada sem
-      mudança não regrava (diff real);
-    - ``arquivos`` são os candidatos à gravação (resume/incremental
-      já filtrado) e ``catalogo`` o universo completo do cálculo:
-      grupo, voto de gênero e numeração contínua saem do catálogo,
-      nunca só dos candidatos -- senão o incremental renumerava a
-      única faixa alterada de um álbum de dez para ``1/1`` (review
-      devin PR #8). Sem ``catalogo``, ele é ``arquivos`` (ou a
-      varredura da raiz); candidato fora do catálogo entra no
-      universo para não ficar sem grupo.
-    - ``omitir`` são os toggles ``no_*_tag`` (não grava o gênero
-      votado e remove a tag existente) e ``ao_processar`` avisa
-      cada arquivo assim que ele conclui, dentro do worker
-      (``erro=True`` no que falhou; sucesso em dry-run não avisa,
-      progresso não grava) -- checkpoint por arquivo, interrupção
-      no meio do lote não perde os já gravados (review devin PR #8).
-    Devolve ``(alterados, erros, {grupo: alterados})``.
+    Grupo/edição, voto de gênero e numeração contínua saem do
+    catálogo inteiro (ver ``retag_agrupado``); executar é por
+    arquivo (``executar_retag_tarefa``), p/ o pipeline do ``tags``
+    concluir e mostrar um arquivo de cada vez sem recalcular o
+    voto nem reler a biblioteca a cada faixa.
     """
     if catalogo is None:
         catalogo = list(arquivos) if arquivos is not None else listar_audio(raiz)
@@ -1996,40 +1991,116 @@ def retag_agrupado(
                 )
             )
 
-    def executar(
-        tarefa: tuple[str, str, list[str], int | None, int | None],
-    ) -> tuple[str, str, bool, str, list[str]]:
-        grupo, caminho, genero_lista, numero, total = tarefa
-        diffs: list[str] = []
-        try:
-            mudou = _normalizar_arquivo(
-                caminho,
-                dry_run=dry_run,
-                multi=multi,
-                genero_lista=genero_lista,
-                numero_continuo=numero,
-                total_continuo=total,
-                diffs=diffs,
-                omitir=omitir,
-            )
-            if omitir:
-                from deezer_dl.tags import escrita as _escrita
+    return tarefas
 
-                removidas = list(_escrita.chaves_removidas(omitir))
-                removidas_real = _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas)
-                if removidas_real:
-                    mudou = True
-                    diffs.extend(f"{chave}: removida (toggle)" for chave in removidas_real)
-        except Exception as exc:  # arquivo ilegível não derruba o lote
-            if ao_processar is not None:
-                ao_processar(caminho, True)  # type: ignore[operator]
-            return grupo, caminho, False, f"{caminho}: {exc}", diffs
-        # Checkpoint já, sem esperar o lote inteiro recolher
-        # (review devin PR #8): queda/interrupção depois daqui não
-        # faz o --resume reprocessar este arquivo.
-        if ao_processar is not None and not dry_run:
-            ao_processar(caminho, False)  # type: ignore[operator]
-        return grupo, caminho, mudou, "", diffs
+
+def executar_retag_tarefa(
+    tarefa: tuple[str, str, list[str], int | None, int | None],
+    *,
+    dry_run: bool = False,
+    multi: bool = False,
+    omitir: tuple[str, ...] = (),
+    ao_processar: object = None,
+) -> tuple[str, str, bool, str, list[str]]:
+    """Executa UMA tarefa preparada: ``(grupo, caminho, mudou, erro, diffs)``."""
+    grupo, caminho, genero_lista, numero, total = tarefa
+    diffs: list[str] = []
+    try:
+        mudou = _normalizar_arquivo(
+            caminho,
+            dry_run=dry_run,
+            multi=multi,
+            genero_lista=genero_lista,
+            numero_continuo=numero,
+            total_continuo=total,
+            diffs=diffs,
+            omitir=omitir,
+        )
+        if omitir:
+            from deezer_dl.tags import escrita as _escrita
+
+            removidas = list(_escrita.chaves_removidas(omitir))
+            removidas_real = _escrita.gravar_valores(caminho, {}, dry_run=dry_run, removidas=removidas)
+            if removidas_real:
+                mudou = True
+                diffs.extend(f"{chave}: removida (toggle)" for chave in removidas_real)
+    except Exception as exc:  # arquivo ilegível não derruba o lote
+        if ao_processar is not None:
+            ao_processar(caminho, True)  # type: ignore[operator]
+        return grupo, caminho, False, f"{caminho}: {exc}", diffs
+    # Checkpoint já, sem esperar o lote inteiro recolher
+    # (review devin PR #8): queda/interrupção depois daqui não
+    # faz o --resume reprocessar este arquivo.
+    if ao_processar is not None and not dry_run:
+        ao_processar(caminho, False)  # type: ignore[operator]
+    return grupo, caminho, mudou, "", diffs
+
+
+def retag_agrupado(
+    raiz: str,
+    *,
+    dry_run: bool = False,
+    multi: bool = False,
+    limite: int | None = None,
+    workers: int = 1,
+    continuo: bool = False,
+    arquivos: list[str] | None = None,
+    omitir: tuple[str, ...] = (),
+    ao_processar: object = None,
+    catalogo: list[str] | None = None,
+    detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
+    arquivos_sem_voto: set[str] | None = None,
+) -> tuple[int, list[str], dict[str, int]]:
+    """Retag retroativo agrupado por álbum (mesmo desenho dos irmãos).
+
+    - Exibição/relatório agrupados por ``Artista — Álbum``;
+    - gênero unifica o álbum: o gênero não-vazio mais comum do grupo
+      substitui os divergentes (respeitando ``multi``);
+    - COMMENT força a ordem canônica das 8 categorias mesmo quando
+      só reordena, notas do usuário preservadas na categoria 08;
+    - TITLESORT/ALBUMSORT cópia exata do TITLE/ALBUM local (código
+      antigo errado/duplicado corrigido, toggle de título respeitado);
+    - ``continuo`` renumera as faixas do álbum em sequência única
+      entre discos (``--continuous-track-numbers``), por edição
+      (UPC/link do álbum/pasta), nunca misturando edições homônimas;
+    - ``limite`` corta só as gravações: posição/total e voto de
+      gênero calculam sobre o álbum inteiro, senão ``--limit 3``
+      gravava ``1/3`` num álbum de dez (review devin PR #7);
+    - FLAC/MP3/M4A/Opus/Ogg, escrita por arquivo com ``workers``
+      reais; nunca apaga valor com vazio; segunda passada sem
+      mudança não regrava (diff real);
+    - ``arquivos`` são os candidatos à gravação (resume/incremental
+      já filtrado) e ``catalogo`` o universo completo do cálculo:
+      grupo, voto de gênero e numeração contínua saem do catálogo,
+      nunca só dos candidatos -- senão o incremental renumerava a
+      única faixa alterada de um álbum de dez para ``1/1`` (review
+      devin PR #8). Sem ``catalogo``, ele é ``arquivos`` (ou a
+      varredura da raiz); candidato fora do catálogo entra no
+      universo para não ficar sem grupo.
+    - ``omitir`` são os toggles ``no_*_tag`` (não grava o gênero
+      votado e remove a tag existente) e ``ao_processar`` avisa
+      cada arquivo assim que ele conclui, dentro do worker
+      (``erro=True`` no que falhou; sucesso em dry-run não avisa,
+      progresso não grava) -- checkpoint por arquivo, interrupção
+      no meio do lote não perde os já gravados (review devin PR #8).
+    Devolve ``(alterados, erros, {grupo: alterados})``.
+    """
+    tarefas = preparar_retag_agrupado(
+        raiz,
+        multi=multi,
+        limite=limite,
+        workers=workers,
+        continuo=continuo,
+        arquivos=arquivos,
+        omitir=omitir,
+        catalogo=catalogo,
+        arquivos_sem_voto=arquivos_sem_voto,
+    )
+
+    def executar(tarefa: tuple[str, str, list[str], int | None, int | None]):
+        return executar_retag_tarefa(
+            tarefa, dry_run=dry_run, multi=multi, omitir=omitir, ao_processar=ao_processar
+        )
 
     resultados = _paralelo(tarefas, executar, workers, categoria="escrita")
     alterados = 0

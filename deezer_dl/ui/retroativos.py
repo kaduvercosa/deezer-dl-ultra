@@ -17,11 +17,26 @@ from typing import Any
 from ultra_core.ui.apresentacao import BlocoItem, DiffCampo, juntar_blocos
 
 _RE_DIFF = re.compile(r"^([A-Z][A-Z0-9_ ]*): (.+?) -> (.+)$", re.S)
+_RE_DIFF_SLOT = re.compile(r"^COMMENT (\d{2}(?:\.\d+)?) \((.+?)\): (.+?) -> (.+)$", re.S)
 
 
 def diff_de_texto(texto: str) -> DiffCampo | str:
-    """``CAMPO: antigo -> novo`` vira diff estruturado do núcleo."""
+    """``CAMPO: antigo -> novo`` vira diff estruturado do núcleo.
+
+    Slot do COMMENT (``COMMENT 06.1 (Capa embutida): a -> b``)
+    vira linha ``Rótulo: valor`` do diff ``COMMENT``: o núcleo
+    destrincha, põe o cabeçalho da categoria uma vez e alinha a
+    coluna de rótulo, igual ao qobuz.
+    """
     bruto = str(texto or "").strip()
+    slot = _RE_DIFF_SLOT.match(bruto)
+    if slot:
+        _endereco, rotulo, antigo, novo = slot.groups()
+        return DiffCampo(
+            "COMMENT",
+            () if antigo.strip() == "(vazio)" else [f"{rotulo.strip()}: {antigo.strip()}"],
+            () if novo.strip() == "(vazio)" else [f"{rotulo.strip()}: {novo.strip()}"],
+        )
     achado = _RE_DIFF.match(bruto)
     if not achado:
         return bruto
@@ -31,6 +46,39 @@ def diff_de_texto(texto: str) -> DiffCampo | str:
         () if antigo.strip() == "(vazio)" else [antigo.strip()],
         () if novo.strip() == "(vazio)" else [novo.strip()],
     )
+
+
+def _diffs_estruturados(diffs: list[str]) -> tuple[list[DiffCampo], list[str]]:
+    """Diffs estruturados + textos, COMMENT agrupado num diff só.
+
+    Vários slots alterados (local + catálogo + capa) saem num
+    único ``~ COMMENT:`` com só os slots que mudaram, sem repetir
+    linha igual das duas etapas.
+    """
+    estruturados: list[DiffCampo] = []
+    textos: list[str] = []
+    for texto in diffs:
+        diff = diff_de_texto(texto)
+        if not isinstance(diff, DiffCampo):
+            if texto not in textos:
+                textos.append(texto)
+            continue
+        existente = (
+            next((d for d in estruturados if d.campo == "COMMENT"), None) if diff.campo == "COMMENT" else None
+        )
+        if existente is None:
+            estruturados.append(diff)
+            continue
+        antigos = list(existente.antigos)
+        novos = list(existente.novos)
+        for valor in diff.antigos:
+            if valor not in antigos:
+                antigos.append(valor)
+        for valor in diff.novos:
+            if valor not in novos:
+                novos.append(valor)
+        estruturados[estruturados.index(existente)] = DiffCampo(diff.campo, antigos, novos)
+    return estruturados, textos
 
 
 def nome_curto(caminho: str, pasta: str = "") -> str:
@@ -62,22 +110,32 @@ _SIMBOLOS_ASCII = {
 }
 
 
-def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado: bool = True) -> list[str]:
+def _sem_marcador(
+    linhas: list[str],
+    status: str = "alterado",
+    *,
+    unicode_ligado: bool = True,
+    simbolo: bool = True,
+) -> list[str]:
     """``[+] [01/N]`` vira ``[01/N] ✓``: símbolo explícito, sem marcador.
 
     Igual qobuz download/resumo/Atalho: alterado ``✓``, inalterado
     ``•``, atenção ``⚠``, erro ``✖``; cabeçalho ``[01/27] ✓ Artista
-    - Título``, sem caminho e com a cor do status.
+    - Título``, sem caminho e com a cor do status. Com
+    ``simbolo=False`` (``tags``, desenho aprovado) sai só
+    ``[03/16] Artista - Título``: nenhum símbolo extra, a cor do
+    status e o diff já dizem o resultado, igual ao qobuz.
     """
     if not linhas:
         return linhas
-    simbolo = (_SIMBOLOS if unicode_ligado else _SIMBOLOS_ASCII).get(status, "•" if unicode_ligado else "-")
+    marca = (_SIMBOLOS if unicode_ligado else _SIMBOLOS_ASCII).get(status, "•" if unicode_ligado else "-")
 
     def _trocar(m: re.Match[str]) -> str:
         numero, total = m.group(4)[1:-1].split("/")
         largura = max(2, len(total))
         indice = f"[{int(numero):0{largura}d}/{int(total):0{largura}d}]"
-        return f"{m.group(1)}{m.group(2)}{indice} {simbolo}{m.group(3) or ''}"
+        extra = f" {marca}" if simbolo else ""
+        return f"{m.group(1)}{m.group(2)}{indice}{extra}{m.group(3) or ''}"
 
     primeira = re.sub(
         r"^(\s*)((?:\x1b\[[0-9;]*m)*)\[[+\-!i]\](\x1b\[0m)?\s+(\[\d+/\d+\])",
@@ -85,6 +143,50 @@ def _sem_marcador(linhas: list[str], status: str = "alterado", *, unicode_ligado
         linhas[0],
     )
     return [primeira, *linhas[1:]]
+
+
+def painel_album_tags(ap: Any, grupo: str) -> list[str]:
+    """Painel ``ÁLBUM`` do grupo ``Artista — Álbum`` (uma vez/álbum)."""
+    artista, _, album = str(grupo or "").partition(" — ")
+    pares = [("Artista", artista)] if artista else []
+    if album:
+        pares.append(("Álbum", album))
+    return ap.painel("ÁLBUM", pares=pares)
+
+
+def bloco_arquivo_tags(
+    ap: Any,
+    titulo: str,
+    *,
+    status: str,
+    indice: int,
+    total: int,
+    diffs: list[str] | None = None,
+    detalhes: list[Any] | None = None,
+) -> list[str]:
+    """Bloco de UM arquivo concluído do ``tags`` (streaming).
+
+    ``[03/16] Artista - Título`` sem símbolo nem marcador, diffs
+    deduplicados embaixo (COMMENT por slots num diff só) e
+    resultado explícito quando nada mudou. Quem chama emite na
+    hora, com flush, na ordem de conclusão.
+    """
+    estruturados, textos = _diffs_estruturados(list(diffs or []))
+    itens: list[Any] = [*textos, *(detalhes or [])]
+    return _sem_marcador(
+        ap.bloco_item(
+            BlocoItem(
+                titulo=titulo,
+                status=status,
+                indice=(indice, total),
+                detalhes=itens,
+                diffs=estruturados,
+            )
+        ),
+        status,
+        unicode_ligado=ap.terminal.unicode_ligado,
+        simbolo=False,
+    )
 
 
 def blocos_tags(
@@ -127,29 +229,19 @@ def blocos_tags(
             grupo = grupo_por_rel.get(rel, "")
             if diffs and grupo and grupo != grupo_atual:
                 grupo_atual = grupo
-                artista_g, _, album_g = grupo.partition(" — ")
-                pares_g = [("Artista", artista_g)] if artista_g else []
-                if album_g:
-                    pares_g.append(("Álbum", album_g))
-                blocos.append(ap.painel("ÁLBUM", pares=pares_g))
+                blocos.append(painel_album_tags(ap, grupo))
             titulo = (nomes or {}).get(rel) or os.path.splitext(os.path.basename(rel))[0]
-            estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
-            textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
             resultado = (resultados_sem_diff or {}).get(rel, "sem alteração")
             status = "alterado" if diffs else ("atencao" if resultado != "sem alteração" else "inalterado")
             blocos.append(
-                _sem_marcador(
-                    ap.bloco_item(
-                        BlocoItem(
-                            titulo=titulo,
-                            status=status,
-                            indice=(posicao, total_geral),
-                            detalhes=textos or ([("Resultado", resultado)] if not diffs else []),
-                            diffs=estruturados,
-                        )
-                    ),
-                    status,
-                    unicode_ligado=ap.terminal.unicode_ligado,
+                bloco_arquivo_tags(
+                    ap,
+                    titulo,
+                    status=status,
+                    indice=posicao,
+                    total=total_geral,
+                    diffs=diffs,
+                    detalhes=[("Resultado", resultado)] if not diffs else [],
                 )
             )
         return blocos
@@ -170,22 +262,10 @@ def blocos_tags(
         blocos.append(ap.painel("ÁLBUM", pares=pares))
         for rel, diffs in sorted(por_arquivo.items()):
             contador += 1
-            estruturados = [d for d in (diff_de_texto(x) for x in diffs) if isinstance(d, DiffCampo)]
-            textos = [x for x in diffs if not isinstance(diff_de_texto(x), DiffCampo)]
             titulo = (nomes or {}).get(rel) or os.path.splitext(os.path.basename(rel))[0]
             blocos.append(
-                _sem_marcador(
-                    ap.bloco_item(
-                        BlocoItem(
-                            titulo=titulo,
-                            status="alterado",
-                            indice=(contador, total_geral),
-                            detalhes=textos,
-                            diffs=estruturados,
-                        )
-                    ),
-                    "alterado",
-                    unicode_ligado=ap.terminal.unicode_ligado,
+                bloco_arquivo_tags(
+                    ap, titulo, status="alterado", indice=contador, total=total_geral, diffs=diffs
                 )
             )
     return blocos
@@ -198,6 +278,7 @@ def blocos_itens_simples(
     total_verificados: int | None = None,
     inicio: int = 1,
     indices: list[int] | None = None,
+    simbolo: bool = True,
 ) -> list[list[str]]:
     """Blocos ``(título, status, detalhes)`` no desenho qobuz.
 
@@ -218,18 +299,25 @@ def blocos_itens_simples(
             ),
             status,
             unicode_ligado=ap.terminal.unicode_ligado,
+            simbolo=simbolo,
         )
         for i, (titulo, status, detalhes) in enumerate(itens)
     ]
 
 
-def emitir(*blocos: Any) -> None:
+def emitir(*blocos: Any, sem_simbolo: bool = False) -> None:
     from deezer_dl.ui.apresentacao import quiet_ativo
 
     if quiet_ativo():
         return
     texto = juntar_blocos(*[b for b in blocos if b])
     if texto:
+        if sem_simbolo:
+            # ``tags`` aprovado: nenhum símbolo extra, nem na
+            # conclusão do resumo (``[+]`` do núcleo sai inteiro).
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[[+\-!i]\](\x1b\[0m)? ", r"\1", texto)
+            print("\n" + texto, flush=True)
+            return
         # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[31m))\[!\]", r"\1✖", texto)
         texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[\+\]", r"\1✓", texto)

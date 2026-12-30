@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- `tags` streaming (sem lançamento): cabeçalho no início com
+  respiro 1/1, pergunta tags/capas/ambos funcionando (corrigido o
+  async sem await), pipeline por arquivo (local -> catálogo ->
+  MusicBrainz -> capa -> ReplayGain) com `max_workers` reais e
+  bloco de cada arquivo concluído emitido na hora com flush mesmo
+  em pipe, na ordem de conclusão serializada e índice real
+  `[03/16]` sem símbolo/🅴 extra; linha viva só após 5 s sem
+  bloco (etapa/provedor/tempo/teto, guia nas 40 colunas, accent
+  só no rótulo), some no bloco sem linha permanente;
+  quiet/Atalho/JSON limpos, resumo igual ao qobuz e diff do
+  COMMENT por slots (só os que mudaram). Prioridade de letra
+  Deezer traduzido e capa Apple primeiro intactas.
+
 - TITLESORT/ALBUMSORT exatos (sem lançamento): download, existente
   completado e `tags` retroativo (local e catálogo) gravam cópia
   exata do TITLE/ALBUM que fica no arquivo (local editado
