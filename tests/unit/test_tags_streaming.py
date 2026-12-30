@@ -534,3 +534,43 @@ def test_numeracao_continua_mp3_aparece_no_diff(tmp_path, monkeypatch, capsys):
     saida = capsys.readouterr().out
     assert "TRACKNUMBER" in saida
     assert codigo == 0
+
+
+def test_cancelamento_nao_dispara_voto_de_genero(tmp_path, monkeypatch):
+    """Catálogo falha depois do Ctrl+C: voto local não grava."""
+    import asyncio
+
+    from mutagen.id3 import ID3
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Uma", genero="MPB")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Outra", genero="Unknown Genre")
+    _cfg(tmp_path, monkeypatch)
+    comecou = threading.Event()
+    liberar = threading.Event()
+
+    def catalogo_falho(args, settings, pasta, arquivos, **kwargs):
+        caminho = arquivos[0]
+        if caminho.endswith("b.mp3"):
+            comecou.set()
+            liberar.wait(timeout=10)
+            kwargs["ao_falhar"](caminho)
+            return 0, [f"{caminho}: catálogo: sumiu"], {}
+        kwargs["ao_processar"](caminho)
+        return 1, [], {"Artista — Álbum": 1}
+
+    monkeypatch.setattr(cli, "_tags_catalogo_retroativas", catalogo_falho)
+    args = cli._parser().parse_args(["tags", str(raiz), "--max-workers", "1", "--tags-only"])
+
+    async def cenario():
+        tarefa = asyncio.create_task(cli._cmd_local(args))
+        assert await asyncio.to_thread(comecou.wait, 10)
+        tarefa.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tarefa
+        liberar.set()
+        await asyncio.sleep(1.0)
+
+    asyncio.run(cenario())
+    genero = str(ID3(str(raiz / "b.mp3"))["TCON"].text[0])
+    assert genero == "Unknown Genre"

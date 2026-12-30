@@ -13586,7 +13586,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                     for grupo_cat, total_cat in grupos_cat.items():
                         por_grupo_local[grupo_cat] = max(por_grupo_local.get(grupo_cat, 0), total_cat)
-                    if caminho in falhos_catalogo and not dry and caminho in tarefas_voto:
+                    if (
+                        not _cancelado()
+                        and caminho in falhos_catalogo
+                        and not dry
+                        and caminho in tarefas_voto
+                    ):
                         # Catálogo falhou: voto local de gênero volta
                         # a valer como fallback, neste arquivo já.
                         etapa("Tags", "local", 0.0)
