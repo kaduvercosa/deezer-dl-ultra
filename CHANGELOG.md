@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Hi-Res `FLAC_24` de verdade (sem lançamento): `quality = 3` pede
+  `FLAC_24` primeiro com token fresco principal/substituta e formato
+  por fora (substituta Hi-Res vence FLAC da principal), cai p/
+  `FLAC`/MP3 com aviso `24b -> 16b` quando entrega CD e
+  `--no-fallback` tenta só `FLAC_24`. Resposta da Media API com
+  formato diferente do pedido é recusada; `FILESIZE_FLAC_24` entra
+  só como dica de canário/debug. Sem aviso de fallback quando o
+  `FLAC` entregue sonda 24-bit. Padrão segue `quality = 2` e
+  existente 16-bit é reutilizado sem `--force`.
+
 - Auditoria semanal compartilhada (sem lançamento): novo chamador
   `auditoria-semanal.yml` (segunda 09:00 America/Recife + manual,
   fora de PR/push) do workflow reutilizável do ultra-core fixado

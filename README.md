@@ -206,9 +206,10 @@ dzdl doctor
 
 Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC 24bit/192kHz`,
 `FLAC 16bit/44,1kHz`, `MP3 320 kbps`, `MP3 128 kbps` ou `MP3 prévia 30s · N kbps`).
-`quality = 3` (ou `--quality 3`) é teto Hi-Res até 24-bit/192 kHz: pede o mesmo
-formato conhecido `FLAC` da API, sem inventar formato/campo; só o arquivo sondado
-prova se veio acima de 16-bit/44,1 kHz, fallback avisa e a pasta do álbum usa a
+`quality = 3` (ou `--quality 3`) é teto Hi-Res até 24-bit/192 kHz: pede
+`FLAC_24` primeiro (token fresco principal e substituta), cai p/ `FLAC`/MP3 com
+aviso e `--no-fallback` tenta só `FLAC_24`; só o arquivo sondado prova bits/taxa
+reais (Hi-Res pode vir dentro do `FLAC`), e a pasta do álbum usa a
 qualidade real (ex.: `[FLAC 24／192]`, barra de largura total porque `/` é
 separador de caminho; misto sai `[FLAC 24／192 · 16／44.1]`). Entitlement Hi-Res é
 tri-state (`can_stream_hires`: provado/não confirmado, nunca falso por default).

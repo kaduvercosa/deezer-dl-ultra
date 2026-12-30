@@ -7,8 +7,9 @@ plano da conta e o fallback; prévia é `MP3 prévia 30s · N kbps`
 (terminal, resumo, COMMENT slot 02.1 e pasta `[MP3 prévia]`). O
 tier/teto pedido (0=MP3 128, 1=MP3 320, 2=FLAC, 3=teto Hi-Res
 FLAC até 24-bit/192 kHz) nunca é prometido como entregue: o 3
-pede o mesmo formato conhecido `FLAC` da API, sem inventar
-formato/campo, e só o arquivo sondado prova se veio acima de
+pede `FLAC_24` primeiro (token fresco principal e substituta,
+formato por fora), cai p/ `FLAC`/MP3 com aviso e só o arquivo
+sondado prova se veio acima de
 16-bit/44,1 kHz. Com `quality = 3` a pasta do álbum/faixa ganha a
 etiqueta real (`[FLAC 24／192]` uniforme, `[FLAC 24／192 · 16／44.1]`
 misto; `／` porque `/` é separador de caminho), qualidade
@@ -80,7 +81,7 @@ Opt-in, uma linha, saída sanitizada sem credencial:
 dzdl doctor --canario-qualidade "<URL ou ID da faixa>"
 ```
 
-Com lossless provado tenta o teto Hi-Res sobre o FLAC conhecido
+Com lossless provado tenta o teto Hi-Res pedindo `FLAC_24`
 (Hi-Res provado `false` limita ao FLAC comum; não confirmado não
 vira falso), sonda o arquivo entregue, dá o veredito acima ou não
 de 16-bit/44,1 kHz, mostra só headers sanitizados (allowlist sem

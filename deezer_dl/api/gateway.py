@@ -139,20 +139,22 @@ _USER_AGENT = (
 # e Accept genérico; sem cookie/credencial (URL assinada basta).
 HEADERS_CDN = {"User-Agent": _USER_AGENT, "Accept": "*/*"}
 
-# Ordem de fallback alinhada ao Deezer-dl (quality 2=FLAC, 1=MP3_320, 0=MP3_128)
+# Ordem de fallback: quality 3=FLAC_24 (provado na conta Premium
+# BR em 2026-12-30: 5/7 faixas confirmadas liberaram), 2=FLAC,
+# 1=MP3_320, 0=MP3_128. Rótulo é o formato, nunca promessa de
+# bits/taxa: quem prova é a sonda do arquivo entregue.
 FORMATOS_ORDEM: list[tuple[str, str, str]] = [
+    ("FLAC_24", ".flac", "FLAC Hi-Res"),
     ("FLAC", ".flac", "FLAC"),
     ("MP3_320", ".mp3", "MP3 320 kbps"),
     ("MP3_128", ".mp3", "MP3 128 kbps"),
 ]
-FORMATOS_POR_QUALIDADE: dict[int, str] = {0: "MP3_128", 1: "MP3_320", 2: "FLAC", 3: "FLAC"}
-# Rótulo do pedido p/ erro/aviso: o 3 é teto Hi-Res sobre o mesmo
-# formato API conhecido FLAC, nunca um formato inventado.
+FORMATOS_POR_QUALIDADE: dict[int, str] = {0: "MP3_128", 1: "MP3_320", 2: "FLAC", 3: "FLAC_24"}
 ROTULOS_QUALIDADE: dict[int, str] = {
     0: "qualidade 0 (MP3_128)",
     1: "qualidade 1 (MP3_320)",
     2: "qualidade 2 (FLAC)",
-    3: "qualidade 3 (FLAC Hi-Res, teto 24bit/192kHz; formato API FLAC)",
+    3: "qualidade 3 (FLAC Hi-Res, teto 24bit/192kHz; formato API FLAC_24)",
 }
 
 
@@ -334,6 +336,8 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         md5_origin=_texto(dados.get("MD5_ORIGIN")),
         media_version=_texto(dados.get("MEDIA_VERSION")),
         filesize_flac=_inteiro(dados.get("FILESIZE_FLAC")) or 0,
+        filesize_flac_24=_inteiro(dados.get("FILESIZE_FLAC_24")) or 0,
+        fallback_filesize_flac_24=_inteiro(fallback.get("FILESIZE_FLAC_24")) or 0,
         filesize_mp3_320=_inteiro(dados.get("FILESIZE_MP3_320")) or 0,
         filesize_mp3_128=_inteiro(dados.get("FILESIZE_MP3_128")) or 0,
         gain=_float_opc(dados.get("GAIN")),
@@ -486,6 +490,68 @@ def _formatos_candidatos(qualidade: int, *, allow_fallback: bool) -> list[tuple[
     if allow_fallback:
         return FORMATOS_ORDEM[indice:]
     return [FORMATOS_ORDEM[indice]]
+
+
+def _candidatos_faixa(track_data: dict[str, Any]) -> list[tuple[str, str, bool]]:
+    """``(id, token, substituta)`` principal e FALLBACK, sem duplicar token.
+
+    Substituta com o mesmo ID e token diferente entra: no teste
+    real o Hi-Res às vezes só liberou pelo token do FALLBACK.
+    Token idêntico ao principal não é tentado duas vezes.
+    """
+    sng_id = _texto(track_data.get("SNG_ID"))
+    candidatos: list[tuple[str, str, bool]] = []
+    token_principal = _texto(track_data.get("TRACK_TOKEN"))
+    if token_principal:
+        candidatos.append((sng_id, token_principal, False))
+    fallback = track_data.get("FALLBACK")
+    if isinstance(fallback, dict):
+        fb_id = _texto(fallback.get("SNG_ID")) or sng_id
+        fb_token = _texto(fallback.get("TRACK_TOKEN"))
+        if fb_token and fb_token != token_principal:
+            candidatos.append((fb_id, fb_token, True))
+    return candidatos
+
+
+def _extrair_url_midia(corpo: dict[str, Any], formato: str) -> tuple[str, list[tuple[str, str]]]:
+    """URL só se o ``format`` devolvido for o pedido.
+
+    Rebaixamento silencioso da Media API (pediu FLAC_24, devolveu
+    FLAC) é recusa daquele formato, registrada com motivo -- nunca
+    sucesso fingindo o formato pedido. Formato ausente também não
+    prova nada e é recusado. Devolve ``(url, [(erro, categoria)])``.
+    """
+    mensagens: list[tuple[str, str]] = []
+    for item in corpo.get("data") or []:
+        if not isinstance(item, dict):
+            continue
+        erros = _extrair_erros_midia(item)
+        if erros:
+            mensagens.extend((erro, "") for erro in erros)
+            continue
+        midias = item.get("media")
+        if not isinstance(midias, list):
+            continue
+        for midia in midias:
+            if not isinstance(midia, dict):
+                continue
+            fontes = midia.get("sources")
+            if not isinstance(fontes, list) or not fontes:
+                continue
+            url = _texto(fontes[0].get("url")) if isinstance(fontes[0], dict) else ""
+            if not url:
+                continue
+            formato_resposta = _texto(midia.get("format")).upper()
+            if formato_resposta == formato:
+                return url, mensagens
+            mensagens.append(
+                (
+                    f"Media API devolveu {formato_resposta or 'formato não informado'} "
+                    f"quando {formato} foi pedido; fonte recusada",
+                    "formato indisponível para a faixa",
+                )
+            )
+    return "", mensagens
 
 
 def _erro_gateway(erro: object) -> str:
@@ -1308,23 +1374,11 @@ class ClienteGateway:
                 faixa_id=faixa_id,
             )
             return None
-        for item in corpo["data"]:
-            if not isinstance(item, dict):
-                continue
-            erros = _extrair_erros_midia(item)
-            if erros:
-                for erro in erros:
-                    self._registrar_tentativa(formato, erro, faixa_id=faixa_id)
-                continue
-            midias = item.get("media")
-            if not isinstance(midias, list) or not midias:
-                continue
-            fontes = midias[0].get("sources") if isinstance(midias[0], dict) else None
-            if not isinstance(fontes, list) or not fontes:
-                continue
-            url = _texto(fontes[0].get("url")) if isinstance(fontes[0], dict) else ""
-            if url:
-                return url
+        url, mensagens = _extrair_url_midia(corpo, formato)
+        for erro, categoria in mensagens:
+            self._registrar_tentativa(formato, erro, categoria=categoria, faixa_id=faixa_id)
+        if url:
+            return url
         if not any(
             tentativa["formato"] == formato and tentativa["faixa_id"] == faixa_id
             for tentativa in self.ultimas_tentativas_stream
@@ -1359,16 +1413,7 @@ class ClienteGateway:
         self._local_stream.tentativas = []
         self._local_stream.resolucao = {}
         sng_id = _texto(track_data.get("SNG_ID"))
-        candidatos_faixa: list[tuple[str, str]] = []
-        token_principal = _texto(track_data.get("TRACK_TOKEN"))
-        if token_principal:
-            candidatos_faixa.append((sng_id, token_principal))
-        fallback = track_data.get("FALLBACK")
-        if isinstance(fallback, dict):
-            fb_id = _texto(fallback.get("SNG_ID")) or sng_id
-            fb_token = _texto(fallback.get("TRACK_TOKEN"))
-            if fb_token and fb_id != sng_id:
-                candidatos_faixa.append((fb_id, fb_token))
+        candidatos_faixa = _candidatos_faixa(track_data)
         if not candidatos_faixa:
             self._registrar_tentativa(
                 formatos[0][0],
@@ -1378,18 +1423,28 @@ class ClienteGateway:
                 faixa_id=sng_id,
             )
 
-        for id_faixa, track_token in candidatos_faixa:
-            for formato_api, extensao, rotulo in formatos:
+        # Formato por fora, faixa por dentro: FLAC_24 da substituta
+        # vence FLAC da principal (Dark Side/ASTROWORLD no teste real).
+        for formato_api, extensao, rotulo in formatos:
+            for id_faixa, track_token, substituta in candidatos_faixa:
                 url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar)
                 if url:
+                    fallback = track_data.get("FALLBACK")
                     self._local_stream.resolucao = {
                         "qualidade_pedida": qualidade,
                         "formato_pedido": formatos[0][0],
                         "formato_entregue": formato_api,
                         "faixa_original": sng_id,
                         "faixa_efetiva": id_faixa,
-                        "faixa_substituta": id_faixa != sng_id,
+                        "faixa_substituta": substituta,
                         "allow_fallback": allow_fallback,
+                        # Só dica de canário/debug, nunca promessa/portão.
+                        "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
+                        "fallback_filesize_flac_24": (
+                            _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0
+                            if isinstance(fallback, dict)
+                            else 0
+                        ),
                         "tentativas_recusadas": self.ultimas_tentativas_stream,
                     }
                     return url, formato_api, extensao, rotulo, id_faixa
@@ -1403,9 +1458,9 @@ class ClienteGateway:
         )
         # Contexto de entitlement: prova ou ausência de prova, nunca
         # causa afirmada sem a resposta dizer isso.
-        if desejado == "FLAC" and usuario.can_stream_lossless is False:
+        if desejado in ("FLAC", "FLAC_24") and usuario.can_stream_lossless is False:
             contexto = "entitlement provado: a conta não tem lossless confirmado (can_stream_lossless=false)"
-        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
+        elif desejado in ("FLAC", "FLAC_24") and usuario.can_stream_lossless is None:
             contexto = "entitlement: lossless não confirmado na sessão (confira com `dzdl auth`)"
         elif desejado == "MP3_320" and usuario.can_stream_hq is False:
             contexto = "entitlement provado: a conta não tem HQ confirmado (can_stream_hq=false)"
@@ -2143,26 +2198,14 @@ class ClienteGateway:
                 faixa_id=faixa_id,
             )
             return None
-        for item in corpo["data"]:
-            if not isinstance(item, dict):
-                continue
-            erros = _extrair_erros_midia(item)
-            if erros:
-                for erro in erros:
-                    await self._registrar_tentativa_async(formato, erro, faixa_id=faixa_id)
-                continue
-            midias = item.get("media")
-            if not isinstance(midias, list) or not midias:
-                continue
-            fontes = midias[0].get("sources") if isinstance(midias[0], dict) else None
-            if not isinstance(fontes, list) or not fontes:
-                continue
-            url = _texto(fontes[0].get("url")) if isinstance(fontes[0], dict) else ""
-            if url:
-                return url
+        url, mensagens = _extrair_url_midia(corpo, formato)
+        for erro, categoria in mensagens:
+            await self._registrar_tentativa_async(formato, erro, categoria=categoria, faixa_id=faixa_id)
+        if url:
+            return url
         if not any(
             tentativa["formato"] == formato and tentativa["faixa_id"] == faixa_id
-            for tentativa in self.ultimas_tentativas_stream
+            for tentativa in await self.ultimas_tentativas_stream_async()
         ):
             await self._registrar_tentativa_async(
                 formato,
@@ -2194,16 +2237,7 @@ class ClienteGateway:
         _TENTATIVAS_STREAM_ASYNC.set([])
         _RESOLUCAO_STREAM_ASYNC.set({})
         sng_id = _texto(track_data.get("SNG_ID"))
-        candidatos_faixa: list[tuple[str, str]] = []
-        token_principal = _texto(track_data.get("TRACK_TOKEN"))
-        if token_principal:
-            candidatos_faixa.append((sng_id, token_principal))
-        fallback = track_data.get("FALLBACK")
-        if isinstance(fallback, dict):
-            fb_id = _texto(fallback.get("SNG_ID")) or sng_id
-            fb_token = _texto(fallback.get("TRACK_TOKEN"))
-            if fb_token and fb_id != sng_id:
-                candidatos_faixa.append((fb_id, fb_token))
+        candidatos_faixa = _candidatos_faixa(track_data)
         if not candidatos_faixa:
             await self._registrar_tentativa_async(
                 formatos[0][0],
@@ -2213,12 +2247,14 @@ class ClienteGateway:
                 faixa_id=sng_id,
             )
 
-        for id_faixa, track_token in candidatos_faixa:
-            for formato_api, extensao, rotulo in formatos:
+        # Formato por fora, faixa por dentro (idem sync).
+        for formato_api, extensao, rotulo in formatos:
+            for id_faixa, track_token, substituta in candidatos_faixa:
                 url = await self.get_track_url_async(
                     track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar
                 )
                 if url:
+                    fallback = track_data.get("FALLBACK")
                     _RESOLUCAO_STREAM_ASYNC.set(
                         {
                             "qualidade_pedida": qualidade,
@@ -2226,8 +2262,14 @@ class ClienteGateway:
                             "formato_entregue": formato_api,
                             "faixa_original": sng_id,
                             "faixa_efetiva": id_faixa,
-                            "faixa_substituta": id_faixa != sng_id,
+                            "faixa_substituta": substituta,
                             "allow_fallback": allow_fallback,
+                            "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
+                            "fallback_filesize_flac_24": (
+                                _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0
+                                if isinstance(fallback, dict)
+                                else 0
+                            ),
                             "tentativas_recusadas": await self.ultimas_tentativas_stream_async(),
                         }
                     )
@@ -2242,9 +2284,9 @@ class ClienteGateway:
         )
         # Contexto de entitlement: prova ou ausência de prova, nunca
         # causa afirmada sem a resposta dizer isso.
-        if desejado == "FLAC" and usuario.can_stream_lossless is False:
+        if desejado in ("FLAC", "FLAC_24") and usuario.can_stream_lossless is False:
             contexto = "entitlement provado: a conta não tem lossless confirmado (can_stream_lossless=false)"
-        elif desejado == "FLAC" and usuario.can_stream_lossless is None:
+        elif desejado in ("FLAC", "FLAC_24") and usuario.can_stream_lossless is None:
             contexto = "entitlement: lossless não confirmado na sessão (confira com `dzdl auth`)"
         elif desejado == "MP3_320" and usuario.can_stream_hq is False:
             contexto = "entitlement provado: a conta não tem HQ confirmado (can_stream_hq=false)"

@@ -1435,15 +1435,22 @@ class ClienteDeezer:
                         0, None, 0.0, None, 1, self.retries, "aguardando", "resolvendo stream"
                     )
                 )
-                if faixa.track_token:
-                    track_data: dict[str, Any] = {
+                if qualidade == 3:
+                    # Token fresco principal+FALLBACK: foi assim que o
+                    # FLAC_24 liberou no teste real; token de catálogo
+                    # pode estar velho p/ o formato Hi-Res.
+                    track_data = gw.get_track(faixa.id)
+                elif faixa.track_token:
+                    track_data = {
                         "SNG_ID": faixa.id,
                         "TRACK_TOKEN": faixa.track_token,
+                        "FILESIZE_FLAC_24": faixa.filesize_flac_24,
                     }
                     if faixa.fallback_token:
                         track_data["FALLBACK"] = {
                             "SNG_ID": faixa.fallback_id or faixa.id,
                             "TRACK_TOKEN": faixa.fallback_token,
+                            "FILESIZE_FLAC_24": faixa.fallback_filesize_flac_24,
                         }
                 else:
                     track_data = gw.get_track(faixa.id)
@@ -1503,7 +1510,7 @@ class ClienteDeezer:
             "/mobile/" in url
             or "/media/" in url
             or "dzcdn.net" in url
-            or formato_api in ("FLAC", "MP3_320", "MP3_128")
+            or formato_api in ("FLAC_24", "FLAC", "MP3_320", "MP3_128")
         )
         if cifrado:
             audio = b"".join(criptografia.descriptografar_stream([bruto], chave))
@@ -2408,15 +2415,20 @@ class ClienteDeezer:
                         0, None, 0.0, None, 1, self.retries, "aguardando", "resolvendo stream"
                     )
                 )
-                if faixa.track_token:
-                    track_data: dict[str, Any] = {
+                if qualidade == 3:
+                    # Token fresco principal+FALLBACK (idem sync).
+                    track_data = await gw.get_track_async(faixa.id)
+                elif faixa.track_token:
+                    track_data = {
                         "SNG_ID": faixa.id,
                         "TRACK_TOKEN": faixa.track_token,
+                        "FILESIZE_FLAC_24": faixa.filesize_flac_24,
                     }
                     if faixa.fallback_token:
                         track_data["FALLBACK"] = {
                             "SNG_ID": faixa.fallback_id or faixa.id,
                             "TRACK_TOKEN": faixa.fallback_token,
+                            "FILESIZE_FLAC_24": faixa.fallback_filesize_flac_24,
                         }
                 else:
                     track_data = await gw.get_track_async(faixa.id)
@@ -2477,7 +2489,7 @@ class ClienteDeezer:
             "/mobile/" in url
             or "/media/" in url
             or "dzcdn.net" in url
-            or formato_api in ("FLAC", "MP3_320", "MP3_128")
+            or formato_api in ("FLAC_24", "FLAC", "MP3_320", "MP3_128")
         )
         if cifrado:
             audio = await rodar("cpu", lambda: b"".join(criptografia.descriptografar_stream([bruto], chave)))

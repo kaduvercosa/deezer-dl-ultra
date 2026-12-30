@@ -362,7 +362,7 @@ def test_media_api_transitorio_repete_mesmo_formato(monkeypatch):
             return httpx.Response(503, headers={"retry-after": "0"}, content=b"erro")
         return httpx.Response(
             200,
-            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/x"}]}]}]},
+            json={"data": [{"media": [{"format": "FLAC", "sources": [{"url": "https://cdn.exemplo/x"}]}]}]},
         )
 
     gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
@@ -540,7 +540,9 @@ def test_media_api_falha_de_rede_repete_mesmo_formato(monkeypatch):
             raise httpx.ConnectError("sem rede", request=request)
         return httpx.Response(
             200,
-            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/y"}]}]}]},
+            json={
+                "data": [{"media": [{"format": "MP3_320", "sources": [{"url": "https://cdn.exemplo/y"}]}]}]
+            },
         )
 
     gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
@@ -701,7 +703,9 @@ def test_media_api_cooldown_retry_after_data_vale_proximo_formato(monkeypatch):
             return httpx.Response(429, headers={"retry-after": data}, content=b"limite")
         return httpx.Response(
             200,
-            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/z"}]}]}]},
+            json={
+                "data": [{"media": [{"format": "MP3_320", "sources": [{"url": "https://cdn.exemplo/z"}]}]}]
+            },
         )
 
     gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))
@@ -774,7 +778,7 @@ def test_media_api_retry_after_zero_repete_imediatamente(monkeypatch):
             return httpx.Response(429, headers={"retry-after": "0"}, content=b"limite")
         return httpx.Response(
             200,
-            json={"data": [{"media": [{"sources": [{"url": "https://cdn.exemplo/w"}]}]}]},
+            json={"data": [{"media": [{"format": "FLAC", "sources": [{"url": "https://cdn.exemplo/w"}]}]}]},
         )
 
     gw = ClienteGateway("arl-de-teste", transporte=httpx.MockTransport(handler))

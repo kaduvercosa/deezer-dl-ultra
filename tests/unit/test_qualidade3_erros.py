@@ -96,10 +96,14 @@ def _erro_midia(codigo, mensagem=""):
     return httpx.Response(200, json={"data": [{"errors": [erro]}]})
 
 
-def _ok_midia():
+def _ok_midia(formato="FLAC"):
     return httpx.Response(
         200,
-        json={"data": [{"media": [{"sources": [{"url": "https://cdn.dzcdn.net/mobile/1/ok"}]}]}]},
+        json={
+            "data": [
+                {"media": [{"format": formato, "sources": [{"url": "https://cdn.dzcdn.net/mobile/1/ok"}]}]}
+            ]
+        },
     )
 
 
@@ -123,7 +127,7 @@ def test_qualidade3_erro_classificado_pela_resposta(mensagem, categoria):
     assert "qualidade 3" in texto and "FLAC Hi-Res" in texto
     assert categoria in texto
     assert "código 2002" in texto
-    assert "Fallback permitido foi tentado (FLAC -> MP3_320 -> MP3_128)" in texto
+    assert "Fallback permitido foi tentado (FLAC_24 -> FLAC -> MP3_320 -> MP3_128)" in texto
     assert "Nada foi baixado nem gravado" in texto
     assert "lt-segredo" not in texto and "arl-teste" not in texto
 
@@ -186,7 +190,7 @@ def test_classificar_erro_stream_direto():
 def test_resolve_registra_faixa_substituta_e_tentativas():
     def respostas(formato, token):
         if token == "tt-sub" and formato == "FLAC":
-            return _ok_midia()
+            return _ok_midia(formato)
         return _erro_midia(2002, "not available in your country")
 
     gw = _gateway(respostas)
@@ -243,7 +247,14 @@ def test_download_qualidade3_fallback_mp3_avisa_motivo_regiao(tmp_path):
                     200,
                     json={
                         "data": [
-                            {"media": [{"sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/x"}]}]}
+                            {
+                                "media": [
+                                    {
+                                        "format": formato,
+                                        "sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/x"}],
+                                    }
+                                ]
+                            }
                         ]
                     },
                 )
@@ -323,7 +334,14 @@ def test_cliente_assinatura_divergente_sem_falso_sucesso():
                 200,
                 json={
                     "data": [
-                        {"media": [{"sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/x"}]}]}
+                        {
+                            "media": [
+                                {
+                                    "format": "FLAC_24",
+                                    "sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/x"}],
+                                }
+                            ]
+                        }
                     ]
                 },
             )
