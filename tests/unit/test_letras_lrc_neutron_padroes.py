@@ -637,3 +637,38 @@ def test_campo_embutido_nao_sobrescreve_sidecar_outro_idioma(tmp_path, monkeypat
     _sem_rede(monkeypatch)
     servico.completar_letra(Settings(lyrics_location="ambos"), _faixa(), caminho)
     assert destino.read_text(encoding="utf-8") == sidecar_es
+
+
+def test_refrao_agrupado_confirma_traducao_cronologica(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": ["[00:01.00][00:09.00]Run away now\n[00:05.00]Stay with me"]})
+    (tmp_path / "03. Música.lrc").write_text(
+        "[00:01.00]Run away now\n[00:01.00]Corre para longe agora\n"
+        "[00:05.00]Stay with me\n[00:05.00]Fica comigo aqui\n"
+        "[00:09.00]Run away now\n[00:09.00]Corre para longe agora",
+        encoding="utf-8",
+    )
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho)
+    assert "Corre para longe agora" in letra_embutida(caminho)
+
+
+def test_dueto_ambiguo_nao_bloqueia_ttml_monolingue(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    (tmp_path / "03. Música.lrc").write_text(
+        "[00:01.00]Run!\n[00:01.00]I know what you did last night\n"
+        "[00:05.00]Run!\n[00:05.00]I will be waiting for you all tonight",
+        encoding="utf-8",
+    )
+    (tmp_path / "03. Música.ttml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:04.000">Hello world</p>'
+        '<p begin="00:00:05.000" end="00:00:08.000">Goodbye world</p>'
+        "</div></body></tt>",
+        encoding="utf-8",
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"] is True
+    assert "Hello world" in letra_embutida(caminho)

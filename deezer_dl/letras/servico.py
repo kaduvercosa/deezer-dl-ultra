@@ -3558,6 +3558,9 @@ def converter_letra_local(
     textos_mono: list[list[str]] = []
     for texto_mono in (embutida, sidecar_lrc):
         linhas_mono, _cab_mono = _linhas_lrc_local(texto_mono)
+        # Vários tempos agrupados na linha do refrão: ordem da
+        # música (cronológica), não a física do arquivo.
+        linhas_mono.sort(key=lambda item: (item[0] is None, item[0] or 0))
         textos_mono.append([_texto_visivel_linha(t) for _ms, t in linhas_mono if t])
 
     def _parear_com_promocao(
@@ -3688,9 +3691,23 @@ def converter_letra_local(
     # da fonte (LRC antes de TTML no padrão e no explícito lrc;
     # TTML antes quando o formato pedido é só ttml).
     if settings.lyrics_format == "ttml":
-        fontes.sort(key=lambda item: (not item[1].bilingue, not item[1].sincronizada, -item[0]))
+        fontes.sort(
+            key=lambda item: (
+                not item[1].bilingue,
+                not item[1].sincronizada,
+                item[1].tem_traducao and not item[1].bilingue,
+                -item[0],
+            )
+        )
     else:
-        fontes.sort(key=lambda item: (not item[1].bilingue, not item[1].sincronizada, item[0]))
+        fontes.sort(
+            key=lambda item: (
+                not item[1].bilingue,
+                not item[1].sincronizada,
+                item[1].tem_traducao and not item[1].bilingue,
+                item[0],
+            )
+        )
     _pref, melhor, descricao_fonte = fontes[0]
 
     from ultra_core.letras.ttml import renderizar_ttml
