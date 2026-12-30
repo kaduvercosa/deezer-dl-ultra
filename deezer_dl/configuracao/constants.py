@@ -16,7 +16,7 @@ QUALITY_LABELS = {
     3: "FLAC Hi-Res (teto 24/192)",
 }
 QUALITY_NAMES = {0: "MP3 128", 1: "MP3 320", 2: "FLAC", 3: "FLAC Hi-Res (teto 24/192)"}
-DEFAULT_QUALITY = 2
+DEFAULT_QUALITY = 3  # padrão Hi-Res; quality salvo no config é preservado
 
 # Templates padrão iguais ao núcleo compartilhado (mesma organização
 # em disco do qobuz/tidal): tipo/artista - álbum (ano) [qualidade],

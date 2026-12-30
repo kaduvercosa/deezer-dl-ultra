@@ -106,9 +106,13 @@ TRACK = {
 }
 
 
-def test_padrao_continua_quality2():
-    assert DEFAULT_QUALITY == 2
-    assert Settings(directory="/tmp/dl").quality == 2
+def test_padrao_quality3_e_config_salvo_preservado(tmp_path):
+    from deezer_dl.configuracao.settings import carregar
+
+    assert DEFAULT_QUALITY == 3
+    assert Settings(directory="/tmp/dl").quality == 3
+    (tmp_path / "config.ini").write_text("[deezer-dl-ultra]\nquality = 2\n", encoding="utf-8")
+    assert carregar(str(tmp_path), persistir=False).quality == 2
 
 
 def test_flac24_substituta_vence_flac_principal():

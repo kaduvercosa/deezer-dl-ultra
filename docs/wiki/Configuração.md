@@ -15,7 +15,8 @@ repositório. Chaves principais:
 
 - **Pasta e qualidade**: `directory`, `quality` (tier/teto pedido:
   0=MP3 128, 1=MP3 320, 2=FLAC, 3=teto Hi-Res FLAC até 24/192
-  pedindo `FLAC_24` primeiro — a real é sempre por faixa, ver
+  pedindo `FLAC_24` primeiro; padrão 3, valor já salvo é
+  preservado e `--quality 2` força FLAC CD — a real é sempre por faixa, ver
   [[Qualidade-e-prévia]]), `allow_quality_fallback`, `preview`,
   `app_id` (OAuth).
 - **Visual**: `accent_color` (nome básico ou `R;G;B;`; inválida cai

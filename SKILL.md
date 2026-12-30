@@ -551,7 +551,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   primeiro com token fresco, formato por fora principal/substituta,
   resposta rebaixada recusada, `FILESIZE_FLAC_24` só dica de
   canário/debug, aviso `24b -> 16b` e nenhum aviso quando o `FLAC`
-  sonda 24-bit. Padrão segue quality 2; existente 16-bit reutilizado
+  sonda 24-bit. Padrão quality 3 (valor salvo preservado;
+  `--quality 2` força FLAC CD); existente 16-bit reutilizado
   sem `--force`. Testes: `tests/unit/test_flac24_hires.py`.
 - 2026-12-29: auditoria semanal compartilhada (sem publicar):
   chamador `auditoria-semanal.yml` (segunda 09:00 America/Recife

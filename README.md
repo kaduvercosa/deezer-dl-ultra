@@ -206,7 +206,8 @@ dzdl doctor
 
 Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC 24bit/192kHz`,
 `FLAC 16bit/44,1kHz`, `MP3 320 kbps`, `MP3 128 kbps` ou `MP3 prévia 30s · N kbps`).
-`quality = 3` (ou `--quality 3`) é teto Hi-Res até 24-bit/192 kHz: pede
+`quality = 3` é o padrão (valor já salvo no config é preservado;
+`--quality 2` força FLAC CD) e é teto Hi-Res até 24-bit/192 kHz: pede
 `FLAC_24` primeiro (token fresco principal e substituta), cai p/ `FLAC`/MP3 com
 aviso e `--no-fallback` tenta só `FLAC_24`; só o arquivo sondado prova bits/taxa
 reais (Hi-Res pode vir dentro do `FLAC`), e a pasta do álbum usa a
