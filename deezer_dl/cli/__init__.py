@@ -13484,6 +13484,16 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     catalogo=catalogo_tags,
                 ):
                     tarefas_voto[tarefa_voto[1]] = tarefa_voto
+        # Ctrl+C real cancela a corrotina da fronteira, não este
+        # fio: o evento compartilhado é quem para o lote (arquivo
+        # novo não começa, etapa nova não começa, bloco/resumo não
+        # saem depois da interrupção; escrita já em andamento
+        # termina com seu checkpoint).
+        evento_cancelar = getattr(args, "_cancelar_tags", None)
+
+        def _cancelado() -> bool:
+            return evento_cancelar is not None and evento_cancelar.is_set()
+
         estado_catalogo: dict[str, Any] = {"pipeline": True, "falhas": [], "incompletos": []}
         estado_capas: dict[str, Any] = {}
         conjunto_catalogo = set(arquivos_catalogo)
@@ -13533,7 +13543,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     detalhes_local.setdefault(grupo, []).append((_curto(caminho, pasta), list(diffs)))
 
             try:
-                if caminho in tarefas_retag:
+                if not _cancelado() and caminho in tarefas_retag:
                     etapa("Tags", "local", 0.0)
                     grupo_local, _c, mudou_local, erro_local, diffs_local = executar_retag_tarefa(
                         tarefas_retag[caminho],
@@ -13547,7 +13557,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     if mudou_local:
                         registrar_diffs(grupo_local, diffs_local)
                         por_grupo_local[grupo_local] = 1
-                if quer_catalogo and caminho in conjunto_catalogo:
+                if not _cancelado() and quer_catalogo and caminho in conjunto_catalogo:
                     # Retag completo pelo catálogo (todas as tags +
                     # capa ausente + COMMENT por slots), capa Apple
                     # primeiro e Deezer por último, como no lote.
@@ -13604,7 +13614,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     for diff_rel in diffs_rel
                     if diff_rel.startswith("COVER:")
                 )
-                if quer_mb and caminho in conjunto_mb:
+                if not _cancelado() and quer_mb and caminho in conjunto_mb:
                     etapa("Tags", "MusicBrainz", 0.0)
                     from deezer_dl.biblioteca.local import _tags as _tags_mb
                     from deezer_dl.downloads.downloader import ids_musicbrainz
@@ -13659,9 +13669,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         if not dry and progresso_mb is not None:
                             progresso_mb.marcar(caminho)
                             _renovar_tags(caminho)
-                    elif ids is not None and not dry and progresso_mb is not None:
+                    elif not dry and progresso_mb is not None:
+                        # Sem correspondência (ids None) também é
+                        # tentado: senão a faixa ocupa a vaga do
+                        # --limit incremental em toda execução.
                         progresso_mb.marcar_tentado(caminho)
-                if quer_capas and caminho in conjunto_capas and not capas_bloqueadas:
+                if not _cancelado() and quer_capas and caminho in conjunto_capas and not capas_bloqueadas:
                     etapa("Capa", "Apple", 30.0)
                     capas_retro, erros_capas = _capas_retroativas(
                         args,
@@ -13680,7 +13693,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                     capas_local += capas_retro
                     erros_local.extend(erros_capas)
-                if calcular_rg and caminho in conjunto_rg:
+                if not _cancelado() and calcular_rg and caminho in conjunto_rg:
                     etapa("Tags", "ReplayGain", 0.0)
                     from deezer_dl.tags import replaygain as _rg
 
@@ -13730,6 +13743,8 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
 
         def _emitir_resultado_tags(resultado: dict[str, Any]) -> None:
             """Merge serializado + bloco já, na ordem de conclusão."""
+            if _cancelado():
+                return
             nonlocal alterados, capas_gravadas, alterados_rg
             caminho = str(resultado["caminho"])
             detalhes_local = resultado["detalhes"]
@@ -13827,7 +13842,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 }
                 try:
                     for futuro_tags in as_completed(futuros_tags):
+                        if _cancelado():
+                            raise KeyboardInterrupt
                         _emitir_resultado_tags(futuro_tags.result())
+                    if _cancelado():
+                        raise KeyboardInterrupt
                 except BaseException:
                     # Ctrl+C/pipe fechado: pendentes cancelam, viva
                     # some, checkpoint do já concluído fica; nenhum
@@ -15428,6 +15447,17 @@ async def _cmd_local(args: argparse.Namespace) -> int:
         # corpo síncrono chamava a corrotina sem await e a escolha
         # nunca acontecia). Ctrl+C/EOF sobem p/ o main: 130.
         await _escolher_modo_tags(args)
+    if args.comando == "tags":
+        # Sinal compartilhado com o coordenador do lote: Ctrl+C
+        # cancela esta corrotina; o evento para arquivos/etapas
+        # novos no fio do lote (ver _processar_arquivo_tags).
+        evento_cancelar = threading.Event()
+        args._cancelar_tags = evento_cancelar
+        try:
+            return await em_fio(_cmd_local_corpo, args)
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            evento_cancelar.set()
+            raise
     return await em_fio(_cmd_local_corpo, args)
 
 

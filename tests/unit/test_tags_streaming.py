@@ -28,10 +28,10 @@ from deezer_dl.ui.apresentacao import apresentacao, configure
 from deezer_dl.ui.retroativos import bloco_arquivo_tags
 
 
-def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", explicito=False, titulo="Faixa"):
+def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", explicito=False, titulo="Faixa", isrc=""):
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
-    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TSOA, TSOT, TXXX
+    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TSOA, TSOT, TSRC, TXXX
 
     tags = ID3()
     tags.add(TIT2(encoding=3, text=titulo))
@@ -43,6 +43,8 @@ def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", explicito=False, tit
     tags.add(TCON(encoding=3, text=genero))
     tags.add(COMM(encoding=3, lang="por", desc="", text="nota"))
     tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=deezer_id))
+    if isrc:
+        tags.add(TSRC(encoding=3, text=isrc))
     if explicito:
         tags.add(TXXX(encoding=3, desc="EXPLICIT", text="1"))
     tags.save(str(caminho))
@@ -381,3 +383,103 @@ def test_escolha_muda_o_modo_de_verdade(resposta, monkeypatch):
         assert args.tags_only is True
     else:
         assert args.covers_only is True
+
+
+def test_cancelamento_da_fronteira_para_o_lote(tmp_path, monkeypatch, capsys):
+    """Ctrl+C real: cancela a corrotina; arquivo novo não começa."""
+    import asyncio
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Primeira")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Segunda")
+    _cfg(tmp_path, monkeypatch)
+    comecou = threading.Event()
+    liberar = threading.Event()
+    processados: list[str] = []
+
+    def comportamento(caminho):
+        processados.append(os.path.basename(caminho))
+        comecou.set()
+        liberar.wait(timeout=10)
+
+    _catalogo_fake(monkeypatch, comportamento)
+    args = cli._parser().parse_args(["tags", str(raiz), "--max-workers", "1", "--both"])
+
+    async def cenario():
+        tarefa = asyncio.create_task(cli._cmd_local(args))
+        assert await asyncio.to_thread(comecou.wait, 10)
+        tarefa.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tarefa
+        liberar.set()
+        # Dá tempo de o fio do lote acordar e (não) seguir.
+        await asyncio.sleep(1.0)
+
+    asyncio.run(cenario())
+    assert processados == ["a.mp3"]
+    saida = capsys.readouterr().out
+    assert "Resumo" not in saida
+
+
+def test_musicbrainz_sem_correspondencia_nao_bloqueia_incremental(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "01.mp3", deezer_id="1", titulo="Sem match", isrc="BRXXX2600001")
+    _mp3(raiz / "02.mp3", deezer_id="2", titulo="Com match", isrc="BRXXX2600002")
+    _cfg(tmp_path, monkeypatch)
+    _catalogo_fake(monkeypatch, lambda _c: None)
+    consultas: list[str] = []
+
+    def ids_fake(_settings, faixa):
+        consultas.append(faixa.titulo)
+        if faixa.titulo == "Com match":
+            return {"track": "mb-track", "album": "mb-album", "artists": ["mb-artista"]}
+        return None
+
+    monkeypatch.setattr("deezer_dl.downloads.downloader.ids_musicbrainz", ids_fake)
+    argv = ["tags", str(raiz), "--musicbrainz", "--incremental", "--limit", "1", "--tags-only"]
+    assert cli.main(argv) == 0
+    capsys.readouterr()
+    assert cli.main(argv) == 0
+    saida = capsys.readouterr().out
+    # A sem-match foi marcada tentada: a segunda execução alcança a 02.
+    assert consultas == ["Sem match", "Com match"]
+    assert "MUSICBRAINZ_TRACKID" in saida
+
+
+def test_capas_retroativas_no_bloco_e_erro(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Com capa")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Sem capa")
+    _cfg(tmp_path, monkeypatch)
+
+    def capas_fake(args, settings, pasta, **kwargs):
+        caminho = kwargs["arquivos"][0]
+        if caminho.endswith("b.mp3"):
+            return 0, ["b.mp3: capa não corrigida (nenhuma capa encontrada)"]
+        kwargs["detalhes"].setdefault("Artista — Álbum", []).append(
+            (
+                os.path.basename(caminho),
+                ["COVER: deezer -> Apple Music", "COMMENT 06.1 (Capa embutida): Deezer -> Apple Music"],
+            )
+        )
+        return 1, []
+
+    monkeypatch.setattr(cli, "_capas_retroativas", capas_fake)
+    assert cli.main(["tags", str(raiz), "--covers-only"]) == 1
+    saida = capsys.readouterr().out
+    assert "COVER" in saida and "Apple Music" in saida
+    assert "Capa embutida" in saida
+    assert "capa não corrigida" in saida
+    assert "Capas embutidas" in saida
+
+
+def test_simulacao_resumo_e_comando_para_aplicar(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    _catalogo_fake(monkeypatch, lambda _c: None)
+    assert cli.main(["tags", str(raiz), "--dry-run", "--tags-only"]) == 0
+    saida = capsys.readouterr().out
+    assert "Resumo da simulação" in saida
+    assert "Seriam atualizados" in saida
+    assert "Simulação concluída" in saida
