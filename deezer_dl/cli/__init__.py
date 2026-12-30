@@ -13497,61 +13497,6 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 ):
                     tarefas_voto[tarefa_voto[1]] = tarefa_voto
 
-        # Ordem de emissão por álbum: chave/rótulo/disco/faixa lidos
-        # uma vez, em pool com teto (sem bloquear o laço: este
-        # comando roda fora dele; a-Shell sem scandir/rmtree aqui).
-        def _chave_album_tags(caminho: str) -> tuple[str, str, int, int]:
-            from deezer_dl.biblioteca.local import _primeira
-            from deezer_dl.biblioteca.local import _tags as _tags_album
-
-            try:
-                tags_album = _tags_album(caminho)
-            except Exception:
-                tags_album = {}
-            artista_album = _primeira(tags_album, "albumartist", "artist")
-            album_album = _primeira(tags_album, "album")
-            pasta_album = os.path.dirname(os.path.abspath(caminho))
-
-            def _numero(valor: str) -> int:
-                try:
-                    return int(str(valor).split("/")[0].strip() or 0)
-                except ValueError:
-                    return 0
-
-            disco = _numero(_primeira(tags_album, "discnumber"))
-            faixa_num = _numero(_primeira(tags_album, "tracknumber"))
-            if album_album:
-                chave = f"{artista_album.casefold()}\0{album_album.casefold()}"
-                rotulo = " — ".join(x for x in (artista_album, album_album) if x)
-            else:
-                chave = f"pasta\0{pasta_album}"
-                rotulo = os.path.basename(pasta_album) or pasta_album
-            return chave, rotulo, disco, faixa_num
-
-        info_album_tags: dict[str, tuple[str, str, int, int]] = {}
-        if catalogo_tags:
-            from concurrent.futures import ThreadPoolExecutor as _PoolAlbum
-
-            with _PoolAlbum(
-                max_workers=min(trabalhadores_tags, len(catalogo_tags)),
-                thread_name_prefix="dzdl-tags-album",
-            ) as pool_album:
-                for caminho_album, info_album in zip(
-                    catalogo_tags, pool_album.map(_chave_album_tags, catalogo_tags), strict=True
-                ):
-                    info_album_tags[caminho_album] = info_album
-        primeira_aparicao: dict[str, int] = {}
-        for posicao_varredura, caminho_varredura in enumerate(catalogo_tags):
-            primeira_aparicao.setdefault(info_album_tags[caminho_varredura][0], posicao_varredura)
-        ordem_emissao_tags = sorted(
-            catalogo_tags,
-            key=lambda c: (
-                primeira_aparicao[info_album_tags[c][0]],
-                info_album_tags[c][2],
-                info_album_tags[c][3],
-                c,
-            ),
-        )
         # Ctrl+C real cancela a corrotina da fronteira, não este
         # fio: o evento compartilhado é quem para o lote (arquivo
         # novo não começa, etapa nova não começa, bloco/resumo não
@@ -13566,6 +13511,59 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         def _parar_trabalho() -> bool:
             return _cancelado() or evento_parar_trabalho.is_set()
 
+        # Ordem de emissão por álbum/edição: tags lidas uma vez em
+        # pool com teto, cancelável (pendente não abre arquivo após
+        # Ctrl+C); identidade/numeração normalizada do retag.
+        def _tags_album_tags(caminho: str) -> dict[str, list[str]]:
+            if _cancelado():
+                return {}
+            from deezer_dl.biblioteca.local import _tags as _tags_album
+
+            try:
+                return _tags_album(caminho)
+            except Exception:
+                return {}
+
+        info_album_tags: dict[str, tuple[str, str, int, int]] = {}
+        if catalogo_tags:
+            from concurrent.futures import ThreadPoolExecutor as _PoolAlbum
+
+            from deezer_dl.biblioteca.local import ordem_emissao_album
+
+            pool_album = _PoolAlbum(
+                max_workers=min(trabalhadores_tags, len(catalogo_tags)),
+                thread_name_prefix="dzdl-tags-album",
+            )
+            futuros_album = {
+                pool_album.submit(_tags_album_tags, caminho): caminho for caminho in catalogo_tags
+            }
+            tags_album_por_arquivo: dict[str, dict[str, list[str]]] = {}
+            try:
+                for futuro_album, caminho_album in futuros_album.items():
+                    if _cancelado():
+                        raise KeyboardInterrupt
+                    tags_album_por_arquivo[caminho_album] = futuro_album.result()
+                if _cancelado():
+                    raise KeyboardInterrupt
+            except BaseException:
+                for futuro_album in futuros_album:
+                    futuro_album.cancel()
+                pool_album.shutdown(wait=False, cancel_futures=True)
+                raise
+            pool_album.shutdown(wait=True)
+            info_album_tags = ordem_emissao_album(catalogo_tags, tags_album_por_arquivo)
+        primeira_aparicao: dict[str, int] = {}
+        for posicao_varredura, caminho_varredura in enumerate(catalogo_tags):
+            primeira_aparicao.setdefault(info_album_tags[caminho_varredura][0], posicao_varredura)
+        ordem_emissao_tags = sorted(
+            catalogo_tags,
+            key=lambda c: (
+                primeira_aparicao[info_album_tags[c][0]],
+                info_album_tags[c][2],
+                info_album_tags[c][3],
+                c,
+            ),
+        )
         estado_catalogo: dict[str, Any] = {"pipeline": True, "falhas": [], "incompletos": []}
         estado_capas: dict[str, Any] = {}
         conjunto_catalogo = set(arquivos_catalogo)

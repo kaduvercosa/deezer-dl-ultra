@@ -625,3 +625,28 @@ def test_albuns_intercalados_emitem_agrupados_com_painel_uma_vez(tmp_path, monke
     assert saida.count("Álbum A") >= 1 and saida.count("Álbum B") >= 1
     painel_a = saida.index("Álbum A")
     assert painel_a < posicoes[0]
+
+
+def test_edicoes_homonimas_nao_misturam_nem_dividem_painel(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    for pasta, upc in (("original", "111"), ("remaster", "222")):
+        for numero in (1, 2):
+            caminho = raiz / pasta / f"{numero}.mp3"
+            _mp3(
+                caminho,
+                deezer_id=f"{upc}{numero}",
+                titulo=f"{pasta} {numero}",
+                album="Mesmo Álbum",
+                faixa_num=str(numero),
+            )
+            from mutagen.id3 import ID3, TXXX
+
+            tags = ID3(str(caminho))
+            tags.add(TXXX(encoding=3, desc="UPC", text=upc))
+            tags.save(str(caminho))
+    _cfg(tmp_path, monkeypatch)
+    _catalogo_fake(monkeypatch, lambda _c: None)
+    assert cli.main(["tags", str(raiz), "--max-workers", "4"]) == 0
+    saida = capsys.readouterr().out
+    posicoes = [saida.index(titulo) for titulo in ("original 1", "original 2", "remaster 1", "remaster 2")]
+    assert posicoes == sorted(posicoes)

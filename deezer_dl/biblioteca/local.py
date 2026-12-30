@@ -1851,6 +1851,78 @@ def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tupl
     return (rotulo, "pasta", _pasta_edicao(caminho))
 
 
+def ordem_emissao_album(
+    catalogo: list[str], tags_por_arquivo: dict[str, dict[str, list[str]]]
+) -> dict[str, tuple[str, str, int, int]]:
+    """Identidade da edição + ordem normalizada p/ emissão do tags.
+
+    Mesma resolução de ``preparar_retag_agrupado``: UPC/link/pasta
+    distinguem edições homônimas (identificador parcial herdado da
+    pasta inequívoca, UPC reconciliado pelo link) e número contínuo
+    parcial volta p/ relativo ao disco (disco ausente = 1).
+    Devolve caminho -> (chave, rótulo, disco, número relativo).
+    """
+    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    dados: dict[str, str] = {}
+    for caminho in catalogo:
+        tags = tags_por_arquivo.get(caminho) or {}
+        artista = _primeira(tags, "albumartist", "artist")
+        album = _primeira(tags, "album")
+        rotulo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+        dados[caminho] = rotulo
+        identificador = _identificador_edicao(tags)
+        if identificador:
+            identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
+    upcs_por_link: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for caminho in catalogo:
+        upc_link, album_link = _identificadores_edicao(tags_por_arquivo.get(caminho) or {})
+        if upc_link and album_link:
+            upcs_por_link[(dados[caminho], album_link)].add(upc_link)
+    grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for caminho in catalogo:
+        rotulo = dados[caminho]
+        tags = tags_por_arquivo.get(caminho) or {}
+        upc_c, album_c = _identificadores_edicao(tags)
+        if upc_c:
+            grupo: tuple[str, ...] = (rotulo, "upc", upc_c)
+        elif album_c and len(upcs_por_link.get((rotulo, album_c), set())) == 1:
+            grupo = (rotulo, "upc", next(iter(upcs_por_link[(rotulo, album_c)])))
+        elif _identificador_edicao(tags):
+            grupo = _chave_edicao(caminho, tags, rotulo)
+        else:
+            herdados = identificadores_pasta.get((rotulo, _pasta_edicao(caminho)), set())
+            grupo = (
+                (rotulo, *next(iter(herdados)))
+                if len(herdados) == 1
+                else (rotulo, "pasta", _pasta_edicao(caminho))
+            )
+        grupos[grupo].append(caminho)
+    saida: dict[str, tuple[str, str, int, int]] = {}
+    for grupo, caminhos in grupos.items():
+        por_disco: Counter[int] = Counter()
+        for caminho_disco in caminhos:
+            disco_txt = (
+                _primeira(tags_por_arquivo.get(caminho_disco) or {}, "discnumber").split("/")[0].strip()
+            )
+            por_disco[int(disco_txt) if disco_txt.isdecimal() else 1] += 1
+        offsets: dict[int, int] = {}
+        acumulado = 0
+        for disco_ordenado in sorted(por_disco):
+            offsets[disco_ordenado] = acumulado
+            acumulado += por_disco[disco_ordenado]
+        for caminho in caminhos:
+            tags = tags_por_arquivo.get(caminho) or {}
+            disco_txt = _primeira(tags, "discnumber").split("/")[0].strip()
+            disco_num = int(disco_txt) if disco_txt.isdecimal() else 1
+            numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
+            numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+            total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+            if total_local > por_disco.get(disco_num, 0):
+                numero -= offsets.get(disco_num, 0)
+            saida[caminho] = ("\0".join(grupo), grupo[0], disco_num, numero)
+    return saida
+
+
 def preparar_retag_agrupado(
     raiz: str,
     *,
