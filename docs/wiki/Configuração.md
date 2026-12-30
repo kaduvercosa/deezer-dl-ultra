@@ -35,9 +35,11 @@ repositório. Chaves principais:
   0 = sem teto); `ULTRA_TRASH_AUTO_CLEAN=0/1` sobrescreve a
   automática. `segment_workers`/`download_parts` foram removidos
   (chave antiga é ignorada).
-- **Letras e capas**: `lyrics`, `synced_lyrics`, `save_lrc`,
-  `lyrics_format` (lrc/ttml/ambos), `lyrics_location`
-  (embutida/arquivo/ambos), `lyrics_word_sync`,
+- **Letras e capas**: `lyrics`, `synced_lyrics`, `save_lrc`
+  (legado, padrão `false`; quem manda é o local),
+  `lyrics_format` (lrc padrão/ttml/ambos), `lyrics_location`
+  (embutida padrão/arquivo/ambos), `lyrics_word_sync`
+  (padrão `false`),
   `lyrics_auto_translation` (padrão `false`, opt-in; quando
   ativada, sem tradução humana, linhas são enviadas ao Google
   Tradutor web), `lyrics_translation_lang`,

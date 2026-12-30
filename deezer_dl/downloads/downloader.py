@@ -2048,6 +2048,19 @@ def _completar_existente(
         upgrade_bilingue = bool(
             alvos_upgrade_bilingue(settings, destino, saidas=letra_aud.saidas, origem=letra_aud.origem)
         )
+        # Conversão local (sidecar/TTML/campo separado bilíngue)
+        # também completa existente manual completa no destino:
+        # sem rede, separada da decisão de buscar provedor
+        # (devin PR #84).
+        conversao_local = False
+        try:
+            from deezer_dl.letras.servico import converter_letra_local
+
+            conversao_local = bool(
+                converter_letra_local(settings, destino, somente_melhor=True, simular=True).get("alterada")
+            )
+        except Exception:
+            conversao_local = False
         if letra_aud.estado == "ausente":
             faltava.append("sem letra")
         elif letra_aud.estado == "parcial":
@@ -2059,10 +2072,13 @@ def _completar_existente(
             faltava.append(f"letra sem sincronia ({letra_aud.origem or 'manual'})")
         elif upgrade_bilingue:
             faltava.append("letra sincronizada sem tradução")
+        elif conversao_local:
+            faltava.append("letra bilíngue local por converter")
         if (
             letra_aud.estado in ("ausente", "parcial")
             or (letra_aud.estado == "sem_sincronia" and quer_sync)
             or upgrade_bilingue
+            or conversao_local
         ):
             try:
                 from deezer_dl.letras.servico import completar_letra, origem_letra

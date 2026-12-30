@@ -71,7 +71,14 @@ conhece.
 - **Capa Apple padrão**: `cover_priority` padrão `apple,deezer`, capa do
   Deezer só como última opção, com motivo conciso quando a Apple recusa e
   prova pelo total real do álbum. Painel mostra a fonte real da capa.
-- **Letras**: só sincronizada por padrão (`only_synced_lyrics=true`;
+- **Letras**: padrão `lrc`+`embutida`, `lyrics_word_sync=false`,
+  `save_lrc=false` (legado em true sem local = ambos; explícito
+  ttml/ambos preservado), bilíngue intercalada mesmo timestamp
+  (Neutron); monolíngue sobe da fonte local (sidecar `.lrc`,
+  TTML, campo separado com tempos diferentes) sem rede/sem
+  rebaixar e `--force` converte localmente quando a candidata
+  nova não serve, sem apagar campo/TTML/sidecar fora da matriz;
+  só sincronizada por padrão (`only_synced_lyrics=true`;
   `false` explícito aceita sem sincronia); existente sem sincronia
   sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
   fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz

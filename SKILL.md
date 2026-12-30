@@ -27,7 +27,16 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Tradução automática de letra é **opt-in**
   como nos irmãos (`lyrics_auto_translation=false` por padrão;
   quando ativada, linhas sem tradução humana vão ao Google
-  Tradutor web) e `only_synced_lyrics=true`; capa Apple primeiro,
+  Tradutor web), `only_synced_lyrics=true` e padrão
+  `lyrics_format=lrc`/`lyrics_location=embutida`/
+  `lyrics_word_sync=false`/`save_lrc=false` (Settings, tabela do
+  completar e exemplo; legado `save_lrc=true` sem local = ambos,
+  ttml/ambos explícito preservado); bilíngue intercalada mesmo
+  timestamp (Neutron), monolíngue sobe da fonte local
+  (sidecar/TTML/campo separado, tempos diferentes alinhados) e
+  `--force` converte localmente sem candidata válida, sem apagar
+  fora da matriz (`converter_letra_local`, testes
+  `test_letras_lrc_neutron_padroes.py`); capa Apple primeiro,
   Deezer por último.
 - **ARL/gateway/browser login/descriptografia são do Eduardo
   (main a6e941b): paridade/rebase preserva sem tocar nem melhorar

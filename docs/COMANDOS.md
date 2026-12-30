@@ -202,8 +202,13 @@ o fallback compatível, sem depender de API nova.
   completa faltante e sobe letra sem sincronia (plana/metadata/
   manual) p/ sincronizada válida no mesmo campo, COMMENT trocando
   provedor/sincronia; sem sincronizada, existente fica intacta.
+  Padrão `lrc`+`embutida` (bilíngue intercalada mesmo timestamp,
+  Neutron; sem `.lrc` solto), existente monolíngue sobe p/
+  bilíngue da fonte local (sidecar/TTML/campo separado) sem rede.
   Com `--force` rebusca tudo pela config
-  atual sem prompt e sem regredir sincronizada; motivo conciso por
+  atual sem prompt e sem regredir sincronizada; candidata nova
+  sem servir converte localmente (TTML/campo/sidecar, tempos
+  diferentes alinhados) sem apagar fora da escolha; motivo conciso por
   item quando não dá. Índice exibido é posição/total do lote/fila
   (`[01/01]` em link único), faixa do álbum separada
   (`faixa 08 do álbum`), nunca `[08/01]`; busca de letra tem teto
