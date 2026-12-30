@@ -3,7 +3,7 @@
 Desenho aprovado (vídeo funcional): cabeçalho no início com
 respiro 1/1, pergunta tags/capas/ambos funcionando, bloco de cada
 arquivo concluído com flush mesmo em pipe, ``max_workers`` na
-ordem de conclusão serializada com índice real, linha viva só
+ordem do álbum com índice da emissão, linha viva só
 após 5 s sem bloco (etapa/provedor/tempo/teto) sumindo no bloco
 sem linha permanente, quiet/Atalho/JSON limpos, 40 colunas com
 guia, accent só no rótulo, resumo igual ao qobuz, sem símbolo/🅴
@@ -28,18 +28,33 @@ from deezer_dl.ui.apresentacao import apresentacao, configure
 from deezer_dl.ui.retroativos import bloco_arquivo_tags
 
 
-def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", explicito=False, titulo="Faixa", isrc=""):
+def _mp3(
+    caminho,
+    *,
+    genero="Unknown Genre",
+    deezer_id="1",
+    explicito=False,
+    titulo="Faixa",
+    isrc="",
+    album="Álbum",
+    artista="Artista",
+    faixa_num="",
+):
     caminho.parent.mkdir(parents=True, exist_ok=True)
     caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
     from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TSOA, TSOT, TSRC, TXXX
 
     tags = ID3()
     tags.add(TIT2(encoding=3, text=titulo))
-    tags.add(TPE1(encoding=3, text="Artista"))
-    tags.add(TPE2(encoding=3, text="Artista"))
-    tags.add(TALB(encoding=3, text="Álbum"))
+    tags.add(TPE1(encoding=3, text=artista))
+    tags.add(TPE2(encoding=3, text=artista))
+    tags.add(TALB(encoding=3, text=album))
     tags.add(TSOT(encoding=3, text=titulo))
-    tags.add(TSOA(encoding=3, text="Álbum"))
+    tags.add(TSOA(encoding=3, text=album))
+    if faixa_num:
+        from mutagen.id3 import TRCK
+
+        tags.add(TRCK(encoding=3, text=faixa_num))
     tags.add(TCON(encoding=3, text=genero))
     tags.add(COMM(encoding=3, lang="por", desc="", text="nota"))
     tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=deezer_id))
@@ -221,7 +236,7 @@ def test_bloco_antes_do_ultimo_com_flush_em_pipe(tmp_path, monkeypatch):
     assert resultado["codigo"] == 0
 
 
-def test_max_workers_ordem_de_conclusao_e_zero(tmp_path, monkeypatch, capsys):
+def test_max_workers_ordem_do_album_e_zero(tmp_path, monkeypatch, capsys):
     raiz = tmp_path / "musica"
     for i in range(4):
         _mp3(raiz / f"{i}.mp3", deezer_id=str(i), titulo=f"Faixa {i}")
@@ -244,8 +259,9 @@ def test_max_workers_ordem_de_conclusao_e_zero(tmp_path, monkeypatch, capsys):
     assert ativos["maximo"] == 2  # max_workers real, sem estourar
     indices = re.findall(r"\[(\d\d)/04\] Artista - Faixa", saida)
     assert sorted(indices) == ["01", "02", "03", "04"]  # cada um uma vez
-    assert indices[-1] == "01"  # ordem de conclusão, índice real
-    assert indices != sorted(indices)
+    # Paralelo fora de ordem, emissão na ordem certa do álbum:
+    # índice da emissão, em sequência, com flush por bloco.
+    assert indices == sorted(indices)
 
     vazia = tmp_path / "vazia"
     vazia.mkdir()
@@ -575,3 +591,184 @@ def test_cancelamento_nao_dispara_voto_de_genero(tmp_path, monkeypatch):
     asyncio.run(cenario())
     genero = str(ID3(str(raiz / "b.mp3"))["TCON"].text[0])
     assert genero == "Unknown Genre"
+
+
+def test_albuns_intercalados_emitem_agrupados_com_painel_uma_vez(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    # Varredura intercala A/B; conclusão também (A1 demora).
+    _mp3(raiz / "a1.mp3", deezer_id="1", titulo="A Um", album="Álbum A", faixa_num="1")
+    _mp3(raiz / "b1.mp3", deezer_id="2", titulo="B Um", album="Álbum B", faixa_num="1")
+    _mp3(raiz / "a2.mp3", deezer_id="3", titulo="A Dois", album="Álbum A", faixa_num="2")
+    _mp3(raiz / "b2.mp3", deezer_id="4", titulo="B Dois", album="Álbum B", faixa_num="2")
+    _cfg(tmp_path, monkeypatch)
+    atrasos = {"a1.mp3": 0.3, "b1.mp3": 0.02, "a2.mp3": 0.02, "b2.mp3": 0.02}
+
+    def fake_album(args, settings, pasta, arquivos, **kwargs):
+        caminho = arquivos[0]
+        time.sleep(atrasos[os.path.basename(caminho)])
+        grupo = "Artista — Álbum A" if os.path.basename(caminho).startswith("a") else "Artista — Álbum B"
+        kwargs["detalhes"].setdefault(grupo, []).append(
+            (os.path.basename(caminho), ["GENRE: Unknown Genre -> MPB"])
+        )
+        if kwargs.get("ao_processar") is not None and not kwargs.get("dry_run"):
+            kwargs["ao_processar"](caminho)
+        return 1, [], {grupo: 1}
+
+    monkeypatch.setattr(cli, "_tags_catalogo_retroativas", fake_album)
+    assert cli.main(["tags", str(raiz), "--max-workers", "4"]) == 0
+    saida = capsys.readouterr().out
+    posicoes = [saida.index(titulo) for titulo in ("A Um", "A Dois", "B Um", "B Dois")]
+    assert posicoes == sorted(posicoes)  # agrupado por álbum, faixa na ordem
+    indices = re.findall(r"\[(\d\d)/04\] Artista - ", saida)
+    assert indices == ["01", "02", "03", "04"]
+    # Painel do álbum uma vez, no início de cada grupo.
+    assert saida.count("Álbum A") >= 1 and saida.count("Álbum B") >= 1
+    painel_a = saida.index("Álbum A")
+    assert painel_a < posicoes[0]
+
+
+def test_edicoes_homonimas_nao_misturam_nem_dividem_painel(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    for pasta, upc in (("original", "111"), ("remaster", "222")):
+        for numero in (1, 2):
+            caminho = raiz / pasta / f"{numero}.mp3"
+            _mp3(
+                caminho,
+                deezer_id=f"{upc}{numero}",
+                titulo=f"{pasta} {numero}",
+                album="Mesmo Álbum",
+                faixa_num=str(numero),
+            )
+            from mutagen.id3 import ID3, TXXX
+
+            tags = ID3(str(caminho))
+            tags.add(TXXX(encoding=3, desc="UPC", text=upc))
+            tags.save(str(caminho))
+    _cfg(tmp_path, monkeypatch)
+    _catalogo_fake(monkeypatch, lambda _c: None)
+    assert cli.main(["tags", str(raiz), "--max-workers", "4"]) == 0
+    saida = capsys.readouterr().out
+    posicoes = [saida.index(titulo) for titulo in ("original 1", "original 2", "remaster 1", "remaster 2")]
+    assert posicoes == sorted(posicoes)
+
+
+def test_ordem_emissao_identificador_parcial_e_total_flac():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = ["/m/1.mp3", "/m/2.mp3", "/m/3.mp3"]
+    tags = {
+        "/m/1.mp3": {**base, "upc": ["123"], "comment": ["https://www.deezer.com/album/42"]},
+        "/m/2.mp3": dict(base),
+        "/m/3.mp3": {**base, "comment": ["https://www.deezer.com/album/42"]},
+    }
+    info = ordem_emissao_album(catalogo, tags)
+    assert len({info[c][0] for c in catalogo}) == 1
+    # Disco 2 misto: FLAC total separado x MP3 n/total, mesma escala.
+    catalogo2 = ["/m/a.flac", "/m/b.flac", "/m/c.flac", "/m/d.mp3"]
+    tags2 = {
+        "/m/a.flac": {**base, "discnumber": ["1"], "tracknumber": ["1"], "tracktotal": ["4"]},
+        "/m/b.flac": {**base, "discnumber": ["1"], "tracknumber": ["2"], "tracktotal": ["4"]},
+        "/m/c.flac": {**base, "discnumber": ["2"], "tracknumber": ["1"], "tracktotal": ["4"]},
+        "/m/d.mp3": {**base, "discnumber": ["2"], "tracknumber": ["2/4"]},
+    }
+    info2 = ordem_emissao_album(catalogo2, tags2)
+    assert info2["/m/c.flac"][3] < info2["/m/d.mp3"][3]
+
+
+def test_ordem_emissao_continuo_parcial_flac():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = ["/m/a.flac", "/m/b.flac", "/m/c.flac", "/m/d.flac"]
+    tags = {
+        "/m/a.flac": {**base, "discnumber": ["1"], "tracknumber": ["1/4"]},
+        "/m/b.flac": {**base, "discnumber": ["1"], "tracknumber": ["2/4"]},
+        "/m/c.flac": {**base, "discnumber": ["2"], "tracknumber": ["3/4"]},
+        "/m/d.flac": {**base, "discnumber": ["2"], "tracknumber": ["2"], "tracktotal": ["4"]},
+    }
+    info = ordem_emissao_album(catalogo, tags)
+    assert info["/m/c.flac"][3] < info["/m/d.flac"][3]
+
+
+def test_ordem_emissao_disco_longo_local_total_album():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = [f"/m/{i}.mp3" for i in range(7)]
+    tags = {}
+    for i, caminho in enumerate(catalogo):
+        disco, numero = (1, i + 1) if i < 2 else (2, i - 1)
+        tags[caminho] = {
+            **base,
+            "discnumber": [str(disco)],
+            "tracknumber": [f"{numero}/7"],
+        }
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in catalogo] == [1, 2, 1, 2, 3, 4, 5]
+
+
+def test_ordem_emissao_misto_e_disco_incompleto():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    # Misto: 3/7,4/7,5/7 convertidas + 4,5 locais (disco 2 de 5).
+    catalogo = [f"/m/{i}.flac" for i in range(7)]
+    tags = {}
+    for i, caminho in enumerate(catalogo):
+        if i < 2:
+            tags[caminho] = {**base, "discnumber": ["1"], "tracknumber": [f"{i + 1}/7"]}
+        elif i < 5:
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [f"{i + 1}/7"]}
+        else:
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [str(i - 1)]}
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in catalogo[2:]] == [1, 2, 3, 4, 5]
+    # Disco incompleto local 1,3,4 sem total: ordem local fica.
+    catalogo2 = [f"/n/{i}.flac" for i in range(6)]
+    tags2 = {}
+    for i, caminho in enumerate(catalogo2):
+        disco, numero = (1, i + 1) if i < 3 else (2, (1, 3, 4)[i - 3])
+        tags2[caminho] = {**base, "discnumber": [str(disco)], "tracknumber": [str(numero)]}
+    info2 = ordem_emissao_album(catalogo2, tags2)
+    assert [info2[c][3] for c in catalogo2[3:]] == [1, 3, 4]
+
+
+def test_ordem_emissao_atribuicao_local_global():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+
+    def info_disc2(numeros):
+        catalogo = [f"/m/{i}.mp3" for i in range(2 + len(numeros))]
+        tags = {
+            catalogo[0]: {**base, "discnumber": ["1"], "tracknumber": ["1"]},
+            catalogo[1]: {**base, "discnumber": ["1"], "tracknumber": ["2"]},
+        }
+        for caminho, numero in zip(catalogo[2:], numeros, strict=True):
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [numero]}
+        info = ordem_emissao_album(catalogo, tags)
+        return [info[c][3] for c in catalogo[2:]]
+
+    assert info_disc2(["1/7", "2/7", "3/7", "4/7", "7/7"]) == [1, 2, 3, 4, 5]
+    assert info_disc2(["1", "4", "3"]) == [1, 2, 3]
+
+
+def test_ordem_emissao_disco_grande_misto():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = [f"/m/{i}.mp3" for i in range(48)]
+    tags = {}
+    for i in range(16):
+        tags[catalogo[i]] = {**base, "discnumber": ["1"], "tracknumber": [str(i + 1)]}
+    resto = catalogo[16:]
+    for caminho, numero in zip(
+        resto,
+        [f"{n}/48" for n in range(17, 32)] + [str(n) for n in range(17, 32)] + ["16", "32"],
+        strict=True,
+    ):
+        tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [numero]}
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in resto[:15]] == list(range(1, 16))
+    assert [info[c][3] for c in resto[15:30]] == list(range(17, 32))

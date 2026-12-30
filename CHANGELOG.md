@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- `tags` streaming na ordem do álbum (sem lançamento): blocos com
+  flush agrupados por álbum (álbuns na ordem da varredura, faixas
+  na ordem do álbum), `max_workers` paralelo com concluído
+  posterior bufferizado até o anterior sair, painel do álbum uma
+  vez no início do grupo, índice da ordem de emissão e linha viva
+  só após 5 s sem bloco; Ctrl+C mantém blocos já emitidos, sem
+  fantasma nem resumo falso.
+
 - Letras LRC/Neutron e padrões (sem lançamento): padrão
   `lyrics_format=lrc` + `lyrics_location=embutida` +
   `lyrics_word_sync=false` com `save_lrc=false` em Settings,

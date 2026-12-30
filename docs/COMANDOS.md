@@ -169,7 +169,11 @@ o fallback compatível, sem depender de API nova.
   unificado, COMMENT 8 categorias, TITLESORT/ALBUMSORT cópia exata
   de TITLE/ALBUM corrigindo código antigo, relatório; `--offline`, `--suggest-names`,
   `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
-  `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
+  Blocos saem com flush agrupados por álbum (álbuns na ordem da
+  varredura, faixas na ordem do álbum; paralelo continua e
+  concluído posterior bufferiza até o anterior sair, painel do
+  álbum uma vez no início do grupo, linha viva só após 5 s sem
+  bloco). `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
   deduplicado pela config atual, sem prompt e ignorando
   resume/incremental (`--offline --force` só local),
   `--max-workers` reais, `--limit` corta os tocados depois de

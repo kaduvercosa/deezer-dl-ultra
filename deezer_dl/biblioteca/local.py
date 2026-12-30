@@ -1851,6 +1851,202 @@ def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tupl
     return (rotulo, "pasta", _pasta_edicao(caminho))
 
 
+def _numeros_relativos_disco(
+    caminhos: list[str], tags_por_arquivo: dict[str, dict[str, list[str]]]
+) -> dict[str, tuple[int, int]]:
+    """(disco, número relativo) com escala decidida pelo conjunto.
+
+    ``n/total`` com total do álbum também é numeração por disco:
+    sequência local completa (1..N do disco) fica; sequência
+    global completa (offset+1..offset+N) volta p/ relativo; misto
+    parcial decide por faixa (número além do disco é global;
+    duplicado com total do álbum ao lado de local é o global).
+    """
+    por_disco: dict[int, list[str]] = defaultdict(list)
+    bruto: dict[str, tuple[int, int, int]] = {}
+    for caminho in caminhos:
+        tags = tags_por_arquivo.get(caminho) or {}
+        disco_txt = _primeira(tags, "discnumber").split("/")[0].strip()
+        disco = int(disco_txt) if disco_txt.isdecimal() else 1
+        numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
+        numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+        total = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+        bruto[caminho] = (disco, numero, total)
+        por_disco[disco].append(caminho)
+    offsets: dict[int, int] = {}
+    acumulado = 0
+    for disco in sorted(por_disco):
+        offsets[disco] = acumulado
+        acumulado += len(por_disco[disco])
+    saida: dict[str, tuple[int, int]] = {}
+    for disco, lista in por_disco.items():
+        numeros = [bruto[c][1] for c in lista]
+        offset = offsets[disco]
+        if set(numeros) == set(range(1, len(lista) + 1)):
+            escala_global = False
+        elif offset and set(numeros) == set(range(offset + 1, offset + len(lista) + 1)):
+            escala_global = True
+        else:
+            escala_global = None
+        # Atribuição local/global que fecha 1..N do disco sem
+        # duplicata vence (preferindo local); sem fechamento,
+        # evidência mista só converte faixa global provada.
+        atribuicao: dict[str, int] | None = None
+        if escala_global is None and offset:
+            opcoes: dict[str, list[int]] = {}
+            for caminho in lista:
+                numero = bruto[caminho][1]
+                valores = [numero]
+                if numero - offset >= 1:
+                    valores.append(numero - offset)
+                opcoes[caminho] = [v for v in valores if 1 <= v <= len(lista)]
+            # Emparelhamento bipartido perfeito de custo mínimo
+            # (Hungarian O(n^3), sem corte dependente da ordem):
+            # custo 0 local, 1 global com total do álbum, 2 global
+            # sem total; posição fora das opções é proibida.
+            n_disco = len(lista)
+            infinito = 10**9
+            custo = [[infinito] * (n_disco + 1) for _ in range(n_disco + 1)]
+            for indice_faixa, caminho in enumerate(lista, 1):
+                numero = bruto[caminho][1]
+                for valor in opcoes[caminho]:
+                    custo[indice_faixa][valor] = (
+                        0 if valor == numero else 1 if bruto[caminho][2] > n_disco else 2
+                    )
+            u = [0] * (n_disco + 1)
+            v = [0] * (n_disco + 1)
+            par_posicao = [0] * (n_disco + 1)
+            caminho_aug = [0] * (n_disco + 1)
+            for faixa_i in range(1, n_disco + 1):
+                par_posicao[0] = faixa_i
+                j0 = 0
+                minv = [infinito] * (n_disco + 1)
+                usado = [False] * (n_disco + 1)
+                while True:
+                    usado[j0] = True
+                    i0 = par_posicao[j0]
+                    delta = infinito
+                    j1 = 0
+                    for posicao_j in range(1, n_disco + 1):
+                        if usado[posicao_j]:
+                            continue
+                        atual_custo = custo[i0][posicao_j] - u[i0] - v[posicao_j]
+                        if atual_custo < minv[posicao_j]:
+                            minv[posicao_j] = atual_custo
+                            caminho_aug[posicao_j] = j0
+                        if minv[posicao_j] < delta:
+                            delta = minv[posicao_j]
+                            j1 = posicao_j
+                    for posicao_j in range(n_disco + 1):
+                        if usado[posicao_j]:
+                            u[par_posicao[posicao_j]] += delta
+                            v[posicao_j] -= delta
+                        else:
+                            minv[posicao_j] -= delta
+                    j0 = j1
+                    if par_posicao[j0] == 0:
+                        break
+                while True:
+                    j1 = caminho_aug[j0]
+                    par_posicao[j0] = par_posicao[j1]
+                    j0 = j1
+                    if j0 == 0:
+                        break
+            if all(par_posicao[pos] for pos in range(1, n_disco + 1)) and all(
+                custo[par_posicao[pos]][pos] < infinito for pos in range(1, n_disco + 1)
+            ):
+                atribuicao = {lista[par_posicao[pos] - 1]: pos for pos in range(1, n_disco + 1)}
+        evidencia_mista = (
+            escala_global is None
+            and bool(offset)
+            and any(
+                bruto[c][2] > len(lista)
+                and (
+                    bruto[c][1] > len(lista)
+                    or any(
+                        outro != c and bruto[outro][1] == bruto[c][1] and bruto[outro][2] <= len(lista)
+                        for outro in lista
+                    )
+                )
+                for c in lista
+            )
+        )
+        for caminho in lista:
+            _disco, numero, total = bruto[caminho]
+            if escala_global is True:
+                numero -= offset
+            elif atribuicao is not None:
+                numero = atribuicao[caminho]
+            elif evidencia_mista and total > len(lista) and numero > len(lista):
+                numero -= offset
+            saida[caminho] = (disco, numero)
+    return saida
+
+
+def ordem_emissao_album(
+    catalogo: list[str], tags_por_arquivo: dict[str, dict[str, list[str]]]
+) -> dict[str, tuple[str, str, int, int]]:
+    """Identidade da edição + ordem normalizada p/ emissão do tags.
+
+    Mesma resolução de ``preparar_retag_agrupado``: UPC/link/pasta
+    distinguem edições homônimas (identificador parcial herdado da
+    pasta inequívoca, UPC reconciliado pelo link) e número contínuo
+    parcial volta p/ relativo ao disco (disco ausente = 1).
+    Devolve caminho -> (chave, rótulo, disco, número relativo).
+    """
+    dados: dict[str, str] = {}
+    for caminho in catalogo:
+        tags = tags_por_arquivo.get(caminho) or {}
+        artista = _primeira(tags, "albumartist", "artist")
+        album = _primeira(tags, "album")
+        dados[caminho] = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
+    upcs_por_link: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for caminho in catalogo:
+        upc_link, album_link = _identificadores_edicao(tags_por_arquivo.get(caminho) or {})
+        if upc_link and album_link:
+            upcs_por_link[(dados[caminho], album_link)].add(upc_link)
+    # Pasta enxerga identificador já reconciliado (link -> UPC):
+    # faixa sem identificador herda a edição inequívoca.
+    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    for caminho in catalogo:
+        tags = tags_por_arquivo.get(caminho) or {}
+        upc_c, album_c = _identificadores_edicao(tags)
+        if upc_c:
+            identificador: tuple[str, str] | None = ("upc", upc_c)
+        elif album_c and len(upcs_por_link.get((dados[caminho], album_c), set())) == 1:
+            identificador = ("upc", next(iter(upcs_por_link[(dados[caminho], album_c)])))
+        else:
+            identificador = _identificador_edicao(tags)
+        if identificador:
+            identificadores_pasta[(dados[caminho], _pasta_edicao(caminho))].add(identificador)
+    grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
+    for caminho in catalogo:
+        rotulo = dados[caminho]
+        tags = tags_por_arquivo.get(caminho) or {}
+        upc_c, album_c = _identificadores_edicao(tags)
+        if upc_c:
+            grupo: tuple[str, ...] = (rotulo, "upc", upc_c)
+        elif album_c and len(upcs_por_link.get((rotulo, album_c), set())) == 1:
+            grupo = (rotulo, "upc", next(iter(upcs_por_link[(rotulo, album_c)])))
+        elif _identificador_edicao(tags):
+            grupo = _chave_edicao(caminho, tags, rotulo)
+        else:
+            herdados = identificadores_pasta.get((rotulo, _pasta_edicao(caminho)), set())
+            grupo = (
+                (rotulo, *next(iter(herdados)))
+                if len(herdados) == 1
+                else (rotulo, "pasta", _pasta_edicao(caminho))
+            )
+        grupos[grupo].append(caminho)
+    saida: dict[str, tuple[str, str, int, int]] = {}
+    for grupo, caminhos in grupos.items():
+        relativos = _numeros_relativos_disco(caminhos, tags_por_arquivo)
+        for caminho in caminhos:
+            disco_num, numero = relativos[caminho]
+            saida[caminho] = ("\0".join(grupo), grupo[0], disco_num, numero)
+    return saida
+
+
 def preparar_retag_agrupado(
     raiz: str,
     *,
@@ -1940,39 +2136,15 @@ def preparar_retag_agrupado(
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos and "no_genre_tag" not in omitir else []
 
-        # Ordem do álbum p/ contínua: disco primário + número
-        # relativo ao disco. Ordenar só por (disco, número)
-        # misturava escala local/global após --limit parcial e a
-        # repetição renumerava a faixa já contínua (devin #7/#41).
-        por_disco: Counter[int] = Counter()
-        for caminho_disco in caminhos:
-            disco_txt = _primeira(tags_por_arquivo[caminho_disco], "discnumber").split("/")[0].strip()
-            por_disco[int(disco_txt) if disco_txt.isdecimal() else 1] += 1
-        offsets: dict[int, int] = {}
-        acumulado = 0
-        for disco_ordenado in sorted(por_disco):
-            offsets[disco_ordenado] = acumulado
-            acumulado += por_disco[disco_ordenado]
+        # Ordem do álbum p/ contínua: escala pelo conjunto do
+        # disco (local completa fica, global completa volta,
+        # parcial por faixa) -- mesma regra da emissão.
+        relativos_grupo = _numeros_relativos_disco(caminhos, tags_por_arquivo)
 
         def _ordem(
-            caminho: str,
-            _por_disco: Counter[int] = por_disco,
-            _offsets: dict[int, int] = offsets,
+            caminho: str, _relativos: dict[str, tuple[int, int]] = relativos_grupo
         ) -> tuple[int, int, str]:
-            # Disco é a chave primária (lacuna no disco 1 não
-            # intercala com disco 2). Total maior que as faixas
-            # presentes no disco denuncia número já global
-            # (contínuo parcial): volta p/ relativo tirando o
-            # offset, mesmo quando o global cabe no disco
-            # (discos 2+5, global 3/7). Total igual = local.
-            tags = tags_por_arquivo[caminho]
-            disco = _primeira(tags, "discnumber").split("/")[0].strip()
-            disco_num = int(disco) if disco.isdecimal() else 1
-            numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
-            numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
-            total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            if total_local > _por_disco.get(disco_num, 0):
-                numero -= _offsets.get(disco_num, 0)
+            disco_num, numero = _relativos[caminho]
             return (disco_num, numero, caminho)
 
         ordenados = sorted(caminhos, key=_ordem)
