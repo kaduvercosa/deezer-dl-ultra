@@ -1,0 +1,224 @@
+"""LRC/Neutron e padrões: save_lrc, conversão local e bilíngue.
+
+Padrão ``lyrics_format=lrc``/``lyrics_location=embutida``/
+``lyrics_word_sync=false``/``save_lrc=false`` em Settings, tabela
+(completar) e config de exemplo, preservando config existente
+(``save_lrc=true`` legado sem local = ambos; ttml/ambos explícito
+fica). Existente monolíngue sobe p/ bilíngue intercalada mesmo
+timestamp da fonte local (sidecar .lrc, TTML, campo separado com
+tempos diferentes) sem rede e sem rebaixar; ``--force`` converte
+localmente quando a candidata nova não serve, alinhando tempos
+diferentes do par. Fora da matriz nada é apagado.
+"""
+
+from __future__ import annotations
+
+import os
+
+from deezer_dl.biblioteca.local import _tags, letra_embutida
+from deezer_dl.configuracao import settings as settings_mod
+from deezer_dl.configuracao.settings import CHAVES_EXTRAS, Settings
+from deezer_dl.letras import servico
+from deezer_dl.tags.escrita import gravar_valores
+from tests.unit.test_letras_so_sincronizadas_padrao import _arquivo, _faixa
+
+MONO = "[00:01.00]Hello world\n[00:05.00]Goodbye world"
+BILINGUE = "[00:01.000]Hello world\n[00:01.000]Ola mundo\n[00:05.000]Goodbye world\n[00:05.000]Adeus mundo"
+TTML_BILINGUE = (
+    "<tt xmlns='http://www.w3.org/ns/ttml' xml:lang='en'><head><metadata>"
+    "<translation xml:lang='pt'><text for='l1'>Ola mundo</text>"
+    "<text for='l2'>Adeus mundo</text></translation></metadata></head>"
+    "<body><div><p xml:id='l1' begin='00:00:01.000'>Hello world</p>"
+    "<p xml:id='l2' begin='00:00:05.000'>Goodbye world</p></div></body></tt>"
+)
+
+
+def _sem_rede(monkeypatch):
+    class Motor:
+        def fetch_and_inject(self, *args, **kwargs):
+            return {"success": False, "source": None, "error": "sem rede"}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (Motor(), None))
+
+
+def test_padroes_lrc_embutida_sem_save_lrc():
+    settings = Settings()
+    assert (settings.lyrics_format, settings.lyrics_location) == ("lrc", "embutida")
+    assert settings.lyrics_word_sync is False
+    assert settings.save_lrc is False
+    assert settings.only_synced_lyrics is True
+    tabela = settings_mod.cfg_core.tabela_completa(CHAVES_EXTRAS)
+    assert tabela["save_lrc"].padrao == "false"
+    assert tabela["lyrics_format"].padrao == "lrc"
+    assert tabela["lyrics_location"].padrao == "embutida"
+    assert tabela["lyrics_word_sync"].padrao == "false"
+    raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    with open(os.path.join(raiz, "docs", "config.example.ini"), encoding="utf-8") as fh:
+        exemplo = fh.read()
+    assert "save_lrc = false" in exemplo
+    assert "save_lrc = true" not in exemplo
+    assert "lyrics_format = lrc" in exemplo
+    assert "lyrics_location = embutida" in exemplo
+    assert "lyrics_word_sync = false" in exemplo
+
+
+def test_completar_nao_grava_save_lrc_true(tmp_path):
+    pasta = str(tmp_path)
+    with open(os.path.join(pasta, "config.ini"), "w", encoding="utf-8") as fh:
+        fh.write(f"[deezer-dl-ultra]\ndirectory = {pasta}\n")
+    settings_mod.completar(pasta)
+    with open(os.path.join(pasta, "config.ini"), encoding="utf-8") as fh:
+        texto = fh.read()
+    assert "save_lrc = false" in texto
+    assert "save_lrc = true" not in texto
+    carregado = settings_mod.carregar(pasta)
+    assert (carregado.lyrics_format, carregado.lyrics_location, carregado.save_lrc) == (
+        "lrc",
+        "embutida",
+        False,
+    )
+
+
+def test_config_existente_preservada(tmp_path):
+    casos = [
+        ("save_lrc = true\n", "lrc", "ambos", True),
+        ("lyrics_format = ttml\nlyrics_location = ambos\n", "ttml", "ambos", True),
+        ("lyrics_format = ambos\nlyrics_location = arquivo\n", "ambos", "arquivo", True),
+        ("lyrics_word_sync = true\n", "lrc", "embutida", False),
+    ]
+    for indice, (extra, formato, local, save_lrc) in enumerate(casos):
+        pasta = tmp_path / str(indice)
+        pasta.mkdir()
+        with open(pasta / "config.ini", "w", encoding="utf-8") as fh:
+            fh.write(f"[deezer-dl-ultra]\ndirectory = {pasta}\n{extra}")
+        settings = settings_mod.carregar(str(pasta))
+        assert (settings.lyrics_format, settings.lyrics_location, settings.save_lrc) == (
+            formato,
+            local,
+            save_lrc,
+        )
+    # completar não muda o destino legado save_lrc=true.
+    pasta = tmp_path / "legado"
+    pasta.mkdir()
+    with open(pasta / "config.ini", "w", encoding="utf-8") as fh:
+        fh.write(f"[deezer-dl-ultra]\ndirectory = {pasta}\nsave_lrc = true\n")
+    settings_mod.completar(str(pasta))
+    assert settings_mod.carregar(str(pasta)).lyrics_location == "ambos"
+
+
+def test_sidecar_bilingue_sobe_embutida_monolingue_sem_rede(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [MONO]})
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write(BILINGUE)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"] and resultado["alterada"] and resultado["bilingual"]
+    assert letra_embutida(caminho) == BILINGUE
+    # Sidecar fora da matriz (embutida) fica intacto.
+    with open(sidecar, encoding="utf-8") as fh:
+        assert fh.read() == BILINGUE
+    # Idempotente: segunda passada não altera.
+    resultado2 = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert not resultado2["alterada"]
+
+
+def test_campo_separado_tempos_diferentes_intercala_mesmo_tempo(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [MONO],
+            "LYRICS-PT": ["[00:01.50]Ola mundo\n[00:05.40]Adeus mundo"],
+        },
+    )
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"] and resultado["bilingual"]
+    assert letra_embutida(caminho) == BILINGUE
+    # Campo separado preservado.
+    assert (_tags(caminho).get("lyrics-pt") or [""])[0].startswith("[00:01.50]")
+
+
+def test_force_converte_ttml_quando_candidata_nao_serve(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS_TTML": [TTML_BILINGUE]})
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"] and resultado["alterada"] and resultado["bilingual"]
+    assert letra_embutida(caminho) == BILINGUE
+    # TTML fora da matriz LRC não é apagado.
+    assert (_tags(caminho).get("lyrics_ttml") or [""])[0] == TTML_BILINGUE
+
+
+def test_force_alinha_tempos_diferentes_do_par(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [
+                "[00:01.00]Hello world\n[00:01.50]Ola mundo\n[00:05.00]Goodbye world\n[00:05.40]Adeus mundo"
+            ],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"] and resultado["alterada"]
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_embutida_bilingue_completa_sidecar_ambos(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [BILINGUE], "LYRICS_BILINGUAL": ["1"]})
+    resultado = servico.completar_letra(Settings(lyrics_location="ambos"), _faixa(), caminho)
+    assert resultado["success"] and resultado["alterada"]
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    with open(sidecar, encoding="utf-8") as fh:
+        assert fh.read().strip() == BILINGUE
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_sidecar_monolingue_completa_embutida_no_force_sem_rede(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write(MONO)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"] and resultado["alterada"]
+    assert letra_embutida(caminho) == MONO.replace(".00]", ".000]")
+    with open(sidecar, encoding="utf-8") as fh:
+        assert fh.read() == MONO
+
+
+def test_ttml_explicito_completa_do_lrc_bilingue(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [BILINGUE], "LYRICS_BILINGUAL": ["1"]})
+    settings = Settings(lyrics_format="ttml", lyrics_location="embutida")
+    resultado = servico.completar_letra(settings, _faixa(), caminho, force=True)
+    assert resultado["success"] and resultado["alterada"]
+    ttml = (_tags(caminho).get("lyrics_ttml") or [""])[0]
+    assert "Hello world" in ttml and "Ola mundo" in ttml
+    # LRC fora da matriz ttml fica intacta.
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_fonte_sem_sincronia_nao_gera_saida_sob_padrao(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write("verso plano\noutro verso")
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert not resultado["alterada"]
+    assert letra_embutida(caminho) == ""
+    with open(sidecar, encoding="utf-8") as fh:
+        assert fh.read() == "verso plano\noutro verso"

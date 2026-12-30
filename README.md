@@ -54,7 +54,14 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   (`only_synced_lyrics = true`; sem sincronia é descartada, mesmo em
   saída ausente — `false` explícito no config aceita sem sincronia)
   dos provedores do
-  núcleo (LRC/TTML, formato e local independentes, word-sync;
+  núcleo (padrão `lyrics_format = lrc` + `lyrics_location =
+  embutida`, `lyrics_word_sync = false`, sem `.lrc` solto —
+  bilíngue intercalada original/tradução no mesmo timestamp,
+  Neutron; TTML/arquivo/ambos explícitos preservados, formato e
+  local independentes; existente monolíngue sobe p/ bilíngue da
+  fonte local — sidecar `.lrc`, TTML ou campo separado — e
+  `--force` converte localmente quando a candidata nova não
+  serve, sem apagar campo/TTML/sidecar fora da escolha;
   prioridade: Deezer sincronizada com tradução humana >
   provedor externo sincronizado com tradução humana > Deezer
   sincronizada sem tradução > outros sincronizados sem tradução

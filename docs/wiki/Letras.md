@@ -35,10 +35,23 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
 
 ## Formato × local (independentes)
 
-- `lyrics_format`: `lrc`, `ttml` ou `ambos`.
-- `lyrics_location`: `embutida`, `arquivo` ou `ambos`.
-- `lyrics_word_sync`: sincronização por palavra quando a fonte
-  oferece.
+- `lyrics_format`: `lrc` (padrão), `ttml` ou `ambos`.
+- `lyrics_location`: `embutida` (padrão), `arquivo` ou `ambos`.
+  No padrão não nasce `.lrc` solto (`save_lrc = false`; legado
+  em `true` sem `lyrics_location` continua valendo `ambos`).
+- `lyrics_word_sync`: `false` por padrão; sincronização por
+  palavra quando a fonte oferece e você liga.
+- Bilíngue é intercalada no campo principal, original e tradução
+  no mesmo timestamp (Neutron mostra uma abaixo da outra); campo
+  separado `LYRICS-<LANG>` fica como extra. Existente monolíngue
+  sobe p/ bilíngue sincronizada já gravada (sidecar `.lrc`, TTML
+  embutido/arquivo ou campo separado, mesmo com tempos diferentes
+  entre original e tradução) sem rede e sem rebaixar; no padrão
+  LRC, TTML existente não conta como saída LRC pronta — converte.
+  Com `--force`, se a candidata nova não serve, a conversão local
+  completa a matriz e alinha tempos diferentes do par no tempo do
+  original. Fora da escolha nada é apagado (campo, TTML e sidecar
+  ficam) e vazio nunca apaga valor existente.
 - Prioridade de entrega: Deezer sincronizada com tradução
   humana primeiro > provedor externo sincronizado com tradução
   humana (ex.: LrcRed) > Deezer sincronizada sem tradução >

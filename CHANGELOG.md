@@ -2,6 +2,24 @@
 
 ## Em desenvolvimento
 
+- Letras LRC/Neutron e padrões (sem lançamento): padrão
+  `lyrics_format=lrc` + `lyrics_location=embutida` +
+  `lyrics_word_sync=false` com `save_lrc=false` em Settings,
+  tabela do `config completar` e config de exemplo (antes
+  `save_lrc=true` divergia do destino embutida); config existente
+  preservada (legado `save_lrc=true` sem local continua `ambos`,
+  ttml/ambos explícito fica). Bilíngue intercalada original/
+  tradução no mesmo timestamp; existente monolíngue sobe p/
+  bilíngue sincronizada já gravada (sidecar `.lrc`, TTML
+  embutido/arquivo — no padrão LRC, TTML não conta como saída
+  pronta — ou campo separado, mesmo com tempos diferentes) sem
+  rede e sem rebaixar, respeitando a prioridade Deezer traduzido
+  primeiro na busca. `--force` converte localmente quando a
+  candidata nova não serve, alinhando tempos diferentes do par;
+  sidecar existente completa a saída conforme o destino, fora da
+  escolha nada é apagado, vazio nunca apaga e só sincronizada
+  segue o padrão.
+
 - Hi-Res `FLAC_24` de verdade (sem lançamento): `quality = 3` pede
   `FLAC_24` primeiro com token fresco principal/substituta e formato
   por fora (substituta Hi-Res vence FLAC da principal), cai p/

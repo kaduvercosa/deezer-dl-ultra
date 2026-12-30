@@ -10259,6 +10259,10 @@ def _processar_letra_arquivo(
                 return "dry-run", "pausas seriam refeitas pela regra atual"
             if force:
                 return "dry-run", "letra seria rebuscada com --force (nível igual/melhor, sem rebaixar)"
+            from deezer_dl.letras.servico import converter_letra_local
+
+            if converter_letra_local(settings, caminho, somente_melhor=True, simular=True).get("alterada"):
+                return "dry-run", "letra local (TTML/campo separado/sidecar) completaria a matriz"
             if not faltantes and auditoria.estado == "sincronizada":
                 if alvos_upgrade_bilingue(settings, caminho):
                     return "dry-run", "letra sincronizada sem tradução seria buscada bilíngue"

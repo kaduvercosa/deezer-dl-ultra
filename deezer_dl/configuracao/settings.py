@@ -98,6 +98,18 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
         "false",
         descricao="tradução automática opcional (linhas enviadas ao Google sem tradução humana)",
     ),
+    # Padrão LRC embutida (Neutron): save_lrc nasce false, senão o
+    # completar gravava save_lrc=true ao lado de
+    # lyrics_location=embutida e apagar o local depois mudava o
+    # destino p/ ambos. Explícito antigo continua migrando
+    # (save_lrc=true sem lyrics_location = ambos, leitura do
+    # núcleo); quem manda é lyrics_location.
+    ChaveConfig(
+        "save_lrc",
+        "bool",
+        "false",
+        descricao="legado: arquivo .lrc (quem manda é lyrics_location; padrão embutida)",
+    ),
     # Formato de vários discos do deezer (config.example.ini): sem
     # este extra, arquivo vazio/completar caíam no formato do núcleo
     # e divergiam do padrão sem arquivo.
@@ -416,7 +428,8 @@ class Settings:
     # Só sincronizada por padrão; ``only_synced_lyrics = false``
     # explícito no config.ini é o opt-out e continua respeitado.
     only_synced_lyrics: bool = True
-    save_lrc: bool = True
+    # Padrão lrc/embutida: sem .lrc solto (validate deriva do local).
+    save_lrc: bool = False
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False
     lyrics_translation_lang: str = "pt"
