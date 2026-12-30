@@ -2,18 +2,17 @@
 
 ## Em desenvolvimento
 
-- `tags` streaming (sem lançamento): cabeçalho no início com
-  respiro 1/1, pergunta tags/capas/ambos funcionando (corrigido o
-  async sem await), pipeline por arquivo (local -> catálogo ->
-  MusicBrainz -> capa -> ReplayGain) com `max_workers` reais e
-  bloco de cada arquivo concluído emitido na hora com flush mesmo
-  em pipe, na ordem de conclusão serializada e índice real
-  `[03/16]` sem símbolo/🅴 extra; linha viva só após 5 s sem
-  bloco (etapa/provedor/tempo/teto, guia nas 40 colunas, accent
-  só no rótulo), some no bloco sem linha permanente;
-  quiet/Atalho/JSON limpos, resumo igual ao qobuz e diff do
-  COMMENT por slots (só os que mudaram). Prioridade de letra
-  Deezer traduzido e capa Apple primeiro intactas.
+- Auditoria semanal compartilhada (sem lançamento): novo chamador
+  `auditoria-semanal.yml` (segunda 09:00 America/Recife + manual,
+  fora de PR/push) do workflow reutilizável do ultra-core fixado
+  por SHA do merge, com foco principal em assincronicidade
+  (bloqueios no laço, pools/filas sem teto, tasks e
+  `to_thread`/`rodar`), docs x versão, marcadores, workflows e pin;
+  única alteração automática é correção segura do Ruff, havendo
+  diff abre/atualiza um PR `auditoria/semanal` com
+  motivo/melhoria/evidência e validação redisparada, sem diff
+  nenhum PR, nunca merge automático. Modelo colável idêntico
+  (14 workflows).
 
 - TITLESORT/ALBUMSORT exatos (sem lançamento): download, existente
   completado e `tags` retroativo (local e catálogo) gravam cópia

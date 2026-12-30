@@ -7,8 +7,11 @@ mesmo nome em `.github/workflows/` deste repositório
 (`kaduvercosa/deezer-dl-ultra`). Depois de colar, conferir um run verde
 na aba Actions antes de afirmar que o workflow existe.
 
-Estado em 2026-12-26 (auditoria total, fatia docs/CI/pacote, só
-arquivos locais, sem push/PR): **todos** os 13 workflows têm modelo
+Estado em 2026-12-29: **todos** os 14 workflows têm modelo
+(inclui o chamador `auditoria-semanal.yml` da auditoria
+compartilhada do ultra-core, foco em assincronicidade,
+reutilizável fixado por SHA, segunda 09:00 America/Recife +
+manual)
 aqui, **byte a byte idênticos** aos de mesmo nome em
 `.github/workflows/` neste clone (teste
 `tests/unit/test_ci_colavel.py` reprova divergência). As mudanças
