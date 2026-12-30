@@ -1851,6 +1851,59 @@ def _chave_edicao(caminho: str, tags: dict[str, list[str]], rotulo: str) -> tupl
     return (rotulo, "pasta", _pasta_edicao(caminho))
 
 
+def _numeros_relativos_disco(
+    caminhos: list[str], tags_por_arquivo: dict[str, dict[str, list[str]]]
+) -> dict[str, tuple[int, int]]:
+    """(disco, número relativo) com escala decidida pelo conjunto.
+
+    ``n/total`` com total do álbum também é numeração por disco:
+    sequência local completa (1..N do disco) fica; sequência
+    global completa (offset+1..offset+N) volta p/ relativo; misto
+    parcial decide por faixa (número além do disco é global;
+    duplicado com total do álbum ao lado de local é o global).
+    """
+    por_disco: dict[int, list[str]] = defaultdict(list)
+    bruto: dict[str, tuple[int, int, int]] = {}
+    for caminho in caminhos:
+        tags = tags_por_arquivo.get(caminho) or {}
+        disco_txt = _primeira(tags, "discnumber").split("/")[0].strip()
+        disco = int(disco_txt) if disco_txt.isdecimal() else 1
+        numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
+        numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+        total = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+        bruto[caminho] = (disco, numero, total)
+        por_disco[disco].append(caminho)
+    offsets: dict[int, int] = {}
+    acumulado = 0
+    for disco in sorted(por_disco):
+        offsets[disco] = acumulado
+        acumulado += len(por_disco[disco])
+    saida: dict[str, tuple[int, int]] = {}
+    for disco, lista in por_disco.items():
+        numeros = [bruto[c][1] for c in lista]
+        offset = offsets[disco]
+        if set(numeros) == set(range(1, len(lista) + 1)):
+            escala_global = False
+        elif offset and set(numeros) == set(range(offset + 1, offset + len(lista) + 1)):
+            escala_global = True
+        else:
+            escala_global = None
+        for caminho in lista:
+            _disco, numero, total = bruto[caminho]
+            if escala_global is True:
+                numero -= offset
+            elif escala_global is None and offset:
+                duplicado_local = any(
+                    outro != caminho and bruto[outro][1] == numero and bruto[outro][2] <= len(lista)
+                    for outro in lista
+                )
+                if numero > len(lista) or (duplicado_local and total > len(lista)):
+                    if numero - offset >= 1:
+                        numero -= offset
+            saida[caminho] = (disco, numero)
+    return saida
+
+
 def ordem_emissao_album(
     catalogo: list[str], tags_por_arquivo: dict[str, dict[str, list[str]]]
 ) -> dict[str, tuple[str, str, int, int]]:
@@ -1908,29 +1961,9 @@ def ordem_emissao_album(
         grupos[grupo].append(caminho)
     saida: dict[str, tuple[str, str, int, int]] = {}
     for grupo, caminhos in grupos.items():
-        por_disco: Counter[int] = Counter()
-        for caminho_disco in caminhos:
-            disco_txt = (
-                _primeira(tags_por_arquivo.get(caminho_disco) or {}, "discnumber").split("/")[0].strip()
-            )
-            por_disco[int(disco_txt) if disco_txt.isdecimal() else 1] += 1
-        offsets: dict[int, int] = {}
-        acumulado = 0
-        for disco_ordenado in sorted(por_disco):
-            offsets[disco_ordenado] = acumulado
-            acumulado += por_disco[disco_ordenado]
+        relativos = _numeros_relativos_disco(caminhos, tags_por_arquivo)
         for caminho in caminhos:
-            tags = tags_por_arquivo.get(caminho) or {}
-            disco_txt = _primeira(tags, "discnumber").split("/")[0].strip()
-            disco_num = int(disco_txt) if disco_txt.isdecimal() else 1
-            numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
-            numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
-            total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            # TRACKTOTAL separado é total do álbum mesmo com número
-            # local: não prova contínuo. Só n/total com relativo
-            # >= 1 volta p/ escala do disco.
-            if total_local > por_disco.get(disco_num, 0) and numero - offsets.get(disco_num, 0) >= 1:
-                numero -= offsets.get(disco_num, 0)
+            disco_num, numero = relativos[caminho]
             saida[caminho] = ("\0".join(grupo), grupo[0], disco_num, numero)
     return saida
 
@@ -2024,39 +2057,15 @@ def preparar_retag_agrupado(
         )
         genero_lista = list(votos.most_common(1)[0][0]) if votos and "no_genre_tag" not in omitir else []
 
-        # Ordem do álbum p/ contínua: disco primário + número
-        # relativo ao disco. Ordenar só por (disco, número)
-        # misturava escala local/global após --limit parcial e a
-        # repetição renumerava a faixa já contínua (devin #7/#41).
-        por_disco: Counter[int] = Counter()
-        for caminho_disco in caminhos:
-            disco_txt = _primeira(tags_por_arquivo[caminho_disco], "discnumber").split("/")[0].strip()
-            por_disco[int(disco_txt) if disco_txt.isdecimal() else 1] += 1
-        offsets: dict[int, int] = {}
-        acumulado = 0
-        for disco_ordenado in sorted(por_disco):
-            offsets[disco_ordenado] = acumulado
-            acumulado += por_disco[disco_ordenado]
+        # Ordem do álbum p/ contínua: escala pelo conjunto do
+        # disco (local completa fica, global completa volta,
+        # parcial por faixa) -- mesma regra da emissão.
+        relativos_grupo = _numeros_relativos_disco(caminhos, tags_por_arquivo)
 
         def _ordem(
-            caminho: str,
-            _por_disco: Counter[int] = por_disco,
-            _offsets: dict[int, int] = offsets,
+            caminho: str, _relativos: dict[str, tuple[int, int]] = relativos_grupo
         ) -> tuple[int, int, str]:
-            # Disco é a chave primária (lacuna no disco 1 não
-            # intercala com disco 2). Total maior que as faixas
-            # presentes no disco denuncia número já global
-            # (contínuo parcial): volta p/ relativo tirando o
-            # offset, mesmo quando o global cabe no disco
-            # (discos 2+5, global 3/7). Total igual = local.
-            tags = tags_por_arquivo[caminho]
-            disco = _primeira(tags, "discnumber").split("/")[0].strip()
-            disco_num = int(disco) if disco.isdecimal() else 1
-            numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
-            numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
-            total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            if total_local > _por_disco.get(disco_num, 0) and numero - _offsets.get(disco_num, 0) >= 1:
-                numero -= _offsets.get(disco_num, 0)
+            disco_num, numero = _relativos[caminho]
             return (disco_num, numero, caminho)
 
         ordenados = sorted(caminhos, key=_ordem)

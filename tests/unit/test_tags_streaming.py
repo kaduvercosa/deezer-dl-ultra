@@ -689,3 +689,20 @@ def test_ordem_emissao_continuo_parcial_flac():
     }
     info = ordem_emissao_album(catalogo, tags)
     assert info["/m/c.flac"][3] < info["/m/d.flac"][3]
+
+
+def test_ordem_emissao_disco_longo_local_total_album():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = [f"/m/{i}.mp3" for i in range(7)]
+    tags = {}
+    for i, caminho in enumerate(catalogo):
+        disco, numero = (1, i + 1) if i < 2 else (2, i - 1)
+        tags[caminho] = {
+            **base,
+            "discnumber": [str(disco)],
+            "tracknumber": [f"{numero}/7"],
+        }
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in catalogo] == [1, 2, 1, 2, 3, 4, 5]
