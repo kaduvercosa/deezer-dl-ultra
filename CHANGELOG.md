@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- `--force`/help/config explicados (sem lançamento): matriz do
+  `--force` por comando no `docs/COMANDOS.md` e no `-h` de cada
+  modo local (leitura não apaga/move/grava sozinha; destrutivo
+  exige flag própria); `retry --force` sem sentinela não erra mais
+  (com sentinela baixa sobrescrevendo pela config atual);
+  `doctor --force` documentado como `--fix` sem prompt;
+  `--dry-run` em `fila remover|limpar` e `logout`. Cada chave do
+  `config.ini` (109) tem explicação no config gerado, no
+  `docs/config.example.ini` comentado e na wiki-fonte
+  `Configuração` (inclui `disable_keyring` legado sem efeito e o
+  padrão real `playlist_folder = Playlist/{playlist_name}`).
+
 - `tags` streaming na ordem do álbum (sem lançamento): blocos com
   flush agrupados por álbum (álbuns na ordem da varredura, faixas
   na ordem do álbum), `max_workers` paralelo com concluído
