@@ -287,6 +287,7 @@ def test_40_colunas_guia_e_accent_so_no_rotulo(monkeypatch):
     for trecho in ("Capa:", "Apple", "6s de 30s"):
         assert trecho in junto  # nada cortado na tela estreita
 
+    monkeypatch.delenv("NO_COLOR", raising=False)
     monkeypatch.setenv("FORCE_COLOR", "1")
     configure("red", cor=True)
     ap = apresentacao("red", largura=40)

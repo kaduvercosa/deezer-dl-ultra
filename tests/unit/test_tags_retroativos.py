@@ -116,6 +116,48 @@ def test_tags_catalogo_multi_on_separa(tmp_path):
     assert _tags(str(raiz / "a.mp3"))["genre"] == ["MPB", "Pop"]
 
 
+def test_tags_multi_catalogo_nao_regrava_artist_em_sentidos_opostos(tmp_path, monkeypatch, capsys):
+    importlib.reload(cli)
+    from mutagen.id3 import ID3, TPE1
+
+    raiz = tmp_path / "musica"
+    caminho = raiz / "a.mp3"
+    artistas = ["Malibu", "Lourena", "Delacruz", "Malibù", "DeLacruz"]
+    _mp3(caminho, deezer_id="1")
+    audio = ID3(str(caminho))
+    audio.delall("TPE1")
+    audio.add(TPE1(encoding=3, text=artistas))
+    audio.save(str(caminho))
+
+    class ClienteArtistas:
+        def faixa(self, faixa_id):
+            return Faixa(
+                id=faixa_id,
+                titulo="Faixa",
+                artista="Malibu",
+                artistas=artistas,
+                artista_album="Malibu",
+                album="Álbum",
+                album_id="9",
+                genero="MPB",
+            )
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    monkeypatch.setattr(cli, "_cliente", lambda *a, **k: ClienteArtistas())
+    comando = ["tags", str(raiz), "--multi-tags", "--tags-only"]
+
+    assert cli.main(comando) == 0
+    primeira = capsys.readouterr().out
+    assert primeira.count("~ ARTIST:") == 1
+    artistas_canonicos = artistas[:-1]
+    assert _tags(str(caminho))["artist"] == artistas_canonicos
+
+    assert cli.main(comando) == 0
+    segunda = capsys.readouterr().out
+    assert "~ ARTIST:" not in segunda
+    assert _tags(str(caminho))["artist"] == artistas_canonicos
+
+
 def test_retag_local_detalhes_diff_e_grupo(tmp_path):
     raiz = tmp_path / "musica"
     _mp3(raiz / "a.mp3", genero="Rock; Pop")

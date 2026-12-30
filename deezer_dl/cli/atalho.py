@@ -417,7 +417,10 @@ class Emissor:
         total: int,
         nome: str,
         provedor: str,
-        **kwargs: object,
+        *,
+        sincronizada: bool | None = None,
+        traducao: bool = False,
+        sem_letra: bool = False,
     ) -> None:
         """Tela da letra: provedor real + sincronia numa tela só."""
         self.etapa_item(
@@ -425,7 +428,12 @@ class Emissor:
             indice,
             total,
             nome,
-            etapa_letra(provedor, **kwargs),  # type: ignore[arg-type]
+            etapa_letra(
+                provedor,
+                sincronizada=sincronizada,
+                traducao=traducao,
+                sem_letra=sem_letra,
+            ),
             terminal=False,
         )
 
@@ -438,13 +446,32 @@ class Emissor:
             plano_id = len(self._planos) - 1
         self.etapa_item(plano_id, numero, total, nome, etapa)
 
-    def etapa_letra(self, numero: int, total: int, nome: str, provedor: str, **kwargs: object) -> None:
+    def etapa_letra(
+        self,
+        numero: int,
+        total: int,
+        nome: str,
+        provedor: str,
+        *,
+        sincronizada: bool | None = None,
+        traducao: bool = False,
+        sem_letra: bool = False,
+    ) -> None:
         with self._cond:
             if not self._planos:
                 self._planos.append(_Plano(total))
                 self._itens_sessao += max(0, total)
             plano_id = len(self._planos) - 1
-        self.etapa_letra_item(plano_id, numero, total, nome, provedor, **kwargs)
+        self.etapa_letra_item(
+            plano_id,
+            numero,
+            total,
+            nome,
+            provedor,
+            sincronizada=sincronizada,
+            traducao=traducao,
+            sem_letra=sem_letra,
+        )
 
     def anel(self, feito: int, total: int) -> None:
         """Anel manual (compatibilidade): monotônico, sem regredir.

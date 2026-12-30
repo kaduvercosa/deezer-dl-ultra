@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import builtins
 import contextvars
-import os
 import sys
 import threading
 import time
@@ -372,13 +371,22 @@ def test_executar_processo_prazo_mata_e_nao_espera():
     _rodar_coro(_cenario())
 
 
-def test_executar_processo_cancelamento_mata_o_filho(tmp_path):
+def test_executar_processo_cancelamento_mata_o_filho(tmp_path, monkeypatch):
     pid_arquivo = tmp_path / "pid.txt"
     script = (
         "import os, time, pathlib; "
         f"pathlib.Path({str(pid_arquivo)!r}).write_text(str(os.getpid())); "
         "time.sleep(30)"
     )
+    processos = []
+    criar_processo_original = asyncio.create_subprocess_exec
+
+    async def capturar_processo(*args, **kwargs):
+        processo = await criar_processo_original(*args, **kwargs)
+        processos.append(processo)
+        return processo
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capturar_processo)
 
     async def _cenario():
         tarefa = asyncio.ensure_future(executar_processo([sys.executable, "-c", script], prazo_s=30))
@@ -393,8 +401,10 @@ def test_executar_processo_cancelamento_mata_o_filho(tmp_path):
         return pid
 
     pid = _rodar_coro(_cenario())
-    with pytest.raises(OSError):
-        os.kill(pid, 0)  # morto e recolhido, sem órfão/zumbi
+    # O handle do subprocesso é a prova portátil: os.kill(pid, 0) não tem
+    # semântica de "existe?" consistente entre POSIX e Windows.
+    assert len(processos) == 1 and processos[0].pid == pid
+    assert processos[0].returncode is not None
 
 
 # ---------------------------------------------------------------- biblioteca

@@ -6595,7 +6595,7 @@ async def _cmd_config(args: argparse.Namespace) -> int:
             destino_export = getattr(args, "saida", "") or args.chave
             if destino_export and not dry:
                 caminho_export = os.path.expanduser(destino_export)
-                if os.path.exists(caminho_export) and not forcar:
+                if await em_fio(os.path.exists, caminho_export) and not forcar:
                     raise DeezerUltraError(
                         f"destino já existe: {caminho_export} (use --force p/ sobrescrever)"
                     )
@@ -9760,10 +9760,16 @@ async def _cmd_export_playlist(args: argparse.Namespace) -> int:
     destino = os.path.expanduser(getattr(args, "output", "") or "")
     if not destino and not getattr(args, "json", False):
         raise DeezerUltraError("uso: dzdl export-playlist <playlist|pasta> -o <arquivo> (ou --json)")
-    if os.path.exists(os.path.expanduser(args.alvo)) and not os.path.isdir(os.path.expanduser(args.alvo)):
+    alvo_local = os.path.expanduser(args.alvo)
+
+    def _estado_alvo_local() -> tuple[bool, bool]:
+        return os.path.exists(alvo_local), os.path.isdir(alvo_local)
+
+    existe_alvo, alvo_e_pasta = await em_fio(_estado_alvo_local)
+    if existe_alvo and not alvo_e_pasta:
         raise DeezerUltraError("export-playlist: alvo local precisa ser pasta da playlist")
-    if os.path.isdir(os.path.expanduser(args.alvo)):
-        pasta = os.path.expanduser(args.alvo)
+    if alvo_e_pasta:
+        pasta = alvo_local
         nome = os.path.basename(os.path.normpath(pasta)) or "Playlist"
 
         def _arquivada(item: dict[str, object]) -> bool:
