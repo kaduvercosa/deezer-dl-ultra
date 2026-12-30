@@ -2085,18 +2085,18 @@ def _parser() -> argparse.ArgumentParser:
             "--max-workers", "--concurrency", type=_workers, default=None, help="arquivos em paralelo (1-16)"
         )
         ajuda_force_local = {
-            "tags": "refaz/completa tags+capa+COMMENT pela config atual, sem prompt (idempotente)",
+            "tags": "refaz tags+capa+COMMENT pela config atual, sem prompt",
             "lyrics": "rebusca/converte letra pela config atual, sem rebaixar (idempotente)",
             "duplicates": "leitura sem prompt; mover sobras é --mover (sozinho não move/apaga)",
             "cleanup": "leitura sem prompt; apagar é --apagar (sozinho não apaga)",
             "organize": "destino ocupado vai p/ quarentena restaurável, sem prompt",
-            "scan": "sozinho não grava; catálogo corrompido recria com --gravar --force (backup)",
+            "scan": "sozinho não grava; corrompido: --gravar --force (backup)",
             "inspect": "equivale a --auditar (leitura, nada é gravado)",
             "artists": "leitura; --checklist sobrescreve só com --force",
             "retry": "baixa de novo o que falhou, sobrescrevendo pela config atual",
             "library": "reconcile grava catálogo; review --report sobrescreve só com --force",
             "stats": "leitura (sem efeito de sobrescrita)",
-            "sync-db": "grava catálogo; corrompido recria com backup (no_database só com --force)",
+            "sync-db": "grava catálogo; corrompido recria com backup",
         }[nome]
         sp.add_argument("--force", action="store_true", help=ajuda_force_local)
         if nome == "tags":
