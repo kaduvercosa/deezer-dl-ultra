@@ -3450,8 +3450,10 @@ async def baixar_faixa_async(
         if not settings.lyrics:
             _etapa("tags")
     finally:
-        if temporario and await rodar("disco", os.path.exists, temporario):
-            await rodar("escrita", os.remove, temporario)
+        if temporario:
+            temporario_existe = await rodar("disco", os.path.exists, temporario)
+            if temporario_existe:
+                await rodar("escrita", os.remove, temporario)
     if (
         substituir_antigo
         and os.path.abspath(substituir_antigo) != os.path.abspath(destino)

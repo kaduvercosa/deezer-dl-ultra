@@ -425,7 +425,7 @@ class Emissor:
             indice,
             total,
             nome,
-            etapa_letra(provedor, **kwargs),  # type: ignore[arg-type]
+            etapa_letra(provedor, **kwargs),
             terminal=False,
         )
 
