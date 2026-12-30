@@ -53,7 +53,6 @@ from deezer_dl.biblioteca.local import (
     organizar,
     pendencias_retry,
     reescrever_journal,
-    retag_agrupado,
     stats,
     tem_capa,
 )
@@ -222,6 +221,11 @@ def _tick_vigia_demora() -> None:
         vigia_padrao().tick()
     except Exception:
         pass
+
+
+def _definir_linha_etapas_atual(linha: Any) -> None:
+    global _LINHA_ETAPAS_ATUAL
+    _LINHA_ETAPAS_ATUAL = linha
 
 
 def _repor_linha_viva() -> None:
@@ -2607,7 +2611,7 @@ def _cliente(args: argparse.Namespace, settings: settings_mod.Settings) -> Clien
     )
 
 
-def _nome_musica_artista(caminho: str) -> str:
+def _nome_musica_artista(caminho: str, *, marcar_explicito: bool = True) -> str:
     """``Artista - Título`` das tags, sem caminho (igual qobuz).
 
     Fallback: nome do arquivo sem diretório, extensão nem prefixo
@@ -2633,7 +2637,7 @@ def _nome_musica_artista(caminho: str) -> str:
         titulo = os.path.splitext(os.path.basename(caminho))[0]
         titulo = re.sub(r"^\d{1,3}\s*[-_. ]\s*", "", titulo)
     nome = f"{artista} - {titulo}" if artista else titulo
-    if explicito:
+    if explicito and marcar_explicito:
         nome += " 🅴"
     nome = re.sub(r"\s+", " ", nome).strip()
     return nome[:53].rstrip() + "…" if len(nome) > 54 else nome
@@ -2656,8 +2660,10 @@ async def _escolher_modo_tags(args: argparse.Namespace) -> None:
         or getattr(args, "json", False)
         or getattr(args, "report", "")
         or getattr(args, "dry_run", False)
-        or getattr(args, "force", False)
         or getattr(args, "undo", False)
+        or getattr(args, "quiet", False)
+        or getattr(args, "atalho", False)
+        or atalho_mod.ativo()
     ):
         return
     try:
@@ -10364,12 +10370,20 @@ def _capas_retroativas(
     ao_processar=None,
     arquivos: list[str] | None = None,
     permitir_sem_embed: bool = False,
+    estado: dict[str, Any] | None = None,
+    etapa=None,
+    detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
     Arquivo com DEEZER_ID sem capa ou com capa Deezer provada
     (Apple HQ troca); ``forcar`` refaz todas pela config atual.
     Origem real gravada no COMMENT (deduplicado, notas 08 ficam).
+    ``estado`` compartilhado (pipeline por arquivo do ``tags``)
+    reaproveita cliente e cache de capa por álbum entre chamadas
+    de um arquivo só: a capa continua buscada uma vez por álbum.
+    ``etapa(nome, provedor, teto)`` alimenta a linha viva e
+    ``detalhes`` recebe o diff ``COVER``/slot p/ o bloco do arquivo.
     """
     from deezer_dl.biblioteca.local import _primeira, _tags
 
@@ -10390,17 +10404,24 @@ def _capas_retroativas(
             candidatos.append((caminho, faixa_id))
     if not candidatos:
         return 0, []
-    cliente = _cliente(args, settings)
-    capas_por_album: dict[str, tuple[bytes | None, str]] = {}
-    travas_capas: dict = {}
     import threading
 
-    trava_capas = threading.Lock()
+    if estado is None:
+        estado = {}
+    cliente = estado.get("cliente") or _cliente(args, settings)
+    estado["cliente"] = cliente
+    capas_por_album = estado.setdefault("capas_por_album", {})
+    travas_capas = estado.setdefault("travas_capas", {})
+    trava_capas = estado.setdefault("trava_capas", threading.Lock())
 
     def buscar(candidato: tuple[str, str]) -> tuple[str, bytes | None, str, str]:
         caminho, faixa_id = candidato
         try:
+            if etapa is not None:
+                etapa("Tags", "Deezer", 0.0)
             faixa = cliente.faixa(faixa_id)
+            if etapa is not None:
+                etapa("Capa", "Apple", 30.0)
             import dataclasses
 
             from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
@@ -10432,21 +10453,46 @@ def _capas_retroativas(
             erros.append(erro or f"{os.path.basename(caminho)}: capa vazia")
             continue
         from deezer_dl.downloads.existente import capa_embutida_bytes as _bytes_capa
+        from deezer_dl.tags import escrita as _escrita_capa
 
+        origem_antes = _escrita_capa.origem_do_comentario(caminho, "capa")
+        estado_antes = auditar_capa(settings, caminho).estado
+        diffs_capa: list[str] = []
         if capa == _bytes_capa(caminho) and not dry_run:
             if origem:
                 _atualizar_slot_comentario(caminho, "capa_embutida", origem)
+                if origem != origem_antes:
+                    diffs_capa.append(
+                        f"COMMENT 06.1 (Capa embutida): {origem_antes or '(vazio)'} -> {origem}"
+                    )
+            if diffs_capa and detalhes is not None:
+                tags_capa = _tags(caminho)
+                grupo_capa = (
+                    f"{_primeira(tags_capa, 'albumartist', 'artist')} — {_primeira(tags_capa, 'album')}"
+                ).strip(" —")
+                detalhes.setdefault(grupo_capa or "Capas", []).append((_curto(caminho, pasta), diffs_capa))
             if ao_processar is not None:
                 ao_processar(caminho)
             continue
         try:
             if embutir_capa(caminho, capa, dry_run=dry_run, forcar=True):
                 gravadas += 1
+                diffs_capa.append(f"COVER: {estado_antes} -> {origem or 'embutida'}")
+                if origem and origem != origem_antes:
+                    diffs_capa.append(
+                        f"COMMENT 06.1 (Capa embutida): {origem_antes or '(vazio)'} -> {origem}"
+                    )
                 if origem and not dry_run:
                     _atualizar_slot_comentario(caminho, "capa_embutida", origem)
         except Exception as exc:
             erros.append(f"{os.path.basename(caminho)}: capa não corrigida ({exc})")
             continue
+        if diffs_capa and detalhes is not None:
+            tags_capa = _tags(caminho)
+            grupo_capa = (
+                f"{_primeira(tags_capa, 'albumartist', 'artist')} — {_primeira(tags_capa, 'album')}"
+            ).strip(" —")
+            detalhes.setdefault(grupo_capa or "Capas", []).append((_curto(caminho, pasta), diffs_capa))
         # Embutir muda a assinatura do arquivo: quem chamou renova
         # o checkpoint da etapa anterior já, por arquivo (review
         # devin PR #8).
@@ -10484,6 +10530,8 @@ def _tags_catalogo_retroativas(
     preservar_numeracao: bool = False,
     atualizar_capas: bool = True,
     forcar_capas: bool = False,
+    estado: dict[str, Any] | None = None,
+    etapa=None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
@@ -10497,7 +10545,12 @@ def _tags_catalogo_retroativas(
     ``forcar_capas`` refaz todas, sem rebaixar Apple provada).
     Valor ausente nunca apaga existente; segunda passada sem
     diff não regrava nada (idempotente). Diff por arquivo em
-    ``detalhes``, nome uma vez por arquivo no painel.
+    ``detalhes`` (COMMENT por slots), nome uma vez por arquivo no
+    painel. ``estado`` compartilhado (pipeline por arquivo do
+    ``tags``) reaproveita cliente/cache de álbum/capa entre
+    chamadas de um arquivo só e recebe ``falhas``/``incompletos``
+    crus: a agregação do erro fica com quem coordena o lote.
+    ``etapa(nome, provedor, teto)`` alimenta a linha viva.
     """
     from deezer_dl.biblioteca.local import _primeira, _tags, tem_capa
     from deezer_dl.tags import escrita as _escrita
@@ -10509,16 +10562,19 @@ def _tags_catalogo_retroativas(
             candidatos.append((caminho, faixa_id))
     if not candidatos:
         return 0, [], {}
-    cliente_real = cliente or _cliente(args, settings)
     import threading
 
-    trava_album = threading.Lock()
-    albuns_cache: dict[str, object] = {}
+    if estado is None:
+        estado = {}
+    cliente_real: Any = cliente or estado.get("cliente") or _cliente(args, settings)
+    estado["cliente"] = cliente_real
+    trava_album = estado.setdefault("trava_album", threading.Lock())
+    albuns_cache = estado.setdefault("albuns_cache", {})
     # Cache por pasta: (marcador de coleção, nomes do M3U). A
     # consulta ao M3U é por arquivo -- reusar a resposta da
     # primeira faixa p/ pasta inteira protegia/expunha a errada
     # conforme a ordem (devin PR #41).
-    pastas_playlist: dict[str, tuple[bool, frozenset[str]]] = {}
+    pastas_playlist = estado.setdefault("pastas_playlist", {})
 
     def _pasta_e_playlist(pasta_arquivo: str, caminho_arquivo: str = "") -> bool:
         with trava_album:
@@ -10555,8 +10611,8 @@ def _tags_catalogo_retroativas(
             or os.path.relpath(caminho_arquivo, pasta_arquivo) in nomes_m3u
         )
 
-    capas_cache: dict[str, tuple[bytes | None, str]] = {}
-    travas_capas_cache: dict = {}
+    capas_cache = estado.setdefault("capas_cache", {})
+    travas_capas_cache = estado.setdefault("travas_capas_cache", {})
 
     def _album_info(album_id: str) -> tuple[object, str]:
         """``(info, erro)``: falha de consulta ≠ álbum sem metadados.
@@ -10566,7 +10622,7 @@ def _tags_catalogo_retroativas(
         """
         with trava_album:
             if album_id in albuns_cache:
-                return albuns_cache[album_id]  # type: ignore[return-value]
+                return albuns_cache[album_id]
         info: object = None
         erro = ""
         buscar_info = getattr(cliente_real, "album_info", None)
@@ -10606,7 +10662,9 @@ def _tags_catalogo_retroativas(
     def buscar(candidato: tuple[str, str]) -> tuple[str, object, str, str, str]:
         caminho, faixa_id = candidato
         try:
-            faixa = cliente_real.faixa(faixa_id)  # type: ignore[attr-defined]
+            if etapa is not None:
+                etapa("Tags", "Deezer", 0.0)
+            faixa = cliente_real.faixa(faixa_id)
         except Exception as exc:
             return caminho, None, "", f"{caminho}: catálogo: {exc}", ""
         # Completa pelo álbum (1 consulta reaproveitada): título,
@@ -10678,6 +10736,7 @@ def _tags_catalogo_retroativas(
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
         antes = _tags(caminho)
+        antes_comentario = _escrita.ler_comentario(caminho)
         # Capa só quando ausente: existente nunca é refeita no
         # retag comum (--force-covers é o caminho p/ refazer).
         capa: bytes | None = None
@@ -10691,7 +10750,11 @@ def _tags_catalogo_retroativas(
             and callable(getattr(cliente_real, "baixar_capa", None))
             and (forcar_capas or not tem_capa(caminho) or estado_capa == "deezer")
         ):
+            if etapa is not None:
+                etapa("Capa", "Apple", 30.0)
             capa_buscada, origem_capa = _capa_album(faixa)
+            if etapa is not None:
+                etapa("Tags", "Deezer", 0.0)
             from deezer_dl.downloads.existente import capa_embutida_bytes as _capa_bytes
 
             if capa_buscada and origem_capa and capa_buscada == _capa_bytes(caminho):
@@ -10756,13 +10819,41 @@ def _tags_catalogo_retroativas(
             novo = "; ".join(valores.get(chave) or depois.get(chave.lower(), [])) or "(vazio)"
             if chave in _escrita.chaves_removidas(omitir):
                 novo = "(removida)"
-            if chave == "COMMENT" and antigo != "(vazio)":
-                diffs.append("COMMENT: slots atualizados/deduplicados (notas 08 mantidas)")
+            if chave == "COMMENT":
+                # Por slot, igual qobuz: só os slots que mudaram,
+                # notas 08 mantidas; reordenação pura, uma linha.
+                # No dry-run o arquivo não mudou: o depois é o
+                # COMMENT planejado (mescla sobre o atual).
+                if dry_run:
+                    planejado = _escrita.montar_tags(
+                        faixa,
+                        multi=multi,
+                        omitir=omitir,
+                        comentario_atual=antes_comentario,
+                        qualidade_real=_escrita.origem_do_comentario(caminho, "qualidade"),
+                        capa_origem=capa_origem,
+                        letra_origem=_escrita.origem_do_comentario(caminho, "letra"),
+                        forcar_ordem_comentario=True,
+                        criar_comentario=True,
+                    )
+                    depois_comentario = (planejado.get("COMMENT") or [antes_comentario])[0]
+                else:
+                    depois_comentario = _escrita.ler_comentario(caminho)
+                diffs.extend(
+                    _escrita.diffs_comentario_slots(antes_comentario, depois_comentario)
+                    or ["COMMENT: ordem canônica aplicada (categorias 01–08)"]
+                )
             else:
                 diffs.append(f"{chave}: {antigo} -> {novo}")
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
         if ao_processar is not None and not dry_run and not incompleto:
             ao_processar(caminho)  # type: ignore[operator]
+    if estado.get("pipeline"):
+        # Pipeline por arquivo: quem coordena agrega falhas e
+        # incompletos do lote inteiro uma vez só, igual ao lote.
+        estado.setdefault("falhas", []).extend(falhas_catalogo)
+        estado.setdefault("incompletos", []).extend(incompletos_catalogo)
+        return alterados, erros, por_grupo
     if incompletos_catalogo:
         # Álbum não enriqueceu, mas a faixa gravou: pendência
         # visível p/ retomada, sem falso erro do lote inteiro.
@@ -12980,9 +13071,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             )
         if getattr(args, "suggest_names", False) or getattr(args, "report", ""):
             # Igual qobuz: só olhar, nunca gravar nem perguntar.
+            # A pergunta tags/capas/ambos roda na fronteira async
+            # (_cmd_local, com await) antes deste corpo em fio.
             args.dry_run = True
-        else:
-            _escolher_modo_tags(args)
         # Padrão igual qobuz/tidal: tags e capas. --tags-only não
         # pesquisa capa; --covers-only não regrava tag; --offline
         # fica só no retag local (capa preservada).
@@ -13269,206 +13360,521 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             if progresso_tags is not None:
                 progresso_tags.marcar(caminho)
 
+        # --- Tags streaming (desenho aprovado, igual aos irmãos) ---
+        # Cabeçalho no início (respiro 1/1), pipeline por arquivo
+        # (local -> catálogo -> MusicBrainz -> capa -> ReplayGain)
+        # com ``max_workers`` reais e bloco de cada arquivo
+        # concluído emitido na hora, com flush mesmo em pipe, na
+        # ordem de conclusão serializada e índice real [03/16].
+        # Linha viva só após 5 s sem bloco (etapa/provedor/tempo/
+        # teto), some no bloco e nunca vira linha permanente.
+        # Quiet/Atalho/JSON/report não ganham painel/bloco/viva.
+        from deezer_dl.ui import retroativos as _retro
+
+        ap = _apresentacao(settings)
+        atalho_tags = bool(getattr(args, "atalho", False)) or atalho_mod.ativo()
+        humano_tags = (
+            not quer_json
+            and not getattr(args, "report", "")
+            and not quiet_ativo()
+            and not _quiet(args)
+            and not atalho_tags
+            and not getattr(settings, "progress_json", False)
+        )
+        trabalhadores_tags = max(1, min(int(trabalhadores or 1), 8))
+        if humano_tags:
+            modo_rotulo = (
+                "só capas (nenhuma tag é regravada)"
+                if getattr(args, "covers_only", False)
+                else "só tags (a capa não é pesquisada nem alterada)"
+                if getattr(args, "tags_only", False) or getattr(args, "offline", False)
+                else "tags e capas"
+            )
+            pares_cabecalho: list[tuple[str, Any]] = [
+                ("Pasta", _curto(pasta)),
+                (
+                    "Examinados",
+                    _rotulo_truncado(len(catalogo_tags), len(tocados_tags), limite_local),
+                ),
+            ]
+            if quer_retag:
+                pares_cabecalho.append(("Multi-tags", "sim" if multi else "não"))
+            pares_cabecalho.extend(
+                [
+                    (
+                        "Fonte",
+                        "local (--offline)" if getattr(args, "offline", False) else "catálogo + local",
+                    ),
+                    ("Modo", f"{modo_rotulo} · {'simulação (nada gravado)' if dry else 'gravação'}"),
+                    (
+                        "Capas",
+                        "Apple primeiro, Deezer por último" if quer_capas else "não pesquisadas neste modo",
+                    ),
+                    (
+                        "Paralelismo",
+                        f"{trabalhadores_tags} arquivo(s) por vez"
+                        if trabalhadores_tags > 1
+                        else "1 arquivo por vez",
+                    ),
+                ]
+            )
+            _retro.emitir(
+                ap.painel("TAGS RETROATIVAS", pares=pares_cabecalho),
+                ap.legenda_cores(),
+                sem_simbolo=True,
+            )
+        mostrar_viva_tags = bool(humano_tags and getattr(settings, "progress_bar", True) and _terminal_vivo())
+        linha_viva_tags = _LinhaVivaEtapas(
+            len(catalogo_tags),
+            accent_escape=ap.terminal.accent.escape if getattr(ap.terminal, "cor_ligada", False) else "",
+        )
+        if mostrar_viva_tags:
+            linha_viva_tags.ao_repor = linha_viva_tags.desenhar
+            _definir_linha_etapas_atual(linha_viva_tags)
+        parar_relogio_tags = threading.Event()
+        relogio_tags: threading.Thread | None = None
+        if mostrar_viva_tags:
+
+            def _relogio_tags() -> None:
+                while not parar_relogio_tags.wait(0.5):
+                    try:
+                        linha_viva_tags.desenhar()
+                    except Exception:
+                        pass  # tela nunca derruba o tags
+
+            relogio_tags = threading.Thread(target=_relogio_tags, name="dzdl-tags-viva", daemon=True)
+            relogio_tags.start()
+
+        def _parar_viva_tags() -> None:
+            parar_relogio_tags.set()
+            linha_viva_tags.apagar()
+            if _LINHA_ETAPAS_ATUAL is linha_viva_tags:
+                _definir_linha_etapas_atual(None)
+            _limpar_linha_transitoria()
+            if relogio_tags is not None:
+                relogio_tags.join(timeout=2)
+
+        # Tarefas do retag local preparadas uma vez (voto de gênero
+        # e numeração do catálogo inteiro); executar é por arquivo.
+        from deezer_dl.biblioteca.local import executar_retag_tarefa, preparar_retag_agrupado
+
+        tarefas_retag: dict[str, tuple] = {}
+        tarefas_voto: dict[str, tuple] = {}
+        if quer_retag and arquivos_tags:
+            for tarefa_retag in preparar_retag_agrupado(
+                pasta,
+                multi=multi,
+                workers=trabalhadores_tags,
+                continuo=continuo,
+                arquivos=arquivos_tags,
+                omitir=omitir,
+                catalogo=catalogo_tags,
+                arquivos_sem_voto=set(arquivos_catalogo) if quer_catalogo else None,
+            ):
+                tarefas_retag[tarefa_retag[1]] = tarefa_retag
+            if quer_catalogo and arquivos_catalogo:
+                # Fallback se o catálogo falhar: voto local volta.
+                for tarefa_voto in preparar_retag_agrupado(
+                    pasta,
+                    multi=multi,
+                    workers=trabalhadores_tags,
+                    continuo=continuo,
+                    arquivos=arquivos_catalogo,
+                    omitir=omitir,
+                    catalogo=catalogo_tags,
+                ):
+                    tarefas_voto[tarefa_voto[1]] = tarefa_voto
+        estado_catalogo: dict[str, Any] = {"pipeline": True, "falhas": [], "incompletos": []}
+        estado_capas: dict[str, Any] = {}
+        conjunto_catalogo = set(arquivos_catalogo)
+        conjunto_capas = set(arquivos_capas)
+        conjunto_mb = set(arquivos_mb)
+        conjunto_rg = set(arquivos_rg)
+        # embed_art desligado: erro uma vez, não por arquivo.
+        capas_bloqueadas = bool(
+            quer_capas
+            and not settings.embed_art
+            and not (getattr(args, "force_covers", False) or forcar_tags)
+        )
+
+        def _ao_processar_rg(caminho: str, estado_rg: str) -> None:
+            # Só válido/gravado vira checkpoint; pendente/erro
+            # ficam p/ a próxima execução (review devin PR #8).
+            if dry:
+                return
+            if estado_rg not in ("valido", "gravado"):
+                if progresso_rg is not None:
+                    progresso_rg.marcar_tentado(caminho)
+                return
+            if progresso_rg is not None:
+                progresso_rg.marcar(caminho)
+            _renovar_tags(caminho)
+
+        def _processar_arquivo_tags(posicao: int, caminho: str) -> dict[str, Any]:
+            """Todas as etapas DESTE arquivo, na ordem dos irmãos."""
+            detalhes_local: dict[str, list[tuple[str, list[str]]]] = {}
+            erros_local: list[str] = []
+            avisos_local: list[str] = []
+            por_grupo_local: dict[str, int] = {}
+            capas_local = 0
+            rg_alterados = 0
+            rg_detalhes: list[str] = []
+            rels_retag: set[str] = set()
+            capas_catalogo = 0
+            nome_viva = _nome_musica_artista(caminho, marcar_explicito=False)
+
+            def etapa(nome_etapa: str, provedor: str, teto: float) -> None:
+                if mostrar_viva_tags:
+                    linha_viva_tags.registrar(posicao, nome_viva, nome_etapa, provedor=provedor, teto=teto)
+                    linha_viva_tags.desenhar()
+
+            def registrar_diffs(grupo: str, diffs: list[str]) -> None:
+                if diffs:
+                    detalhes_local.setdefault(grupo, []).append((_curto(caminho, pasta), list(diffs)))
+
+            try:
+                if caminho in tarefas_retag:
+                    etapa("Tags", "local", 0.0)
+                    grupo_local, _c, mudou_local, erro_local, diffs_local = executar_retag_tarefa(
+                        tarefas_retag[caminho],
+                        dry_run=dry,
+                        multi=multi,
+                        omitir=omitir,
+                        ao_processar=_ao_processar,
+                    )
+                    if erro_local:
+                        erros_local.append(erro_local)
+                    if mudou_local:
+                        registrar_diffs(grupo_local, diffs_local)
+                        por_grupo_local[grupo_local] = 1
+                if quer_catalogo and caminho in conjunto_catalogo:
+                    # Retag completo pelo catálogo (todas as tags +
+                    # capa ausente + COMMENT por slots), capa Apple
+                    # primeiro e Deezer por último, como no lote.
+                    _alt_cat, erros_cat, grupos_cat = _tags_catalogo_retroativas(
+                        args,
+                        settings,
+                        pasta,
+                        [caminho],
+                        multi=multi,
+                        dry_run=dry,
+                        omitir=omitir,
+                        trabalhadores=1,
+                        detalhes=detalhes_local,
+                        ao_processar=_ao_processar_catalogo,
+                        ao_falhar=_ao_falhar_catalogo,
+                        continuo=continuo,
+                        preservar_numeracao=preservar_numeracao,
+                        atualizar_capas=quer_capas,
+                        forcar_capas=forcar_tags,
+                        estado=estado_catalogo,
+                        etapa=etapa,
+                    )
+                    erros_local.extend(e for e in erros_cat if not e.startswith("aviso:"))
+                    avisos_local.extend(
+                        e.removeprefix("aviso: ") for e in erros_cat if e.startswith("aviso:")
+                    )
+                    for grupo_cat, total_cat in grupos_cat.items():
+                        por_grupo_local[grupo_cat] = max(por_grupo_local.get(grupo_cat, 0), total_cat)
+                    if caminho in falhos_catalogo and not dry and caminho in tarefas_voto:
+                        # Catálogo falhou: voto local de gênero volta
+                        # a valer como fallback, neste arquivo já.
+                        etapa("Tags", "local", 0.0)
+                        grupo_voto, _cv, mudou_voto, erro_voto, diffs_voto = executar_retag_tarefa(
+                            tarefas_voto[caminho],
+                            dry_run=dry,
+                            multi=multi,
+                            omitir=omitir,
+                            ao_processar=_ao_processar,
+                        )
+                        if erro_voto:
+                            erros_local.append(erro_voto)
+                        if mudou_voto:
+                            registrar_diffs(grupo_voto, diffs_voto)
+                            por_grupo_local[grupo_voto] = max(por_grupo_local.get(grupo_voto, 0), 1)
+                # Alterado/capas do retag (JSON/resumo) antes da
+                # etapa de capas retroativas, como no lote antigo.
+                rels_retag = {
+                    rel for itens in detalhes_local.values() for rel, diffs_rel in itens if diffs_rel
+                }
+                capas_catalogo = sum(
+                    1
+                    for itens in detalhes_local.values()
+                    for _rel, diffs_rel in itens
+                    for diff_rel in diffs_rel
+                    if diff_rel.startswith("COVER:")
+                )
+                if quer_mb and caminho in conjunto_mb:
+                    etapa("Tags", "MusicBrainz", 0.0)
+                    from deezer_dl.biblioteca.local import _tags as _tags_mb
+                    from deezer_dl.downloads.downloader import ids_musicbrainz
+
+                    tags_mb = _tags_mb(caminho)
+                    faixa_mb = Faixa(
+                        id="",
+                        titulo=(tags_mb.get("title") or [""])[0],
+                        artista=(tags_mb.get("artist") or [""])[0],
+                        album=(tags_mb.get("album") or [""])[0],
+                        isrc=(tags_mb.get("isrc") or [""])[0],
+                        upc=(tags_mb.get("upc") or tags_mb.get("barcode") or [""])[0],
+                    )
+                    try:
+                        ids = ids_musicbrainz(settings, faixa_mb)
+                    except Exception as exc:
+                        erros_local.append(f"{caminho}: MusicBrainz falhou: {exc}")
+                        if not dry and progresso_mb is not None:
+                            progresso_mb.marcar_tentado(caminho)
+                        ids = None
+                    if ids:
+                        valores_mb: dict[str, list[str]] = {}
+                        if ids.get("track"):
+                            valores_mb["MUSICBRAINZ_TRACKID"] = [str(ids["track"])]
+                        if ids.get("album"):
+                            valores_mb["MUSICBRAINZ_ALBUMID"] = [str(ids["album"])]
+                        if ids.get("artists"):
+                            artistas_mb = [str(a) for a in ids["artists"]]
+                            valores_mb["MUSICBRAINZ_ARTISTID"] = (
+                                artistas_mb if multi else [", ".join(artistas_mb)]
+                            )
+                        diffs_mb = [
+                            f"{chave}: {', '.join(tags_mb.get(chave.lower(), [])) or '-'}"
+                            f" -> {', '.join(valores)}"
+                            for chave, valores in valores_mb.items()
+                            if [v.strip() for v in tags_mb.get(chave.lower(), [])] != valores
+                        ]
+                        if diffs_mb:
+                            grupo_mb = (
+                                " — ".join(x for x in (faixa_mb.artista, faixa_mb.album) if x)
+                                or "MusicBrainz"
+                            )
+                            registrar_diffs(grupo_mb, diffs_mb)
+                            rels_retag.add(_curto(caminho, pasta))
+                            if not dry:
+                                try:
+                                    _tags_escrita.gravar_valores(caminho, valores_mb)
+                                except Exception as exc:
+                                    erros_local.append(f"{caminho}: MusicBrainz não gravou: {exc}")
+                                    if progresso_mb is not None:
+                                        progresso_mb.marcar_tentado(caminho)
+                        if not dry and progresso_mb is not None:
+                            progresso_mb.marcar(caminho)
+                            _renovar_tags(caminho)
+                    elif ids is not None and not dry and progresso_mb is not None:
+                        progresso_mb.marcar_tentado(caminho)
+                if quer_capas and caminho in conjunto_capas and not capas_bloqueadas:
+                    etapa("Capa", "Apple", 30.0)
+                    capas_retro, erros_capas = _capas_retroativas(
+                        args,
+                        settings,
+                        pasta,
+                        limite=None,
+                        trabalhadores=1,
+                        forcar=bool(getattr(args, "force_covers", False)) or forcar_tags,
+                        dry_run=dry,
+                        ao_processar=_ao_gravar_capa,
+                        arquivos=[caminho],
+                        permitir_sem_embed=bool(getattr(args, "force_covers", False)) or forcar_tags,
+                        estado=estado_capas,
+                        etapa=etapa,
+                        detalhes=detalhes_local,
+                    )
+                    capas_local += capas_retro
+                    erros_local.extend(erros_capas)
+                if calcular_rg and caminho in conjunto_rg:
+                    etapa("Tags", "ReplayGain", 0.0)
+                    from deezer_dl.tags import replaygain as _rg
+
+                    rg_alterados, erros_rg, rg_detalhes = _rg.completar_pasta(
+                        pasta,
+                        dry_run=dry,
+                        tolerante=bool(getattr(args, "replaygain_tolerante", False)),
+                        ffmpeg_location=settings.ffmpeg_location,
+                        arquivos=[caminho],
+                        ao_processar=_ao_processar_rg,
+                    )
+                    erros_local.extend(erros_rg)
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:  # um arquivo não derruba o lote
+                erros_local.append(f"{caminho}: {exc}")
+            finally:
+                if mostrar_viva_tags:
+                    linha_viva_tags.limpar(posicao)
+            return {
+                "posicao": posicao,
+                "caminho": caminho,
+                "nome": _nome_musica_artista(caminho, marcar_explicito=False),
+                "detalhes": detalhes_local,
+                "erros": erros_local,
+                "avisos": avisos_local,
+                "por_grupo": por_grupo_local,
+                "alterado": bool(rels_retag),
+                "capas": capas_catalogo + capas_local,
+                "rg_alterados": rg_alterados,
+                "rg_detalhes": rg_detalhes,
+            }
+
         alterados = 0
         erros_tags: list[str] = []
         avisos_tags: list[str] = []
         por_grupo: dict[str, int] = {}
         detalhes_tags: dict[str, list[tuple[str, list[str]]]] = {}
-        if quer_retag:
-            alterados, erros_tags, por_grupo = retag_agrupado(
-                pasta,
-                dry_run=dry,
-                multi=multi,
-                workers=trabalhadores,
-                continuo=continuo,
-                arquivos=arquivos_tags,
-                catalogo=catalogo_tags,
-                omitir=omitir,
-                ao_processar=_ao_processar,
-                detalhes=detalhes_tags,
-                arquivos_sem_voto=set(arquivos_catalogo) if quer_catalogo else None,
+        capas_gravadas = 0
+        alterados_rg = 0
+        detalhes_rg: list[str] = []
+        if capas_bloqueadas and conjunto_capas:
+            erros_tags.append(
+                "capa não embutida: embed_art=false na configuração (use --force-covers p/ forçar)"
             )
-            if quer_catalogo:
-                # Igual qobuz/tidal: retag completo pelo catálogo
-                # (todas as tags + capa ausente + COMMENT),
-                # agrupado por álbum; --offline fica só local.
-                alterados_cat, erros_cat, grupos_cat = _tags_catalogo_retroativas(
-                    args,
-                    settings,
-                    pasta,
-                    arquivos_catalogo,
-                    multi=multi,
-                    dry_run=dry,
-                    omitir=omitir,
-                    trabalhadores=trabalhadores,
-                    detalhes=detalhes_tags,
-                    ao_processar=_ao_processar_catalogo,
-                    ao_falhar=_ao_falhar_catalogo,
-                    continuo=continuo,
-                    preservar_numeracao=preservar_numeracao,
-                    atualizar_capas=quer_capas,
-                    forcar_capas=forcar_tags,
-                )
-                # Arquivo alterado nas duas etapas conta uma vez no
-                # total de arquivos; grupos somam as etapas.
-                ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
-                alterados = len(ja_contados) if detalhes_tags else alterados + alterados_cat
-                # Erro de catálogo é erro (JSON/exit), não só aviso:
-                # retag local continua válido, mas não é sucesso falso.
-                # "aviso:" = álbum não enriqueceu e a faixa gravou:
-                # pendência visível, sem derrubar o lote.
-                erros_tags.extend(e for e in erros_cat if not e.startswith("aviso:"))
-                avisos_tags.extend(e.removeprefix("aviso: ") for e in erros_cat if e.startswith("aviso:"))
-                for grupo_cat, total_cat in grupos_cat.items():
-                    por_grupo[grupo_cat] = max(por_grupo.get(grupo_cat, 0), total_cat)
-                if falhos_catalogo and not dry:
-                    # Catálogo falhou p/ estes: voto local de
-                    # gênero volta a valer como fallback.
-                    _alt_voto, _erros_voto, _grupos_voto = retag_agrupado(
-                        pasta,
-                        dry_run=dry,
-                        multi=multi,
-                        workers=trabalhadores,
-                        continuo=continuo,
-                        arquivos=sorted(falhos_catalogo),
-                        catalogo=catalogo_tags,
-                        omitir=omitir,
-                        ao_processar=_ao_processar,
-                        detalhes=detalhes_tags,
-                    )
-                    ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
-                    alterados = len(ja_contados) if detalhes_tags else alterados + _alt_voto
-        if quer_mb:
-            from deezer_dl.biblioteca.local import _tags as _tags_mb
-            from deezer_dl.downloads.downloader import ids_musicbrainz
+        grupos_emitidos: set[str] = set()
 
-            for caminho in arquivos_mb:
-                tags_mb = _tags_mb(caminho)
-                faixa_mb = Faixa(
-                    id="",
-                    titulo=(tags_mb.get("title") or [""])[0],
-                    artista=(tags_mb.get("artist") or [""])[0],
-                    album=(tags_mb.get("album") or [""])[0],
-                    isrc=(tags_mb.get("isrc") or [""])[0],
-                    upc=(tags_mb.get("upc") or tags_mb.get("barcode") or [""])[0],
-                )
-                try:
-                    ids = ids_musicbrainz(settings, faixa_mb)
-                except Exception as exc:
-                    erros_tags.append(f"{caminho}: MusicBrainz falhou: {exc}")
-                    if not dry and progresso_mb is not None:
-                        progresso_mb.marcar_tentado(caminho)
-                    continue
-                if not ids:
-                    if not dry and progresso_mb is not None:
-                        progresso_mb.marcar_tentado(caminho)
-                    continue
-                valores_mb: dict[str, list[str]] = {}
-                if ids.get("track"):
-                    valores_mb["MUSICBRAINZ_TRACKID"] = [str(ids["track"])]
-                if ids.get("album"):
-                    valores_mb["MUSICBRAINZ_ALBUMID"] = [str(ids["album"])]
-                if ids.get("artists"):
-                    artistas_mb = [str(a) for a in ids["artists"]]
-                    valores_mb["MUSICBRAINZ_ARTISTID"] = artistas_mb if multi else [", ".join(artistas_mb)]
-                # Só grava/detalha se diff real (nunca vazio apaga).
-                diffs_mb = [
-                    f"{chave}: {', '.join(tags_mb.get(chave.lower(), [])) or '-'} -> {', '.join(valores)}"
-                    for chave, valores in valores_mb.items()
-                    if [v.strip() for v in tags_mb.get(chave.lower(), [])] != valores
-                ]
-                if diffs_mb:
-                    rel_mb = _curto(caminho, pasta)
-                    grupo_mb = " — ".join(x for x in (faixa_mb.artista, faixa_mb.album) if x) or "MusicBrainz"
-                    itens_mb = detalhes_tags.setdefault(grupo_mb, [])
-                    existente_mb = next((d for r, d in itens_mb if r == rel_mb), None)
-                    if existente_mb is None:
-                        itens_mb.append((rel_mb, list(diffs_mb)))
+        def _emitir_resultado_tags(resultado: dict[str, Any]) -> None:
+            """Merge serializado + bloco já, na ordem de conclusão."""
+            nonlocal alterados, capas_gravadas, alterados_rg
+            caminho = str(resultado["caminho"])
+            detalhes_local = resultado["detalhes"]
+            for grupo_res, itens_res in detalhes_local.items():
+                destino = detalhes_tags.setdefault(grupo_res, [])
+                for rel_res, diffs_res in itens_res:
+                    existente_res = next((d for r, d in destino if r == rel_res), None)
+                    if existente_res is None:
+                        destino.append((rel_res, list(diffs_res)))
                     else:
-                        existente_mb.extend(d for d in diffs_mb if d not in existente_mb)
-                    if not dry:
-                        try:
-                            _tags_escrita.gravar_valores(caminho, valores_mb)
-                        except Exception as exc:
-                            erros_tags.append(f"{caminho}: MusicBrainz não gravou: {exc}")
-                            if progresso_mb is not None:
-                                progresso_mb.marcar_tentado(caminho)
-                            continue
-                if not dry and progresso_mb is not None:
-                    progresso_mb.marcar(caminho)
-                    _renovar_tags(caminho)
-            ja_contados = {rel for itens in detalhes_tags.values() for rel, _d in itens}
-            if ja_contados:
-                alterados = len(ja_contados)
-        capas_gravadas = sum(
-            1
-            for itens in detalhes_tags.values()
-            for _rel, diffs in itens
-            for diff in diffs
-            if diff.startswith("COVER:")
-        )
-        if quer_capas:
-            _capas_retro, erros_capas = _capas_retroativas(
-                args,
-                settings,
-                pasta,
-                limite=limite_local,
-                trabalhadores=trabalhadores,
-                forcar=bool(getattr(args, "force_covers", False)) or forcar_tags,
-                dry_run=dry,
-                ao_processar=_ao_gravar_capa,
-                arquivos=arquivos_capas,
-                permitir_sem_embed=bool(getattr(args, "force_covers", False) or forcar_tags),
+                        existente_res.extend(d for d in diffs_res if d not in existente_res)
+            erros_tags.extend(resultado["erros"])
+            avisos_tags.extend(resultado["avisos"])
+            for grupo_res, total_res in resultado["por_grupo"].items():
+                por_grupo[grupo_res] = max(por_grupo.get(grupo_res, 0), total_res)
+            if resultado["alterado"]:
+                alterados += 1
+            capas_gravadas += int(resultado["capas"])
+            alterados_rg += int(resultado["rg_alterados"])
+            for detalhe_rg in resultado["rg_detalhes"]:
+                if detalhe_rg not in detalhes_rg:
+                    detalhes_rg.append(detalhe_rg)
+            if not humano_tags:
+                return
+            diffs_bloco: list[str] = []
+            grupo_bloco = ""
+            for grupo_res, itens_res in detalhes_local.items():
+                for _rel_res, diffs_res in itens_res:
+                    if diffs_res and not grupo_bloco:
+                        grupo_bloco = grupo_res
+                    for diff_res in diffs_res:
+                        if diff_res not in diffs_bloco:
+                            diffs_bloco.append(diff_res)
+            if diffs_bloco and grupo_bloco and grupo_bloco not in grupos_emitidos:
+                grupos_emitidos.add(grupo_bloco)
+                if mostrar_viva_tags:
+                    linha_viva_tags.marcar_apagada()
+                    _apagar_bloco_transitorio()
+                _retro.emitir(_retro.painel_album_tags(ap, grupo_bloco), sem_simbolo=True)
+            erros_bloco = [
+                str(erro_res).removeprefix(f"{caminho}: ").removeprefix(f"{os.path.basename(caminho)}: ")
+                for erro_res in resultado["erros"]
+            ]
+            if diffs_bloco and erros_bloco:
+                status_bloco = "atencao"
+            elif erros_bloco:
+                status_bloco = "erro"
+            elif diffs_bloco:
+                status_bloco = "alterado"
+            elif caminho in tocados_tags:
+                status_bloco = "inalterado"
+            else:
+                status_bloco = "atencao"
+            detalhes_bloco: list[Any] = [("Erro", erro_bloco) for erro_bloco in erros_bloco]
+            if not diffs_bloco and not erros_bloco:
+                resultado_texto = (
+                    "sem alteração"
+                    if caminho in tocados_tags
+                    else "fora do lote (--limit)"
+                    if caminho in candidatos
+                    else "pulado (resume/incremental)"
+                )
+                detalhes_bloco.append(("Resultado", resultado_texto))
+            # A viva some no bloco, sem linha permanente; se outra
+            # etapa continua, ela volta embaixo do bloco.
+            if mostrar_viva_tags:
+                linha_viva_tags.marcar_apagada()
+                _apagar_bloco_transitorio()
+            _retro.emitir(
+                _retro.bloco_arquivo_tags(
+                    ap,
+                    str(resultado["nome"]),
+                    status=status_bloco,
+                    indice=int(resultado["posicao"]),
+                    total=len(catalogo_tags),
+                    diffs=diffs_bloco,
+                    detalhes=detalhes_bloco,
+                ),
+                sem_simbolo=True,
             )
-            capas_gravadas += _capas_retro
-            erros_tags.extend(erros_capas)
+            if mostrar_viva_tags:
+                linha_viva_tags.desenhar()
+
+        try:
+            if catalogo_tags:
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+
+                pool_tags = ThreadPoolExecutor(
+                    max_workers=min(trabalhadores_tags, len(catalogo_tags)),
+                    thread_name_prefix="dzdl-tags",
+                )
+                futuros_tags = {
+                    pool_tags.submit(_processar_arquivo_tags, posicao, caminho): caminho
+                    for posicao, caminho in enumerate(catalogo_tags, 1)
+                }
+                try:
+                    for futuro_tags in as_completed(futuros_tags):
+                        _emitir_resultado_tags(futuro_tags.result())
+                except BaseException:
+                    # Ctrl+C/pipe fechado: pendentes cancelam, viva
+                    # some, checkpoint do já concluído fica; nenhum
+                    # resumo falso depois da interrupção.
+                    for futuro_tags in futuros_tags:
+                        futuro_tags.cancel()
+                    pool_tags.shutdown(wait=False, cancel_futures=True)
+                    raise
+                pool_tags.shutdown(wait=True)
+        finally:
+            _parar_viva_tags()
+        # Agregação do catálogo uma vez só, igual ao lote antigo:
+        # falha é erro; álbum sem enriquecimento é aviso visível.
+        incompletos_cat = list(estado_catalogo.get("incompletos") or [])
+        falhas_cat = list(estado_catalogo.get("falhas") or [])
+        if incompletos_cat:
+            primeiro_inc = incompletos_cat[0].split(": catálogo (álbum): ", 1)[-1]
+            avisos_tags.append(
+                f"catálogo: {len(incompletos_cat)} arquivo(s) sem "
+                f"enriquecimento do álbum, retag incompleto (retomada tenta de novo); "
+                f"primeiro: {primeiro_inc}"
+            )
+        if falhas_cat:
+            primeiro_falha = falhas_cat[0]
+            for marcador_falha in (": catálogo (álbum): ", ": catálogo: "):
+                if marcador_falha in primeiro_falha:
+                    primeiro_falha = primeiro_falha.split(marcador_falha, 1)[-1]
+                    break
+            erros_tags.append(
+                f"catálogo: {len(falhas_cat)} arquivo(s) com retag de catálogo "
+                f"incompleto (retomada tenta de novo); primeiro erro: {primeiro_falha}"
+            )
         sugestoes: list[tuple[str, str]] = []
         if getattr(args, "suggest_names", False):
-            sugestoes = nomes_sugeridos(pasta, limite=limite_local, workers=trabalhadores)
-        detalhes_rg: list[str] = []
-        alterados_rg = 0
-        if calcular_rg:
-            from deezer_dl.tags import replaygain as _rg
-
-            def _ao_processar_rg(caminho: str, estado: str) -> None:
-                # Só válido/gravado vira checkpoint; pendente (sem
-                # FFmpeg) e erro ficam p/ a próxima execução
-                # (review devin PR #8), registrados como tentativa
-                # p/ não bloquear o lote (review devin PR #13).
-                if dry:
-                    return
-                if estado not in ("valido", "gravado"):
-                    if progresso_rg is not None:
-                        progresso_rg.marcar_tentado(caminho)
-                    return
-                if progresso_rg is not None:
-                    progresso_rg.marcar(caminho)
-                _renovar_tags(caminho)
-
-            alterados_rg, erros_rg, detalhes_rg = _rg.completar_pasta(
-                pasta,
-                dry_run=dry,
-                tolerante=bool(getattr(args, "replaygain_tolerante", False)),
-                ffmpeg_location=settings.ffmpeg_location,
-                arquivos=arquivos_rg,
-                ao_processar=_ao_processar_rg,
-            )
-            erros_tags = [*erros_tags, *erros_rg]
+            sugestoes = nomes_sugeridos(pasta, limite=limite_local, workers=trabalhadores_tags)
         if not dry:
-            if progresso_tags is not None:
-                progresso_tags.terminar()
-            if progresso_catalogo is not None:
-                progresso_catalogo.terminar()
-            if progresso_rg is not None:
-                progresso_rg.terminar()
-            if progresso_capas is not None:
-                progresso_capas.terminar()
-            if progresso_mb is not None:
-                progresso_mb.terminar()
+            for progresso_fim in (
+                progresso_tags,
+                progresso_catalogo,
+                progresso_rg,
+                progresso_capas,
+                progresso_mb,
+            ):
+                if progresso_fim is not None:
+                    progresso_fim.terminar()
         undo_gravados = 0
         if not dry and snapshot_tags:
-            from deezer_dl.biblioteca import desfazer as _desfazer_mod
-
             undo_gravados = _fechar_undo_tags(apenas=tocados_tags)
         tocados_retag = set(arquivos_tags) | set(arquivos_catalogo) | set(arquivos_mb)
         relatorio = {
@@ -13501,132 +13907,99 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             "replaygain_detalhes": detalhes_rg,
         }
         if getattr(args, "report", ""):
-            texto = json.dumps(relatorio, ensure_ascii=False, indent=2)
+            texto_relatorio = json.dumps(relatorio, ensure_ascii=False, indent=2)
             if args.report == "-":
-                print(texto)
+                print(texto_relatorio, flush=True)
             else:
                 with open(os.path.expanduser(args.report), "w", encoding="utf-8") as fh:
-                    fh.write(texto + "\n")
+                    fh.write(texto_relatorio + "\n")
                 _linha(f"Tags: relatório em {destino_curto(args.report)}")
         elif quer_json:
-            print(json.dumps(relatorio, ensure_ascii=False, indent=2))
-        else:
-            from deezer_dl.ui import retroativos as _retro
-
-            blocos_tags: list = [
-                ap.painel(
-                    "TAGS RETROATIVAS",
-                    pares=[
-                        ("Pasta", _curto(pasta)),
-                        (
-                            "Examinados",
-                            _rotulo_truncado(len(catalogo_tags), len(tocados_tags), limite_local),
-                        ),
-                        ("Multi-tags", "sim" if multi else "não"),
-                        (
-                            "Fonte",
-                            "local (--offline)" if getattr(args, "offline", False) else "catálogo + local",
-                        ),
-                        ("Modo", "simulação (nada gravado)" if dry else "gravação"),
-                    ],
-                ),
-                ap.legenda_cores(),
-                *_retro.blocos_tags(
-                    ap,
-                    detalhes_tags,
-                    total_verificados=len(catalogo_tags),
-                    nomes={
-                        _curto(caminho, pasta): _nome_musica_artista(caminho) for caminho in catalogo_tags
-                    },
-                    verificados=[_curto(caminho, pasta) for caminho in catalogo_tags],
-                    indices=list(range(1, len(catalogo_tags) + 1)),
-                    resultados_sem_diff={
-                        _curto(caminho, pasta): (
-                            "sem alteração"
-                            if caminho in tocados_tags
-                            else "fora do lote (--limit)"
-                            if caminho in candidatos
-                            else "pulado (resume/incremental)"
-                        )
-                        for caminho in catalogo_tags
-                    },
-                ),
-            ]
+            print(json.dumps(relatorio, ensure_ascii=False, indent=2), flush=True)
+        elif atalho_tags:
+            # Atalho limpo: só o resumo total, texto puro.
+            print(
+                f"Tags: {alterados} arquivo(s) {'seriam alterados' if dry else 'alterado(s)'}"
+                f" · {relatorio['sem_alteracao']} sem alteração"
+                f" · {len(erros_tags)} erro(s)",
+                flush=True,
+            )
+        elif humano_tags:
             if sugestoes:
-                blocos_tags.append(
+                _retro.emitir(
                     ap.painel(
                         "NOMES SUGERIDOS",
                         linhas=[f"{_curto(c, pasta)} -> {n}" for c, n in sugestoes],
-                    )
+                    ),
+                    sem_simbolo=True,
                 )
             if detalhes_rg:
-                blocos_tags.append(ap.painel("REPLAYGAIN", linhas=detalhes_rg))
+                _retro.emitir(ap.painel("REPLAYGAIN", linhas=detalhes_rg), sem_simbolo=True)
             campos: dict[str, int] = {}
-            for itens in detalhes_tags.values():
-                for _rel, diffs in itens:
-                    for diff in diffs:
-                        campo = diff.split(":", 1)[0].strip()
-                        campos[campo] = campos.get(campo, 0) + 1
+            for itens_campos in detalhes_tags.values():
+                for _rel_campos, diffs_campos in itens_campos:
+                    for diff_campos in diffs_campos:
+                        campo_nome = diff_campos.split(":", 1)[0].split(" (", 1)[0].strip()
+                        campos[campo_nome] = campos.get(campo_nome, 0) + 1
+            # Resumo igual ao qobuz: analisados/atualizados/já
+            # corretos/pulados/capas/erros, título da simulação.
             linhas_resumo: list[tuple[str, Any, str]] = [
-                ("Alterados", alterados, "arquivo(s) " + ("seriam alterados" if dry else "alterados")),
+                ("Arquivos analisados", len(catalogo_tags), "arquivo(s) de áudio na pasta"),
                 (
-                    "Sem alteração",
-                    max(0, len(tocados_retag) - alterados) if quer_retag else 0,
+                    "Seriam atualizados" if dry else "Atualizados",
+                    alterados,
+                    "arquivo(s) com tags e/ou capa alteradas",
+                ),
+                (
+                    "Já corretos",
+                    max(0, len(tocados_retag) - alterados)
+                    if quer_retag
+                    else max(0, len(tocados_tags) - capas_gravadas),
                     "arquivo(s) tocados já corretos",
                 ),
-                ("Capas", capas_gravadas, "capa(s) " + ("seriam embutidas" if dry else "embutidas")),
             ]
             if pulados:
-                linhas_resumo.append(("Pulados", pulados, "já feitos (--resume/--incremental)"))
+                linhas_resumo.append(
+                    ("Pulados (já feitos)", pulados, "processados antes (--incremental/--resume)")
+                )
             if fora_do_lote_tags:
                 linhas_resumo.append(("Fora do lote", fora_do_lote_tags, "aguardando próximo --limit"))
-            if campos:
-                top = ", ".join(f"{c} ({n})" for c, n in sorted(campos.items(), key=lambda kv: -kv[1])[:10])
-                linhas_resumo.append(("Campos", top, "mais alterados"))
-            if avisos_tags:
-                linhas_resumo.append(("Avisos", "; ".join(avisos_tags), "pendência p/ retomada"))
-            if erros_tags:
-                linhas_resumo.append(("Erros", len(erros_tags), "acima; retomada tenta de novo"))
-                # Erros antes do resumo: resumo é sempre o fim.
-                posicoes_erro = {c: i + 1 for i, c in enumerate(catalogo_tags)}
-                blocos_tags.extend(
-                    _retro.blocos_itens_simples(
-                        ap,
-                        [
-                            (
-                                _nome_musica_artista(erro.split(": ", 1)[0])
-                                if ": " in erro and os.path.isfile(erro.split(": ", 1)[0])
-                                else "Erro",
-                                "erro",
-                                [erro.split(": ", 1)[-1]],
-                            )
-                            for erro in erros_tags
-                        ],
-                        total_verificados=len(catalogo_tags),
-                        indices=[
-                            posicoes_erro.get(erro.split(": ", 1)[0], len(catalogo_tags))
-                            for erro in erros_tags
-                        ],
+            if quer_capas:
+                linhas_resumo.append(
+                    (
+                        "Capas que seriam embutidas" if dry else "Capas embutidas",
+                        capas_gravadas,
+                        "capa(s) Apple primeiro, Deezer por último",
                     )
                 )
+            if campos:
+                top_campos = ", ".join(
+                    f"{c} ({n})" for c, n in sorted(campos.items(), key=lambda kv: -kv[1])[:10]
+                )
+                linhas_resumo.append(("Campos", top_campos, "mais alterados"))
+            if avisos_tags:
+                linhas_resumo.append(("Avisos", "; ".join(avisos_tags), "pendência p/ retomada"))
+            linhas_resumo.append(("Erros", len(erros_tags), "falhas ao consultar o Deezer ou gravar tags"))
             comando_tags = _comando_sem_dry_run() if dry and alterados else ""
-            rotulo_tags = "Para aplicar"
+            rotulo_tags = "Para aplicar de verdade"
             if not comando_tags and undo_gravados and not dry:
                 comando_tags = _comando_undo(args, pasta, "tags")
                 rotulo_tags = "Para desfazer"
-            blocos_tags.append(
+            _retro.emitir(
                 ap.resumo(
-                    "Resumo",
+                    f"Resumo{' da simulação' if dry else ''}",
                     linhas_resumo,
                     conclusao=(
-                        f"Tags: {alterados} arquivo(s) {'seriam alterados' if dry else 'alterado(s)'}"
+                        "Simulação concluída -- nenhum arquivo foi alterado."
+                        if dry
+                        else "Correção de tags concluída."
                     ),
                     status_conclusao="atencao" if erros_tags else "alterado",
                     comando=comando_tags,
                     rotulo_comando=rotulo_tags,
-                )
+                ),
+                sem_simbolo=True,
             )
-            _retro.emitir(*blocos_tags)
         return 1 if erros_tags or erros_varredura_tags else 0
     elif args.comando == "cleanup":
         # --force sozinho nunca apaga: só --apagar remove. Lixeira
@@ -15045,6 +15418,16 @@ async def _cmd_local(args: argparse.Namespace) -> int:
                 _linha("Inspect: cancelado")
                 return 0
             args.pasta = escolhido
+    if (
+        args.comando == "tags"
+        and not getattr(args, "undo", False)
+        and not getattr(args, "suggest_names", False)
+        and not getattr(args, "report", "")
+    ):
+        # Pergunta tags/capas/ambos com await de verdade (antes o
+        # corpo síncrono chamava a corrotina sem await e a escolha
+        # nunca acontecia). Ctrl+C/EOF sobem p/ o main: 130.
+        await _escolher_modo_tags(args)
     return await em_fio(_cmd_local_corpo, args)
 
 

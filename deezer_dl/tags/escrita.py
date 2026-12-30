@@ -18,7 +18,13 @@ import struct
 from collections.abc import Collection, Iterable
 from typing import Any
 
-from ultra_core.comentario import mesclar_comentario, montar_comentario, valor_do_slot_comentario
+from ultra_core.comentario import (
+    CATEGORIAS_COMENTARIO,
+    comparar_comentarios,
+    mesclar_comentario,
+    montar_comentario,
+    valor_do_slot_comentario,
+)
 
 from deezer_dl.api.models import Faixa
 
@@ -181,6 +187,35 @@ def deduplicar_comentario(comentario: str) -> str:
         vistas.add(linha)
         saida.append(linha)
     return "\n".join(saida)
+
+
+def diffs_comentario_slots(antes: str, depois: str) -> list[str]:
+    """Diff do COMMENT por slot (endereço fixo), igual ao qobuz.
+
+    Só os slots que mudaram de valor, um por linha no formato
+    ``COMMENT 06.1 (Capa embutida): antigo -> novo`` (JSON e tela
+    leem o mesmo texto; a tela agrupa num diff só e o núcleo põe o
+    cabeçalho da categoria). Reordenação/deduplicação pura, sem
+    valor novo, vira uma linha só -- nunca o COMMENT inteiro
+    repetido nem um genérico "slots atualizados".
+    """
+    texto_antes = str(antes or "")
+    texto_depois = str(depois or "")
+    if texto_antes == texto_depois:
+        return []
+    rotulos = {
+        slot.chave: (slot.rotulo_modelo or "Notas").format(servico="Deezer")
+        for categoria in CATEGORIAS_COMENTARIO
+        for slot in categoria.slots
+    }
+    diferencas = comparar_comentarios(texto_antes, texto_depois)
+    if not diferencas:
+        return ["COMMENT: ordem canônica aplicada (categorias 01–08)"]
+    return [
+        f"COMMENT {diferenca.endereco} ({rotulos.get(diferenca.slot, diferenca.slot)}): "
+        f"{diferenca.antigo or '(vazio)'} -> {diferenca.novo or '(vazio)'}"
+        for diferenca in diferencas
+    ]
 
 
 def comentarios_sem_duplicata(comentarios: list[str], novo: str) -> list[str]:

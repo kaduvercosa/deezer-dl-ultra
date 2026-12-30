@@ -33,9 +33,9 @@ def test_blocos_tags_nome_uma_vez_dedup_local_catalogo():
             nomes={"01. Faixa.mp3": "Artista - Faixa", "02. Outra.mp3": "Artista - Outra"},
         )
     )
-    # Igual qobuz: [01/27] Artista - Título, sem [+] e sem caminho.
-    assert "[01/27] ✓ Artista - Faixa" in texto
-    assert "[02/27] ✓ Artista - Outra" in texto
+    # Igual qobuz: [01/27] Artista - Título, sem símbolo/[+]/caminho.
+    assert "[01/27] Artista - Faixa" in texto
+    assert "[02/27] Artista - Outra" in texto
     assert "[+]" not in texto
     assert "01. Faixa.mp3" not in texto
     assert "ÁLBUM" in texto

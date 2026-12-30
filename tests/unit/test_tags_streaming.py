@@ -1,0 +1,372 @@
+"""Tags streaming: cabeçalho, pergunta, bloco por arquivo, viva.
+
+Desenho aprovado (vídeo funcional): cabeçalho no início com
+respiro 1/1, pergunta tags/capas/ambos funcionando, bloco de cada
+arquivo concluído com flush mesmo em pipe, ``max_workers`` na
+ordem de conclusão serializada com índice real, linha viva só
+após 5 s sem bloco (etapa/provedor/tempo/teto) sumindo no bloco
+sem linha permanente, quiet/Atalho/JSON limpos, 40 colunas com
+guia, accent só no rótulo, resumo igual ao qobuz, sem símbolo/🅴
+extra e diff do COMMENT por slots.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import select
+import sys
+import threading
+import time
+
+import pytest
+
+from deezer_dl import cli
+from deezer_dl.tags.escrita import diffs_comentario_slots
+from deezer_dl.ui.apresentacao import apresentacao, configure
+from deezer_dl.ui.retroativos import bloco_arquivo_tags
+
+
+def _mp3(caminho, *, genero="Unknown Genre", deezer_id="1", explicito=False, titulo="Faixa"):
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
+    from mutagen.id3 import COMM, ID3, TALB, TCON, TIT2, TPE1, TPE2, TSOA, TSOT, TXXX
+
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=titulo))
+    tags.add(TPE1(encoding=3, text="Artista"))
+    tags.add(TPE2(encoding=3, text="Artista"))
+    tags.add(TALB(encoding=3, text="Álbum"))
+    tags.add(TSOT(encoding=3, text=titulo))
+    tags.add(TSOA(encoding=3, text="Álbum"))
+    tags.add(TCON(encoding=3, text=genero))
+    tags.add(COMM(encoding=3, lang="por", desc="", text="nota"))
+    tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=deezer_id))
+    if explicito:
+        tags.add(TXXX(encoding=3, desc="EXPLICIT", text="1"))
+    tags.save(str(caminho))
+
+
+def _cfg(tmp_path, monkeypatch):
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+
+
+def _catalogo_fake(monkeypatch, comportamento):
+    """Substitui a etapa de catálogo registrando concorrência."""
+
+    def fake(args, settings, pasta, arquivos, **kwargs):
+        caminho = arquivos[0]
+        comportamento(caminho)
+        detalhes = kwargs["detalhes"]
+        detalhes.setdefault("Artista — Álbum", []).append(
+            (os.path.basename(caminho), ["GENRE: Unknown Genre -> MPB"])
+        )
+        ao = kwargs.get("ao_processar")
+        if ao is not None and not kwargs.get("dry_run"):
+            ao(caminho)
+        return 1, [], {"Artista — Álbum": 1}
+
+    monkeypatch.setattr(cli, "_tags_catalogo_retroativas", fake)
+
+
+def test_cabecalho_antes_das_etapas_respiro_e_resumo_qobuz(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    eventos: list[str] = []
+    from deezer_dl.ui import retroativos as retro
+
+    emitir_original = retro.emitir
+
+    def emitir_registrado(*blocos, **kwargs):
+        texto = "\n".join(linha for bloco in blocos for linha in (bloco or []))
+        eventos.append(texto)
+        return emitir_original(*blocos, **kwargs)
+
+    monkeypatch.setattr(retro, "emitir", emitir_registrado)
+    _catalogo_fake(monkeypatch, lambda _c: eventos.append("ETAPA-CATALOGO"))
+    assert cli.main(["tags", str(raiz)]) == 0
+    saida = capsys.readouterr().out
+    # Cabeçalho primeiro, etapa depois, bloco depois, resumo por último.
+    assert "TAGS RETROATIVAS" in eventos[0]
+    assert eventos[1] == "ETAPA-CATALOGO"
+    assert "[01/01] Artista - Faixa" in eventos[2] or "[01/01] Artista - Faixa" in eventos[3]
+    assert "Resumo" in eventos[-1]
+    # Respiro exatamente 1/1: uma linha em branco antes do painel,
+    # entre painel/legenda e antes do bloco/resumo; nunca duas.
+    assert saida.startswith("\n╭─ TAGS RETROATIVAS")
+    assert "\n\n\n" not in saida
+    assert "\n\n Legenda das cores:" in saida
+    # Resumo igual ao qobuz.
+    for rotulo in ("Arquivos analisados", "Atualizados", "Já corretos", "Erros"):
+        assert rotulo in saida
+    assert "Correção de tags concluída." in saida
+    assert "[+]" not in saida and "✓" not in saida
+
+
+def test_pergunta_escolha_e_flags(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+
+    async def responder_dois(_prompt):
+        return "2"
+
+    monkeypatch.setattr(cli, "perguntar", responder_dois)
+    assert cli.main(["tags", str(raiz)]) == 0
+    saida = capsys.readouterr().out
+    assert "O que atualizar?" in saida
+    assert "1) tags e capas" in saida and "2) só tags" in saida and "3) só capas" in saida
+    assert "só tags (a capa não é pesquisada" in saida
+
+    # Unidade: escolhas 1/3/inválida e flags que não perguntam.
+    for resposta, esperado in (("1", (False, False)), ("3", (False, True)), ("x", (False, False))):
+        args = argparse.Namespace()
+
+        async def responder(_prompt, _r=resposta):
+            return _r
+
+        monkeypatch.setattr(cli, "perguntar", responder)
+        cli._escolher_modo_tags(args)  # fronteira: fora do laço roda e devolve
+        assert (getattr(args, "tags_only", False), getattr(args, "covers_only", False)) == esperado
+    capsys.readouterr()
+
+    async def nao_perguntar(_prompt):  # pragma: no cover - não pode chamar
+        raise AssertionError("flag manda: não pergunta")
+
+    monkeypatch.setattr(cli, "perguntar", nao_perguntar)
+    for flags in (
+        {"tags_only": True},
+        {"covers_only": True},
+        {"both": True},
+        {"offline": True},
+        {"json": True},
+        {"report": "-"},
+        {"dry_run": True},
+        {"force": True},
+        {"quiet": True},
+        {"atalho": True},
+    ):
+        cli._escolher_modo_tags(argparse.Namespace(**flags))
+
+
+def test_pergunta_ctrl_c_retorna_130(tmp_path, monkeypatch):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+
+    async def cancelar(_prompt):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "perguntar", cancelar)
+    assert cli.main(["tags", str(raiz)]) == 130
+
+
+def test_bloco_antes_do_ultimo_com_flush_em_pipe(tmp_path, monkeypatch):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Primeira")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Segunda")
+    _cfg(tmp_path, monkeypatch)
+    liberar = threading.Event()
+
+    def comportamento(caminho):
+        if caminho.endswith("b.mp3"):
+            liberar.wait(timeout=10)
+
+    _catalogo_fake(monkeypatch, comportamento)
+    leitura, escrita = os.pipe()
+    saida_pipe = os.fdopen(escrita, "w", encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", saida_pipe)
+    resultado: dict[str, int] = {}
+    fio = threading.Thread(
+        target=lambda: resultado.setdefault("codigo", cli.main(["tags", str(raiz), "--max-workers", "1"])),
+        daemon=True,
+    )
+    fio.start()
+    recebido = b""
+    limite = time.monotonic() + 10
+    try:
+        while b"[01/02]" not in recebido and time.monotonic() < limite:
+            prontos, _w, _x = select.select([leitura], [], [], 0.5)
+            if prontos:
+                recebido += os.read(leitura, 65536)
+        # Primeiro bloco já saiu (flush em pipe) com o segundo ainda
+        # preso na etapa: streaming de verdade, não lote no fim.
+        assert b"[01/02]" in recebido
+        assert fio.is_alive()
+    finally:
+        liberar.set()
+        fio.join(timeout=10)
+        saida_pipe.close()
+        os.close(leitura)
+    assert resultado["codigo"] == 0
+
+
+def test_max_workers_ordem_de_conclusao_e_zero(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    for i in range(4):
+        _mp3(raiz / f"{i}.mp3", deezer_id=str(i), titulo=f"Faixa {i}")
+    _cfg(tmp_path, monkeypatch)
+    trava = threading.Lock()
+    ativos = {"agora": 0, "maximo": 0}
+    atrasos = {"0.mp3": 0.35, "1.mp3": 0.05, "2.mp3": 0.05, "3.mp3": 0.05}
+
+    def comportamento(caminho):
+        with trava:
+            ativos["agora"] += 1
+            ativos["maximo"] = max(ativos["maximo"], ativos["agora"])
+        time.sleep(atrasos[os.path.basename(caminho)])
+        with trava:
+            ativos["agora"] -= 1
+
+    _catalogo_fake(monkeypatch, comportamento)
+    assert cli.main(["tags", str(raiz), "--max-workers", "2"]) == 0
+    saida = capsys.readouterr().out
+    assert ativos["maximo"] == 2  # max_workers real, sem estourar
+    indices = re.findall(r"\[(\d\d)/04\] Artista - Faixa", saida)
+    assert sorted(indices) == ["01", "02", "03", "04"]  # cada um uma vez
+    assert indices[-1] == "01"  # ordem de conclusão, índice real
+    assert indices != sorted(indices)
+
+    vazia = tmp_path / "vazia"
+    vazia.mkdir()
+    assert cli.main(["tags", str(vazia), "--offline"]) == 0
+    saida_zero = capsys.readouterr().out
+    assert "TAGS RETROATIVAS" in saida_zero
+    assert "[01/" not in saida_zero
+    assert "Arquivos analisados" in saida_zero
+
+
+def test_linha_viva_so_apos_5s_com_etapa_provedor_tempo_teto_e_limpeza(monkeypatch, capsys):
+    linha = cli._LinhaVivaEtapas(16, limiar_s=5.0)
+    linha.registrar(3, "Artista - Faixa", "Capa", provedor="Apple", teto=30.0, agora=100.0)
+    assert linha.texto(agora=104.9) == ""  # espera curta não polui
+    texto = linha.texto(agora=106.0)
+    assert "Capa: Apple · 6s de 30s" in texto
+    linha.limpar(3)  # bloco do arquivo concluído: viva some
+    assert linha.texto(agora=120.0) == ""
+
+    # Desenho transitório apaga tudo, sem linha permanente.
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **_k: True)
+    linha2 = cli._LinhaVivaEtapas(16, limiar_s=0.0)
+    linha2.registrar(1, "Faixa", "Tags", provedor="Deezer", agora=time.monotonic() - 10)
+    linha2.desenhar()
+    linha2.marcar_apagada()
+    cli._apagar_bloco_transitorio()
+    erro = capsys.readouterr().err
+    assert "Tags: Deezer" in erro
+    assert "\r\x1b[K" in erro  # limpeza, não permanente
+    assert cli._TRANSITORIA_LINHAS == 0
+
+
+def test_40_colunas_guia_e_accent_so_no_rotulo(monkeypatch):
+    texto = "[|] Capa: Apple Music · 6s de 30s · aguardando resposta do provedor"
+    linhas = cli._quebrar_viva(texto, 40)
+    assert all(cli._largura_texto(linha) <= 39 for linha in linhas)
+    assert any(linha.startswith("  │ ") for linha in linhas[1:])
+    junto = " ".join(linha.replace("│", " ") for linha in linhas)
+    for trecho in ("Capa:", "Apple", "6s de 30s"):
+        assert trecho in junto  # nada cortado na tela estreita
+
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    configure("red", cor=True)
+    ap = apresentacao("red", largura=40)
+    painel = "\n".join(ap.painel("TAGS RETROATIVAS", pares=[("Pasta", "Musica")]))
+    assert "\x1b[38;2;255;0;0mPasta:\x1b[0m Musica" in painel  # accent só no rótulo
+    linha = cli._LinhaVivaEtapas(16, accent_escape=ap.terminal.accent.escape, limiar_s=0.0)
+    linha.registrar(3, "Faixa", "Capa", provedor="Apple", teto=30.0, agora=100.0)
+    assert linha.texto(agora=106.0).startswith("\x1b[38;2;255;0;0m[|] Capa:\x1b[0m Apple")
+
+
+def test_quiet_atalho_json_limpos(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    assert cli.main(["--quiet", "tags", str(raiz), "--offline"]) == 0
+    assert capsys.readouterr().out == ""
+
+    assert cli.main(["tags", str(raiz), "--offline", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    assert dados["total_arquivos"] == 1 and dados["alterados"] == 0
+
+    monkeypatch.setenv("DEEZER_DL_ATALHO", "1")
+    assert cli.main(["tags", str(raiz), "--offline"]) == 0
+    saida_atalho = capsys.readouterr().out
+    assert saida_atalho.count("\n") == 1  # só o resumo total
+    assert saida_atalho.startswith("Tags: ")
+    assert "╭" not in saida_atalho and "\x1b[" not in saida_atalho
+
+
+def test_ctrl_c_no_pipeline_sem_resumo_falso(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    for i in range(3):
+        _mp3(raiz / f"{i}.mp3", deezer_id=str(i), titulo=f"Faixa {i}")
+    _cfg(tmp_path, monkeypatch)
+    processados: list[str] = []
+
+    def comportamento(caminho):
+        processados.append(os.path.basename(caminho))
+        if caminho.endswith("1.mp3"):
+            raise KeyboardInterrupt
+
+    _catalogo_fake(monkeypatch, comportamento)
+    assert cli.main(["tags", str(raiz), "--max-workers", "1"]) == 130
+    saida = capsys.readouterr().out
+    assert "[01/03]" in saida  # concluído antes da interrupção saiu
+    assert "Resumo" not in saida  # sem resumo falso
+    assert "2.mp3" not in processados  # pendente cancelado
+
+
+def test_sem_simbolo_nem_explicito_extra_e_comment_por_slots(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", explicito=True)
+    _cfg(tmp_path, monkeypatch)
+    assert cli.main(["tags", str(raiz), "--offline"]) == 0
+    saida = capsys.readouterr().out
+    assert "[01/01] Artista - Faixa" in saida
+    assert "🅴" not in saida and "✓" not in saida and "[+]" not in saida
+
+    diffs = diffs_comentario_slots(
+        "Fonte: Deezer\nCapa embutida: Deezer\nnota do usuario",
+        "Fonte: Deezer\nCapa embutida: Apple Music\nLetra: Deezer\nnota do usuario",
+    )
+    assert diffs == [
+        "COMMENT 06.1 (Capa embutida): Deezer -> Apple Music",
+        "COMMENT 07.1 (Letra): (vazio) -> Deezer",
+    ]
+    ap = apresentacao("", largura=72)
+    bloco = "\n".join(
+        bloco_arquivo_tags(ap, "Artista - Faixa", status="alterado", indice=3, total=16, diffs=diffs)
+    )
+    assert bloco.startswith("[03/16] Artista - Faixa")
+    assert bloco.count("~ COMMENT:") == 1  # slots agrupados num diff só
+    assert "06 CAPA" in bloco and "07 LETRA" in bloco
+    assert "-   Capa embutida" in bloco and "+   Capa embutida" in bloco
+    # Reordenação pura: uma linha, sem repetir o COMMENT inteiro.
+    assert diffs_comentario_slots("Capa: X\nFonte: Deezer", "Fonte: Deezer\nCapa: X") in (
+        [],
+        ["COMMENT: ordem canônica aplicada (categorias 01–08)"],
+    )
+
+
+@pytest.mark.parametrize("resposta", ["2", "3"])
+def test_escolha_muda_o_modo_de_verdade(resposta, monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+
+    async def responder(_prompt):
+        return resposta
+
+    monkeypatch.setattr(cli, "perguntar", responder)
+    args = argparse.Namespace()
+    cli._escolher_modo_tags(args)  # fronteira: fora do laço roda e devolve
+    if resposta == "2":
+        assert args.tags_only is True
+    else:
+        assert args.covers_only is True
