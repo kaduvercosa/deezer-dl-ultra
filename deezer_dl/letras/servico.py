@@ -3846,13 +3846,26 @@ def converter_letra_local(
                     # Mesmos textos: limpa o próprio atual,
                     # preservando tempos/offset dele (fonte TTML
                     # com tempos diferentes não sobrescreve).
+                    # Deslocado é no próprio destino: tradução
+                    # fora do tempo do verso dele (fonte com
+                    # tempos diferentes não é desalinhamento).
+                    pares_atual = [
+                        (linha.inicio_ms, _texto_visivel_linha(texto_par))
+                        for linha in (atual_estruturada.linhas if atual_estruturada else [])
+                        for texto_par in (linha.texto, linha.traducao)
+                        if texto_par
+                    ]
                     realinhar = (
                         force
                         and not somente_melhor
                         and melhor.bilingue
                         and atual_bilingue
-                        and [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais_ws if t]
-                        != [(ms, _texto_visivel_linha(t)) for ms, t in linhas_novas_ws if t]
+                        and pares_atual
+                        != [
+                            (ms, _texto_visivel_linha(t))
+                            for ms, t in linhas_atuais_ws
+                            if _texto_visivel_linha(t)
+                        ]
                     )
                     if realinhar:
                         # --force alinha tradução deslocada no

@@ -714,3 +714,28 @@ def test_force_word_sync_e_traducao_deslocada_alinha(tmp_path, monkeypatch):
     assert "[offset:+100]" in embutida
     assert "[00:01.000]Hello world" in embutida and "[00:01.000]Olá mundo" in embutida
     assert "<00:" not in embutida
+
+
+def test_force_sidecar_alinhado_nao_herda_tempos_embutida(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [
+                "[00:01.50]Hello world\n[00:01.50]Olá mundo\n[00:05.50]Goodbye world\n[00:05.50]Adeus mundo"
+            ],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    destino = tmp_path / "03. Música.lrc"
+    destino.write_text(
+        "[offset:+500]\n[00:01.00]<00:01.00>Hello world\n[00:01.00]Olá mundo\n"
+        "[00:05.00]Goodbye world\n[00:05.00]Adeus mundo",
+        encoding="utf-8",
+    )
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(lyrics_location="arquivo"), _faixa(), caminho, force=True)
+    texto = destino.read_text(encoding="utf-8")
+    assert "[offset:+500]" in texto and "[00:01.00]Hello world" in texto
+    assert "01.50" not in texto and "<00:" not in texto
