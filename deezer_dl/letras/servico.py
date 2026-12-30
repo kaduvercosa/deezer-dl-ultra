@@ -2095,7 +2095,7 @@ def buscar_e_gravar(
             caminho,
             engine=motor_atual,
             etapa=etapa,
-            tempo_maximo=max(0.0, prazo - time.monotonic()),
+            tempo_maximo=min(teto, max(0.0, prazo - time.monotonic())),
             exigir_sincronizada=exigir_sincronizada,
             prefetch=captura,
             cancelar=cancelar,
