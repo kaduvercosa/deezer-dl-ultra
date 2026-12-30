@@ -1862,22 +1862,31 @@ def ordem_emissao_album(
     parcial volta p/ relativo ao disco (disco ausente = 1).
     Devolve caminho -> (chave, rótulo, disco, número relativo).
     """
-    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
     dados: dict[str, str] = {}
     for caminho in catalogo:
         tags = tags_por_arquivo.get(caminho) or {}
         artista = _primeira(tags, "albumartist", "artist")
         album = _primeira(tags, "album")
-        rotulo = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
-        dados[caminho] = rotulo
-        identificador = _identificador_edicao(tags)
-        if identificador:
-            identificadores_pasta[(rotulo, _pasta_edicao(caminho))].add(identificador)
+        dados[caminho] = f"{artista or '(sem artista)'} — {album or '(sem álbum)'}"
     upcs_por_link: dict[tuple[str, str], set[str]] = defaultdict(set)
     for caminho in catalogo:
         upc_link, album_link = _identificadores_edicao(tags_por_arquivo.get(caminho) or {})
         if upc_link and album_link:
             upcs_por_link[(dados[caminho], album_link)].add(upc_link)
+    # Pasta enxerga identificador já reconciliado (link -> UPC):
+    # faixa sem identificador herda a edição inequívoca.
+    identificadores_pasta: dict[tuple[str, str], set[tuple[str, str]]] = defaultdict(set)
+    for caminho in catalogo:
+        tags = tags_por_arquivo.get(caminho) or {}
+        upc_c, album_c = _identificadores_edicao(tags)
+        if upc_c:
+            identificador: tuple[str, str] | None = ("upc", upc_c)
+        elif album_c and len(upcs_por_link.get((dados[caminho], album_c), set())) == 1:
+            identificador = ("upc", next(iter(upcs_por_link[(dados[caminho], album_c)])))
+        else:
+            identificador = _identificador_edicao(tags)
+        if identificador:
+            identificadores_pasta[(dados[caminho], _pasta_edicao(caminho))].add(identificador)
     grupos: dict[tuple[str, ...], list[str]] = defaultdict(list)
     for caminho in catalogo:
         rotulo = dados[caminho]
@@ -1916,7 +1925,10 @@ def ordem_emissao_album(
             disco_num = int(disco_txt) if disco_txt.isdecimal() else 1
             numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
             numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+            total_separado = _primeira(tags, "tracktotal").strip()
             total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+            if not total_local and total_separado.isdecimal():
+                total_local = int(total_separado)
             if total_local > por_disco.get(disco_num, 0):
                 numero -= offsets.get(disco_num, 0)
             saida[caminho] = ("\0".join(grupo), grupo[0], disco_num, numero)
@@ -2042,7 +2054,10 @@ def preparar_retag_agrupado(
             disco_num = int(disco) if disco.isdecimal() else 1
             numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
             numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
+            total_separado = _primeira(tags, "tracktotal").strip()
             total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
+            if not total_local and total_separado.isdecimal():
+                total_local = int(total_separado)
             if total_local > _por_disco.get(disco_num, 0):
                 numero -= _offsets.get(disco_num, 0)
             return (disco_num, numero, caminho)

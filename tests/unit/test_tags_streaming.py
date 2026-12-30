@@ -650,3 +650,27 @@ def test_edicoes_homonimas_nao_misturam_nem_dividem_painel(tmp_path, monkeypatch
     saida = capsys.readouterr().out
     posicoes = [saida.index(titulo) for titulo in ("original 1", "original 2", "remaster 1", "remaster 2")]
     assert posicoes == sorted(posicoes)
+
+
+def test_ordem_emissao_identificador_parcial_e_total_flac():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = ["/m/1.mp3", "/m/2.mp3", "/m/3.mp3"]
+    tags = {
+        "/m/1.mp3": {**base, "upc": ["123"], "comment": ["https://www.deezer.com/album/42"]},
+        "/m/2.mp3": dict(base),
+        "/m/3.mp3": {**base, "comment": ["https://www.deezer.com/album/42"]},
+    }
+    info = ordem_emissao_album(catalogo, tags)
+    assert len({info[c][0] for c in catalogo}) == 1
+    # Disco 2 misto: FLAC total separado x MP3 n/total, mesma escala.
+    catalogo2 = ["/m/a.flac", "/m/b.flac", "/m/c.flac", "/m/d.mp3"]
+    tags2 = {
+        "/m/a.flac": {**base, "discnumber": ["1"], "tracknumber": ["1"], "tracktotal": ["4"]},
+        "/m/b.flac": {**base, "discnumber": ["1"], "tracknumber": ["2"], "tracktotal": ["4"]},
+        "/m/c.flac": {**base, "discnumber": ["2"], "tracknumber": ["1"], "tracktotal": ["4"]},
+        "/m/d.mp3": {**base, "discnumber": ["2"], "tracknumber": ["2/4"]},
+    }
+    info2 = ordem_emissao_album(catalogo2, tags2)
+    assert info2["/m/c.flac"][3] < info2["/m/d.mp3"][3]
