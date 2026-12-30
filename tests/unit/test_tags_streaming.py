@@ -483,3 +483,54 @@ def test_simulacao_resumo_e_comando_para_aplicar(tmp_path, monkeypatch, capsys):
     assert "Resumo da simulação" in saida
     assert "Seriam atualizados" in saida
     assert "Simulação concluída" in saida
+
+
+def test_grupos_json_soma_faixas_do_album(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Uma")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Outra")
+    _cfg(tmp_path, monkeypatch)
+    _catalogo_fake(monkeypatch, lambda _c: None)
+    assert cli.main(["tags", str(raiz), "--tags-only", "--json"]) == 0
+    relatorio = json.loads(capsys.readouterr().out)
+    assert relatorio["grupos"] == {"Artista — Álbum": 2}
+
+
+def test_atalho_covers_only_conta_capas(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1")
+    _cfg(tmp_path, monkeypatch)
+
+    def capas_fake(args, settings, pasta, **kwargs):
+        caminho = kwargs["arquivos"][0]
+        kwargs["detalhes"].setdefault("Artista — Álbum", []).append(
+            (os.path.basename(caminho), ["COVER: deezer -> Apple Music"])
+        )
+        return 1, []
+
+    monkeypatch.setattr(cli, "_capas_retroativas", capas_fake)
+    monkeypatch.setenv("DEEZER_DL_ATALHO", "1")
+    assert cli.main(["tags", str(raiz), "--covers-only"]) == 0
+    saida = capsys.readouterr().out.strip()
+    assert saida.startswith("Tags:")
+    assert "1 capa(s) embutida(s)" in saida
+    assert "\n" not in saida
+
+
+def test_numeracao_continua_mp3_aparece_no_diff(tmp_path, monkeypatch, capsys):
+    from mutagen.id3 import ID3, TPOS, TRCK
+
+    raiz = tmp_path / "musica"
+    for nome, disco in (("a.mp3", "1/2"), ("b.mp3", "2/2")):
+        _mp3(raiz / nome, deezer_id=nome[0], titulo=nome)
+        tags = ID3(str(raiz / nome))
+        tags.add(TPOS(encoding=3, text=disco))
+        tags.add(TRCK(encoding=3, text="1/1"))
+        tags.save(str(raiz / nome))
+    _cfg(tmp_path, monkeypatch)
+    codigo = cli.main(
+        ["tags", str(raiz), "--offline", "--continuous-track-numbers", "--dry-run", "--tags-only"]
+    )
+    saida = capsys.readouterr().out
+    assert "TRACKNUMBER" in saida
+    assert codigo == 0

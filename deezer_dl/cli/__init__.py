@@ -13652,6 +13652,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                             for chave, valores in valores_mb.items()
                             if [v.strip() for v in tags_mb.get(chave.lower(), [])] != valores
                         ]
+                        mb_gravou = True
                         if diffs_mb:
                             grupo_mb = (
                                 " — ".join(x for x in (faixa_mb.artista, faixa_mb.album) if x)
@@ -13663,10 +13664,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                                 try:
                                     _tags_escrita.gravar_valores(caminho, valores_mb)
                                 except Exception as exc:
+                                    mb_gravou = False
                                     erros_local.append(f"{caminho}: MusicBrainz não gravou: {exc}")
                                     if progresso_mb is not None:
                                         progresso_mb.marcar_tentado(caminho)
-                        if not dry and progresso_mb is not None:
+                        if mb_gravou and not dry and progresso_mb is not None:
                             progresso_mb.marcar(caminho)
                             _renovar_tags(caminho)
                     elif not dry and progresso_mb is not None:
@@ -13759,7 +13761,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             erros_tags.extend(resultado["erros"])
             avisos_tags.extend(resultado["avisos"])
             for grupo_res, total_res in resultado["por_grupo"].items():
-                por_grupo[grupo_res] = max(por_grupo.get(grupo_res, 0), total_res)
+                # Soma entre arquivos (dentro do arquivo já é no
+                # máximo 1 por grupo): álbum com N faixas = N.
+                por_grupo[grupo_res] = por_grupo.get(grupo_res, 0) + total_res
             if resultado["alterado"]:
                 alterados += 1
             capas_gravadas += int(resultado["capas"])
@@ -13937,8 +13941,14 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             print(json.dumps(relatorio, ensure_ascii=False, indent=2), flush=True)
         elif atalho_tags:
             # Atalho limpo: só o resumo total, texto puro.
+            extras_atalho = ""
+            if capas_gravadas:
+                extras_atalho += f" · {capas_gravadas} capa(s) {'seriam embutidas' if dry else 'embutida(s)'}"
+            if alterados_rg:
+                extras_atalho += f" · {alterados_rg} ReplayGain"
             print(
                 f"Tags: {alterados} arquivo(s) {'seriam alterados' if dry else 'alterado(s)'}"
+                f"{extras_atalho}"
                 f" · {relatorio['sem_alteracao']} sem alteração"
                 f" · {len(erros_tags)} erro(s)",
                 flush=True,

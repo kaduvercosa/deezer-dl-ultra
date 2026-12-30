@@ -1595,6 +1595,8 @@ def _normalizar_arquivo(
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
             if str(audio_mp3.tags.get("TRCK", "")) != texto:
+                if diffs is not None:
+                    diffs.append(f"TRACKNUMBER: {audio_mp3.tags.get('TRCK', '') or '(vazio)'} -> {texto}")
                 audio_mp3.tags.delall("TRCK")
                 audio_mp3.tags.add(TRCK(encoding=3, text=texto))
                 mudou = True
@@ -1707,6 +1709,13 @@ def _normalizar_arquivo(
         if numero_continuo:
             par = [(numero_continuo, total_continuo or 0)]
             if list(tags_mp4.get("trkn", [])) != par:
+                if diffs is not None:
+                    antes_trkn = list(tags_mp4.get("trkn", []))
+                    texto_antes = f"{antes_trkn[0][0]}/{antes_trkn[0][1]}" if antes_trkn else "(vazio)"
+                    texto_depois = (
+                        f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
+                    )
+                    diffs.append(f"TRACKNUMBER: {texto_antes} -> {texto_depois}")
                 tags_mp4["trkn"] = par
                 mudou = True
         if mudou and not dry_run:
