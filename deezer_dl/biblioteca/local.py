@@ -1888,18 +1888,27 @@ def _numeros_relativos_disco(
             escala_global = True
         else:
             escala_global = None
+        evidencia_mista = (
+            escala_global is None
+            and bool(offset)
+            and any(
+                bruto[c][2] > len(lista)
+                and (
+                    bruto[c][1] > len(lista)
+                    or any(
+                        outro != c and bruto[outro][1] == bruto[c][1] and bruto[outro][2] <= len(lista)
+                        for outro in lista
+                    )
+                )
+                for c in lista
+            )
+        )
         for caminho in lista:
             _disco, numero, total = bruto[caminho]
             if escala_global is True:
                 numero -= offset
-            elif escala_global is None and offset:
-                duplicado_local = any(
-                    outro != caminho and bruto[outro][1] == numero and bruto[outro][2] <= len(lista)
-                    for outro in lista
-                )
-                if numero > len(lista) or (duplicado_local and total > len(lista)):
-                    if numero - offset >= 1:
-                        numero -= offset
+            elif evidencia_mista and total > len(lista) and numero - offset >= 1:
+                numero -= offset
             saida[caminho] = (disco, numero)
     return saida
 

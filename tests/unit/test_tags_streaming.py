@@ -706,3 +706,29 @@ def test_ordem_emissao_disco_longo_local_total_album():
         }
     info = ordem_emissao_album(catalogo, tags)
     assert [info[c][3] for c in catalogo] == [1, 2, 1, 2, 3, 4, 5]
+
+
+def test_ordem_emissao_misto_e_disco_incompleto():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    # Misto: 3/7,4/7,5/7 convertidas + 4,5 locais (disco 2 de 5).
+    catalogo = [f"/m/{i}.flac" for i in range(7)]
+    tags = {}
+    for i, caminho in enumerate(catalogo):
+        if i < 2:
+            tags[caminho] = {**base, "discnumber": ["1"], "tracknumber": [f"{i + 1}/7"]}
+        elif i < 5:
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [f"{i + 1}/7"]}
+        else:
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [str(i - 1)]}
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in catalogo[2:]] == [1, 2, 3, 4, 5]
+    # Disco incompleto local 1,3,4 sem total: ordem local fica.
+    catalogo2 = [f"/n/{i}.flac" for i in range(6)]
+    tags2 = {}
+    for i, caminho in enumerate(catalogo2):
+        disco, numero = (1, i + 1) if i < 3 else (2, (1, 3, 4)[i - 3])
+        tags2[caminho] = {**base, "discnumber": [str(disco)], "tracknumber": [str(numero)]}
+    info2 = ordem_emissao_album(catalogo2, tags2)
+    assert [info2[c][3] for c in catalogo2[3:]] == [1, 3, 4]
