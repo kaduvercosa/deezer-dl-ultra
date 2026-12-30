@@ -3174,6 +3174,7 @@ def _estruturada_local(
     *,
     idioma_original: str = "",
     idioma_traducao: str = "",
+    idioma_traducao_declarado: bool = False,
     tipo_traducao: str = "",
     traducao_completa: bool = True,
 ) -> Any:
@@ -3199,6 +3200,7 @@ def _parear_lrc_local(
     declarado_bilingue: bool = False,
     idioma_original: str = "",
     idioma_traducao: str = "",
+    idioma_traducao_declarado: bool = False,
     tipo_traducao: str = "",
     manter_word_sync: bool = False,
 ) -> Any:
@@ -3307,21 +3309,35 @@ def _parear_lrc_local(
                 if uteis[i][0] is not None and uteis[i][0] == uteis[i + 1][0]
             ]
             try:
-                from ultra_core.letras.mxm_traducao import detect_language
+                from ultra_core.letras.mxm_traducao import MIN_EVIDENCIA_IDIOMA, detect_language
 
-                idioma_corpus, _ev_corpus = detect_language(segundas_alinhadas)
-                # Idioma real do corpus vence a preferência: sidecar
-                # es sem origem não vira campo pt (devin PR #84).
-                if idioma_corpus and idioma_corpus != (idioma_original or ""):
+                idioma_corpus, ev_corpus = detect_language(segundas_alinhadas)
+                primeiras_alinhadas = [
+                    _texto_visivel_linha(uteis[i][1])
+                    for i in range(len(uteis) - 1)
+                    if uteis[i][0] is not None and uteis[i][0] == uteis[i + 1][0]
+                ]
+                idioma_primeiras, _ev_primeiras = detect_language(primeiras_alinhadas)
+                if not idioma_original and idioma_primeiras:
+                    idioma_original = idioma_primeiras
+                if idioma_traducao_declarado:
+                    # Tag gravada manda: palpite do detector não
+                    # substitui es+pt por en (devin PR #84).
+                    corpus_idioma_provado = True
+                elif idioma_corpus and (
+                    declarado_bilingue
+                    or (
+                        ev_corpus >= MIN_EVIDENCIA_IDIOMA
+                        and idioma_primeiras
+                        and idioma_primeiras != idioma_corpus
+                    )
+                ):
+                    # Idioma real do corpus vence a preferência:
+                    # sidecar es sem origem não vira campo pt; dueto
+                    # monolíngue (primeiras sem idioma ou mesmo
+                    # idioma) não habilita pareamento (devin PR #84).
                     idioma_traducao = idioma_corpus
                     corpus_idioma_provado = True
-                if not idioma_original:
-                    primeiras_alinhadas = [
-                        _texto_visivel_linha(uteis[i][1])
-                        for i in range(len(uteis) - 1)
-                        if uteis[i][0] is not None and uteis[i][0] == uteis[i + 1][0]
-                    ]
-                    idioma_original = detect_language(primeiras_alinhadas)[0] or ""
             except Exception:
                 corpus_idioma_provado = False
         pares_tempo: list[tuple[int | None, str, str | None]] = []
@@ -3416,7 +3432,7 @@ def _parear_lrc_local(
                     idioma_traducao=idioma_traducao,
                     tipo_traducao=tipo_traducao or "humana",
                 )
-            if maioria:
+            if maioria or total_pares >= 2:
                 # Pares sem prova (dueto?): ficam marcados
                 # incompletos p/ quem chama promover só se os
                 # originais casarem com uma saída monolíngue da
@@ -3539,6 +3555,40 @@ def converter_letra_local(
     ttml_embutido = (tags.get("lyrics_ttml") or [""])[0]
     sidecar_ttml = _ler_sidecar("ttml")
 
+    textos_mono: list[list[str]] = []
+    for texto_mono in (embutida, sidecar_lrc):
+        linhas_mono, _cab_mono = _linhas_lrc_local(texto_mono)
+        textos_mono.append([_texto_visivel_linha(t) for _ms, t in linhas_mono if t])
+
+    def _parear_com_promocao(
+        texto: str, campo: str = "", *, mono_outro: list[str] | None = None, **kwargs: Any
+    ) -> Any:
+        estruturada = _parear_lrc_local(texto, campo, **kwargs)
+        if (
+            estruturada is not None
+            and estruturada.tem_traducao
+            and not estruturada.bilingue
+            and not kwargs.get("declarado_bilingue")
+        ):
+            originais = [_texto_visivel_linha(linha.texto) for linha in estruturada.linhas if linha.texto]
+            originais_pares = [
+                _texto_visivel_linha(linha.texto)
+                for linha in estruturada.linhas
+                if linha.texto and linha.traducao
+            ]
+            mono_ref = [mono_outro] if mono_outro else textos_mono
+            if originais in mono_ref or (
+                originais_pares and any(all(texto in mono for texto in originais_pares) for mono in mono_ref)
+            ):
+                # Originais são os da saída monolíngue: segunda
+                # linha é tradução (não dueto); re-pareia declarado
+                # p/ alinhar deslocados e rotular o idioma real.
+                kwargs["declarado_bilingue"] = True
+                if estruturada.idioma_traducao:
+                    kwargs["idioma_traducao"] = estruturada.idioma_traducao
+                estruturada = _parear_lrc_local(texto, campo, **kwargs)
+        return estruturada
+
     fontes: list[tuple[int, Any, str]] = []  # (preferência, estruturada, descrição)
 
     def _registrar(preferencia: int, estruturada: Any, descricao: str) -> None:
@@ -3552,12 +3602,14 @@ def converter_letra_local(
     # for bilíngue (a ordenação abaixo põe bilíngue primeiro).
     _registrar(
         0,
-        _parear_lrc_local(
+        _parear_com_promocao(
             embutida,
             campo_separado,
+            mono_outro=textos_mono[1],
             declarado_bilingue=_declarado("lrc", "embutida"),
             idioma_original=idioma_original,
             idioma_traducao=idioma_campo or _idioma_local("lrc", "embutida"),
+            idioma_traducao_declarado=bool(idioma_campo or idioma_traducao_tag),
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3567,11 +3619,16 @@ def converter_letra_local(
     )
     _registrar(
         1,
-        _parear_lrc_local(
+        _parear_com_promocao(
             sidecar_lrc,
+            mono_outro=textos_mono[0],
             declarado_bilingue=_declarado("lrc", "arquivo"),
             idioma_original=idioma_original,
             idioma_traducao=_idioma_local("lrc", "arquivo"),
+            idioma_traducao_declarado=bool(
+                idioma_traducao_tag
+                and (nivel_origem_registrada(origem, "lrc", "arquivo") or (0, "", False))[2]
+            ),
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3600,10 +3657,6 @@ def converter_letra_local(
     # exatamente os de uma saída monolíngue da faixa (sidecar
     # bilíngue x embutida monolíngue): a segunda linha é tradução,
     # não dueto. Sem esse casamento, continua sem virar tradução.
-    textos_mono: list[list[str]] = []
-    for texto_mono in (embutida, sidecar_lrc):
-        linhas_mono, _cab_mono = _linhas_lrc_local(texto_mono)
-        textos_mono.append([_texto_visivel_linha(t) for _ms, t in linhas_mono if t])
     promovidas: list[tuple[int, Any, str]] = []
     for preferencia, estruturada, descricao in fontes:
         if estruturada.tem_traducao and not estruturada.bilingue:
@@ -3726,6 +3779,7 @@ def converter_letra_local(
                 declarado_bilingue=_declarado(formato, local),
                 idioma_original=idioma_original,
                 idioma_traducao=idioma_campo or _idioma_local(formato, local),
+                idioma_traducao_declarado=bool(idioma_campo or idioma_traducao_tag),
                 tipo_traducao=_tipo(formato),
                 manter_word_sync=settings.lyrics_word_sync,
             )

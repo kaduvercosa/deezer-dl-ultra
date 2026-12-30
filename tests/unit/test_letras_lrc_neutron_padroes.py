@@ -553,7 +553,10 @@ def test_idioma_embutida_nao_contamina_sidecar(tmp_path, monkeypatch):
 
 
 def test_sidecar_espanhol_sem_origem_nao_vira_portugues(tmp_path, monkeypatch):
-    caminho = _arquivo(tmp_path, letra=MONO)
+    caminho = _arquivo(
+        tmp_path,
+        letra="[00:01.00]Hello world\n[00:03.00]Goodbye cruel world, I am leaving this town forever\n[00:08.00]Final line here",
+    )
     sidecar = (
         "[00:01.00]Hello world\n"
         "[00:01.00]Yo no quiero estar aqui porque tu no estas conmigo\n"
@@ -568,3 +571,32 @@ def test_sidecar_espanhol_sem_origem_nao_vira_portugues(tmp_path, monkeypatch):
     assert resultado["success"], resultado
     assert resultado["language"].endswith("+es"), resultado
     assert "[00:03.000]Cuando el sol" in letra_embutida(caminho)
+
+
+def test_dueto_monolingue_nao_vira_traducao(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path, letra=MONO)
+    dueto = (
+        "[00:01.00]Run!\n[00:01.00]I know what you did last night\n"
+        "[00:03.00]Run!\n[00:04.00]You are never going to find me\n"
+        "[00:05.00]Run!\n[00:05.00]I will be waiting for you all tonight"
+    )
+    (tmp_path / "03. Música.lrc").write_text(dueto, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho)
+    assert letra_embutida(caminho) == MONO
+
+
+def test_idioma_declarado_es_pt_nao_vira_en(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    letra = "[00:01.00]La luz\n[00:01.00]A luz\n[00:03.00]La vida\n[00:03.00]A vida"
+    gravar_valores(
+        caminho,
+        {"LYRICS": [letra], "LYRICS_BILINGUAL": ["1"], "LYRICS_LANG": ["es+pt"]},
+    )
+    _sem_rede(monkeypatch)
+    settings = Settings(lyrics_location="ambos")
+    resultado = servico.completar_letra(settings, _faixa(), caminho)
+    assert resultado["success"], resultado
+    tags = _tags(caminho)
+    assert "lyrics-en" not in tags
+    assert "lyrics-pt" in tags
