@@ -404,20 +404,37 @@ def test_download_existente_converte_bilingue_local(tmp_path, monkeypatch):
 
 
 def test_misto_alinha_traducao_deslocada_sem_quebrar_parcial(tmp_path, monkeypatch):
-    # Devin PR #84: par alinhado + tradução deslocada 300ms alinha;
-    # (parcial espaçado continua solto, teste acima).
+    # Devin PR #84: par alinhado + tradução deslocada com idioma
+    # provado alinha; proximidade sozinha não prova tradução.
     caminho = _arquivo(tmp_path)
     misto = (
         "[00:01.00]Hello world\n[00:01.00]Ola mundo\n"
-        "[00:03.00]Goodbye world\n[00:03.30]Adeus mundo\n"
-        "[00:06.00]Final line here\n[00:06.00]Linha final aqui"
+        "[00:03.00]Goodbye cruel world, I am leaving this town forever\n"
+        "[00:03.30]Adeus mundo cruel, vou embora desta cidade para sempre\n"
+        "[00:08.00]Final line here\n[00:08.00]Linha final aqui"
     )
     gravar_valores(caminho, {"LYRICS": [misto], "LYRICS_BILINGUAL": ["1"]})
     _sem_rede(monkeypatch)
     resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
     assert resultado["success"], resultado
     embutida = letra_embutida(caminho)
-    assert "[00:03.000]Goodbye world\n[00:03.000]Adeus mundo" in embutida
+    assert "[00:03.000]Goodbye cruel" in embutida
+    assert "[00:03.000]Adeus mundo cruel" in embutida
+
+
+def test_versos_proximos_sem_traducao_mantem_tempos(tmp_path, monkeypatch):
+    # Devin PR #84: dois versos originais a 300ms entre pares
+    # alinhados não viram par falso pela proximidade.
+    caminho = _arquivo(tmp_path)
+    parcial = (
+        "[00:01.00]Hello world\n[00:01.00]Ola mundo\n"
+        "[00:02.00]Second line\n[00:02.30]Third line\n"
+        "[00:04.00]Goodbye world\n[00:04.00]Adeus mundo"
+    )
+    gravar_valores(caminho, {"LYRICS": [parcial], "LYRICS_BILINGUAL": ["1"]})
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert letra_embutida(caminho) == parcial
 
 
 def test_intercalada_com_campo_separado_alinha_no_force(tmp_path, monkeypatch):

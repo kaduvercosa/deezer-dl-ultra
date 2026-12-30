@@ -3297,6 +3297,22 @@ def _parear_lrc_local(
             and _texto_visivel_linha(uteis[i][1]) != _texto_visivel_linha(uteis[i + 1][1])
             for i in range(len(uteis) - 1)
         )
+        # Corpus dos pares já alinhados prova o idioma da tradução;
+        # linha candidata curta sozinha tem evidência fraca demais.
+        corpus_idioma_provado = False
+        if tem_par_mesmo_tempo and idioma_traducao:
+            segundas_alinhadas = [
+                _texto_visivel_linha(uteis[i + 1][1])
+                for i in range(len(uteis) - 1)
+                if uteis[i][0] is not None and uteis[i][0] == uteis[i + 1][0]
+            ]
+            try:
+                from ultra_core.letras.mxm_traducao import detect_language
+
+                idioma_corpus, _ev_corpus = detect_language(segundas_alinhadas)
+                corpus_idioma_provado = idioma_corpus == idioma_traducao.split("-")[0].lower()
+            except Exception:
+                corpus_idioma_provado = False
         pares_tempo: list[tuple[int | None, str, str | None]] = []
         indice = 0
         total_pares = 0
@@ -3313,19 +3329,13 @@ def _parear_lrc_local(
                     and (indice + 2 >= len(uteis) or (uteis[indice + 2][0] or 0) > ms_seguinte)
                 )
                 if alternado and tem_par_mesmo_tempo:
-                    # Misto: só pareia com evidência de que a segunda
-                    # linha é tradução -- proximidade forte (tradução
-                    # logo após o original, bem antes do próximo
-                    # verso) ou idioma alvo detectado nela e não no
-                    # original. Dois versos sem tradução (tempos
-                    # espaçados, mesmo idioma) ficam soltos.
-                    distancia = (ms_seguinte or 0) - (ms or 0)
-                    proximo_ms = uteis[indice + 2][0] if indice + 2 < len(uteis) else None
-                    proximidade = distancia <= 500 and (
-                        proximo_ms is None or proximo_ms - (ms_seguinte or 0) >= 2 * distancia + 500
-                    )
+                    # Misto: proximidade de tempo não prova tradução
+                    # (dois versos próximos sem tradução virariam par
+                    # falso, devin PR #84). Só pareia com idioma alvo
+                    # detectado na segunda linha e não no original;
+                    # inconclusivo mantém os tempos originais.
                     idioma_provado = False
-                    if not proximidade and idioma_traducao:
+                    if idioma_traducao:
                         try:
                             from ultra_core.letras.mxm_traducao import (
                                 MIN_EVIDENCIA_IDIOMA,
@@ -3339,12 +3349,15 @@ def _parear_lrc_local(
                             alvo_idioma = idioma_traducao.split("-")[0].lower()
                             idioma_provado = bool(
                                 idioma_segunda == alvo_idioma
-                                and evidencia >= MIN_EVIDENCIA_IDIOMA
+                                and (
+                                    evidencia >= MIN_EVIDENCIA_IDIOMA
+                                    or (corpus_idioma_provado and evidencia > 0)
+                                )
                                 and idioma_primeira != alvo_idioma
                             )
                         except Exception:
                             idioma_provado = False
-                    alternado = proximidade or idioma_provado
+                    alternado = idioma_provado
                 if (mesmo_tempo or alternado) and _texto_visivel_linha(texto) != _texto_visivel_linha(
                     texto_seguinte
                 ):
