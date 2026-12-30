@@ -600,3 +600,40 @@ def test_idioma_declarado_es_pt_nao_vira_en(tmp_path, monkeypatch):
     tags = _tags(caminho)
     assert "lyrics-en" not in tags
     assert "lyrics-pt" in tags
+
+
+def test_dueto_refrao_repetido_sem_outra_versao_nao_promove(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    dueto = (
+        "[00:01.00]Run!\n[00:01.00]I know what you did last night\n"
+        "[00:03.00]Run!\n[00:04.00]You are never going to find me\n"
+        "[00:05.00]Run!\n[00:05.00]I will be waiting for you all tonight"
+    )
+    (tmp_path / "03. Música.lrc").write_text(dueto, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho)
+    assert letra_embutida(caminho) == ""
+
+
+def test_campo_embutido_nao_sobrescreve_sidecar_outro_idioma(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [BILINGUE],
+            "LYRICS-PT": ["[00:01.00]Ola mundo\n[00:05.00]Adeus mundo"],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    sidecar_es = (
+        "[00:01.00]Hello world\n"
+        "[00:01.00]Yo no quiero estar aqui porque tu no estas conmigo\n"
+        "[00:05.00]Goodbye world\n"
+        "[00:05.00]Cuando el sol sale en la manana yo pienso en ti"
+    )
+    destino = tmp_path / "03. Música.lrc"
+    destino.write_text(sidecar_es, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(lyrics_location="ambos"), _faixa(), caminho)
+    assert destino.read_text(encoding="utf-8") == sidecar_es

@@ -3576,9 +3576,14 @@ def converter_letra_local(
                 for linha in estruturada.linhas
                 if linha.texto and linha.traducao
             ]
-            mono_ref = [mono_outro] if mono_outro else textos_mono
-            if originais in mono_ref or (
-                originais_pares and any(all(texto in mono for texto in originais_pares) for mono in mono_ref)
+            mono_ref = [mono_outro] if mono_outro else []
+
+            def _subsequencia(agulhas: list[str], palheiro: list[str]) -> bool:
+                resto = iter(palheiro)
+                return all(any(texto == candidato for candidato in resto) for texto in agulhas)
+
+            if mono_ref and (
+                originais in mono_ref or (originais_pares and _subsequencia(originais_pares, mono_ref[0]))
             ):
                 # Originais são os da saída monolíngue: segunda
                 # linha é tradução (não dueto); re-pareia declarado
@@ -3661,7 +3666,14 @@ def converter_letra_local(
     for preferencia, estruturada, descricao in fontes:
         if estruturada.tem_traducao and not estruturada.bilingue:
             originais = [_texto_visivel_linha(linha.texto) for linha in estruturada.linhas if linha.texto]
-            if originais in textos_mono:
+            mono_outro = (
+                textos_mono[0]
+                if descricao == "sidecar .lrc"
+                else textos_mono[1]
+                if descricao == "embutida"
+                else []
+            )
+            if mono_outro and originais == mono_outro:
                 import dataclasses
 
                 estruturada = dataclasses.replace(
@@ -3759,6 +3771,10 @@ def converter_letra_local(
                 # (antes da rede), monolíngue só completa derivado
                 # de saída presente na matriz; fonte fora da matriz
                 # monolíngue espera a candidata da rede primeiro.
+                if melhor.tem_traducao and not melhor.bilingue:
+                    # Pares sem prova (dueto?) não completam saída
+                    # ausente como se fossem tradução.
+                    continue
                 if somente_melhor and not melhor.bilingue:
                     # Antes da rede só bilíngue local completa/sobe:
                     # derivado monolíngue (ou plano) não preempta
@@ -3778,8 +3794,18 @@ def converter_letra_local(
                 "",
                 declarado_bilingue=_declarado(formato, local),
                 idioma_original=idioma_original,
-                idioma_traducao=idioma_campo or _idioma_local(formato, local),
-                idioma_traducao_declarado=bool(idioma_campo or idioma_traducao_tag),
+                idioma_traducao=(idioma_campo if local == "embutida" else "")
+                or _idioma_local(formato, local),
+                idioma_traducao_declarado=bool(
+                    (idioma_campo and local == "embutida")
+                    or (
+                        idioma_traducao_tag
+                        and (
+                            local == "embutida"
+                            or (nivel_origem_registrada(origem, formato, local) or (0, "", False))[2]
+                        )
+                    )
+                ),
                 tipo_traducao=_tipo(formato),
                 manter_word_sync=settings.lyrics_word_sync,
             )
