@@ -3485,10 +3485,18 @@ def converter_letra_local(
         return tipo_formato if tipo_formato in ("humana", "automatica", "automática") else ""
 
     alvo = idioma_alvo(settings) or idioma_traducao_tag
+
     # Pareamento da letra já gravada usa o idioma dela (LYRICS_LANG),
     # não a preferência de busca: en+es alinha mesmo com alvo pt
     # (devin PR #84). Busca nova continua na preferência.
-    alvo_local = idioma_traducao_tag or alvo
+    def _idioma_local(formato: str, local: str) -> str:
+        # Idioma gravado vale p/ a saída registrada bilíngue; fonte
+        # externa sem registro usa a preferência (devin PR #84).
+        nivel_combo = nivel_origem_registrada(origem, formato, local)
+        if idioma_traducao_tag and (local == "embutida" or (nivel_combo is not None and nivel_combo[2])):
+            return idioma_traducao_tag
+        return alvo
+
     campos_separados = {
         chave: valores[0]
         for chave, valores in tags.items()
@@ -3538,7 +3546,7 @@ def converter_letra_local(
             campo_separado,
             declarado_bilingue=_declarado("lrc", "embutida"),
             idioma_original=idioma_original,
-            idioma_traducao=idioma_campo or alvo_local,
+            idioma_traducao=idioma_campo or _idioma_local("lrc", "embutida"),
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3552,7 +3560,7 @@ def converter_letra_local(
             sidecar_lrc,
             declarado_bilingue=_declarado("lrc", "arquivo"),
             idioma_original=idioma_original,
-            idioma_traducao=alvo_local,
+            idioma_traducao=_idioma_local("lrc", "arquivo"),
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3706,7 +3714,7 @@ def converter_letra_local(
                 "",
                 declarado_bilingue=_declarado(formato, local),
                 idioma_original=idioma_original,
-                idioma_traducao=idioma_campo or alvo_local,
+                idioma_traducao=idioma_campo or _idioma_local(formato, local),
                 tipo_traducao=_tipo(formato),
                 manter_word_sync=settings.lyrics_word_sync,
             )

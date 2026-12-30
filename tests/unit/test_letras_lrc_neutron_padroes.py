@@ -533,3 +533,20 @@ def test_idioma_gravado_alinha_mesmo_com_preferencia_outra(tmp_path, monkeypatch
     resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
     assert resultado["success"], resultado
     assert "[00:03.000]Cuando el sol" in letra_embutida(caminho)
+
+
+def test_idioma_embutida_nao_contamina_sidecar(tmp_path, monkeypatch):
+    # Devin PR #84: tag en+es da embutida não rotula sidecar pt.
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": [MONO], "LYRICS_BILINGUAL": ["1"], "LYRICS_LANG": ["en+es"]},
+    )
+    (tmp_path / "03. Música.lrc").write_text(BILINGUE, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    settings = Settings(lyrics_format="ttml")
+    resultado = servico.completar_letra(settings, _faixa(), caminho)
+    assert resultado["success"], resultado
+    ttml = (_tags(caminho).get("lyrics_ttml") or [""])[0]
+    assert "Ola mundo" in ttml
+    assert 'xml:lang="pt-BR"' in ttml
