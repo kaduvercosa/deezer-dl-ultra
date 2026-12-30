@@ -132,6 +132,7 @@ def executar_canario(
         relatorio["formato_pedido_api"] = info_entrega.get("formato_pedido") or ""
         relatorio["formato_entregue_api"] = info_entrega.get("formato_entregue") or ""
         relatorio["faixa_substituta"] = bool(info_entrega.get("faixa_substituta"))
+        relatorio["token_alternativo"] = bool(info_entrega.get("token_alternativo"))
         relatorio["faixa_efetiva"] = info_entrega.get("faixa_efetiva") or faixa.id
         relatorio["tentativas_recusadas"] = info_entrega.get("tentativas_recusadas") or []
         # Dica do song.getData fresco (canário/debug): >0 coincidiu
@@ -225,6 +226,8 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         linhas.append(f"tentativas recusadas antes do fallback: {resumo}")
     if relatorio.get("faixa_substituta"):
         linhas.append(f"faixa substituta entregue pelo Deezer (efetiva {relatorio.get('faixa_efetiva')})")
+    elif relatorio.get("token_alternativo"):
+        linhas.append("token alternativo da mesma faixa (FALLBACK), sem troca de faixa")
     linhas.append(
         f"sondado do arquivo: {relatorio.get('sondado')} "
         f"(assinatura {relatorio.get('assinatura')}, {relatorio.get('bytes')} bytes)"

@@ -513,6 +513,17 @@ def _candidatos_faixa(track_data: dict[str, Any]) -> list[tuple[str, str, bool]]
     return candidatos
 
 
+def _ordem_tentativas(
+    formatos: list[tuple[str, str, str]],
+    candidatos: list[tuple[str, str, bool]],
+    qualidade: int,
+) -> list[tuple[tuple[str, str, str], tuple[str, str, bool]]]:
+    """Hi-Res prioriza formato; demais, a faixa pedida (comportamento atual)."""
+    if qualidade >= 3:
+        return [(formato, candidato) for formato in formatos for candidato in candidatos]
+    return [(formato, candidato) for candidato in candidatos for formato in formatos]
+
+
 def _extrair_url_midia(corpo: dict[str, Any], formato: str) -> tuple[str, list[tuple[str, str]]]:
     """URL só se o ``format`` devolvido for o pedido.
 
@@ -1423,31 +1434,31 @@ class ClienteGateway:
                 faixa_id=sng_id,
             )
 
-        # Formato por fora, faixa por dentro: FLAC_24 da substituta
-        # vence FLAC da principal (Dark Side/ASTROWORLD no teste real).
-        for formato_api, extensao, rotulo in formatos:
-            for id_faixa, track_token, substituta in candidatos_faixa:
-                url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar)
-                if url:
-                    fallback = track_data.get("FALLBACK")
-                    self._local_stream.resolucao = {
-                        "qualidade_pedida": qualidade,
-                        "formato_pedido": formatos[0][0],
-                        "formato_entregue": formato_api,
-                        "faixa_original": sng_id,
-                        "faixa_efetiva": id_faixa,
-                        "faixa_substituta": substituta,
-                        "allow_fallback": allow_fallback,
-                        # Só dica de canário/debug, nunca promessa/portão.
-                        "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
-                        "fallback_filesize_flac_24": (
-                            _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0
-                            if isinstance(fallback, dict)
-                            else 0
-                        ),
-                        "tentativas_recusadas": self.ultimas_tentativas_stream,
-                    }
-                    return url, formato_api, extensao, rotulo, id_faixa
+        # Qualidade 3: formato por fora (FLAC_24 da substituta vence
+        # FLAC da principal). Demais: faixa pedida primeiro, como antes.
+        for (formato_api, extensao, rotulo), (id_faixa, track_token, substituta) in _ordem_tentativas(
+            formatos, candidatos_faixa, qualidade
+        ):
+            url = self.get_track_url(track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar)
+            if url:
+                fallback = track_data.get("FALLBACK")
+                self._local_stream.resolucao = {
+                    "qualidade_pedida": qualidade,
+                    "formato_pedido": formatos[0][0],
+                    "formato_entregue": formato_api,
+                    "faixa_original": sng_id,
+                    "faixa_efetiva": id_faixa,
+                    "faixa_substituta": substituta and id_faixa != sng_id,
+                    "token_alternativo": substituta,
+                    "allow_fallback": allow_fallback,
+                    # Só dica de canário/debug, nunca promessa/portão.
+                    "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
+                    "fallback_filesize_flac_24": (
+                        _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0 if isinstance(fallback, dict) else 0
+                    ),
+                    "tentativas_recusadas": self.ultimas_tentativas_stream,
+                }
+                return url, formato_api, extensao, rotulo, id_faixa
 
         usuario = self._garantir_usuario()
         desejado = FORMATOS_POR_QUALIDADE[qualidade]
@@ -2247,33 +2258,35 @@ class ClienteGateway:
                 faixa_id=sng_id,
             )
 
-        # Formato por fora, faixa por dentro (idem sync).
-        for formato_api, extensao, rotulo in formatos:
-            for id_faixa, track_token, substituta in candidatos_faixa:
-                url = await self.get_track_url_async(
-                    track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar
+        # Ordem por qualidade (idem sync).
+        for (formato_api, extensao, rotulo), (id_faixa, track_token, substituta) in _ordem_tentativas(
+            formatos, candidatos_faixa, qualidade
+        ):
+            url = await self.get_track_url_async(
+                track_token, formato_api, faixa_id=id_faixa, cancelar=cancelar
+            )
+            if url:
+                fallback = track_data.get("FALLBACK")
+                _RESOLUCAO_STREAM_ASYNC.set(
+                    {
+                        "qualidade_pedida": qualidade,
+                        "formato_pedido": formatos[0][0],
+                        "formato_entregue": formato_api,
+                        "faixa_original": sng_id,
+                        "faixa_efetiva": id_faixa,
+                        "faixa_substituta": substituta and id_faixa != sng_id,
+                        "token_alternativo": substituta,
+                        "allow_fallback": allow_fallback,
+                        "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
+                        "fallback_filesize_flac_24": (
+                            _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0
+                            if isinstance(fallback, dict)
+                            else 0
+                        ),
+                        "tentativas_recusadas": await self.ultimas_tentativas_stream_async(),
+                    }
                 )
-                if url:
-                    fallback = track_data.get("FALLBACK")
-                    _RESOLUCAO_STREAM_ASYNC.set(
-                        {
-                            "qualidade_pedida": qualidade,
-                            "formato_pedido": formatos[0][0],
-                            "formato_entregue": formato_api,
-                            "faixa_original": sng_id,
-                            "faixa_efetiva": id_faixa,
-                            "faixa_substituta": substituta,
-                            "allow_fallback": allow_fallback,
-                            "filesize_flac_24": _inteiro(track_data.get("FILESIZE_FLAC_24")) or 0,
-                            "fallback_filesize_flac_24": (
-                                _inteiro(fallback.get("FILESIZE_FLAC_24")) or 0
-                                if isinstance(fallback, dict)
-                                else 0
-                            ),
-                            "tentativas_recusadas": await self.ultimas_tentativas_stream_async(),
-                        }
-                    )
-                    return url, formato_api, extensao, rotulo, id_faixa
+                return url, formato_api, extensao, rotulo, id_faixa
 
         usuario = await self._garantir_usuario_async()
         desejado = FORMATOS_POR_QUALIDADE[qualidade]

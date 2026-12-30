@@ -144,7 +144,9 @@ def test_flac24_substituta_mesmo_id_token_diferente():
     }
     _url, formato, _ext, _rotulo, efetiva = gw.resolve_stream_url(track, 3, allow_fallback=True)
     assert formato == "FLAC_24" and efetiva == "100"
-    assert gw.ultima_resolucao_stream["faixa_substituta"] is True
+    # Mesmo ID: token alternativo, não troca de faixa.
+    assert gw.ultima_resolucao_stream["faixa_substituta"] is False
+    assert gw.ultima_resolucao_stream["token_alternativo"] is True
     assert vistos == [("tt-main", "FLAC_24"), ("tt-sub", "FLAC_24")]
 
 
@@ -398,3 +400,40 @@ def test_canario_mostra_filesize_flac24_como_dica():
     linhas = "\n".join(canario.linhas_relatorio(relatorio))
     assert "formato API: pedido FLAC_24 · entregue FLAC_24" in linhas
     assert "FILESIZE_FLAC_24 (dica, não promessa): principal 89138144" in linhas
+
+
+def test_qualidade2_faixa_pedida_vence_substituta_superior() -> None:
+    """Fora do Hi-Res, ordem atual: principal esgota formatos antes da substituta."""
+    vistos: list[tuple[str, str]] = []
+
+    def respostas(formato, token):
+        if token == "tt-main" and formato == "MP3_320":
+            return _ok(formato)
+        if token == "tt-sub" and formato == "FLAC":
+            return _ok(formato)
+        return _erro()
+
+    gw = _gateway(respostas, vistos)
+    _url, formato, _ext, _rot, efetiva = gw.resolve_stream_url(TRACK, 2, allow_fallback=True)
+    assert (formato, efetiva) == ("MP3_320", "100")
+    assert vistos == [("tt-main", "FLAC"), ("tt-main", "MP3_320")]
+
+
+def test_canario_token_alternativo_mesmo_id_confirma_hires() -> None:
+    from deezer_dl.cli.canario import linhas_relatorio
+
+    relatorio = {
+        "faixa": "100",
+        "formato_tentado": "FLAC_24",
+        "formato_entregue": "FLAC",
+        "token_alternativo": True,
+        "faixa_substituta": False,
+        "sondado": "FLAC 24/96",
+        "assinatura": "fLaC",
+        "bytes": 10,
+        "hires_texto": "Hi-Res confirmado",
+    }
+    linhas = linhas_relatorio(relatorio)
+    assert any("token alternativo da mesma faixa" in linha for linha in linhas)
+    assert not any("faixa substituta" in linha for linha in linhas)
+    assert not any("fallback (não é a qualidade pedida)" in linha for linha in linhas)
