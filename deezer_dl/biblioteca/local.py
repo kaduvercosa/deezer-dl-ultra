@@ -1925,11 +1925,11 @@ def ordem_emissao_album(
             disco_num = int(disco_txt) if disco_txt.isdecimal() else 1
             numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
             numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
-            total_separado = _primeira(tags, "tracktotal").strip()
             total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            if not total_local and total_separado.isdecimal():
-                total_local = int(total_separado)
-            if total_local > por_disco.get(disco_num, 0):
+            # TRACKTOTAL separado é total do álbum mesmo com número
+            # local: não prova contínuo. Só n/total com relativo
+            # >= 1 volta p/ escala do disco.
+            if total_local > por_disco.get(disco_num, 0) and numero - offsets.get(disco_num, 0) >= 1:
                 numero -= offsets.get(disco_num, 0)
             saida[caminho] = ("\0".join(grupo), grupo[0], disco_num, numero)
     return saida
@@ -2054,11 +2054,8 @@ def preparar_retag_agrupado(
             disco_num = int(disco) if disco.isdecimal() else 1
             numero_txt, _, total_txt = _primeira(tags, "tracknumber").partition("/")
             numero = int(numero_txt.strip()) if numero_txt.strip().isdecimal() else 0
-            total_separado = _primeira(tags, "tracktotal").strip()
             total_local = int(total_txt.strip()) if total_txt.strip().isdecimal() else 0
-            if not total_local and total_separado.isdecimal():
-                total_local = int(total_separado)
-            if total_local > _por_disco.get(disco_num, 0):
+            if total_local > _por_disco.get(disco_num, 0) and numero - _offsets.get(disco_num, 0) >= 1:
                 numero -= _offsets.get(disco_num, 0)
             return (disco_num, numero, caminho)
 

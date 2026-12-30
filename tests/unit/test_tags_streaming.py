@@ -674,3 +674,18 @@ def test_ordem_emissao_identificador_parcial_e_total_flac():
     }
     info2 = ordem_emissao_album(catalogo2, tags2)
     assert info2["/m/c.flac"][3] < info2["/m/d.mp3"][3]
+
+
+def test_ordem_emissao_continuo_parcial_flac():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = ["/m/a.flac", "/m/b.flac", "/m/c.flac", "/m/d.flac"]
+    tags = {
+        "/m/a.flac": {**base, "discnumber": ["1"], "tracknumber": ["1/4"]},
+        "/m/b.flac": {**base, "discnumber": ["1"], "tracknumber": ["2/4"]},
+        "/m/c.flac": {**base, "discnumber": ["2"], "tracknumber": ["3/4"]},
+        "/m/d.flac": {**base, "discnumber": ["2"], "tracknumber": ["2"], "tracktotal": ["4"]},
+    }
+    info = ordem_emissao_album(catalogo, tags)
+    assert info["/m/c.flac"][3] < info["/m/d.flac"][3]
