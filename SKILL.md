@@ -544,25 +544,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   alimenta só os créditos; blacklist filtra o plano, não o
   Tracklist. Testes em `test_pipeline_rede_pos_adaptativo.py`,
   `test_download_travado.py`, `test_preparo_antes_do_audio.py`.
-- 2026-12-29: `tags` streaming (sem publicar): cabeçalho no
-  início (respiro 1/1), pergunta tags/capas/ambos na fronteira
-  async com await (antes corrotina sem await no corpo em fio:
-  escolha nunca acontecia), pipeline por arquivo
-  local->catálogo->MusicBrainz->capa->ReplayGain com
-  `max_workers` (teto 8) e bloco concluído com flush mesmo em
-  pipe, ordem de conclusão serializada, índice real `[03/16]`
-  sem símbolo/🅴, painel ÁLBUM uma vez por álbum alterado;
-  viva `_LinhaVivaEtapas` só após 5 s sem bloco
-  (etapa/provedor/tempo/teto, tick 0,5 s, guia 40 colunas,
-  accent só no rótulo), some no bloco sem permanente;
-  quiet/Atalho (só resumo total texto puro)/JSON/report sem
-  painel/bloco/viva; resumo igual qobuz (analisados/atualizados/
-  já corretos/pulados/capas/erros, `Resumo da simulação`);
-  COMMENT por slots (`diffs_comentario_slots`, só os que
-  mudaram, reordenação pura uma linha) no local e no catálogo;
-  caches de álbum/capa compartilhados entre chamadas de um
-  arquivo (`estado`), voto de gênero preparado uma vez
-  (`preparar/executar_retag_tarefa`). Ctrl+C cancela pendentes,
-  sem resumo falso, checkpoint do concluído fica. Testes em
-  `tests/unit/test_tags_streaming.py`. Aparelho pendente: Pull,
-  `tags` em pasta grande no a-Shell e conferir bloco a bloco.
+- 2026-12-29: auditoria semanal compartilhada (sem publicar):
+  chamador `auditoria-semanal.yml` (segunda 09:00 America/Recife
+  + manual) do reutilizável do ultra-core fixado por SHA do merge
+  `c6452b6`, foco principal em assincronicidade
+  (bloqueios/pools/tasks/to_thread), só Ruff seguro automático,
+  PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
+  merge automático; 14 workflows com modelo byte a byte.
