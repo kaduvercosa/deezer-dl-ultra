@@ -547,7 +547,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - 2026-12-29: auditoria semanal compartilhada (sem publicar):
   chamador `auditoria-semanal.yml` (segunda 09:00 America/Recife
   + manual) do reutilizável do ultra-core fixado por SHA do merge
-  `e24c310`, foco principal em assincronicidade
+  `c6452b6`, foco principal em assincronicidade
   (bloqueios/pools/tasks/to_thread), só Ruff seguro automático,
   PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
   merge automático; 14 workflows com modelo byte a byte.
