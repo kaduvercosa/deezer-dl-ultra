@@ -3286,10 +3286,11 @@ def _parear_lrc_local(
         return None  # campo não casa: ambíguo, não adivinhar
     # Sem campo separado: pares declarados ou provados por idioma.
     if sincronizada and len(uteis) >= 2:
-        # Par mesmo timestamp já prova o pareamento: verso solto
-        # entre pares é sem tradução, nunca vira par alternado com
-        # o seguinte (tradução parcial, devin PR #84). Alternado
-        # (tempos diferentes) só quando nenhum par mesmo tempo há.
+        # Par mesmo timestamp prova o pareamento daquele trecho:
+        # verso solto entre pares pode ser sem tradução (parcial)
+        # ou tradução com tempo deslocado (misto) -- decide trecho
+        # a trecho, com evidência, nunca no arquivo inteiro
+        # (devin PR #84).
         tem_par_mesmo_tempo = any(
             uteis[i][0] is not None
             and uteis[i][0] == uteis[i + 1][0]
@@ -3306,12 +3307,44 @@ def _parear_lrc_local(
                 mesmo_tempo = ms is not None and ms_seguinte == ms
                 alternado = (
                     declarado_bilingue
-                    and not tem_par_mesmo_tempo
                     and ms is not None
                     and ms_seguinte is not None
                     and ms < ms_seguinte
                     and (indice + 2 >= len(uteis) or (uteis[indice + 2][0] or 0) > ms_seguinte)
                 )
+                if alternado and tem_par_mesmo_tempo:
+                    # Misto: só pareia com evidência de que a segunda
+                    # linha é tradução -- proximidade forte (tradução
+                    # logo após o original, bem antes do próximo
+                    # verso) ou idioma alvo detectado nela e não no
+                    # original. Dois versos sem tradução (tempos
+                    # espaçados, mesmo idioma) ficam soltos.
+                    distancia = (ms_seguinte or 0) - (ms or 0)
+                    proximo_ms = uteis[indice + 2][0] if indice + 2 < len(uteis) else None
+                    proximidade = distancia <= 500 and (
+                        proximo_ms is None or proximo_ms - (ms_seguinte or 0) >= 2 * distancia + 500
+                    )
+                    idioma_provado = False
+                    if not proximidade and idioma_traducao:
+                        try:
+                            from ultra_core.letras.mxm_traducao import (
+                                MIN_EVIDENCIA_IDIOMA,
+                                detect_language,
+                            )
+
+                            idioma_segunda, evidencia = detect_language(
+                                [_texto_visivel_linha(texto_seguinte)]
+                            )
+                            idioma_primeira, _ev = detect_language([_texto_visivel_linha(texto)])
+                            alvo_idioma = idioma_traducao.split("-")[0].lower()
+                            idioma_provado = bool(
+                                idioma_segunda == alvo_idioma
+                                and evidencia >= MIN_EVIDENCIA_IDIOMA
+                                and idioma_primeira != alvo_idioma
+                            )
+                        except Exception:
+                            idioma_provado = False
+                    alternado = proximidade or idioma_provado
                 if (mesmo_tempo or alternado) and _texto_visivel_linha(texto) != _texto_visivel_linha(
                     texto_seguinte
                 ):

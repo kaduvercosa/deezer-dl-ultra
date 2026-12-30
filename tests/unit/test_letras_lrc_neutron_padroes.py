@@ -401,3 +401,87 @@ def test_download_existente_converte_bilingue_local(tmp_path, monkeypatch):
     )
     assert resultado is not None, motivo
     assert letra_embutida(caminho) == BILINGUE
+
+
+def test_misto_alinha_traducao_deslocada_sem_quebrar_parcial(tmp_path, monkeypatch):
+    # Devin PR #84: par alinhado + tradução deslocada 300ms alinha;
+    # (parcial espaçado continua solto, teste acima).
+    caminho = _arquivo(tmp_path)
+    misto = (
+        "[00:01.00]Hello world\n[00:01.00]Ola mundo\n"
+        "[00:03.00]Goodbye world\n[00:03.30]Adeus mundo\n"
+        "[00:06.00]Final line here\n[00:06.00]Linha final aqui"
+    )
+    gravar_valores(caminho, {"LYRICS": [misto], "LYRICS_BILINGUAL": ["1"]})
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"], resultado
+    embutida = letra_embutida(caminho)
+    assert "[00:03.000]Goodbye world\n[00:03.000]Adeus mundo" in embutida
+
+
+def test_intercalada_com_campo_separado_alinha_no_force(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    intercalada = "[00:01.00]Hello world\n[00:01.50]Ola mundo\n[00:05.00]Goodbye world\n[00:05.40]Adeus mundo"
+    gravar_valores(
+        caminho,
+        {"LYRICS": [intercalada], "LYRICS-PT": ["[00:01.50]Ola mundo\n[00:05.40]Adeus mundo"]},
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"], resultado
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_campo_separado_parcial_casa_por_tempo(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": [MONO], "LYRICS-PT": ["[00:01.20]Ola mundo"]},
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"], resultado
+    embutida = letra_embutida(caminho)
+    assert "[00:01.000]Ola mundo" in embutida
+    assert "Goodbye world" in embutida
+
+
+def test_candidata_word_sync_arquivo_limpa_sidecar(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    sidecar = tmp_path / "03. Música.lrc"
+    sidecar.write_text(WORD_SYNC, encoding="utf-8")
+    settings = Settings(lyrics_location="arquivo")
+    servico._remover_sincronia_palavra_entregue(settings, caminho)
+    assert "<00:" not in sidecar.read_text(encoding="utf-8")
+
+
+def test_intercalar_preserva_cabecalho(tmp_path):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": ["[ti:Musica]\n" + MONO],
+            "LYRICS-PT": ["[00:01.00]Ola mundo\n[00:05.00]Adeus mundo"],
+        },
+    )
+    assert servico.intercalar_traducao_no_campo_principal(caminho)
+    assert letra_embutida(caminho).startswith("[ti:Musica]")
+
+
+def test_converter_sem_arquivo_ou_desligada(tmp_path):
+    assert servico.converter_letra_local(Settings(), str(tmp_path / "nada.mp3"))["alterada"] is False
+    caminho = _arquivo(tmp_path, letra=MONO)
+    assert servico.converter_letra_local(Settings(lyrics=False), caminho)["alterada"] is False
+
+
+def test_dry_run_lyrics_anuncia_conversao_local(tmp_path):
+    import argparse
+
+    from deezer_dl import cli
+
+    caminho = _arquivo(tmp_path, letra=MONO)
+    (tmp_path / "03. Música.lrc").write_text(BILINGUE, encoding="utf-8")
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho, dry_run=True)
+    assert estado == "dry-run"
+    assert "letra local" in motivo
