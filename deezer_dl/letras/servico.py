@@ -3300,7 +3300,7 @@ def _parear_lrc_local(
         # Corpus dos pares já alinhados prova o idioma da tradução;
         # linha candidata curta sozinha tem evidência fraca demais.
         corpus_idioma_provado = False
-        if tem_par_mesmo_tempo and idioma_traducao:
+        if tem_par_mesmo_tempo:
             segundas_alinhadas = [
                 _texto_visivel_linha(uteis[i + 1][1])
                 for i in range(len(uteis) - 1)
@@ -3310,7 +3310,18 @@ def _parear_lrc_local(
                 from ultra_core.letras.mxm_traducao import detect_language
 
                 idioma_corpus, _ev_corpus = detect_language(segundas_alinhadas)
-                corpus_idioma_provado = idioma_corpus == idioma_traducao.split("-")[0].lower()
+                # Idioma real do corpus vence a preferência: sidecar
+                # es sem origem não vira campo pt (devin PR #84).
+                if idioma_corpus and idioma_corpus != (idioma_original or ""):
+                    idioma_traducao = idioma_corpus
+                    corpus_idioma_provado = True
+                if not idioma_original:
+                    primeiras_alinhadas = [
+                        _texto_visivel_linha(uteis[i][1])
+                        for i in range(len(uteis) - 1)
+                        if uteis[i][0] is not None and uteis[i][0] == uteis[i + 1][0]
+                    ]
+                    idioma_original = detect_language(primeiras_alinhadas)[0] or ""
             except Exception:
                 corpus_idioma_provado = False
         pares_tempo: list[tuple[int | None, str, str | None]] = []
@@ -3322,7 +3333,7 @@ def _parear_lrc_local(
                 ms_seguinte, texto_seguinte = uteis[indice + 1]
                 mesmo_tempo = ms is not None and ms_seguinte == ms
                 alternado = (
-                    declarado_bilingue
+                    (declarado_bilingue or corpus_idioma_provado)
                     and ms is not None
                     and ms_seguinte is not None
                     and ms < ms_seguinte
@@ -3802,8 +3813,8 @@ def converter_letra_local(
     if melhor.bilingue:
         original_idioma = melhor.idioma_original or idioma_original
         traducao_idioma = melhor.idioma_traducao or idioma_campo or alvo
-        if original_idioma and traducao_idioma:
-            idioma = f"{original_idioma}+{traducao_idioma}"
+        if traducao_idioma:
+            idioma = f"{original_idioma or 'unknown'}+{traducao_idioma}"
     return {
         "success": True,
         "alterada": True,

@@ -550,3 +550,21 @@ def test_idioma_embutida_nao_contamina_sidecar(tmp_path, monkeypatch):
     ttml = (_tags(caminho).get("lyrics_ttml") or [""])[0]
     assert "Ola mundo" in ttml
     assert 'xml:lang="pt-BR"' in ttml
+
+
+def test_sidecar_espanhol_sem_origem_nao_vira_portugues(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path, letra=MONO)
+    sidecar = (
+        "[00:01.00]Hello world\n"
+        "[00:01.00]Yo no quiero estar aqui porque tu no estas conmigo\n"
+        "[00:03.00]Goodbye cruel world, I am leaving this town forever\n"
+        "[00:03.30]Cuando el sol sale en la manana yo pienso en ti y en lo que fue\n"
+        "[00:08.00]Final line here\n"
+        "[00:08.00]Esta es la historia de un amor que no se puede olvidar"
+    )
+    (tmp_path / "03. Música.lrc").write_text(sidecar, encoding="utf-8")
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"], resultado
+    assert resultado["language"].endswith("+es"), resultado
+    assert "[00:03.000]Cuando el sol" in letra_embutida(caminho)
