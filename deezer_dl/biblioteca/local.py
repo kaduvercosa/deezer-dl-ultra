@@ -1888,6 +1888,60 @@ def _numeros_relativos_disco(
             escala_global = True
         else:
             escala_global = None
+        # Atribuição local/global que fecha 1..N do disco sem
+        # duplicata vence (preferindo local); sem fechamento,
+        # evidência mista só converte faixa global provada.
+        atribuicao: dict[str, int] | None = None
+        if escala_global is None and offset:
+            opcoes: dict[str, list[int]] = {}
+            for caminho in lista:
+                numero = bruto[caminho][1]
+                valores = [numero]
+                if numero - offset >= 1:
+                    valores.append(numero - offset)
+                opcoes[caminho] = [v for v in valores if 1 <= v <= len(lista)]
+            ordem_busca = sorted(lista, key=lambda c: len(opcoes[c]))
+            usados: set[int] = set()
+            atual: dict[str, int] = {}
+            melhor: list[tuple[int, dict[str, int]]] = []
+            nos = [0]
+
+            def _buscar(
+                indice: int,
+                _ordem: list[str] = ordem_busca,
+                _opcoes: dict[str, list[int]] = opcoes,
+                _usados: set[int] = usados,
+                _atual: dict[str, int] = atual,
+                _melhor: list[tuple[int, dict[str, int]]] = melhor,
+                _nos: list[int] = nos,
+                _bruto: dict[str, tuple[int, int, int]] = bruto,
+            ) -> None:
+                _nos[0] += 1
+                if _nos[0] > 20000:
+                    return
+                if indice == len(_ordem):
+                    globais = sum(
+                        (1 if _bruto[c][2] > len(_ordem) else 2)
+                        for c, v in _atual.items()
+                        if v != _bruto[c][1]
+                    )
+                    if not _melhor or globais < _melhor[0][0]:
+                        _melhor[:] = [(globais, dict(_atual))]
+                    return
+                caminho_busca = _ordem[indice]
+                for valor in _opcoes[caminho_busca]:
+                    if valor in _usados:
+                        continue
+                    _usados.add(valor)
+                    _atual[caminho_busca] = valor
+                    _buscar(indice + 1)
+                    _usados.discard(valor)
+                    del _atual[caminho_busca]
+
+            if all(opcoes[c] for c in lista):
+                _buscar(0)
+                if melhor:
+                    atribuicao = melhor[0][1]
         evidencia_mista = (
             escala_global is None
             and bool(offset)
@@ -1907,7 +1961,9 @@ def _numeros_relativos_disco(
             _disco, numero, total = bruto[caminho]
             if escala_global is True:
                 numero -= offset
-            elif evidencia_mista and total > len(lista) and numero - offset >= 1:
+            elif atribuicao is not None:
+                numero = atribuicao[caminho]
+            elif evidencia_mista and total > len(lista) and numero > len(lista):
                 numero -= offset
             saida[caminho] = (disco, numero)
     return saida

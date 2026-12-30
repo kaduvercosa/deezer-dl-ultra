@@ -732,3 +732,23 @@ def test_ordem_emissao_misto_e_disco_incompleto():
         tags2[caminho] = {**base, "discnumber": [str(disco)], "tracknumber": [str(numero)]}
     info2 = ordem_emissao_album(catalogo2, tags2)
     assert [info2[c][3] for c in catalogo2[3:]] == [1, 3, 4]
+
+
+def test_ordem_emissao_atribuicao_local_global():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+
+    def info_disc2(numeros):
+        catalogo = [f"/m/{i}.mp3" for i in range(2 + len(numeros))]
+        tags = {
+            catalogo[0]: {**base, "discnumber": ["1"], "tracknumber": ["1"]},
+            catalogo[1]: {**base, "discnumber": ["1"], "tracknumber": ["2"]},
+        }
+        for caminho, numero in zip(catalogo[2:], numeros, strict=True):
+            tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [numero]}
+        info = ordem_emissao_album(catalogo, tags)
+        return [info[c][3] for c in catalogo[2:]]
+
+    assert info_disc2(["1/7", "2/7", "3/7", "4/7", "7/7"]) == [1, 2, 3, 4, 5]
+    assert info_disc2(["1", "4", "3"]) == [1, 2, 3]
