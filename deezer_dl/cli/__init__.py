@@ -13374,8 +13374,10 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # Cabeçalho no início (respiro 1/1), pipeline por arquivo
         # (local -> catálogo -> MusicBrainz -> capa -> ReplayGain)
         # com ``max_workers`` reais e bloco de cada arquivo
-        # concluído emitido na hora, com flush mesmo em pipe, na
-        # ordem de conclusão serializada e índice real [03/16].
+        # concluído emitido com flush mesmo em pipe, agrupado por
+        # álbum (álbuns na ordem da varredura, faixas na ordem do
+        # álbum): concluído posterior bufferiza até o anterior
+        # sair; índice [03/16] é o da ordem de emissão.
         # Linha viva só após 5 s sem bloco (etapa/provedor/tempo/
         # teto), some no bloco e nunca vira linha permanente.
         # Quiet/Atalho/JSON/report não ganham painel/bloco/viva.
@@ -13494,6 +13496,62 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     catalogo=catalogo_tags,
                 ):
                     tarefas_voto[tarefa_voto[1]] = tarefa_voto
+
+        # Ordem de emissão por álbum: chave/rótulo/disco/faixa lidos
+        # uma vez, em pool com teto (sem bloquear o laço: este
+        # comando roda fora dele; a-Shell sem scandir/rmtree aqui).
+        def _chave_album_tags(caminho: str) -> tuple[str, str, int, int]:
+            from deezer_dl.biblioteca.local import _primeira
+            from deezer_dl.biblioteca.local import _tags as _tags_album
+
+            try:
+                tags_album = _tags_album(caminho)
+            except Exception:
+                tags_album = {}
+            artista_album = _primeira(tags_album, "albumartist", "artist")
+            album_album = _primeira(tags_album, "album")
+            pasta_album = os.path.dirname(os.path.abspath(caminho))
+
+            def _numero(valor: str) -> int:
+                try:
+                    return int(str(valor).split("/")[0].strip() or 0)
+                except ValueError:
+                    return 0
+
+            disco = _numero(_primeira(tags_album, "discnumber"))
+            faixa_num = _numero(_primeira(tags_album, "tracknumber"))
+            if album_album:
+                chave = f"{artista_album.casefold()}\0{album_album.casefold()}"
+                rotulo = " — ".join(x for x in (artista_album, album_album) if x)
+            else:
+                chave = f"pasta\0{pasta_album}"
+                rotulo = os.path.basename(pasta_album) or pasta_album
+            return chave, rotulo, disco, faixa_num
+
+        info_album_tags: dict[str, tuple[str, str, int, int]] = {}
+        if catalogo_tags:
+            from concurrent.futures import ThreadPoolExecutor as _PoolAlbum
+
+            with _PoolAlbum(
+                max_workers=min(trabalhadores_tags, len(catalogo_tags)),
+                thread_name_prefix="dzdl-tags-album",
+            ) as pool_album:
+                for caminho_album, info_album in zip(
+                    catalogo_tags, pool_album.map(_chave_album_tags, catalogo_tags), strict=True
+                ):
+                    info_album_tags[caminho_album] = info_album
+        primeira_aparicao: dict[str, int] = {}
+        for posicao_varredura, caminho_varredura in enumerate(catalogo_tags):
+            primeira_aparicao.setdefault(info_album_tags[caminho_varredura][0], posicao_varredura)
+        ordem_emissao_tags = sorted(
+            catalogo_tags,
+            key=lambda c: (
+                primeira_aparicao[info_album_tags[c][0]],
+                info_album_tags[c][2],
+                info_album_tags[c][3],
+                c,
+            ),
+        )
         # Ctrl+C real cancela a corrotina da fronteira, não este
         # fio: o evento compartilhado é quem para o lote (arquivo
         # novo não começa, etapa nova não começa, bloco/resumo não
@@ -13779,7 +13837,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         grupos_emitidos: set[str] = set()
 
         def _emitir_resultado_tags(resultado: dict[str, Any]) -> None:
-            """Merge serializado + bloco já, na ordem de conclusão."""
+            """Merge serializado + bloco já, na ordem do álbum."""
             if _cancelado():
                 return
             nonlocal alterados, capas_gravadas, alterados_rg
@@ -13817,12 +13875,17 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     for diff_res in diffs_res:
                         if diff_res not in diffs_bloco:
                             diffs_bloco.append(diff_res)
-            if diffs_bloco and grupo_bloco and grupo_bloco not in grupos_emitidos:
-                grupos_emitidos.add(grupo_bloco)
+            chave_grupo, rotulo_grupo = info_album_tags.get(caminho, ("", ""))[:2]
+            if chave_grupo and chave_grupo not in grupos_emitidos:
+                # Painel uma vez, no início do grupo do álbum.
+                grupos_emitidos.add(chave_grupo)
                 if mostrar_viva_tags:
                     linha_viva_tags.marcar_apagada()
                     _apagar_bloco_transitorio()
-                _retro.emitir(_retro.painel_album_tags(ap, grupo_bloco), sem_simbolo=True)
+                _retro.emitir(
+                    _retro.painel_album_tags(ap, grupo_bloco or rotulo_grupo),
+                    sem_simbolo=True,
+                )
             erros_bloco = [
                 str(erro_res).removeprefix(f"{caminho}: ").removeprefix(f"{os.path.basename(caminho)}: ")
                 for erro_res in resultado["erros"]
@@ -13876,25 +13939,31 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     thread_name_prefix="dzdl-tags",
                 )
                 futuros_tags = {
-                    pool_tags.submit(_processar_arquivo_tags_seguro, posicao, caminho): caminho
-                    for posicao, caminho in enumerate(catalogo_tags, 1)
+                    pool_tags.submit(_processar_arquivo_tags_seguro, posicao, caminho): posicao
+                    for posicao, caminho in enumerate(ordem_emissao_tags, 1)
                 }
-                interrupcao_worker: BaseException | None = None
+                # Paralelo continua; emissão é contígua na ordem do
+                # álbum (bufferiza concluído posterior). Ctrl+C:
+                # bloco já emitido fica, bufferizado não vira
+                # fantasma e nenhum resumo sai depois.
+                prontos_tags: dict[int, Any] = {}
+                proxima_emissao = 1
                 try:
                     for futuro_tags in as_completed(futuros_tags):
                         if _cancelado():
                             raise KeyboardInterrupt
-                        resultado_tags = futuro_tags.result()
-                        if isinstance(resultado_tags, BaseException):
-                            if interrupcao_worker is None:
-                                interrupcao_worker = resultado_tags
-                            continue
-                        if resultado_tags is not None:
-                            _emitir_resultado_tags(resultado_tags)
+                        prontos_tags[futuros_tags[futuro_tags]] = futuro_tags.result()
+                        while proxima_emissao in prontos_tags:
+                            if _cancelado():
+                                raise KeyboardInterrupt
+                            resultado_tags = prontos_tags.pop(proxima_emissao)
+                            proxima_emissao += 1
+                            if isinstance(resultado_tags, BaseException):
+                                raise resultado_tags
+                            if resultado_tags is not None:
+                                _emitir_resultado_tags(resultado_tags)
                     if _cancelado():
                         raise KeyboardInterrupt
-                    if interrupcao_worker is not None:
-                        raise interrupcao_worker
                 except BaseException:
                     # Ctrl+C/pipe fechado: pendentes cancelam, viva
                     # some, checkpoint do já concluído fica; nenhum
