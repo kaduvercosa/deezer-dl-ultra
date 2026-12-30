@@ -45,6 +45,35 @@ def test_emissor_buffer_ordenado_paralelo_etapas_completas():
     assert "…" in telas[0]
 
 
+def test_reiniciar_descarta_telas_antigas_antes_da_nova_sessao():
+    emissor = Emissor(intervalo=0.2)
+    plano_antigo = emissor.registrar_plano(1)
+    for indice in range(40):
+        emissor.etapa_item(plano_antigo, 1, 1, "Sessão antiga", f"Etapa {indice}")
+    emissor.etapa_item(plano_antigo, 1, 1, "Sessão antiga", "Pronta ✓", terminal=True)
+
+    prazo = time.monotonic() + 2
+    while not emissor.telas and time.monotonic() < prazo:
+        time.sleep(0.005)
+    assert emissor.telas
+    thread_antiga = emissor._thread
+    assert thread_antiga is not None
+
+    # Há dezenas de telas pendentes: o reset deve descartar a fila, não
+    # esperar o timeout de cinco segundos e deixar a thread antiga viva.
+    emissor.reiniciar()
+    assert not thread_antiga.is_alive()
+
+    plano_novo = emissor.registrar_plano(1)
+    emissor.etapa_item(plano_novo, 1, 1, "Sessão nova", "Download")
+    emissor.etapa_item(plano_novo, 1, 1, "Sessão nova", "Pronta ✓", terminal=True)
+    emissor.liberar_plano(plano_novo)
+    emissor.fechar()
+
+    assert len(emissor.telas) == 2
+    assert all("Sessão nova" in tela for tela in emissor.telas)
+
+
 def test_emissor_anel_so_fecha_apos_ultima_tela():
     vistos = []
     emissor = Emissor(intervalo=0, executar=lambda tela: vistos.append((tela, emissor._anel_feito)))

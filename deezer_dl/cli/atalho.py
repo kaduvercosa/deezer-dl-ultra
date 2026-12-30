@@ -625,13 +625,17 @@ class Emissor:
         self._executar_progress(["--done"])
 
     def reiniciar(self) -> None:
-        """Nova sessão/comando: zera buffer, anel e telas."""
+        """Descarta a sessão anterior e aguarda seu emissor encerrar."""
         with self._cond:
             thread = self._thread
             self._fechando = True
+            # Reiniciar não deve drenar a fila antiga. Se a thread
+            # continuar viva após o timeout do join, ela pode publicar
+            # telas antigas na sessão que acabou de começar.
+            self._planos.clear()
             self._cond.notify_all()
         if thread is not None:
-            thread.join(timeout=5)
+            thread.join()
         with self._cond:
             self._thread = None
             self._planos = []
