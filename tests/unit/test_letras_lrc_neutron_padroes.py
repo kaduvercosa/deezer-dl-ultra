@@ -693,3 +693,24 @@ def test_limpeza_word_sync_preserva_tempos_com_ttml_divergente(tmp_path, monkeyp
     embutida = letra_embutida(caminho)
     assert "[offset:+120]" in embutida and "[00:02.00]Hello world" in embutida
     assert "<00:" not in embutida
+
+
+def test_force_word_sync_e_traducao_deslocada_alinha(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [
+                "[offset:+100]\n[00:01.00]<00:01.00>Hello world\n[00:01.50]Olá mundo\n"
+                "[00:05.00]Goodbye world\n[00:05.40]Adeus mundo"
+            ],
+            "LYRICS_BILINGUAL": ["1"],
+            "LYRICS_LANG": ["en+pt"],
+        },
+    )
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    embutida = letra_embutida(caminho)
+    assert "[offset:+100]" in embutida
+    assert "[00:01.000]Hello world" in embutida and "[00:01.000]Olá mundo" in embutida
+    assert "<00:" not in embutida

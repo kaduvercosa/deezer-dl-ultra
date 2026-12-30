@@ -3846,7 +3846,23 @@ def converter_letra_local(
                     # Mesmos textos: limpa o próprio atual,
                     # preservando tempos/offset dele (fonte TTML
                     # com tempos diferentes não sobrescreve).
-                    limpo = _sem_sincronia_palavra(atual) if mesmos_textos else conteudo
+                    realinhar = (
+                        force
+                        and not somente_melhor
+                        and melhor.bilingue
+                        and atual_bilingue
+                        and [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais_ws if t]
+                        != [(ms, _texto_visivel_linha(t)) for ms, t in linhas_novas_ws if t]
+                    )
+                    if realinhar:
+                        # --force alinha tradução deslocada no
+                        # tempo do original, preservando offset.
+                        limpo = conteudo
+                        offset = next((linha for linha in _cab_ws if linha.startswith("[offset:")), "")
+                        if offset and "[offset:" not in limpo:
+                            limpo = offset + "\n" + limpo
+                    else:
+                        limpo = _sem_sincronia_palavra(atual) if mesmos_textos else conteudo
                     alteracoes.append((formato, local, limpo))
                     continue
             if melhor.bilingue and not atual_bilingue:
