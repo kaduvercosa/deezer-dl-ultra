@@ -1900,48 +1900,62 @@ def _numeros_relativos_disco(
                 if numero - offset >= 1:
                     valores.append(numero - offset)
                 opcoes[caminho] = [v for v in valores if 1 <= v <= len(lista)]
-            ordem_busca = sorted(lista, key=lambda c: len(opcoes[c]))
-            usados: set[int] = set()
-            atual: dict[str, int] = {}
-            melhor: list[tuple[int, dict[str, int]]] = []
-            nos = [0]
-
-            def _buscar(
-                indice: int,
-                _ordem: list[str] = ordem_busca,
-                _opcoes: dict[str, list[int]] = opcoes,
-                _usados: set[int] = usados,
-                _atual: dict[str, int] = atual,
-                _melhor: list[tuple[int, dict[str, int]]] = melhor,
-                _nos: list[int] = nos,
-                _bruto: dict[str, tuple[int, int, int]] = bruto,
-            ) -> None:
-                _nos[0] += 1
-                if _nos[0] > 20000:
-                    return
-                if indice == len(_ordem):
-                    globais = sum(
-                        (1 if _bruto[c][2] > len(_ordem) else 2)
-                        for c, v in _atual.items()
-                        if v != _bruto[c][1]
+            # Emparelhamento bipartido perfeito de custo mínimo
+            # (Hungarian O(n^3), sem corte dependente da ordem):
+            # custo 0 local, 1 global com total do álbum, 2 global
+            # sem total; posição fora das opções é proibida.
+            n_disco = len(lista)
+            infinito = 10**9
+            custo = [[infinito] * (n_disco + 1) for _ in range(n_disco + 1)]
+            for indice_faixa, caminho in enumerate(lista, 1):
+                numero = bruto[caminho][1]
+                for valor in opcoes[caminho]:
+                    custo[indice_faixa][valor] = (
+                        0 if valor == numero else 1 if bruto[caminho][2] > n_disco else 2
                     )
-                    if not _melhor or globais < _melhor[0][0]:
-                        _melhor[:] = [(globais, dict(_atual))]
-                    return
-                caminho_busca = _ordem[indice]
-                for valor in _opcoes[caminho_busca]:
-                    if valor in _usados:
-                        continue
-                    _usados.add(valor)
-                    _atual[caminho_busca] = valor
-                    _buscar(indice + 1)
-                    _usados.discard(valor)
-                    del _atual[caminho_busca]
-
-            if all(opcoes[c] for c in lista):
-                _buscar(0)
-                if melhor:
-                    atribuicao = melhor[0][1]
+            u = [0] * (n_disco + 1)
+            v = [0] * (n_disco + 1)
+            par_posicao = [0] * (n_disco + 1)
+            caminho_aug = [0] * (n_disco + 1)
+            for faixa_i in range(1, n_disco + 1):
+                par_posicao[0] = faixa_i
+                j0 = 0
+                minv = [infinito] * (n_disco + 1)
+                usado = [False] * (n_disco + 1)
+                while True:
+                    usado[j0] = True
+                    i0 = par_posicao[j0]
+                    delta = infinito
+                    j1 = 0
+                    for posicao_j in range(1, n_disco + 1):
+                        if usado[posicao_j]:
+                            continue
+                        atual_custo = custo[i0][posicao_j] - u[i0] - v[posicao_j]
+                        if atual_custo < minv[posicao_j]:
+                            minv[posicao_j] = atual_custo
+                            caminho_aug[posicao_j] = j0
+                        if minv[posicao_j] < delta:
+                            delta = minv[posicao_j]
+                            j1 = posicao_j
+                    for posicao_j in range(n_disco + 1):
+                        if usado[posicao_j]:
+                            u[par_posicao[posicao_j]] += delta
+                            v[posicao_j] -= delta
+                        else:
+                            minv[posicao_j] -= delta
+                    j0 = j1
+                    if par_posicao[j0] == 0:
+                        break
+                while True:
+                    j1 = caminho_aug[j0]
+                    par_posicao[j0] = par_posicao[j1]
+                    j0 = j1
+                    if j0 == 0:
+                        break
+            if all(par_posicao[pos] for pos in range(1, n_disco + 1)) and all(
+                custo[par_posicao[pos]][pos] < infinito for pos in range(1, n_disco + 1)
+            ):
+                atribuicao = {lista[par_posicao[pos] - 1]: pos for pos in range(1, n_disco + 1)}
         evidencia_mista = (
             escala_global is None
             and bool(offset)

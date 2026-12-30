@@ -752,3 +752,23 @@ def test_ordem_emissao_atribuicao_local_global():
 
     assert info_disc2(["1/7", "2/7", "3/7", "4/7", "7/7"]) == [1, 2, 3, 4, 5]
     assert info_disc2(["1", "4", "3"]) == [1, 2, 3]
+
+
+def test_ordem_emissao_disco_grande_misto():
+    from deezer_dl.biblioteca.local import ordem_emissao_album
+
+    base = {"albumartist": ["Artista"], "album": ["Álbum"]}
+    catalogo = [f"/m/{i}.mp3" for i in range(48)]
+    tags = {}
+    for i in range(16):
+        tags[catalogo[i]] = {**base, "discnumber": ["1"], "tracknumber": [str(i + 1)]}
+    resto = catalogo[16:]
+    for caminho, numero in zip(
+        resto,
+        [f"{n}/48" for n in range(17, 32)] + [str(n) for n in range(17, 32)] + ["16", "32"],
+        strict=True,
+    ):
+        tags[caminho] = {**base, "discnumber": ["2"], "tracknumber": [numero]}
+    info = ordem_emissao_album(catalogo, tags)
+    assert [info[c][3] for c in resto[:15]] == list(range(1, 16))
+    assert [info[c][3] for c in resto[15:30]] == list(range(17, 32))
