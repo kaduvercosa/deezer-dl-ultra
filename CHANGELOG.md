@@ -18,7 +18,9 @@
   candidata nova não serve, alinhando tempos diferentes do par;
   sidecar existente completa a saída conforme o destino, fora da
   escolha nada é apagado, vazio nunca apaga e só sincronizada
-  segue o padrão.
+  segue o padrão. Neutron só LRC linha por linha: marcas por
+  palavra/letra da candidata/existente saem na conversão/`--force`
+  (word-sync só com `lyrics_word_sync=true` explícito).
 
 - Hi-Res `FLAC_24` de verdade (sem lançamento): `quality = 3` pede
   `FLAC_24` primeiro com token fresco principal/substituta e formato

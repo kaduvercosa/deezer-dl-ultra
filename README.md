@@ -55,7 +55,9 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   saída ausente — `false` explícito no config aceita sem sincronia)
   dos provedores do
   núcleo (padrão `lyrics_format = lrc` + `lyrics_location =
-  embutida`, `lyrics_word_sync = false`, sem `.lrc` solto —
+  embutida`, `lyrics_word_sync = false` (Neutron só linha por
+  linha: marcas por palavra/letra saem na conversão/`--force`;
+  word-sync só explícito), sem `.lrc` solto —
   bilíngue intercalada original/tradução no mesmo timestamp,
   Neutron; TTML/arquivo/ambos explícitos preservados, formato e
   local independentes; existente monolíngue sobe p/ bilíngue da

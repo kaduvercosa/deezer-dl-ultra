@@ -22,6 +22,8 @@ from deezer_dl.letras import servico
 from deezer_dl.tags.escrita import gravar_valores
 from tests.unit.test_letras_so_sincronizadas_padrao import _arquivo, _faixa
 
+_BUSCAR_E_GRAVAR_REAL = servico.buscar_e_gravar
+
 MONO = "[00:01.00]Hello world\n[00:05.00]Goodbye world"
 BILINGUE = "[00:01.000]Hello world\n[00:01.000]Ola mundo\n[00:05.000]Goodbye world\n[00:05.000]Adeus mundo"
 TTML_BILINGUE = (
@@ -222,3 +224,79 @@ def test_fonte_sem_sincronia_nao_gera_saida_sob_padrao(tmp_path, monkeypatch):
     assert letra_embutida(caminho) == ""
     with open(sidecar, encoding="utf-8") as fh:
         assert fh.read() == "verso plano\noutro verso"
+
+
+WORD_SYNC = (
+    "[00:01.00]<00:01.00>Hel<00:01.20>lo <00:01.40>world\n"
+    "[00:01.00]<00:01.00>Ola <00:01.30>mundo\n"
+    "[00:05.00]<00:05.00>Good<00:05.20>bye <00:05.40>world\n"
+    "[00:05.00]<00:05.00>Adeus <00:05.30>mundo"
+)
+
+
+def test_force_remove_word_sync_existente_neutron_linha(tmp_path, monkeypatch):
+    # Neutron não funciona letra a letra/palavra: só LRC linha por
+    # linha, original/tradução no mesmo timestamp.
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": [WORD_SYNC], "LYRICS_BILINGUAL": ["1"], "LYRICS_LANG": ["en+pt"]},
+    )
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"] and resultado["alterada"]
+    assert letra_embutida(caminho) == BILINGUE
+    assert "<00:" not in letra_embutida(caminho)
+
+
+def test_conversao_sidecar_word_sync_vira_linha(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [MONO]})
+    sidecar = os.path.splitext(caminho)[0] + ".lrc"
+    with open(sidecar, "w", encoding="utf-8") as fh:
+        fh.write(WORD_SYNC)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho)
+    assert resultado["success"] and resultado["bilingual"]
+    assert letra_embutida(caminho) == BILINGUE
+
+
+def test_word_sync_explicito_preservado(tmp_path, monkeypatch):
+    _sem_rede(monkeypatch)
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": [WORD_SYNC], "LYRICS_BILINGUAL": ["1"], "LYRICS_LANG": ["en+pt"]},
+    )
+    settings = Settings(lyrics_word_sync=True)
+    resultado = servico.completar_letra(settings, _faixa(), caminho, force=True)
+    assert not resultado["alterada"]
+    assert letra_embutida(caminho) == WORD_SYNC
+
+
+def test_candidata_word_sync_entrega_linha_por_linha(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+
+    class Motor:
+        def fetch_and_inject(self, caminho_tmp, *args, **kwargs):
+            gravar_valores(caminho_tmp, {"LYRICS": [WORD_SYNC]})
+            return {
+                "success": True,
+                "source": "BiniLyrics",
+                "synchronized": True,
+                "bilingual": True,
+                "translation_kind": "humana",
+            }
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(servico, "criar_motor", lambda settings, cliente=None: (Motor(), None))
+    # conftest troca buscar_e_gravar por fake sem rede; religa o real.
+    monkeypatch.setattr(servico, "buscar_e_gravar", _BUSCAR_E_GRAVAR_REAL)
+    faixa = _faixa()
+    faixa.duracao_segundos = 180
+    resultado = servico.completar_letra(Settings(), faixa, caminho, force=True)
+    assert resultado["success"], resultado
+    # Marcas por palavra saem; tempos de linha da candidata ficam.
+    assert letra_embutida(caminho) == BILINGUE.replace(".000]", ".00]")

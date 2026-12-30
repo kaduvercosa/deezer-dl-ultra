@@ -39,8 +39,12 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
 - `lyrics_location`: `embutida` (padrão), `arquivo` ou `ambos`.
   No padrão não nasce `.lrc` solto (`save_lrc = false`; legado
   em `true` sem `lyrics_location` continua valendo `ambos`).
-- `lyrics_word_sync`: `false` por padrão; sincronização por
-  palavra quando a fonte oferece e você liga.
+- `lyrics_word_sync`: `false` por padrão. O Neutron só mostra
+  LRC linha por linha (não funciona letra a letra/palavra):
+  candidata ou existente com marcas por palavra/letra é entregue
+  linha por linha na conversão/`--force`, original e tradução no
+  mesmo timestamp. Sincronização por palavra só com escolha
+  explícita (`lyrics_word_sync = true`).
 - Bilíngue é intercalada no campo principal, original e tradução
   no mesmo timestamp (Neutron mostra uma abaixo da outra); campo
   separado `LYRICS-<LANG>` fica como extra. Existente monolíngue

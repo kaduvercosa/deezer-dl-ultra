@@ -2000,13 +2000,22 @@ def _buscar_e_gravar_uma_vez(
                 pass
     if not isinstance(resultado, dict):
         resultado = {"success": bool(resultado), "source": None}
+    if resultado.get("success") and not settings.lyrics_word_sync:
+        # Candidata com sincronia por palavra/letra: Neutron só
+        # LRC linha por linha -- marcas saem da saída LRC entregue
+        # (embutida/sidecar da matriz), tempos de linha ficam.
+        # Word-sync só com escolha explícita (lyrics_word_sync).
+        try:
+            _remover_sincronia_palavra_entregue(settings, caminho)
+        except Exception:
+            pass
     if (
         resultado.get("success")
         and settings.lyrics_format in ("lrc", "ambos")
         and settings.lyrics_location in ("embutida", "ambos")
     ):
         try:
-            if intercalar_traducao_no_campo_principal(caminho):
+            if intercalar_traducao_no_campo_principal(caminho, manter_word_sync=settings.lyrics_word_sync):
                 resultado["bilingual"] = True
         except Exception:
             pass
@@ -2129,7 +2138,30 @@ def buscar_e_gravar(
             motor_atual = None
 
 
-def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
+def _remover_sincronia_palavra_entregue(settings: Settings, caminho: str) -> None:
+    """Tira marcas por palavra/letra das saídas LRC da matriz."""
+    if settings.lyrics_format not in ("lrc", "ambos"):
+        return
+    if settings.lyrics_location in ("arquivo", "ambos"):
+        lado = os.path.splitext(caminho)[0] + ".lrc"
+        if os.path.isfile(lado):
+            with open(lado, encoding="utf-8", errors="replace") as fh:
+                atual = fh.read()
+            limpo = _sem_sincronia_palavra(atual)
+            if limpo != atual:
+                with open(lado, "w", encoding="utf-8") as fh:
+                    fh.write(limpo)
+    if settings.lyrics_location in ("embutida", "ambos"):
+        from deezer_dl.biblioteca.local import letra_embutida
+        from deezer_dl.tags.escrita import gravar_valores
+
+        atual = letra_embutida(caminho)
+        limpo = _sem_sincronia_palavra(atual)
+        if atual.strip() and limpo != atual:
+            gravar_valores(caminho, {"LYRICS": [limpo]})
+
+
+def intercalar_traducao_no_campo_principal(caminho: str, *, manter_word_sync: bool = False) -> bool:
     """Tradução no mesmo campo LYRICS, timestamps iguais (Neutron).
 
     Campo separado ``LYRICS-EN`` é ignorado pelo Neutron (só
@@ -2161,6 +2193,7 @@ def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
         declarado_bilingue=True,
         idioma_traducao=idioma_campo,
         tipo_traducao="humana",
+        manter_word_sync=manter_word_sync,
     )
     if estruturada is None or not estruturada.bilingue:
         return False
@@ -2171,7 +2204,7 @@ def intercalar_traducao_no_campo_principal(caminho: str) -> bool:
     linhas_novas, _cab = _linhas_lrc_local(texto_final)
     if [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] == [
         (ms, _texto_visivel_linha(t)) for ms, t in linhas_novas if t
-    ]:
+    ] and (manter_word_sync or _sem_sincronia_palavra(principal) == principal):
         return False
     if cabecalho:
         texto_final = "\n".join([*cabecalho, texto_final])
@@ -2927,6 +2960,9 @@ def gravar_letra_nativa(
             "descartada_sem_sincronia": True,
             "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
         }
+    if not settings.lyrics_word_sync:
+        # Neutron só linha por linha (ver _sem_sincronia_palavra).
+        texto = _sem_sincronia_palavra(texto)
     if sincronizada and not _letra_cabe_na_duracao(texto, _duracao_faixa(faixa, caminho)):
         return {
             "success": False,
@@ -3113,6 +3149,19 @@ def _linhas_lrc_local(texto: str) -> tuple[list[tuple[int | None, str]], list[st
     return [(None, plana) for plana in planas], cabecalho
 
 
+def _sem_sincronia_palavra(texto: str) -> str:
+    """Remove marcas por palavra/letra ``<mm:ss.xx>`` do LRC.
+
+    Neutron só mostra LRC linha por linha: sincronia por palavra
+    (ou por letra/sílaba, mesma marca) quebra a exibição. Sem
+    ``lyrics_word_sync`` explícito, a entrega é linha por linha;
+    os tempos de linha e o texto ficam, só as marcas saem.
+    """
+    import re
+
+    return re.sub(r"<\d+:\d{2}(?:\.\d{1,3})?>", "", texto or "")
+
+
 def _texto_visivel_linha(texto: str) -> str:
     """Texto da linha sem marcas de palavra ``<mm:ss.xx>``."""
     import re
@@ -3151,6 +3200,7 @@ def _parear_lrc_local(
     idioma_original: str = "",
     idioma_traducao: str = "",
     tipo_traducao: str = "",
+    manter_word_sync: bool = False,
 ) -> Any:
     """Estruturada de um LRC já gravado (+ campo separado, se houver).
 
@@ -3166,6 +3216,8 @@ def _parear_lrc_local(
     tradução. Sem prova, devolve a monolíngue como está.
     """
     linhas, _cabecalho = _linhas_lrc_local(principal)
+    if not manter_word_sync:
+        linhas = [(ms, _sem_sincronia_palavra(texto).strip()) for ms, texto in linhas]
     uteis = [(ms, texto) for ms, texto in linhas if texto]
     if not uteis:
         return None
@@ -3173,6 +3225,8 @@ def _parear_lrc_local(
     traducoes: list[tuple[int | None, str]] = []
     if traducao_separada.strip():
         separadas, _cab = _linhas_lrc_local(traducao_separada)
+        if not manter_word_sync:
+            separadas = [(ms, _sem_sincronia_palavra(texto).strip()) for ms, texto in separadas]
         traducoes = [(ms, texto) for ms, texto in separadas if texto]
     if traducoes:
         textos_traducao = [_texto_visivel_linha(texto) for _ms, texto in traducoes]
@@ -3411,6 +3465,7 @@ def converter_letra_local(
             idioma_original=idioma_original,
             idioma_traducao=idioma_campo or alvo,
             tipo_traducao=tipo,
+            manter_word_sync=settings.lyrics_word_sync,
         )
         if embutida.strip()
         else None,
@@ -3424,6 +3479,7 @@ def converter_letra_local(
             idioma_original=idioma_original,
             idioma_traducao=alvo,
             tipo_traducao=tipo,
+            manter_word_sync=settings.lyrics_word_sync,
         )
         if sidecar_lrc.strip()
         else None,
@@ -3556,8 +3612,24 @@ def converter_letra_local(
                 idioma_original=idioma_original,
                 idioma_traducao=idioma_campo or alvo,
                 tipo_traducao=tipo,
+                manter_word_sync=settings.lyrics_word_sync,
             )
             atual_bilingue = bool(atual_estruturada is not None and atual_estruturada.bilingue)
+            if not settings.lyrics_word_sync and _sem_sincronia_palavra(atual) != atual:
+                # Existente com sincronia por palavra/letra: Neutron
+                # só linha por linha -- conversão/--force entrega a
+                # mesma letra sem as marcas (tempos de linha e par
+                # original/tradução no mesmo timestamp ficam). Só
+                # quando o conteúdo é o mesmo (ou subida bilíngue):
+                # fonte local diferente não troca a saída à toa.
+                linhas_atuais_ws, _cab_ws = _linhas_lrc_local(atual)
+                linhas_novas_ws, _cab2_ws = _linhas_lrc_local(conteudo)
+                mesmos_textos = [_texto_visivel_linha(t) for _ms, t in linhas_atuais_ws if t] == [
+                    _texto_visivel_linha(t) for _ms, t in linhas_novas_ws if t
+                ]
+                if mesmos_textos or (melhor.bilingue and not atual_bilingue):
+                    alteracoes.append((formato, local, conteudo))
+                    continue
             if melhor.bilingue and not atual_bilingue:
                 # Monolíngue presente sobe p/ bilíngue local, sem
                 # rebaixar. Já intercalada com os mesmos textos e
@@ -3741,9 +3813,7 @@ def completar_letra(
             if not alvos:
                 if etapa is not None:
                     fonte = conversao_previa.get("source") or "provedor"
-                    sincronia = (
-                        "sincronizada" if conversao_previa.get("synchronized") else "sem-sync"
-                    )
+                    sincronia = "sincronizada" if conversao_previa.get("synchronized") else "sem-sync"
                     traducao = "|traducao" if conversao_previa.get("bilingual") else ""
                     etapa(f"letra: {fonte}|{sincronia}{traducao}")
                 return {
