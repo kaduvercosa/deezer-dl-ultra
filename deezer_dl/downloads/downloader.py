@@ -1819,8 +1819,9 @@ def _aviso_entrega(
     aviso = aviso_fallback(settings.quality, qualidade_real, codec, motivo=motivo)
     if aviso:
         avisos.append(aviso)
-    elif motivo and info.get("formato_entregue") not in (None, "", info.get("formato_pedido")):
-        avisos.append(f"fallback de formato registrado: {motivo}")
+    # Sem aviso = posto entregue atende o pedido. FLAC_24 recusado
+    # com FLAC sondado 24-bit (caso Takkra/Roni) é Hi-Res entregue,
+    # não fallback: nenhum aviso espúrio pelo nome do formato.
     if info.get("faixa_substituta"):
         avisos.append(
             "faixa substituta entregue pelo Deezer "

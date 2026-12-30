@@ -45,7 +45,9 @@ def _handler_gateway(request: httpx.Request) -> httpx.Response:
     if request.url.host == "media.deezer.com":
         return httpx.Response(
             200,
-            json={"data": [{"media": [{"sources": [{"url": "https://cdn.example/x.flac"}]}]}]},
+            json={
+                "data": [{"media": [{"format": "FLAC", "sources": [{"url": "https://cdn.example/x.flac"}]}]}]
+            },
         )
     if request.url.host == "auth.deezer.com":
         return httpx.Response(200, json={"jwt": "jwt-teste"})

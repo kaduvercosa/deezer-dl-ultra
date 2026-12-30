@@ -68,9 +68,10 @@ def _estado(hires=None):
     }
 
 
-def test_teto_3_pede_flac_conhecido_sem_inventar_formato():
-    assert QUALITY_MAP[3] == "FLAC"
+def test_teto_3_pede_flac_24():
+    assert QUALITY_MAP[3] == "FLAC_24"
     assert QUALITY_BY_NAME["FLAC"] == 2
+    assert QUALITY_BY_NAME["FLAC_24"] == 3
     Settings(directory="/tmp/dl", quality=3).validate()
     with pytest.raises(ConfigError):
         Settings(directory="/tmp/dl", quality=4).validate()
@@ -124,6 +125,7 @@ def test_posto_fallback_e_etiqueta():
     assert posto_qualidade("FLAC 16bit/44,1kHz", "FLAC") == 2
     assert aviso_fallback(3, "FLAC 24bit/192kHz", "FLAC") == ""
     aviso = aviso_fallback(3, "FLAC 16bit/44,1kHz", "FLAC")
+    assert "24b -> 16b" in aviso
     assert "teto 24/192" in aviso
     assert "entregue FLAC 16bit/44,1kHz" in aviso
     assert etiqueta_pasta_de_rotulo("FLAC 24bit/192kHz") == "FLAC 24/192"
@@ -165,7 +167,7 @@ def test_canario_hires_confirmado_headers_sem_segredo():
     assert relatorio["acima_de_cd"] is True
     assert relatorio["bits"] == 24
     assert relatorio["taxa_hz"] == 192000
-    assert relatorio["formato_api_conhecido"] == "FLAC"
+    assert relatorio["formato_api_conhecido"] == "FLAC_24"
     linhas = "\n".join(canario.linhas_relatorio(relatorio))
     assert "veredito Hi-Res" in linhas
     assert "can_stream_hires=None" in linhas

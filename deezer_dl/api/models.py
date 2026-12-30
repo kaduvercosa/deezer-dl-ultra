@@ -55,6 +55,10 @@ class Faixa:
     md5_origin: str = ""
     media_version: str = ""
     filesize_flac: int = 0
+    # Só dica de canário/debug: >0 coincidiu com liberação no teste
+    # real, mas =0 não prova ausência de Hi-Res (pode vir via FLAC).
+    filesize_flac_24: int = 0
+    fallback_filesize_flac_24: int = 0
     filesize_mp3_320: int = 0
     filesize_mp3_128: int = 0
     gain: float | None = None

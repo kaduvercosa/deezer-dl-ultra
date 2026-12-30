@@ -243,7 +243,15 @@ def test_gateway_resolve_stream_fallback_e_track_fallback():
         if tt == "tt-fallback" and fmt == "MP3_320":
             return httpx.Response(
                 200,
-                json={"data": [{"media": [{"sources": [{"url": "https://cdn.dzcdn.net/mobile/1/ok"}]}]}]},
+                json={
+                    "data": [
+                        {
+                            "media": [
+                                {"format": fmt, "sources": [{"url": "https://cdn.dzcdn.net/mobile/1/ok"}]}
+                            ]
+                        }
+                    ]
+                },
             )
         return httpx.Response(200, json={"data": [{"errors": [{"code": 2002}]}]})
 
@@ -305,7 +313,10 @@ def test_download_completo_arl_descriptografa_e_ajusta_extensao(tmp_path):
                         "data": [
                             {
                                 "media": [
-                                    {"sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/abc"}]}
+                                    {
+                                        "format": fmt,
+                                        "sources": [{"url": "https://e-cdns-proxy-a.dzcdn.net/mobile/1/abc"}],
+                                    }
                                 ]
                             }
                         ]

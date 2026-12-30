@@ -37,8 +37,8 @@ def _estado(hq, lossless, country="BR", hires=None):
 
 
 def test_maior_formato_so_com_prova():
-    # Lossless provado tenta o teto Hi-Res sobre o mesmo FLAC
-    # conhecido; Hi-Res negado por prova limita ao FLAC comum.
+    # Lossless provado tenta FLAC_24; Hi-Res negado por prova
+    # limita ao FLAC comum.
     assert canario.maior_formato_provado(_estado(True, True))[0] == 3
     assert canario.maior_formato_provado(_estado(True, True, hires=False)) == (2, "FLAC")
     assert canario.maior_formato_provado(_estado(True, True, hires=True))[0] == 3

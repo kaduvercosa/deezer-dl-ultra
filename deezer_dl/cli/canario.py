@@ -1,9 +1,9 @@
 """Canário opt-in de qualidade do ``doctor`` (conta real, local).
 
 Tenta só o maior formato que o entitlement **provado** libera:
-lossless provado pede o teto Hi-Res (``quality=3``) sobre o mesmo
-formato conhecido ``FLAC`` da API -- sem inventar formato/campo --
-para o veredito sair do arquivo sondado (acima ou não de
+lossless provado pede o teto Hi-Res (``quality=3`` = ``FLAC_24``
+primeiro, com fallback avisado) para o veredito sair do arquivo
+sondado (acima ou não de
 16-bit/44,1 kHz); Hi-Res provado ``False`` limita ao FLAC comum.
 HQ -> MP3 320, padrão provado -> MP3 128 sem tentar maior,
 desconhecido -> não baixa nada. Saída sanitizada: nenhum
@@ -31,7 +31,7 @@ _FORMATOS = {
     0: "MP3 128 kbps",
     1: "MP3 320 kbps",
     2: "FLAC",
-    3: "FLAC (teto Hi-Res 24bit/192kHz; formato API conhecido: FLAC)",
+    3: "FLAC_24 (teto Hi-Res 24bit/192kHz; fallback FLAC/MP3 avisado)",
 }
 
 
@@ -39,7 +39,7 @@ def maior_formato_provado(estado: dict[str, object]) -> tuple[int, str] | None:
     """Maior formato que o entitlement provado libera, ou ``None``."""
     if estado.get("can_stream_lossless") is True:
         # Hi-Res negado por prova limita ao FLAC; provado ou não
-        # confirmado tenta o teto sobre o mesmo FLAC conhecido.
+        # confirmado tenta FLAC_24 com fallback avisado.
         if estado.get("can_stream_hires") is False:
             return 2, _FORMATOS[2]
         return 3, _FORMATOS[3]
@@ -124,15 +124,24 @@ def executar_canario(
         relatorio["motivo"] = str(exc)
         return relatorio
     relatorio["formato_entregue"] = rotulo_entregue
-    relatorio["formato_api_conhecido"] = "FLAC" if qualidade >= 2 else rotulo_entregue
+    relatorio["filesize_flac_24"] = int(getattr(faixa, "filesize_flac_24", 0) or 0)
+    relatorio["fallback_filesize_flac_24"] = int(getattr(faixa, "fallback_filesize_flac_24", 0) or 0)
     entregas = getattr(cliente, "ultimas_entregas_stream", None)
     info_entrega = entregas.get(faixa.id, {}) if isinstance(entregas, dict) else {}
     if isinstance(info_entrega, dict) and info_entrega:
         relatorio["formato_pedido_api"] = info_entrega.get("formato_pedido") or ""
         relatorio["formato_entregue_api"] = info_entrega.get("formato_entregue") or ""
         relatorio["faixa_substituta"] = bool(info_entrega.get("faixa_substituta"))
+        relatorio["token_alternativo"] = bool(info_entrega.get("token_alternativo"))
         relatorio["faixa_efetiva"] = info_entrega.get("faixa_efetiva") or faixa.id
         relatorio["tentativas_recusadas"] = info_entrega.get("tentativas_recusadas") or []
+        # Dica do song.getData fresco (canário/debug): >0 coincidiu
+        # com liberação, =0 não prova ausência de Hi-Res.
+        relatorio["filesize_flac_24"] = int(info_entrega.get("filesize_flac_24") or 0)
+        relatorio["fallback_filesize_flac_24"] = int(info_entrega.get("fallback_filesize_flac_24") or 0)
+    relatorio["formato_api_conhecido"] = str(relatorio.get("formato_entregue_api") or "") or (
+        "FLAC_24" if qualidade == 3 else "FLAC" if qualidade == 2 else rotulo_entregue
+    )
     headers = sanitizar_headers(getattr(cliente, "ultimos_headers_stream", None))
     relatorio["headers_sanitizados"] = headers
     marcadores_drm = detectar_drm(conteudo, headers)
@@ -195,6 +204,18 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
     linhas.append(f"faixa: {relatorio.get('faixa')}")
     linhas.append(f"formato tentado (maior provado): {relatorio.get('formato_tentado')}")
     linhas.append(f"formato entregue: {relatorio.get('formato_entregue')}")
+    if relatorio.get("formato_pedido_api") or relatorio.get("formato_entregue_api"):
+        linhas.append(
+            "formato API: pedido "
+            f"{relatorio.get('formato_pedido_api') or '?'} · entregue "
+            f"{relatorio.get('formato_entregue_api') or '?'}"
+        )
+    if "filesize_flac_24" in relatorio:
+        linhas.append(
+            "FILESIZE_FLAC_24 (dica, não promessa): principal "
+            f"{relatorio.get('filesize_flac_24')} · substituta "
+            f"{relatorio.get('fallback_filesize_flac_24')}"
+        )
     tentativas = relatorio.get("tentativas_recusadas")
     if isinstance(tentativas, list) and tentativas:
         resumo = "; ".join(
@@ -205,6 +226,8 @@ def linhas_relatorio(relatorio: dict[str, object]) -> list[str]:
         linhas.append(f"tentativas recusadas antes do fallback: {resumo}")
     if relatorio.get("faixa_substituta"):
         linhas.append(f"faixa substituta entregue pelo Deezer (efetiva {relatorio.get('faixa_efetiva')})")
+    elif relatorio.get("token_alternativo"):
+        linhas.append("token alternativo da mesma faixa (FALLBACK), sem troca de faixa")
     linhas.append(
         f"sondado do arquivo: {relatorio.get('sondado')} "
         f"(assinatura {relatorio.get('assinatura')}, {relatorio.get('bytes')} bytes)"

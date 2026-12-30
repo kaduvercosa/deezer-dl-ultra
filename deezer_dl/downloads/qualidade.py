@@ -1,10 +1,10 @@
 """Teto Hi-Res, veredito da qualidade real, headers e DRM.
 
-``quality=3`` é um **teto configurável** (até FLAC 24-bit/192 kHz),
-não um formato novo da API: o pedido continua sendo o formato
-conhecido ``FLAC`` e só o arquivo entregue, sondado, diz se veio
-acima de CD (16-bit/44,1 kHz). Nada aqui descriptografa, contorna
-DRM ou inventa campo/formato do Deezer.
+``quality=3`` é um **teto configurável** (até FLAC 24-bit/192 kHz):
+pede ``FLAC_24`` primeiro e cai p/ ``FLAC``/MP3 com aviso. Só o
+arquivo entregue, sondado, diz bits/taxa reais -- inclusive quando
+o Hi-Res vem dentro do formato ``FLAC``. Nada aqui descriptografa
+ou contorna DRM.
 """
 
 from __future__ import annotations
@@ -193,7 +193,7 @@ def formato_entregue_confere(dados: bytes, formato_api: str) -> bool:
     de áudio.
     """
     formato = (formato_api or "").upper()
-    if formato == "FLAC":
+    if formato in ("FLAC", "FLAC_24"):
         return dados.startswith(b"fLaC")
     if formato.startswith("MP3"):
         return dados.startswith(b"ID3") or (len(dados) >= 2 and dados[0] == 0xFF and dados[1] & 0xE0 == 0xE0)
@@ -222,7 +222,9 @@ def aviso_fallback(
     if posto >= qualidade_pedida:
         return ""
     if qualidade_pedida == QUALIDADE_HIRES and posto == 2:
-        texto = f"fallback: pedido {pedida}, entregue {qualidade_real} · sem Hi-Res provado"
+        bits = _qualidade_de_rotulo(qualidade_real, codec).bits
+        setinha = f"24b -> {bits}b · " if bits else ""
+        texto = f"fallback: {setinha}pedido {pedida}, entregue {qualidade_real} · sem Hi-Res provado"
     else:
         texto = f"fallback: pedido {pedida}, entregue {qualidade_real}"
     if motivo:

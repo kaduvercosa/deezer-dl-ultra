@@ -39,8 +39,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   migração da fila antiga).
 - Qualidade real sondada em tudo: completa é FLAC/MP3 do arquivo,
   prévia é `MP3 prévia 30s · N kbps`; tier/teto pedido (0/1/2/3)
-  nunca prometido: 3 é teto Hi-Res até 24/192 pedindo o mesmo
-  FLAC conhecido da API (sem formato/campo inventado), veredito e
+  nunca prometido: 3 é teto Hi-Res até 24/192 pedindo `FLAC_24`
+  primeiro (token fresco principal/substituta, formato por fora),
+  veredito e
   pasta `[FLAC 24／192]` só pelo arquivo sondado, fallback avisa,
   DRM detectado para sem contorno, headers do canário só por
   allowlist sanitizada. Tags nunca apagam valor com vazio;
@@ -544,6 +545,14 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   alimenta só os créditos; blacklist filtra o plano, não o
   Tracklist. Testes em `test_pipeline_rede_pos_adaptativo.py`,
   `test_download_travado.py`, `test_preparo_antes_do_audio.py`.
+- 2026-12-30: `FLAC_24` provado na conta Premium BR do Eduardo
+  (5/7 confirmadas; substituta às vezes é a única rota; Takkra/Roni
+  entregam 24-bit dentro do `FLAC`): quality 3 pede `FLAC_24`
+  primeiro com token fresco, formato por fora principal/substituta,
+  resposta rebaixada recusada, `FILESIZE_FLAC_24` só dica de
+  canário/debug, aviso `24b -> 16b` e nenhum aviso quando o `FLAC`
+  sonda 24-bit. Padrão segue quality 2; existente 16-bit reutilizado
+  sem `--force`. Testes: `tests/unit/test_flac24_hires.py`.
 - 2026-12-29: auditoria semanal compartilhada (sem publicar):
   chamador `auditoria-semanal.yml` (segunda 09:00 America/Recife
   + manual) do reutilizável do ultra-core fixado por SHA do merge
