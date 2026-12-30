@@ -13496,9 +13496,13 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # saem depois da interrupção; escrita já em andamento
         # termina com seu checkpoint).
         evento_cancelar = getattr(args, "_cancelar_tags", None)
+        evento_parar_trabalho = threading.Event()
 
         def _cancelado() -> bool:
             return evento_cancelar is not None and evento_cancelar.is_set()
+
+        def _parar_trabalho() -> bool:
+            return _cancelado() or evento_parar_trabalho.is_set()
 
         estado_catalogo: dict[str, Any] = {"pipeline": True, "falhas": [], "incompletos": []}
         estado_capas: dict[str, Any] = {}
@@ -13526,8 +13530,10 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 progresso_rg.marcar(caminho)
             _renovar_tags(caminho)
 
-        def _processar_arquivo_tags(posicao: int, caminho: str) -> dict[str, Any]:
+        def _processar_arquivo_tags(posicao: int, caminho: str) -> dict[str, Any] | None:
             """Todas as etapas DESTE arquivo, na ordem dos irmãos."""
+            if _parar_trabalho():
+                return None
             detalhes_local: dict[str, list[tuple[str, list[str]]]] = {}
             erros_local: list[str] = []
             avisos_local: list[str] = []
@@ -13549,7 +13555,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     detalhes_local.setdefault(grupo, []).append((_curto(caminho, pasta), list(diffs)))
 
             try:
-                if not _cancelado() and caminho in tarefas_retag:
+                if not _parar_trabalho() and caminho in tarefas_retag:
                     etapa("Tags", "local", 0.0)
                     grupo_local, _c, mudou_local, erro_local, diffs_local = executar_retag_tarefa(
                         tarefas_retag[caminho],
@@ -13563,7 +13569,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     if mudou_local:
                         registrar_diffs(grupo_local, diffs_local)
                         por_grupo_local[grupo_local] = 1
-                if not _cancelado() and quer_catalogo and caminho in conjunto_catalogo:
+                if not _parar_trabalho() and quer_catalogo and caminho in conjunto_catalogo:
                     # Retag completo pelo catálogo (todas as tags +
                     # capa ausente + COMMENT por slots), capa Apple
                     # primeiro e Deezer por último, como no lote.
@@ -13593,7 +13599,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     for grupo_cat, total_cat in grupos_cat.items():
                         por_grupo_local[grupo_cat] = max(por_grupo_local.get(grupo_cat, 0), total_cat)
                     if (
-                        not _cancelado()
+                        not _parar_trabalho()
                         and caminho in falhos_catalogo
                         and not dry
                         and caminho in tarefas_voto
@@ -13625,7 +13631,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     for diff_rel in diffs_rel
                     if diff_rel.startswith("COVER:")
                 )
-                if not _cancelado() and quer_mb and caminho in conjunto_mb:
+                if not _parar_trabalho() and quer_mb and caminho in conjunto_mb:
                     etapa("Tags", "MusicBrainz", 0.0)
                     from deezer_dl.biblioteca.local import _tags as _tags_mb
                     from deezer_dl.downloads.downloader import ids_musicbrainz
@@ -13687,7 +13693,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         # tentado: senão a faixa ocupa a vaga do
                         # --limit incremental em toda execução.
                         progresso_mb.marcar_tentado(caminho)
-                if not _cancelado() and quer_capas and caminho in conjunto_capas and not capas_bloqueadas:
+                if (
+                    not _parar_trabalho()
+                    and quer_capas
+                    and caminho in conjunto_capas
+                    and not capas_bloqueadas
+                ):
                     etapa("Capa", "Apple", 30.0)
                     capas_retro, erros_capas = _capas_retroativas(
                         args,
@@ -13706,7 +13717,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                     capas_local += capas_retro
                     erros_local.extend(erros_capas)
-                if not _cancelado() and calcular_rg and caminho in conjunto_rg:
+                if not _parar_trabalho() and calcular_rg and caminho in conjunto_rg:
                     etapa("Tags", "ReplayGain", 0.0)
                     from deezer_dl.tags import replaygain as _rg
 
@@ -13719,8 +13730,6 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         ao_processar=_ao_processar_rg,
                     )
                     erros_local.extend(erros_rg)
-            except KeyboardInterrupt:
-                raise
             except Exception as exc:  # um arquivo não derruba o lote
                 erros_local.append(f"{caminho}: {exc}")
             finally:
@@ -13739,6 +13748,17 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 "rg_alterados": rg_alterados,
                 "rg_detalhes": rg_detalhes,
             }
+
+        def _processar_arquivo_tags_seguro(
+            posicao: int, caminho: str
+        ) -> dict[str, Any] | BaseException | None:
+            try:
+                return _processar_arquivo_tags(posicao, caminho)
+            except BaseException as exc:
+                # Pare novos arquivos antes de esta tarefa liberar o
+                # worker para buscar o próximo future.
+                evento_parar_trabalho.set()
+                return exc
 
         alterados = 0
         erros_tags: list[str] = []
@@ -13852,20 +13872,30 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     thread_name_prefix="dzdl-tags",
                 )
                 futuros_tags = {
-                    pool_tags.submit(_processar_arquivo_tags, posicao, caminho): caminho
+                    pool_tags.submit(_processar_arquivo_tags_seguro, posicao, caminho): caminho
                     for posicao, caminho in enumerate(catalogo_tags, 1)
                 }
+                interrupcao_worker: BaseException | None = None
                 try:
                     for futuro_tags in as_completed(futuros_tags):
                         if _cancelado():
                             raise KeyboardInterrupt
-                        _emitir_resultado_tags(futuro_tags.result())
+                        resultado_tags = futuro_tags.result()
+                        if isinstance(resultado_tags, BaseException):
+                            if interrupcao_worker is None:
+                                interrupcao_worker = resultado_tags
+                            continue
+                        if resultado_tags is not None:
+                            _emitir_resultado_tags(resultado_tags)
                     if _cancelado():
                         raise KeyboardInterrupt
+                    if interrupcao_worker is not None:
+                        raise interrupcao_worker
                 except BaseException:
                     # Ctrl+C/pipe fechado: pendentes cancelam, viva
                     # some, checkpoint do já concluído fica; nenhum
                     # resumo falso depois da interrupção.
+                    evento_parar_trabalho.set()
                     for futuro_tags in futuros_tags:
                         futuro_tags.cancel()
                     pool_tags.shutdown(wait=False, cancel_futures=True)
