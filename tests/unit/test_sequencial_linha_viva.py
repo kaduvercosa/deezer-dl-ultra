@@ -444,6 +444,8 @@ def test_viva_multilinha_substituicao_apaga_todas(capsys, monkeypatch):
 
     monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
     monkeypatch.setattr(cli, "_largura_terminal", lambda: 37)
+    # O teste verifica só a limpeza da linha; o vigia global é estado externo.
+    monkeypatch.setattr(cli, "_tick_vigia_demora", lambda: None)
     linha = _LinhaVivaEtapas(total=14, limiar_s=0.0)
     linha.timeout(1, "Profondo", "Google Tradutor", 15, agora=0.0)
     linha.desenhar(agora=1.0)  # trocando de provedor desce em 37 col
