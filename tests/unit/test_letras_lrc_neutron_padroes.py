@@ -672,3 +672,24 @@ def test_dueto_ambiguo_nao_bloqueia_ttml_monolingue(tmp_path, monkeypatch):
     resultado = servico.completar_letra(Settings(), _faixa(), caminho)
     assert resultado["success"] is True
     assert "Hello world" in letra_embutida(caminho)
+
+
+def test_limpeza_word_sync_preserva_tempos_com_ttml_divergente(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": ["[offset:+120]\n[00:02.00]<00:02.00>Hello <00:02.50>world\n[00:06.00]Goodbye world"]},
+    )
+    (tmp_path / "03. Música.ttml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p begin="00:00:01.000" end="00:00:04.000">Hello world</p>'
+        '<p begin="00:00:05.000" end="00:00:08.000">Goodbye world</p>'
+        "</div></body></tt>",
+        encoding="utf-8",
+    )
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho)
+    embutida = letra_embutida(caminho)
+    assert "[offset:+120]" in embutida and "[00:02.00]Hello world" in embutida
+    assert "<00:" not in embutida

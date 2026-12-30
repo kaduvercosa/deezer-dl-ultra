@@ -3843,13 +3843,10 @@ def converter_letra_local(
                     # Mesmos tempos de linha: limpa o próprio atual
                     # (pausa/cabeçalho/tempos ficam); subida ou
                     # realinhamento usa o conteúdo convertido.
-                    tempos_atuais = [ms for ms, t in linhas_atuais_ws if _texto_visivel_linha(t)]
-                    tempos_novos = [ms for ms, t in linhas_novas_ws if _texto_visivel_linha(t)]
-                    limpo = (
-                        _sem_sincronia_palavra(atual)
-                        if mesmos_textos and tempos_atuais == tempos_novos
-                        else conteudo
-                    )
+                    # Mesmos textos: limpa o próprio atual,
+                    # preservando tempos/offset dele (fonte TTML
+                    # com tempos diferentes não sobrescreve).
+                    limpo = _sem_sincronia_palavra(atual) if mesmos_textos else conteudo
                     alteracoes.append((formato, local, limpo))
                     continue
             if melhor.bilingue and not atual_bilingue:
