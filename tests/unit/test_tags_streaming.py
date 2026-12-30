@@ -16,7 +16,6 @@ import argparse
 import json
 import os
 import re
-import select
 import sys
 import threading
 import time
@@ -188,22 +187,34 @@ def test_bloco_antes_do_ultimo_com_flush_em_pipe(tmp_path, monkeypatch):
         target=lambda: resultado.setdefault("codigo", cli.main(["tags", str(raiz), "--max-workers", "1"])),
         daemon=True,
     )
+    # Leitor em fio próprio: select em pipe não existe no Windows
+    # (WinError 10038); ler bloqueando noutro fio prova o flush do
+    # mesmo jeito em qualquer plataforma.
+    pedacos: list[bytes] = []
+    primeiro_bloco = threading.Event()
+
+    def ler_pipe() -> None:
+        while True:
+            pedaco = os.read(leitura, 65536)
+            if not pedaco:
+                return
+            pedacos.append(pedaco)
+            if b"[01/02]" in b"".join(pedacos):
+                primeiro_bloco.set()
+
+    leitor = threading.Thread(target=ler_pipe, daemon=True)
+    leitor.start()
     fio.start()
-    recebido = b""
-    limite = time.monotonic() + 10
     try:
-        while b"[01/02]" not in recebido and time.monotonic() < limite:
-            prontos, _w, _x = select.select([leitura], [], [], 0.5)
-            if prontos:
-                recebido += os.read(leitura, 65536)
         # Primeiro bloco já saiu (flush em pipe) com o segundo ainda
         # preso na etapa: streaming de verdade, não lote no fim.
-        assert b"[01/02]" in recebido
+        assert primeiro_bloco.wait(timeout=10)
         assert fio.is_alive()
     finally:
         liberar.set()
         fio.join(timeout=10)
         saida_pipe.close()
+        leitor.join(timeout=10)
         os.close(leitura)
     assert resultado["codigo"] == 0
 
