@@ -3340,8 +3340,13 @@ def _parear_lrc_local(
                             from ultra_core.letras.mxm_traducao import (
                                 MIN_EVIDENCIA_IDIOMA,
                                 detect_language,
+                                is_vocable_only,
                             )
 
+                            # Vocalização («Na na») pontua no idioma
+                            # alvo sem ser tradução (devin PR #84).
+                            if is_vocable_only(_texto_visivel_linha(texto_seguinte)):
+                                raise ValueError("vocalização não é tradução")
                             idioma_segunda, evidencia = detect_language(
                                 [_texto_visivel_linha(texto_seguinte)]
                             )
@@ -3480,6 +3485,10 @@ def converter_letra_local(
         return tipo_formato if tipo_formato in ("humana", "automatica", "automática") else ""
 
     alvo = idioma_alvo(settings) or idioma_traducao_tag
+    # Pareamento da letra já gravada usa o idioma dela (LYRICS_LANG),
+    # não a preferência de busca: en+es alinha mesmo com alvo pt
+    # (devin PR #84). Busca nova continua na preferência.
+    alvo_local = idioma_traducao_tag or alvo
     campos_separados = {
         chave: valores[0]
         for chave, valores in tags.items()
@@ -3529,7 +3538,7 @@ def converter_letra_local(
             campo_separado,
             declarado_bilingue=_declarado("lrc", "embutida"),
             idioma_original=idioma_original,
-            idioma_traducao=idioma_campo or alvo,
+            idioma_traducao=idioma_campo or alvo_local,
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3543,7 +3552,7 @@ def converter_letra_local(
             sidecar_lrc,
             declarado_bilingue=_declarado("lrc", "arquivo"),
             idioma_original=idioma_original,
-            idioma_traducao=alvo,
+            idioma_traducao=alvo_local,
             tipo_traducao=_tipo("lrc"),
             manter_word_sync=settings.lyrics_word_sync,
         )
@@ -3697,7 +3706,7 @@ def converter_letra_local(
                 "",
                 declarado_bilingue=_declarado(formato, local),
                 idioma_original=idioma_original,
-                idioma_traducao=idioma_campo or alvo,
+                idioma_traducao=idioma_campo or alvo_local,
                 tipo_traducao=_tipo(formato),
                 manter_word_sync=settings.lyrics_word_sync,
             )

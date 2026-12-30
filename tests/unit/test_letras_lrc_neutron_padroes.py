@@ -502,3 +502,34 @@ def test_dry_run_lyrics_anuncia_conversao_local(tmp_path):
     estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), Settings(), caminho, dry_run=True)
     assert estado == "dry-run"
     assert "letra local" in motivo
+
+
+def test_vocalizacao_nao_vira_traducao_deslocada(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    parcial = (
+        "[00:01.00]Hello world\n[00:01.00]Ola mundo\n"
+        "[00:03.00]I am coming home\n[00:04.00]Na na\n"
+        "[00:07.00]Goodbye world\n[00:07.00]Adeus mundo"
+    )
+    gravar_valores(caminho, {"LYRICS": [parcial], "LYRICS_BILINGUAL": ["1"]})
+    _sem_rede(monkeypatch)
+    servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert letra_embutida(caminho) == parcial
+
+
+def test_idioma_gravado_alinha_mesmo_com_preferencia_outra(tmp_path, monkeypatch):
+    caminho = _arquivo(tmp_path)
+    misto = (
+        "[00:01.00]Hello world\n[00:01.00]Yo no quiero estar aqui porque tu no estas conmigo\n"
+        "[00:03.00]Goodbye cruel world, I am leaving this town forever\n"
+        "[00:03.30]Cuando el sol sale en la manana yo pienso en ti y en lo que fue\n"
+        "[00:08.00]Final line here\n[00:08.00]Esta es la historia de un amor que no se puede olvidar"
+    )
+    gravar_valores(
+        caminho,
+        {"LYRICS": [misto], "LYRICS_BILINGUAL": ["1"], "LYRICS_LANG": ["en+es"]},
+    )
+    _sem_rede(monkeypatch)
+    resultado = servico.completar_letra(Settings(), _faixa(), caminho, force=True)
+    assert resultado["success"], resultado
+    assert "[00:03.000]Cuando el sol" in letra_embutida(caminho)
