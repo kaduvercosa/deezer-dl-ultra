@@ -309,15 +309,29 @@ o fallback compatível, sem depender de API nova.
   em `export-playlist`, nos modos locais, em
   `doctor --fix`, `perfil`, `config` e `update`.
 - `--force` muda de sentido por comando, sempre sem prompt e
-  idempotente ao repetir: download rebaixa/sobrescreve o
-  existente pela config atual; `sync-*` executa o diff (órfãs p/
-  `_removidas/`); `import-playlist` sem menu (dúvida 60-75% só
-  com `--auto`); `export-playlist` sobrescreve o manifesto;
-  modos locais refazem/completam vencendo `--resume`/
-  `--incremental` (mas `--dry-run` continua prévia);
-  `doctor --fix --force` aplica sem prompt; `perfil --force`
-  recria a config com backup; `config reset|importar --force`
-  sobrescreve com backup; `update --force` é o pull do clone.
+  idempotente ao repetir, sem apagar com vazio nem rebaixar sem
+  substituto válido; destrutivo exige flag própria e `--dry-run`
+  continua prévia (inclusive `fila remover|limpar` e `logout`):
+  download/fila/retry/adicionar rebaixam/sobrescrevem o existente
+  pela config atual; `sync-*`/`import-playlist` executam sem
+  prompt e completam o existente pela config, sem rebaixar áudio
+  íntegro (órfãs p/ `_removidas/`; dúvida 60-75% só com `--auto`);
+  `export-playlist` sobrescreve o manifesto; `watch` refaz a
+  letra; `tags`/`lyrics` refazem/completam vencendo
+  `--resume`/`--incremental`; `organize` manda destino ocupado p/
+  quarentena restaurável; `duplicates`/`cleanup`/`inspect`/
+  `artists`/`stats` são leitura com `--force` sozinho (mover é
+  `--mover`, apagar é `--apagar`, checklist/report sobrescrevem
+  só com `--force`); `scan` sozinho não grava (corrompido recria
+  com `--gravar --force` + backup) e `sync-db` grava, recriando
+  corrompido com backup; `library reconcile` grava o catálogo;
+  `doctor --force` aplica correções sem prompt (= `--fix` sem
+  prompt, inclusive com `--json`); `perfil --force` recria a
+  config com backup; `config reset|importar|exportar --force`
+  sobrescreve com backup/sem prompt; `fila remover|limpar` e
+  `logout` apagam sem prompt; `update --force` é o pull do clone.
+  Sem `--force`: `login` (fluxo próprio substitui a sessão),
+  `auth`/`perfis`/`hooks`/`completion`/`atalho` (leitura/instrução).
 - `--atalho` (texto puro, telas de 32, resumo total) existe em
   `dl`, `search`, `lucky`, `sync-playlist`, `sync-favorites`,
   `import-playlist`, `retry`, `adicionar`, `config` e nos

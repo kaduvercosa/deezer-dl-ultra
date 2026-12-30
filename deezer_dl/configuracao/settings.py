@@ -274,6 +274,47 @@ def _sem_duplicar_chave_comum(extras: tuple[ChaveConfig, ...]) -> tuple[ChaveCon
 
 CHAVES_EXTRAS = _sem_duplicar_chave_comum(CHAVES_EXTRAS)
 
+# Descrições locais: chave do núcleo sem descrição (ou fraca) ganha
+# explicação do deezer no config gerado; extra duplicado não corrige
+# descrição da comum, por isso o mapa mora aqui.
+DESCRICOES_LOCAIS: dict[str, str] = {
+    "assistente_incompleto": "interno do assistente (0-6); não edite à mão (dzdl -r recomeça)",
+    "continuous_track_numbers": "numeração contínua entre discos (posição no álbum inteiro)",
+    "default_limit": "limite padrão de itens por busca/lote",
+    "directory": "pasta de downloads (padrão por plataforma; ver config de exemplo)",
+    "disable_keyring": "legado sem efeito: credencial mora em credentials.json (0600), sem keyring",
+    "embedded_art_size": "tamanho da capa embutida: org (original) ou pixels (ex.: 1000)",
+    "folder_format": "template da pasta do álbum ({album_artist}, {album_title}, {year}, {quality_tag}...)",
+    "hook_timeout": "prazo (s) dos comandos de hook (on_complete/on_error/on_finish)",
+    "interactive_sort_date": "busca interativa ordena por data de lançamento",
+    "lyrics_providers": "provedores de letra permitidos, separados por vírgula (vazio = cascata completa)",
+    "lyrics_translation_lang": "idioma alvo da tradução da letra (ex.: pt)",
+    "lyrics_word_sync": "sincronia por palavra/letra (padrão false: LRC linha por linha, Neutron)",
+    "max_workers": "arquivos/faixas em paralelo (teto por modo; adaptativo pode ajustar)",
+    "multi_value_tags": "uma tag por valor (artista/gênero) em vez de valores juntos por vírgula",
+    "multiple_disc_one_dir": "vários discos numa pasta só (sem subpasta por disco)",
+    "multiple_disc_prefix": "prefixo da subpasta de disco (ex.: CD {disc_number:02d})",
+    "no_database": "não gravar o catálogo local (sync-db só grava com --force)",
+    "playlist_folder": "template da pasta de playlist (padrão Playlist/{playlist_name})",
+    "quality": "qualidade pedida: 0=MP3 128, 1=MP3 320, 2=FLAC, 3=teto Hi-Res FLAC (real sondada)",
+    "requests_per_minute": "teto de requisições por minuto ao Deezer (limitador compartilhado)",
+    "retries": "tentativas por faixa/requisição antes de falhar",
+    "saved_art_size": "tamanho do cover.jpg solto: org (original) ou pixels (ex.: 1000)",
+    "smart_discography": "discografia sem duplicatas/edições repetidas do mesmo lançamento",
+    "synced_lyrics": "preferir letra sincronizada quando houver",
+    "track_format": "template do nome da faixa ({track_number}, {track_title_base}, {explicit}...)",
+    "verify_after_download": "decodificar com ffmpeg após baixar p/ detectar corrupção",
+    "write_sentinel": "gravar sentinela .missing.txt p/ retry do que faltou",
+}
+
+
+def descricao_chave(nome: str) -> str:
+    """Explicação da chave: local primeiro, senão a da tabela."""
+    if nome in DESCRICOES_LOCAIS:
+        return DESCRICOES_LOCAIS[nome]
+    tabela = cfg_core.tabela_completa(CHAVES_EXTRAS)
+    return tabela[nome].descricao if nome in tabela else ""
+
 
 def normalizar_cover_priority(valor: object) -> str:
     """Valida/normaliza ``cover_priority`` ou levanta ``ConfigError``.
@@ -826,7 +867,7 @@ def salvar(settings: Settings, pasta: str | None = None, *, limpar: bool = False
     if limpar or not os.path.isfile(caminho):
         linhas = [f"[{SECAO}]"]
         for nome in nomes:
-            descricao = tabela[nome].descricao if nome in tabela else ""
+            descricao = DESCRICOES_LOCAIS.get(nome) or (tabela[nome].descricao if nome in tabela else "")
             if descricao:
                 linhas.append(f"# {descricao}")
             linhas.append(f"{nome} = {_texto_valor(getattr(settings, nome))}")

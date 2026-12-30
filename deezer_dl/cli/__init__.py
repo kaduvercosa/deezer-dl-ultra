@@ -2038,11 +2038,13 @@ def _parser() -> argparse.ArgumentParser:
     fila_remover.add_argument("--atalho", action="store_true", help="modo Atalho do iOS (texto puro)")
     fila_remover.add_argument("-y", "--yes", action="store_true", help="remove sem confirmação")
     fila_remover.add_argument("--force", action="store_true", help="remove sem prompt (idempotente)")
+    fila_remover.add_argument("--dry-run", action="store_true", help="prévia: nada é removido")
     fila_limpar = fila_sub.add_parser("limpar", help="apaga links da fila")
     fila_limpar.add_argument("--falhados", action="store_true", help="só os itens que falharam")
     fila_limpar.add_argument("--atalho", action="store_true", help="modo Atalho do iOS (texto puro)")
     fila_limpar.add_argument("-y", "--yes", action="store_true", help="apaga sem confirmação")
     fila_limpar.add_argument("--force", action="store_true", help="apaga sem prompt (idempotente)")
+    fila_limpar.add_argument("--dry-run", action="store_true", help="prévia: nada é apagado")
     fila_baixar = fila_sub.add_parser("baixar", help="baixa o que está na fila única")
     fila_baixar.add_argument(
         "numero", nargs="?", type=int, default=None, help="só o item N da listagem (pendente)"
@@ -2082,11 +2084,21 @@ def _parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--max-workers", "--concurrency", type=_workers, default=None, help="arquivos em paralelo (1-16)"
         )
-        sp.add_argument(
-            "--force",
-            action="store_true",
-            help="refaz/completa pela config atual, sem prompt (idempotente)",
-        )
+        ajuda_force_local = {
+            "tags": "refaz tags+capa+COMMENT pela config atual, sem prompt",
+            "lyrics": "rebusca/converte letra pela config atual, sem rebaixar (idempotente)",
+            "duplicates": "leitura sem prompt; mover sobras é --mover (sozinho não move/apaga)",
+            "cleanup": "leitura sem prompt; apagar é --apagar (sozinho não apaga)",
+            "organize": "destino ocupado vai p/ quarentena restaurável, sem prompt",
+            "scan": "sozinho não grava; corrompido: --gravar --force (backup)",
+            "inspect": "equivale a --auditar (leitura, nada é gravado)",
+            "artists": "leitura; --checklist sobrescreve só com --force",
+            "retry": "baixa de novo o que falhou, sobrescrevendo pela config atual",
+            "library": "reconcile grava catálogo; review --report sobrescreve só com --force",
+            "stats": "leitura (sem efeito de sobrescrita)",
+            "sync-db": "grava catálogo; corrompido recria com backup",
+        }[nome]
+        sp.add_argument("--force", action="store_true", help=ajuda_force_local)
         if nome == "tags":
             sp.add_argument("--multi-tags", action="store_true", help="uma tag por valor (artista/gênero)")
             sp.add_argument(
@@ -2356,7 +2368,11 @@ def _parser() -> argparse.ArgumentParser:
     doctor = sub.add_parser("doctor", aliases=["check"], help="diagnóstico do ambiente")
     doctor.add_argument("--json", action="store_true", help="JSON puro; falha sai com código 1")
     doctor.add_argument("--fix", action="store_true", help="cria pasta e completa config")
-    doctor.add_argument("--force", action="store_true", help="com --fix: aplica sem prompt, idempotente")
+    doctor.add_argument(
+        "--force",
+        action="store_true",
+        help="aplica correções sem prompt (= --fix sem prompt; --dry-run só lista)",
+    )
     doctor.add_argument("--dry-run", action="store_true", help="com --fix: só mostra o que faria")
     doctor.add_argument(
         "--canario-qualidade",
@@ -2431,6 +2447,7 @@ def _parser() -> argparse.ArgumentParser:
     logout = sub.add_parser("logout", help="apagar a sessão guardada neste aparelho")
     logout.add_argument("-y", "--yes", action="store_true", help="apaga sem confirmar")
     logout.add_argument("--force", action="store_true", help="apaga sem prompt (idempotente)")
+    logout.add_argument("--dry-run", action="store_true", help="prévia: sessão não é apagada")
 
     perfis_cmd = sub.add_parser("perfis", aliases=["profiles"], help="listar perfis")
     perfis_cmd.add_argument("--json", action="store_true", help="JSON puro")
@@ -8459,8 +8476,13 @@ async def _cmd_fila(args: argparse.Namespace) -> int:
         return 1 if falhas_adicao or not adicionados else 0
     # Leitura/simulação não gravam nada: nem a migração da fila
     # antiga roda (itens legados entram em memória).
-    somente_leitura = acao == "listar" or (
-        acao in ("baixar", "retry") and (getattr(args, "dry_run", False) or getattr(args, "simular", False))
+    somente_leitura = (
+        acao == "listar"
+        or (
+            acao in ("baixar", "retry")
+            and (getattr(args, "dry_run", False) or getattr(args, "simular", False))
+        )
+        or (acao in ("remover", "limpar") and getattr(args, "dry_run", False))
     )
     itens = await em_fio(_itens_fila, migrar=not somente_leitura)
     if acao == "limpar":
@@ -8470,6 +8492,11 @@ async def _cmd_fila(args: argparse.Namespace) -> int:
             if item["estado"] != "andamento"
             and not (getattr(args, "falhados", False) and item["estado"] != "falhou")
         ]
+        if getattr(args, "dry_run", False):
+            print(f"fila: {len(alvos_limpar)} link(s) seriam removido(s) (dry-run)") if atalho else _linha(
+                f"Fila: {len(alvos_limpar)} link(s) seriam removido(s) (dry-run, nada apagado)"
+            )
+            return 0
         if alvos_limpar and not await chamar(
             _confirmar_destrutivo, args, f"Apagar {len(alvos_limpar)} link(s) da fila?"
         ):
@@ -8504,6 +8531,11 @@ async def _cmd_fila(args: argparse.Namespace) -> int:
         item_remover = itens[args.numero - 1]
         if item_remover["estado"] == "andamento":
             raise DeezerUltraError("fila: item em andamento não é removido (espere o download acabar)")
+        if getattr(args, "dry_run", False):
+            print(f"fila: item {args.numero} seria removido (dry-run)") if atalho else _linha(
+                f"Fila: item {args.numero} seria removido (dry-run, nada apagado)"
+            )
+            return 0
         if not await chamar(_confirmar_destrutivo, args, f"Remover o item {args.numero} da fila?"):
             return 1
         await em_fio(os.remove, str(item_remover["caminho"]))
@@ -14963,8 +14995,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
     elif args.comando == "retry":
         from deezer_dl.ui import retroativos as _retro
 
-        if getattr(args, "force", False):
-            raise DeezerUltraError("retry local só lista pendências; baixar de novo é: dzdl fila retry")
+        # --force sem grupo da sentinela: nada a rebaixar, lista
+        # pendências sem erro (idempotente); com grupo, _cmd_retry
+        # baixa sobrescrevendo pela config atual.
         pendencias = pendencias_retry(pasta)
         if quer_json:
             print(json.dumps({"pendencias": pendencias}, ensure_ascii=False, indent=2))
@@ -15707,6 +15740,13 @@ async def _main_interno(argv: list[str] | None = None) -> int:
         if comando == "auth":
             return await chamar(_cmd_auth, args)
         if comando == "logout":
+            if getattr(args, "dry_run", False):
+                _linha(
+                    "Logout: sessão seria removida (dry-run, nada apagado)"
+                    if await em_fio(auth.tem_login, _pasta_perfil(args))
+                    else "Logout: sem sessão guardada (dry-run)"
+                )
+                return 0
             if await em_fio(auth.tem_login, _pasta_perfil(args)) and not (
                 getattr(args, "yes", False) or getattr(args, "force", False)
             ):
