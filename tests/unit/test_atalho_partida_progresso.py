@@ -63,7 +63,7 @@ def test_import_com_atalho_liga_partida_antes_da_cli(tmp_path):
         "import os, sys\n"
         "sys.platform = 'ios'\n"
         "def _sistema(c):\n"
-        f"    open({str(registro)!r}, 'a').write(c + chr(10))\n"
+        f"    open({str(registro)!r}, 'a', encoding='utf-8').write(c + chr(10))\n"
         "    return 0\n"
         "os.system = _sistema\n"
         "sys.argv = ['dzdl', 'dl', '--atalho', 'https://www.deezer.com/track/1']\n"
