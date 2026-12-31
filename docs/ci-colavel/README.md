@@ -40,7 +40,7 @@ extra `dev-full`).
 | `canary.yaml` | `.github/workflows/canary.yaml` | Idêntico ao ativo: diário/manual, fora de PR; sonda pública sem conta + contrato de entitlement/canário só com mock/fixture, sem segredo. |
 | `changelog.yml` | `.github/workflows/changelog.yml` | Idêntico ao ativo: reutilizável do qobuz-dl-ultra pinado por SHA completo; em tag gera as notas e o artifact `changelog-<tag>` só com `changelog.md` integral. |
 | `publicar-wiki.yml` | `.github/workflows/publicar-wiki.yml` | Manual e só após lançamento: exige a tag da release já publicada, confere tag × `__version__` e release não-rascunho antes de publicar `docs/wiki/` (trava anti-pasta-vazia); apaga a branch `wiki-publicacao-temp` só após sucesso. Nunca disparar só para conferir. |
-| `pypi.yml` | `.github/workflows/pypi.yml` | Só em release publicada; mesmos portões do PR via reutilizáveis (testes, cross-platform, Ruff, qualidade, build, Docker) + conferência tag × `__version__` + smoke do wheel antes do publish. Nunca disparar só para conferir; publicar é decisão do Eduardo. |
+| `pypi.yml` | `.github/workflows/pypi.yml` | Só em release publicada; mesmos portões do PR via reutilizáveis (testes, cross-platform, Ruff, qualidade, build, Docker) + conferência tag × `__version__` + smoke do wheel antes do publish (`pypa/gh-action-pypi-publish` pinado por SHA completo `7245906fb61fa33a13554f9d5fb856fe61758086`). Nunca disparar só para conferir; publicar é decisão do Eduardo. |
 
 Ao mudar qualquer workflow no futuro: atualizar o modelo aqui na mesma
 fatia, o dono cola por cima do ativo, e a linha de estado desta tabela

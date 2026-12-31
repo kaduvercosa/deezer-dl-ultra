@@ -180,7 +180,11 @@ vulture
 CI igual aos irmãos: Ubuntu Python 3.10-3.15 (cobertura/Codecov só na
 perna 3.12; as outras sem `--cov`), Windows em push/PR, macOS só
 semanal/manual, Ruff unificado com pin `ruff==0.17.8` (= pre-commit),
-mypy/Vulture nas faixas do `dev-full`, build/Docker com smoke de
+mypy/Vulture nas faixas do `dev-full` (`pytest>=9,<10`,
+`vulture<3`; runtime `httpx>=0.29,<1`, build
+`setuptools>=77,<85`, `cryptography<52` fora do iOS com o
+embutido do a-Shell preservado, `rapidfuzz`/`brotli` só fora do
+iOS, sem Pillow; publish PyPI pinado por SHA completo), build/Docker com smoke de
 instalação e canário diário da API pública sem conta. PyPI só em
 release publicada depois dos mesmos portões do PR; wiki só depois
 de versão lançada; auto-merge do Dependabot espera Codecov e não

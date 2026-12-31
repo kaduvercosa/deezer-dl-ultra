@@ -2,6 +2,17 @@
 
 ## Em desenvolvimento
 
+- **Dependências seguras, sem publicar:** `httpx>=0.29,<1`,
+  `pytest>=9,<10` (pyproject, workflows e modelos coláveis),
+  build com `setuptools>=77,<85` e teto `cryptography<52` sem
+  piso (extra `crypto` segue fora do iOS pelo marker, preservando
+  o cryptography embutido do a-Shell; dev/CI com o mesmo teto).
+  `rapidfuzz`/`brotli` conferidos fora do iOS no extra `speed`,
+  `vulture>=2.11,<3` mantido e Pillow não é dependência deste
+  programa (capa sem Pillow; nada a limitar aqui). Publicação
+  PyPI pinada por SHA completo do `pypa/gh-action-pypi-publish`
+  (`7245906fb61fa33a13554f9d5fb856fe61758086`, `release/v1`).
+
 - **Auditoria semanal: novidades deduplicadas (sem publicar):**
   chamador atualizado p/ o reutilizável do ultra-core com relatório
   de novidades em issue única (PyPI/OSV, Python/EOL, Actions,

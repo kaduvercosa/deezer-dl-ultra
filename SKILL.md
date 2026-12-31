@@ -254,8 +254,13 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - Extras com binário/compilação (`crypto`, `browser`, `cookies`,
   `speed`, `analyze`, `duplicates`) com marker
   `sys_platform != 'ios'` (no iOS instalam vazios; alternativa
-  sem extra documentada); deps de runtime puras com piso/teto
-  (major novo só provado no CI/a-Shell); CI Python 3.10–3.15,
+  sem extra documentada; `cryptography<52` sem piso fora do iOS,
+  embutido do a-Shell preservado; `rapidfuzz`/`brotli` só fora do
+  iOS; Pillow não é dependência daqui); deps de runtime puras com
+  piso/teto (`httpx>=0.29,<1`; build `setuptools>=77,<85`;
+  `pytest>=9,<10`; `vulture<3`; major novo só provado no
+  CI/a-Shell); `pypa/gh-action-pypi-publish` pinado por SHA
+  completo; CI Python 3.10–3.15,
   macOS só semanal/manual, cobertura/Codecov só no Ubuntu 3.12
   (outras pernas sem `--cov`), Ruff pin `ruff==0.17.8` =
   pre-commit, mypy/Vulture nas faixas do `dev-full`, build/Docker
