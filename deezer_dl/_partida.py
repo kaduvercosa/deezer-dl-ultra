@@ -77,6 +77,23 @@ def arquivo_progresso() -> str:
     return os.environ.get(ENV_PROGRESSO, "").strip()
 
 
+def eh_ios(plataforma: str | None = None, casa: str | None = None) -> bool:
+    """iOS/a-Shell pelo critério leve (igual ultra-core `_partida`).
+
+    ``sys.platform`` é ``ios`` nos builds novos, mas no a-Shell também
+    aparece ``darwin`` com o ``HOME`` dentro do container do app
+    (``/var/mobile/Containers/Data/Application/<uuid>``). macOS comum
+    (``darwin`` com casa fora do container) não é iOS.
+    """
+    sistema = sys.platform if plataforma is None else plataforma
+    if sistema == "ios":
+        return True
+    if sistema != "darwin":
+        return False
+    lar = (os.path.expanduser("~") if casa is None else casa).replace("\\", "/")
+    return "/Containers/Data/Application/" in lar
+
+
 def _executar_padrao(comando: str) -> int:
     # Delegado pelo udl/irmão: o banner é do pai (primeira thread do
     # processo no a-Shell; a deste filho não é registrada pelo
@@ -177,12 +194,16 @@ def ligado() -> bool:
     return bool(_estado["ligado"])
 
 
-def ligar(executar: Callable[[str], int] | None = None, plataforma: str | None = None) -> bool:
+def ligar(
+    executar: Callable[[str], int] | None = None,
+    plataforma: str | None = None,
+    casa: str | None = None,
+) -> bool:
     """Começa a avisar o iOS. Só age no iOS (ou com `executar` injetado)."""
     if _estado["ligado"]:
         return True
     if executar is None:
-        if not arquivo_progresso() and (plataforma or sys.platform) != "ios":
+        if not arquivo_progresso() and not eh_ios(plataforma, casa):
             return False
         executar = _executar_padrao
     _estado["executar"] = executar

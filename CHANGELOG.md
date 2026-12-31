@@ -7,8 +7,12 @@
   emissor escrevem cada tela `progress ...` no arquivo do
   consumidor (`ULTRA_DL_FILA_PROGRESSO`), que reemite na thread
   principal -- da thread do filho o comando nativo não chegava ao
-  banner. Em sessão delegada o `--done` é do consumidor no fim da
-  rodada, igual qobuz/tidal. Direto inalterado.
+  banner. Com o canal presente o `--done` é do consumidor no fim
+  da rodada; sessão delegada sem canal (ultra-core publicado
+  antigo -- a outra ponta é o PR coordenado, ainda não lançado)
+  fecha aqui como antes. Partida aceita o a-Shell `darwin` com
+  HOME no container (critério leve igual ultra-core). Direto
+  inalterado.
 
 - Atalho do iOS sem timeout de partida (sem lançamento): o deezer
   ganha a partida dos irmãos (`deezer_dl/_partida.py`): com

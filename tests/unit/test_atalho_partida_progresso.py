@@ -243,3 +243,55 @@ def test_delegado_escreve_telas_no_arquivo_do_pai(tmp_path, monkeypatch):
     # --done é do consumidor no fim da rodada, não do dono do link.
     assert "progress --done" not in linhas
     _partida.reiniciar()
+
+
+def test_partida_darwin_do_ashell_liga_e_macos_comum_nao(monkeypatch):
+    # a-Shell `darwin` com HOME no container é iOS (critério leve
+    # igual ultra-core); macOS comum não liga.
+    comandos = []
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.setattr(_partida, "_executar_padrao", lambda c: comandos.append(c) or 0)
+    _partida.reiniciar()
+    casa_ios = "/var/mobile/Containers/Data/Application/ABC-123"
+    assert _partida.ligar(plataforma="darwin", casa=casa_ios)
+    assert comandos and "Deezer · carregando" in comandos[0]
+    _partida.reiniciar()
+    comandos.clear()
+    assert not _partida.ligar(plataforma="darwin", casa="/Users/eduardo")
+    assert comandos == []
+    _partida.reiniciar()
+
+
+def test_done_vinculado_ao_canal_nao_so_a_sessao(monkeypatch):
+    # Protocolo do arquivo é do ultra-core novo ainda não publicado
+    # (PR coordenado): sessão delegada SEM canal = consumidor
+    # antigo, que não fecha o banner -- o dono manda o `--done`
+    # como antes. Com canal, quem fecha é o pai (teste acima).
+    chamadas = _ios_falso(monkeypatch)
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    emissor = Emissor(intervalo=0)
+    emissor.iniciar_sessao()
+    emissor.fechar()
+    assert chamadas[-1][1].startswith("progress --done")
+    _partida.reiniciar()
+
+    # Consumidor real (ultra-core com o protocolo): o ambiente vem
+    # dele, sem injetar a variável na mão. Núcleo publicado antigo
+    # não tem a ponta consumidora -- pula até publicar/coordenar.
+    import pytest
+
+    programas = pytest.importorskip("ultra_core.orquestrador.programas")
+    arquivo_progresso = getattr(programas, "arquivo_progresso", None)
+    if arquivo_progresso is None:
+        pytest.skip("ultra-core publicado sem o canal de progresso (PR coordenado)")
+    with arquivo_progresso("deezer") as ambiente:
+        for chave, valor in ambiente.items():
+            monkeypatch.setenv(chave, valor)
+        emissor = Emissor(intervalo=0)
+        emissor.iniciar_sessao()
+        emissor.fechar()
+        caminho = ambiente["ULTRA_DL_FILA_PROGRESSO"]
+        linhas = open(caminho, encoding="utf-8").read().splitlines()
+        assert linhas and "progress --done" not in linhas
+    _partida.reiniciar()

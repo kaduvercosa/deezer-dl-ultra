@@ -881,9 +881,12 @@ class Emissor:
             if self._anel_total and self._anel_fecha_no_fim:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
-        # Em sessão delegada quem fecha o banner é o consumidor, no
-        # fim da rodada inteira -- igual qobuz/tidal (`sessao_fila`).
-        if os.environ.get("ULTRA_DL_FILA_SESSAO", "").strip() not in ("1", "true", "sim"):
+        # Com o canal de progresso presente quem fecha o banner é o
+        # consumidor, no fim da rodada inteira (protocolo do
+        # ultra-core novo ainda não publicado, PR coordenado).
+        # Sessão delegada SEM canal é consumidor antigo, que não
+        # fecha -- aí quem fecha é este dono, como antes.
+        if not _partida.arquivo_progresso():
             self._executar_progress(["--done"])
 
     def reiniciar(self) -> None:
