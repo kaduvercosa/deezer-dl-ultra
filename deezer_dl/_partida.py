@@ -217,119 +217,125 @@ def _primeiro_posicional(
 # (`--directory Musica`, `--quality 3`, `--delay 1.5`) não é o
 # número do item -- ler `Musica` como posicional suprimia a
 # partida e o emissor abria sem quem fechasse (devin).
-_FILA_BAIXAR_COM_VALOR = frozenset(
-    {
-        "-d",
-        "--directory",
-        "-q",
-        "--quality",
-        "--max-workers",
-        "--concurrency",
-        "-ff",
-        "--folder-format",
-        "-tf",
-        "--track-format",
-        "--lyrics-format",
-        "--lyrics-location",
-        "--lyrics-provider",
-        "--cover-priority",
-        "--limit-rate",
-        "--delay",
-        "--events",
-        "--on-complete",
-        "--on-error",
-        "--on-finish",
-        "--webhook",
-        "--ntfy",
-        "--rescan",
-        "-b",
-        "--blacklist",
-        "--embedded-art-size",
-        "--saved-art-size",
-        "-fbff",
-        "--fallback-folder-format",
-        "--playlist-folder-format",
-        "--multiple-disc-prefix",
-        "--multiple-disc-track-format",
-        "--ffmpeg-location",
-        "--since",
-        "--before",
-        "--filter-label",
-    }
-) | _FLAGS_COM_VALOR
-_FILA_BAIXAR_SEM_VALOR = frozenset(
-    {
-        "--dry-run",
-        "--force",
-        "--multi-tags",
-        "--no-multi-tags",
-        "--adaptive-workers",
-        "--no-pipeline",
-        "--check-storage",
-        "--no-check-storage",
-        "--no-fallback",
-        "--preview",
-        "--albums-only",
-        "--no-m3u",
-        "--no-db",
-        "--playlist-as-albums",
-        "--no-lyrics",
-        "--no-lrc-files",
-        "--lyrics-word-sync",
-        "--lyrics-auto-translation",
-        "--no-lyrics-auto-translation",
-        "--og-cover",
-        "--no-og-cover",
-        "--no-cover",
-        "--verify-download",
-        "-e",
-        "--embed-art",
-        "--no-embed-art",
-        "--multiple-disc-one-dir",
-        "--only-synced-lyrics",
-        "--no-only-synced-lyrics",
-        "--no-embed-lyrics",
-        "--no-progress",
-        "--progress-json",
-        "-s",
-        "--smart-discography",
-        "--eps",
-        "--no-credits",
-        "--with-credits",
-        "--musicbrainz",
-        "--abrir-pasta",
-        "--notificar",
-        "--simular",
-        "--atalho",
-        "--atalho-json",
-        # toggles --no-*-tag gerados de cli._AJUDA_NO_TAG
-        "--no-album-artist-tag",
-        "--no-album-title-tag",
-        "--no-track-artist-tag",
-        "--no-track-title-tag",
-        "--no-release-date-tag",
-        "--no-media-type-tag",
-        "--no-genre-tag",
-        "--no-replaygain-tag",
-        "--no-album-url-tag",
-        "--no-track-number-tag",
-        "--no-track-total-tag",
-        "--no-disc-number-tag",
-        "--no-disc-total-tag",
-        "--no-composer-tag",
-        "--no-conductor-tag",
-        "--no-ensemble-tag",
-        "--no-work-tag",
-        "--no-credits-tag",
-        "--no-release-type-tag",
-        "--no-link-tags",
-        "--no-explicit-tag",
-        "--no-copyright-tag",
-        "--no-label-tag",
-        "--no-upc-tag",
-        "--no-isrc-tag",
-    }
-) | _FLAGS_SEM_VALOR
+_FILA_BAIXAR_COM_VALOR = (
+    frozenset(
+        {
+            "-d",
+            "--directory",
+            "-q",
+            "--quality",
+            "--max-workers",
+            "--concurrency",
+            "-ff",
+            "--folder-format",
+            "-tf",
+            "--track-format",
+            "--lyrics-format",
+            "--lyrics-location",
+            "--lyrics-provider",
+            "--cover-priority",
+            "--limit-rate",
+            "--delay",
+            "--events",
+            "--on-complete",
+            "--on-error",
+            "--on-finish",
+            "--webhook",
+            "--ntfy",
+            "--rescan",
+            "-b",
+            "--blacklist",
+            "--embedded-art-size",
+            "--saved-art-size",
+            "-fbff",
+            "--fallback-folder-format",
+            "--playlist-folder-format",
+            "--multiple-disc-prefix",
+            "--multiple-disc-track-format",
+            "--ffmpeg-location",
+            "--since",
+            "--before",
+            "--filter-label",
+        }
+    )
+    | _FLAGS_COM_VALOR
+)
+_FILA_BAIXAR_SEM_VALOR = (
+    frozenset(
+        {
+            "--dry-run",
+            "--force",
+            "--multi-tags",
+            "--no-multi-tags",
+            "--adaptive-workers",
+            "--no-pipeline",
+            "--check-storage",
+            "--no-check-storage",
+            "--no-fallback",
+            "--preview",
+            "--albums-only",
+            "--no-m3u",
+            "--no-db",
+            "--playlist-as-albums",
+            "--no-lyrics",
+            "--no-lrc-files",
+            "--lyrics-word-sync",
+            "--lyrics-auto-translation",
+            "--no-lyrics-auto-translation",
+            "--og-cover",
+            "--no-og-cover",
+            "--no-cover",
+            "--verify-download",
+            "-e",
+            "--embed-art",
+            "--no-embed-art",
+            "--multiple-disc-one-dir",
+            "--only-synced-lyrics",
+            "--no-only-synced-lyrics",
+            "--no-embed-lyrics",
+            "--no-progress",
+            "--progress-json",
+            "-s",
+            "--smart-discography",
+            "--eps",
+            "--no-credits",
+            "--with-credits",
+            "--musicbrainz",
+            "--abrir-pasta",
+            "--notificar",
+            "--simular",
+            "--atalho",
+            "--atalho-json",
+            # toggles --no-*-tag gerados de cli._AJUDA_NO_TAG
+            "--no-album-artist-tag",
+            "--no-album-title-tag",
+            "--no-track-artist-tag",
+            "--no-track-title-tag",
+            "--no-release-date-tag",
+            "--no-media-type-tag",
+            "--no-genre-tag",
+            "--no-replaygain-tag",
+            "--no-album-url-tag",
+            "--no-track-number-tag",
+            "--no-track-total-tag",
+            "--no-disc-number-tag",
+            "--no-disc-total-tag",
+            "--no-composer-tag",
+            "--no-conductor-tag",
+            "--no-ensemble-tag",
+            "--no-work-tag",
+            "--no-credits-tag",
+            "--no-release-type-tag",
+            "--no-link-tags",
+            "--no-explicit-tag",
+            "--no-copyright-tag",
+            "--no-label-tag",
+            "--no-upc-tag",
+            "--no-isrc-tag",
+        }
+    )
+    | _FLAGS_SEM_VALOR
+)
 # Curtas com valor colado/combinadas do argparse: -dMusica, -d=Musica,
 # -q3, -edMusica, -eq3 valem; -ff/-tf/-fbff só exatas ou com =
 # (-ffX é erro de uso). Flags curtas combinam: -es, -se, -ves.
@@ -412,6 +418,7 @@ def _fila_valida(tokens: list[str]) -> bool:
             return False
         numeros += 1
     return not pula and numeros <= 1
+
 
 def comando_baixa(argv: list[str]) -> bool:
     """O argv é de um comando que baixa? (filtro leve, pré-argparse).
@@ -679,6 +686,11 @@ def _consumidor_fecha_banner() -> bool:
     return False
 
 
+def dono_banner() -> bool:
+    """Banner aberto e o ``--done`` é deste processo (não do pai)."""
+    return aberto() and not _consumidor_fecha_banner()
+
+
 def fechar() -> None:
     """Fecha o banner aberto, exatamente uma vez (só o dono manda --done).
 
@@ -702,6 +714,7 @@ def confirmar_fechado() -> None:
     """O emissor completo já mandou o --done (ou o pai vai mandar)."""
     _estado["aberto"] = False
     parar()
+
 
 def reiniciar() -> None:
     """Zera o estado (testes e comando seguinte no mesmo processo)."""

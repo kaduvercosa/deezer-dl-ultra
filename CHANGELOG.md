@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Atalho: Ctrl+C fecha rápido e erro de parser fecha uma vez
+  (sem lançamento): cancelamento (130/143/`KeyboardInterrupt`/
+  `CancelledError`) não exibe mais as telas pendentes a 1 s cada
+  nem fecha o anel em 100% fingindo sucesso -- buffer descartado,
+  `--done` exatamente uma vez e resumo não concluído, igual aos
+  irmãos. Teste do erro de parser após `--` isolado de verdade
+  (todas as variáveis `ULTRA_DL_FILA*` herdadas fora; contagem do
+  `--done` com o sufixo do `os.system`): produção já fechava uma
+  vez, o teste é que contava 0 e dependia do ambiente da ordem.
+
 - Atalho: banner aberto sempre fecha, exatamente uma vez (sem
   lançamento): posse do banner sobrevive à transferência p/ o
   emissor; qualquer saída -- erro de sintaxe/validação (inclusive

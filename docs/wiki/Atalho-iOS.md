@@ -9,6 +9,9 @@ Atalho é sempre texto puro legível — sem JSON, sem ANSI, sem caixa.
   adicionar à fila e no download direto).
 - No fim, só o resumo total da fila, independente do tipo (faixa,
   álbum, playlist), em texto puro.
+- Ctrl+C/cancelamento fecha rápido: sem exibir as telas pendentes
+  a 1 s cada e sem fechar o anel em 100% fingindo sucesso; o
+  `--done` sai uma vez e o resumo diz não concluído.
 - Progresso/heartbeat do Atalho ("processando a fila") só aparece
   no Atalho, nunca no terminal — e o visual do terminal nunca vaza
   para o Atalho. O banner anda desde a partida do programa

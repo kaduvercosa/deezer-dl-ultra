@@ -349,6 +349,7 @@ class Emissor:
         self._item_atual = 1
         self._pos_evento = 0
         self._fechando = False
+        self._interrompido = False  # Ctrl+C: fecha já, sem drenar/100%
         self._ultima_tela = ""
         self._ultima_exibicao = 0.0
         self.telas: list[str] = []
@@ -498,7 +499,13 @@ class Emissor:
             self._progress_anel()
 
     async def drenar(self) -> None:
-        """Espera as telas pendentes exibirem (antes de delegar)."""
+        """Espera as telas pendentes exibirem (antes de delegar).
+
+        Interrompido não espera: o cancelamento fecha rápido pelo
+        `fechar(interrompido=True)` do main, sem exibir o buffer.
+        """
+        if self._interrompido:
+            return
         prazo = time.monotonic() + (self._pendentes_total() + 2) * (self._intervalo + 1.0) + 10.0
         while time.monotonic() < prazo:
             if self._pendentes_total() == 0 and self._pendente_exibicao is None:
@@ -778,6 +785,8 @@ class Emissor:
 
     def _exibir(self, tela: str, terminal: bool) -> None:
         """Mostra uma tela no banner e anda o anel (thread do laço)."""
+        if self._interrompido:
+            return  # cancelado: nenhuma tela depois do fechamento
         with self._trava_exibicao:
             with self._cond:
                 if self._pendente_exibicao == (tela, terminal):
@@ -799,7 +808,7 @@ class Emissor:
     def _batida(self) -> None:
         """Heartbeat: renova título/anel só no banner, nunca no texto."""
         with self._cond:
-            if self._fechando or self._pausado:
+            if self._fechando or self._pausado or self._interrompido:
                 return
             if self._sessao and not self._tela_real_exibida:
                 self._ultima_tela = self._titulo_sessao()
@@ -887,7 +896,7 @@ class Emissor:
             self._exibir(tela, terminal)
             ultimo = time.monotonic()
 
-    def fechar(self) -> None:
+    def fechar(self, *, interrompido: bool = False) -> None:
         """Drena todas as telas (1 s cada) e só então fecha o anel.
 
         O ``100%`` e o ``--done`` vêm depois da última tela: fechar
@@ -896,10 +905,21 @@ class Emissor:
         inventa ``1/1``: só o ``--done``. Chamado da thread
         principal (fim do comando, laço já encerrado): o que a
         tarefa de exibição não drenou sai aqui, na ordem.
+
+        ``interrompido=True`` (Ctrl+C/cancelamento, devin): fecha
+        rápido, sem exibir as telas pendentes a 1 s cada e sem
+        fechar o anel em 100% -- fingir conclusão no cancelamento
+        é falso sucesso; o resumo diz a falha/não concluído e o
+        ``--done`` sai exatamente uma vez, como nos irmãos
+        (qobuz/tidal `finalizar(interrompida=True)` não drena com
+        espera nem fecha o anel com item pendente).
         """
         if self._fechado:
             return
         self._fechado = True
+        if interrompido:
+            with self._cond:
+                self._interrompido = True
         if self._silenciado:
             # Sem telas/done do emissor; se a partida abriu antes da
             # detecção do dry-run, o fechamento final do main/atexit
@@ -908,11 +928,17 @@ class Emissor:
             return
         _partida.parar()
         with self._cond:
-            pendentes = self._pendentes_locked()
+            pendentes = 0 if interrompido else self._pendentes_locked()
             self._fechando = True
             self._pausado = False
             for plano in self._planos:
                 plano.liberado = True
+            if interrompido:
+                # Buffer descartado: nenhuma tela pendente depois
+                # do cancelamento, nem pela tarefa/fio de exibição.
+                self._pendente_exibicao = None
+                for plano in self._planos:
+                    plano.eventos.clear()
             thread = self._thread
             tarefa = self._tarefa
             self._acordar_locked()
@@ -925,28 +951,32 @@ class Emissor:
             if loop_atual is not None and loop_atual is self._loop:
                 tarefa.cancel()
         if thread is not None:
-            thread.join(timeout=(pendentes + 2) * (self._intervalo + 1.0) + 10.0)
+            # Interrompido: o fio acorda pelo notify e sai; espera
+            # curta só p/ ele não exibir depois do --done (a guarda
+            # _interrompido em _exibir cobre o resto).
+            thread.join(timeout=2.0 if interrompido else (pendentes + 2) * (self._intervalo + 1.0) + 10.0)
             with self._cond:
                 if self._thread is thread:
                     self._thread = None
-        # Dreno síncrono do restante (tarefa cancelada com o laço ou
-        # iOS sem laço): tela já consumida primeiro, depois o buffer.
-        ultimo = self._ultima_exibicao
-        while True:
-            with self._cond:
-                proxima = self._pendente_exibicao or self._proxima_tela_locked()
-            if proxima is None:
-                break
-            espera = self._intervalo - (time.monotonic() - ultimo) if ultimo else 0.0
-            if espera > 0:
-                time.sleep(espera)
-            self._exibir(*proxima)
-            ultimo = time.monotonic()
+        if not interrompido:
+            # Dreno síncrono do restante (tarefa cancelada com o laço ou
+            # iOS sem laço): tela já consumida primeiro, depois o buffer.
+            ultimo = self._ultima_exibicao
+            while True:
+                with self._cond:
+                    proxima = self._pendente_exibicao or self._proxima_tela_locked()
+                if proxima is None:
+                    break
+                espera = self._intervalo - (time.monotonic() - ultimo) if ultimo else 0.0
+                if espera > 0:
+                    time.sleep(espera)
+                self._exibir(*proxima)
+                ultimo = time.monotonic()
         with self._cond:
             self._tarefa = None
             self._loop = None
             self._acordar_evento = None
-            if self._anel_total and self._anel_fecha_no_fim:
+            if not interrompido and self._anel_total and self._anel_fecha_no_fim:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
         # Com o canal de progresso presente quem fecha o banner é o
@@ -995,6 +1025,7 @@ class Emissor:
             self._item_atual = 1
             self._pos_evento = 0
             self._fechando = False
+            self._interrompido = False
             self._pausado = False
             self._silenciado = False
             self._aberto = False

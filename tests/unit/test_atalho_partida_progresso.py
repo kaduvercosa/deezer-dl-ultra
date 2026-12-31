@@ -315,6 +315,11 @@ def test_comando_baixa_opcoes_globais_e_simulacao():
     assert not _partida.comando_baixa(["--ui", "compact", "stats"])
     assert not _partida.comando_baixa(["fila", "listar"])
     assert not _partida.comando_baixa(["retry", "--simular"])
+    # Ajuda/versão global antes do comando: terminal, sem banner
+    # (igual ao repasse do udl; --he/--vers aqui é erro de uso).
+    assert not _partida.comando_baixa(["--help", "dl", "--atalho", "LINK"])
+    assert not _partida.comando_baixa(["--version", "dl", "--atalho", "LINK"])
+    assert not _partida.comando_baixa(["--he", "dl", "--atalho", "LINK"])
     assert not _partida.comando_baixa(["fila", "retry", "--simular", "--atalho"])
     assert not _partida.comando_baixa(["--sync-db", "pasta"])
     assert not _partida.comando_baixa([])
@@ -511,21 +516,99 @@ def test_banner_aberto_fecha_uma_vez_apos_parar(monkeypatch):
 def test_main_erro_parser_apos_separador_fecha_banner_uma_vez(monkeypatch):
     # `dl ID --atalho -- --dry-run`: banner abre, o parser rejeita
     # o posicional final com SystemExit -- o main fecha emissor/
-    # partida exatamente uma vez e restaura o ambiente.
+    # partida exatamente uma vez e restaura o ambiente, em qualquer
+    # ordem/ambiente herdado: sem isolar TODAS as variáveis da fila
+    # (SESSAO/EXECUTADOS i<N vazados de outro teste), o fechamento
+    # lia "consumidor fecha" e o --done não saía aqui (CI); e o
+    # comando real leva o sufixo `>/dev/null 2>&1` do os.system,
+    # então contar a string exata dava 0 com o --done presente.
     from deezer_dl.cli import main
 
     chamadas = _ios_falso(monkeypatch)
-    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
-    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    for chave in list(os.environ):
+        if chave.startswith("ULTRA_DL_FILA"):
+            monkeypatch.delenv(chave, raising=False)
     monkeypatch.delenv("DEEZER_DL_ATALHO", raising=False)
-    try:
-        main(["dl", "3135556", "--atalho", "--", "--dry-run"])
-    except SystemExit:
-        pass
-    else:  # pragma: no cover - o parser tem de rejeitar
-        raise AssertionError("parser aceitou posicional final inválido")
-    comandos = [c for _main, c in chamadas]
-    assert comandos.count("progress --done") == 1
-    assert "DEEZER_DL_ATALHO" not in os.environ
-    _partida.reiniciar()
     atalho_mod.reiniciar()
+    try:
+        try:
+            main(["dl", "3135556", "--atalho", "--", "--dry-run"])
+        except SystemExit:
+            pass
+        else:  # pragma: no cover - o parser tem de rejeitar
+            raise AssertionError("parser aceitou posicional final inválido")
+        comandos = [c for _main, c in chamadas]
+        dones = [c for c in comandos if c.startswith("progress --done")]
+        assert len(dones) == 1, comandos
+        assert comandos[-1].startswith("progress --done")
+        assert "DEEZER_DL_ATALHO" not in os.environ
+    finally:
+        _partida.reiniciar()
+        atalho_mod.reiniciar()
+
+
+def test_fechar_interrompido_rapido_sem_drenar_nem_100(monkeypatch):
+    # Ctrl+C (devin): fechar não exibe as telas pendentes a 1 s
+    # cada nem fecha o anel em 100% fingindo sucesso; --done uma
+    # vez só. O caminho normal continua drenando e fechando 100%.
+    import time
+
+    chamadas = _ios_falso(monkeypatch)
+    for chave in list(os.environ):
+        if chave.startswith("ULTRA_DL_FILA"):
+            monkeypatch.delenv(chave, raising=False)
+    emissor = Emissor(intervalo=1.0, batida_s=60.0)
+    plano = emissor.registrar_plano(3)
+    for indice in (1, 2, 3):
+        emissor.etapa_item(plano, indice, 3, f"Artista — Faixa {indice}", "Download")
+        emissor.etapa_item(plano, indice, 3, f"Artista — Faixa {indice}", "Pronta ✓", terminal=True)
+    emissor.liberar_plano(plano)
+    inicio = time.monotonic()
+    emissor.fechar(interrompido=True)
+    emissor.fechar(interrompido=True)  # idempotente
+    decorrido = time.monotonic() - inicio
+    assert decorrido < 2.0, f"fechamento interrompido demorou {decorrido:.1f}s"
+    comandos = [c for _main, c in chamadas]
+    dones = [c for c in comandos if c.startswith("progress --done")]
+    assert len(dones) == 1, comandos
+    assert not any("3000/3000" in c for c in comandos), comandos
+    assert emissor._anel_feito < emissor._anel_total
+    # Nenhuma tela pendente exibida depois do cancelamento.
+    assert len(emissor.telas) < 6
+    _partida.reiniciar()
+
+
+def test_main_ctrl_c_fecha_rapido_sem_100(monkeypatch, capsys):
+    # Main com código 130 (Ctrl+C tratado): emissor fecha
+    # interrompido -- sem drenar, sem 100%, resumo sem sucesso.
+    import deezer_dl.cli as cli_mod
+
+    chamadas = _ios_falso(monkeypatch)
+    for chave in list(os.environ):
+        if chave.startswith("ULTRA_DL_FILA"):
+            monkeypatch.delenv(chave, raising=False)
+    monkeypatch.delenv("DEEZER_DL_ATALHO", raising=False)
+
+    async def _interrompe(_argv):
+        cli_mod._COMANDO_ATUAL = ("dl", "")
+        plano = atalho_mod.EMISSOR.registrar_plano(2)
+        for indice in (1, 2):
+            atalho_mod.EMISSOR.etapa_item(plano, indice, 2, f"Artista — Faixa {indice}", "Download")
+            atalho_mod.EMISSOR.etapa_item(
+                plano, indice, 2, f"Artista — Faixa {indice}", "Pronta ✓", terminal=True
+            )
+        atalho_mod.EMISSOR.liberar_plano(plano)
+        return 130
+
+    monkeypatch.setattr(cli_mod, "_main_interno", _interrompe)
+    try:
+        assert cli_mod.main(["dl", "3135556", "--atalho"]) == 130
+        comandos = [c for _main, c in chamadas]
+        dones = [c for c in comandos if c.startswith("progress --done")]
+        assert len(dones) == 1, comandos
+        assert not any("2000/2000" in c for c in comandos), comandos
+        saida = capsys.readouterr().out
+        assert "não concluído" in saida or "falha" in saida
+    finally:
+        _partida.reiniciar()
+        atalho_mod.reiniciar()

@@ -16126,8 +16126,14 @@ def main(argv: list[str] | None = None) -> int:
         # Musica`) ou erro tardio não deixam o emissor aberto.
         # Ambos idempotentes e respeitando canal/SEM_DONE; o
         # silenciado (dry-run) cai no fechamento da partida.
+        # Ctrl+C/cancelamento (130/143 ou exceção): fecha rápido,
+        # sem drenar telas pendentes a 1 s cada nem anel em 100%
+        # (devin) -- resumo abaixo diz não concluído, sem sucesso.
+        interrompido = codigo in (130, 143) or isinstance(
+            erro_saida, (KeyboardInterrupt, asyncio.CancelledError)
+        )
         if atalho_banner or _partida.aberto():
-            atalho_mod.EMISSOR.fechar()
+            atalho_mod.EMISSOR.fechar(interrompido=interrompido)
         _partida.fechar()
         if eh_download:
             if (
