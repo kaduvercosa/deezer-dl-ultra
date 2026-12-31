@@ -1,0 +1,241 @@
+# ==============================================================================
+# MÓDULO: _partida.py (DEEZER-DL-ULTRA)
+# DESCRIÇÃO: Primeiros avisos do modo Atalho do iOS, ANTES de o programa terminar
+#            de carregar, entrar na conta e ler o link.
+#
+# Por quê
+#   O iOS cancela o "Execute Long Command" que fica tempo demais sem informar
+#   progresso (foto do Eduardo, 2026-12-31: banner em 0% "0 of 1" e timeout
+#   com erro desconhecido, sem passo nenhum). O modo completo
+#   (`cli/atalho.py`) só nasce quando o plano de faixas existe; a partida
+#   (importar o programa, ler o config, entrar na conta, ler o catálogo e
+#   indexar os existentes) pode demorar dezenas de segundos no iPhone, sem
+#   nenhum `progress`. Este módulo cobre esse buraco, igual qobuz/tidal.
+#
+# Como
+#   * `ligar()` manda o primeiro `progress` assim que o pacote é importado
+#     (`deezer_dl/__init__.py`, só com `--atalho`/`--atalho-json` na linha de
+#     comando ou `DEEZER_DL_ATALHO=1`).
+#   * `fase("entrando na conta")` troca o título nos pontos em que o programa
+#     passa de uma etapa para outra.
+#   * `iniciar_batimento()` renova o título a cada 2 s com os segundos corridos
+#     ("Deezer · entrando na conta · 9 s"), enquanto a partida espera a rede.
+#   * Ao nascer a primeira tela do modo completo, `parar()` entrega a barra
+#     para ele (o emissor chama isto ao registrar o plano).
+#
+# Nada de threads nem subprocesso: o ios_system só registra a primeira thread
+# do processo; os avisos saem da thread principal (importação, laço
+# assíncrono) pelo `os.system`, que é como o comando nativo `progress` do
+# a-Shell existe. Sem dependências: importado antes de qualquer outro módulo
+# do pacote (por isso mora na raiz, não em `cli/`, cujo `__init__` é pesado).
+# ==============================================================================
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shlex
+import sys
+import time
+from collections.abc import Callable
+from typing import Any
+
+_relogio: Callable[[], float] = time.monotonic  # trocável nos testes
+T0 = _relogio()  # início do processo, para contar os segundos da partida
+INTERVALO_S = 2.0  # de quanto em quanto tempo o título é renovado
+FASE_INICIAL = "carregando"
+# Etapas da partida, na ordem. No iPad o banner do Atalho só mostra o botão de
+# parar e o ANEL de progresso (o título não aparece); por isso cada etapa também
+# avança o anel (1/7, 2/7...), que nunca fecha: o download assume depois.
+ETAPAS = (
+    FASE_INICIAL,
+    "lendo a configuração",
+    "preparando",
+    "entrando na conta",
+    "indexando a biblioteca",
+    "lendo o link",
+)
+
+_estado: dict[str, Any] = {
+    "executar": None,
+    "ligado": False,
+    "fase": FASE_INICIAL,
+    "ultimo": None,
+    "tarefa": None,
+    "funcionou": False,  # algum `progress` já deu certo (então uma falha é passageira)
+    "ultima_fracao": None,
+    "passo": 1,  # último passo conhecido (fase nova não encolhe o anel)
+    "piso_anel": 0,
+}
+
+
+def _executar_padrao(comando: str) -> int:
+    return int(os.system(f"{comando} >/dev/null 2>&1") or 0)
+
+
+def segundos(agora: float | None = None) -> int:
+    """Segundos desde o início do processo, de 2 em 2 (o título muda a cada 2 s)."""
+    total = int((_relogio() if agora is None else agora) - T0)
+    return total - total % 2
+
+
+def _prefixo_fila() -> str:
+    """`Fila i/N · ` na sessão externa delegada (env do consumidor)."""
+    if os.environ.get("ULTRA_DL_FILA_SESSAO", "").strip() not in ("1", "true", "sim"):
+        return ""
+    posicao = os.environ.get("ULTRA_DL_FILA_POSICAO", "").strip()
+    partes = posicao.split("/")
+    if len(partes) == 2 and all(parte.isdigit() for parte in partes):
+        return f"Fila {partes[0]}/{partes[1]} · "
+    return "Fila 1/1 · "
+
+
+def titulo(agora: float | None = None) -> str:
+    # Tela do banner em até 32 caracteres, segundos sempre inteiros:
+    # o prefixo da fila só entra se couber, a fase corta com "…".
+    sufixo = f" · {segundos(agora)} s"
+    base = f"Deezer · {_estado['fase']}"
+    prefixo = _prefixo_fila()
+    if prefixo and len(prefixo) + len(base) + len(sufixo) <= 32:
+        base = prefixo + base
+    if len(base) + len(sufixo) > 32:
+        base = base[: 32 - len(sufixo) - 1].rstrip() + "…"
+    return base + sufixo
+
+
+def _base_anel() -> tuple[int, int]:
+    """Base cumulativa da rodada na sessão externa delegada (0 sem ela).
+
+    O consumidor passa `ULTRA_DL_FILA_ANEL=n/m`: a partida do delegado
+    continua acima do maior `done` já enviado na rodada -- zerada, o
+    a-Shell rejeitaria o `progress` e o anel nunca avançaria.
+    """
+    if os.environ.get("ULTRA_DL_FILA_SESSAO", "").strip() not in (
+        "1",
+        "true",
+        "sim",
+    ):
+        return (0, 0)
+    partes = os.environ.get("ULTRA_DL_FILA_ANEL", "").strip().split("/")
+    if len(partes) != 2 or not all(parte.isdigit() for parte in partes):
+        return (0, 0)
+    feito, total = int(partes[0]), int(partes[1])
+    return feito, max(total, feito)
+
+
+def fracao() -> tuple[int, int]:
+    """(etapa atual, total) do anel; fase desconhecida mantém o passo.
+
+    Recalcular fase fora do mapa como etapa 1 inflava o denominador só
+    naquele envio (piso) e ele encolhia na fase seguinte. Na sessão
+    externa delegada, soma a base cumulativa da rodada.
+    """
+    fase_atual = str(_estado["fase"])
+    if fase_atual in ETAPAS:
+        _estado["passo"] = ETAPAS.index(fase_atual) + 1
+    passo = int(_estado.get("passo") or 1)
+    base_n, base_m = _base_anel()
+    return base_n + passo, base_m + len(ETAPAS) + 1
+
+
+def ligado() -> bool:
+    return bool(_estado["ligado"])
+
+
+def ligar(executar: Callable[[str], int] | None = None, plataforma: str | None = None) -> bool:
+    """Começa a avisar o iOS. Só age no iOS (ou com `executar` injetado)."""
+    if _estado["ligado"]:
+        return True
+    if executar is None:
+        if (plataforma or sys.platform) != "ios":
+            return False
+        executar = _executar_padrao
+    _estado["executar"] = executar
+    _estado["ligado"] = True
+    _estado["ultimo"] = None
+    _estado["ultima_fracao"] = None
+    _estado["passo"] = 1
+    _enviar()
+    return True
+
+
+def _enviar() -> None:
+    executar = _estado["executar"]
+    if not _estado["ligado"] or executar is None:
+        return
+    texto = titulo()
+    anel = fracao()
+    # Piso: nunca mandar `done` menor que o maior já enviado nesta
+    # partida (o a-Shell rejeita e o anel congela).
+    piso = int(_estado.get("piso_anel") or 0)
+    if anel[0] < piso:
+        anel = (piso + 1, anel[1] + piso + 1 - anel[0])
+    comandos = []
+    if texto != _estado["ultimo"]:
+        comandos.append(f"progress --title {shlex.quote(texto)}")
+    if anel != _estado["ultima_fracao"]:
+        comandos.append(f"progress {anel[0]}/{anel[1]}")
+    if not comandos:
+        return
+    try:
+        for comando in comandos:
+            if executar(comando) != 0:
+                # Sem `progress` nenhum (nunca funcionou): desiste, sem barulho.
+                # Se já funcionou, a falha é passageira: tenta de novo no próximo
+                # aviso em vez de deixar o banner parado em "carregando".
+                if not _estado["funcionou"]:
+                    _estado["ligado"] = False
+                return
+            _estado["funcionou"] = True
+    except Exception:
+        if not _estado["funcionou"]:
+            _estado["ligado"] = False
+        return
+    _estado["ultimo"] = texto
+    _estado["ultima_fracao"] = anel
+    _estado["piso_anel"] = max(int(_estado.get("piso_anel") or 0), anel[0])
+
+
+def fase(nome: str) -> None:
+    """Troca a etapa mostrada no título (ex.: `entrando na conta`)."""
+    _estado["fase"] = nome
+    _enviar()
+
+
+def iniciar_batimento() -> None:
+    """Renova o título a cada `INTERVALO_S` até `parar()`. Precisa de laço ativo."""
+    if not _estado["ligado"] or _estado["tarefa"] is not None:
+        return
+
+    async def _laco() -> None:
+        while True:
+            await asyncio.sleep(INTERVALO_S)
+            _enviar()
+
+    try:
+        _estado["tarefa"] = asyncio.get_running_loop().create_task(_laco())
+    except RuntimeError:
+        _estado["tarefa"] = None
+
+
+def parar() -> None:
+    """Encerra os avisos da partida (o modo completo assume, ou não há mais nada)."""
+    tarefa = _estado["tarefa"]
+    if tarefa is not None:
+        tarefa.cancel()
+    _estado["tarefa"] = None
+    _estado["ligado"] = False
+
+
+def reiniciar() -> None:
+    """Zera o estado (testes e comando seguinte no mesmo processo)."""
+    parar()
+    _estado.update(
+        executar=None,
+        fase=FASE_INICIAL,
+        ultimo=None,
+        funcionou=False,
+        ultima_fracao=None,
+        passo=1,
+        piso_anel=0,
+    )

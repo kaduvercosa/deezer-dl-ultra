@@ -11,7 +11,10 @@ Atalho é sempre texto puro legível — sem JSON, sem ANSI, sem caixa.
   álbum, playlist), em texto puro.
 - Progresso/heartbeat do Atalho ("processando a fila") só aparece
   no Atalho, nunca no terminal — e o visual do terminal nunca vaza
-  para o Atalho.
+  para o Atalho. O banner anda desde a partida do programa
+  (carregando/configuração/conta/link, renovado a cada 2 s) e as
+  telas de etapa saem da thread principal, que é a que o a-Shell
+  registra para o comando `progress`.
 - Demora avisa também aqui: espera longa mostra operação/serviço/
   motivo nas telas de 32 caracteres.
 - Fallback de qualidade e provedor da letra aparecem nas telas.
