@@ -333,16 +333,28 @@ class Emissor:
     # reordenaria o banner e tiraria a chamada da thread registrada.
     @staticmethod
     def _executar_progress(argumentos: list[str]) -> None:
-        if sys.platform != "ios":
-            return
-        if threading.current_thread() is not threading.main_thread():
-            return  # rede de segurança: nunca do worker (ver acima)
         if argumentos[:1] == ["--title"] and len(argumentos) > 1:
             comando = f"progress --title {shlex.quote(argumentos[1])}"
         elif argumentos:
             comando = f"progress {argumentos[0]}"
         else:
             return
+        # Delegado: escreve no arquivo do consumidor, que reemite na
+        # thread principal (a única registrada pelo ios_system) --
+        # da thread deste filho o comando nativo não chega ao banner.
+        caminho = _partida.arquivo_progresso()
+        if caminho:
+            try:
+                with open(caminho, "a", encoding="utf-8") as arquivo:
+                    arquivo.write(comando + "\n")
+                    arquivo.flush()
+            except OSError:
+                pass
+            return
+        if sys.platform != "ios":
+            return
+        if threading.current_thread() is not threading.main_thread():
+            return  # rede de segurança: nunca do worker (ver acima)
         try:
             os.system(f"{comando} >/dev/null 2>&1")
         except OSError:
@@ -869,7 +881,10 @@ class Emissor:
             if self._anel_total and self._anel_fecha_no_fim:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
-        self._executar_progress(["--done"])
+        # Em sessão delegada quem fecha o banner é o consumidor, no
+        # fim da rodada inteira -- igual qobuz/tidal (`sessao_fila`).
+        if os.environ.get("ULTRA_DL_FILA_SESSAO", "").strip() not in ("1", "true", "sim"):
+            self._executar_progress(["--done"])
 
     def reiniciar(self) -> None:
         """Descarta a sessão anterior e aguarda seu emissor encerrar."""

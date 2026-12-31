@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Atalho delegado pelo udl sem timeout em 0% (sem lançamento):
+  delegado (`python3 -m ultra_core dl --atalho LINK`), partida e
+  emissor escrevem cada tela `progress ...` no arquivo do
+  consumidor (`ULTRA_DL_FILA_PROGRESSO`), que reemite na thread
+  principal -- da thread do filho o comando nativo não chegava ao
+  banner. Em sessão delegada o `--done` é do consumidor no fim da
+  rodada, igual qobuz/tidal. Direto inalterado.
+
 - Atalho do iOS sem timeout de partida (sem lançamento): o deezer
   ganha a partida dos irmãos (`deezer_dl/_partida.py`): com
   `--atalho`, o primeiro `progress` sai já na importação do pacote

@@ -222,3 +222,24 @@ def test_sessao_delegada_nao_regride_anel_da_partida(monkeypatch):
     assert comandos and all("20002/30007" in c for c in comandos)
     emissor.fechar()
     _partida.reiniciar()
+
+
+def test_delegado_escreve_telas_no_arquivo_do_pai(tmp_path, monkeypatch):
+    # Rota udl -> deezer: o banner é do pai (primeira thread); partida
+    # e emissor anexam cada `progress` no arquivo do consumidor, que
+    # reemite na thread principal. Sem arquivo, o nativo da thread do
+    # filho se perdia e o banner ficava em 0% até o timeout.
+    arquivo = tmp_path / "progresso.log"
+    monkeypatch.setenv("ULTRA_DL_FILA_PROGRESSO", str(arquivo))
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    _partida.reiniciar()
+    assert _partida.ligar()  # arquivo herdado liga mesmo fora do iOS
+    emissor = Emissor(intervalo=0)
+    emissor.iniciar_sessao()
+    emissor.fechar()
+    linhas = arquivo.read_text(encoding="utf-8").splitlines()
+    assert linhas[0].startswith("progress --title 'Deezer · carregando")
+    assert "progress 1/7" in linhas
+    # --done é do consumidor no fim da rodada, não do dono do link.
+    assert "progress --done" not in linhas
+    _partida.reiniciar()
