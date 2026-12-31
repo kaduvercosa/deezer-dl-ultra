@@ -138,6 +138,20 @@ def fracao() -> tuple[int, int]:
     return base_n + passo, base_m + len(ETAPAS) + 1
 
 
+def ultimo_anel() -> tuple[int, int]:
+    """Última fração que a partida já mandou ao `progress` (piso).
+
+    O emissor da sessão herda este piso ao assumir o banner: sem
+    isto ele reenviava a fração anterior à partida (menor que a já
+    exibida, rejeitada pelo a-Shell) ou, no direto, não renovava
+    anel nenhum antes do plano.
+    """
+    fracao_atual = _estado.get("ultima_fracao")
+    if isinstance(fracao_atual, tuple) and len(fracao_atual) == 2:
+        return int(fracao_atual[0]), int(fracao_atual[1])
+    return (0, 0)
+
+
 def ligado() -> bool:
     return bool(_estado["ligado"])
 

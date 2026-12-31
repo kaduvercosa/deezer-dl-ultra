@@ -178,3 +178,47 @@ def test_sem_subprocess_no_caminho_do_progress():
     texto = open(fonte, encoding="utf-8").read()
     assert "subprocess" not in texto
     assert "os.system" in texto
+
+
+def test_sessao_herda_piso_do_anel_da_partida(monkeypatch):
+    # Direto: partida publicou 2/7; o heartbeat da sessão renova
+    # 2/7 (não silêncio de anel, não regressão).
+    chamadas = _ios_falso(monkeypatch)
+    _partida.ligar(executar=lambda c: 0)
+    _partida.fase("lendo a configuração")
+    assert _partida.ultimo_anel() == (2, 7)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        await asyncio.sleep(0.12)
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    assert any("progress 2/7" in c for _main, c in chamadas)
+    assert not any("progress 1/7" in c or "progress 0/" in c for _main, c in chamadas)
+    emissor.fechar()
+    # Sem plano (erro antes), o piso da partida não vira 100%.
+    assert not any("progress 7/7" in c for _main, c in chamadas)
+    _partida.reiniciar()
+
+
+def test_sessao_delegada_nao_regride_anel_da_partida(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    monkeypatch.setenv("ULTRA_DL_FILA_ANEL", "20000/30000")
+    _partida.ligar(executar=lambda c: 0)
+    _partida.fase("lendo a configuração")
+    assert _partida.ultimo_anel() == (20002, 30007)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        await asyncio.sleep(0.12)
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    comandos = [c for _main, c in chamadas if "progress 2" in c]
+    assert comandos and all("20002/30007" in c for c in comandos)
+    emissor.fechar()
+    _partida.reiniciar()

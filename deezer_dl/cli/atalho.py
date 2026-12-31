@@ -305,6 +305,7 @@ class Emissor:
         self._fase_sessao = "carregando"
         self._inicio_sessao = 0.0
         self._tela_real_exibida = False
+        self._anel_fecha_no_fim = False  # plano/delegado, não piso da partida
         self._pendente_exibicao: tuple[str, bool] | None = None
         self._trava_exibicao = threading.Lock()
         self._planos: list[_Plano] = []
@@ -385,6 +386,7 @@ class Emissor:
         renova título/anel a cada ``batida_s`` até a primeira tela;
         depois, o heartbeat renova a última tela exibida.
         """
+        self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()
         with self._cond:
             if not self._sessao:
@@ -458,9 +460,11 @@ class Emissor:
         A ordem total nasce aqui: item posterior nunca passa na
         frente, mesmo terminando antes no paralelo.
         """
+        self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()  # o modo completo assume o banner
         with self._cond:
             plano = _Plano(total)
+            self._anel_fecha_no_fim = True
             self._planos.append(plano)
             self._itens_sessao += plano.total
             self._atualizar_anel()
@@ -608,11 +612,17 @@ class Emissor:
             self._anel_total = max(self._anel_total, total_unidades, self._anel_feito)
             self._progress_anel()
 
-    def absorver_anel(self, feito: int, total: int) -> None:
-        """Anel de item delegado (qobuz/tidal): piso monotônico."""
+    def absorver_anel(self, feito: int, total: int, *, fecha_no_fim: bool = True) -> None:
+        """Piso monotônico de anel já exibido (delegado ou partida).
+
+        ``fecha_no_fim=False`` é o piso da partida: renova sem
+        regredir, mas erro antes do plano não fecha o anel em 100%.
+        """
         with self._cond:
             self._anel_feito = max(self._anel_feito, max(0, feito))
             self._anel_total = max(self._anel_total, max(0, total), self._anel_feito)
+            if fecha_no_fim and total:
+                self._anel_fecha_no_fim = True
 
     def _atualizar_anel(self, *, parcial: int = 0) -> None:
         """Anel a partir do exibido: terminais + fração da etapa."""
@@ -856,7 +866,7 @@ class Emissor:
             self._tarefa = None
             self._loop = None
             self._acordar_evento = None
-            if self._anel_total:
+            if self._anel_total and self._anel_fecha_no_fim:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
         self._executar_progress(["--done"])
@@ -898,6 +908,7 @@ class Emissor:
             self._fase_sessao = "carregando"
             self._inicio_sessao = 0.0
             self._tela_real_exibida = False
+            self._anel_fecha_no_fim = False
             self._pendente_exibicao = None
             self._ultima_tela = ""
             self._ultima_exibicao = 0.0

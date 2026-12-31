@@ -8241,7 +8241,10 @@ async def _delegar_item_fila(
     if atalho:
         # Banner é do delegado enquanto ele roda: drena as telas
         # nossas e pausa o heartbeat p/ não brigar com as dele.
-        await atalho_mod.EMISSOR.drenar()
+        if sys.platform == "ios":
+            # Fora do iOS não há banner: esperar o dreno só atrasaria
+            # o delegado por telas que ninguém vê.
+            await atalho_mod.EMISSOR.drenar()
         atalho_mod.EMISSOR.pausar()
     ambiente = dict(os.environ)
     ambiente["ULTRA_DL_FILA_SESSAO"] = "1"
