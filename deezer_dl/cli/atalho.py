@@ -25,20 +25,22 @@ entra como falha nomeada: resumo nunca é ``0 de 0`` com erro.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
-import subprocess
+import shlex
 import sys
 import threading
 import time
 
 from ultra_core.atalho import etapa_letra, tela_etapa_escalonada
 
-from deezer_dl.nucleo.executores import rodar, thread_isolada
+from deezer_dl import _partida
+from deezer_dl.nucleo.executores import thread_isolada
 
 INTERVALO_S = 1.0
-BATIDA_S = 5.0
+BATIDA_S = 2.0  # heartbeat do banner, igual à partida dos irmãos
 TITULO_MAX = 32
 ESCALA_ANEL = 1000  # unidades finas por faixa, igual irmãos
 
@@ -266,11 +268,20 @@ class _Plano:
 class Emissor:
     """Buffer ordenado de telas do banner (1 s/tela, sem descartar).
 
-    Eventos chegam de qualquer worker, em qualquer ordem; a thread
-    de exibição mostra um item por vez, na ordem total do plano,
-    todas as etapas dele antes do próximo. Item posterior espera no
+    Eventos chegam de qualquer worker, em qualquer ordem; a
+    exibição mostra um item por vez, na ordem total do plano, todas
+    as etapas dele antes do próximo. Item posterior espera no
     buffer mesmo já pronto. ``fechar()`` drena tudo antes de fechar
     o anel em 100% e mandar o ``--done``.
+
+    A exibição roda na thread do laço de eventos (tarefa assíncrona),
+    nunca numa thread separada: o ios_system do a-Shell só registra a
+    primeira thread do processo, e o ``progress`` chamado de outra
+    thread não chega ao banner -- era o 0% "0 of 1" com timeout da
+    foto de 2026-12-31 (qobuz/tidal sempre emitiram do laço, via
+    ``os.system``). Sem laço (testes síncronos fora do iOS), um fio de
+    exibição mantém o mesmo contrato; no iOS sem laço, ``fechar()``
+    drena na thread principal.
     """
 
     def __init__(
@@ -282,9 +293,21 @@ class Emissor:
     ) -> None:
         self._intervalo = intervalo
         self._batida_s = batida_s
+        self._executar_injetado = executar is not None
         self._executar = executar or self._progress_titulo
         self._cond = threading.Condition()
         self._thread: threading.Thread | None = None
+        self._tarefa: asyncio.Task | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._acordar_evento: asyncio.Event | None = None
+        self._pausado = False  # delegado (qobuz/tidal) dono do banner
+        self._sessao = False  # heartbeat desde o início do comando
+        self._fase_sessao = "carregando"
+        self._inicio_sessao = 0.0
+        self._tela_real_exibida = False
+        self._anel_fecha_no_fim = False  # plano/delegado, não piso da partida
+        self._pendente_exibicao: tuple[str, bool] | None = None
+        self._trava_exibicao = threading.Lock()
         self._planos: list[_Plano] = []
         self._plano_atual = 0
         self._item_atual = 1
@@ -302,30 +325,33 @@ class Emissor:
         self._prefixo = _prefixo_sessao()
 
     # -- progress do a-Shell (só iOS) ----------------------------------
-    # O fio de exibição e o delay de 1 s/tela são desenho aprovado
-    # e ficam como estão: título/anel/--done precisam sair em
-    # sequência, na ordem exibida -- pool aqui reordenaria o
-    # banner. E ``progress`` é comando nativo do a-Shell, que só
-    # existe pelo ``subprocess.run`` interceptado (não há exec no
-    # iOS): o caminho síncrono é o único no aparelho. A variante
-    # async abaixo é para chamador com laço fora do fio de
-    # exibição; no iOS ela roda o mesmo ``subprocess.run`` no pool
-    # ``disco`` em vez de fingir um exec que não existe.
+    # Igual qobuz/tidal: ``progress`` é comando nativo do a-Shell e só
+    # existe pelo ``os.system`` da thread principal (o ios_system só
+    # registra a primeira thread do processo; de worker/thread
+    # separada ele não chega ao banner). Título/anel/--done saem em
+    # sequência, na ordem exibida, da thread do laço -- pool aqui
+    # reordenaria o banner e tiraria a chamada da thread registrada.
     @staticmethod
     def _executar_progress(argumentos: list[str]) -> None:
         if sys.platform != "ios":
             return
+        if threading.current_thread() is not threading.main_thread():
+            return  # rede de segurança: nunca do worker (ver acima)
+        if argumentos[:1] == ["--title"] and len(argumentos) > 1:
+            comando = f"progress --title {shlex.quote(argumentos[1])}"
+        elif argumentos:
+            comando = f"progress {argumentos[0]}"
+        else:
+            return
         try:
-            subprocess.run(["progress", *argumentos], timeout=5, check=False)
-        except (OSError, subprocess.SubprocessError):
+            os.system(f"{comando} >/dev/null 2>&1")
+        except OSError:
             pass
 
     @staticmethod
     async def executar_progress_async(argumentos: list[str]) -> None:
-        """``progress`` sem bloquear o laço (ordem é do chamador)."""
-        if sys.platform != "ios":
-            return
-        await rodar("disco", Emissor._executar_progress, argumentos)
+        """``progress`` da thread do laço (ordem é do chamador)."""
+        Emissor._executar_progress(argumentos)
 
     @staticmethod
     def _progress_titulo(tela: str) -> None:
@@ -336,6 +362,97 @@ class Emissor:
             return
         self._executar_progress([f"{self._anel_feito}/{self._anel_total}"])
 
+    # -- sessão (heartbeat desde o início, antes do plano) --------------
+    def _titulo_sessao(self) -> str:
+        """`Deezer · fase · N s` em até 32 caracteres, segundos inteiros."""
+        decorrido = int(time.monotonic() - self._inicio_sessao) if self._inicio_sessao else 0
+        decorrido -= decorrido % 2
+        sufixo = f" · {decorrido} s"
+        base = f"Deezer · {self._fase_sessao}"
+        if self._prefixo:
+            com_prefixo = f"{self._prefixo} · {base}"
+            if len(com_prefixo) + len(sufixo) <= TITULO_MAX:
+                base = com_prefixo
+        if len(base) + len(sufixo) > TITULO_MAX:
+            base = base[: TITULO_MAX - len(sufixo) - 1].rstrip() + "…"
+        return base + sufixo
+
+    def iniciar_sessao(self) -> None:
+        """Heartbeat do banner desde o início do comando (thread do laço).
+
+        Cobre login/catálogo/indexação antes do plano existir -- sem
+        isto o iOS via silêncio total e cancelava o Long Command.
+        Assume da partida (`_partida`, que cobriu a importação) e
+        renova título/anel a cada ``batida_s`` até a primeira tela;
+        depois, o heartbeat renova a última tela exibida.
+        """
+        self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
+        _partida.parar()
+        with self._cond:
+            if not self._sessao:
+                self._sessao = True
+                self._inicio_sessao = time.monotonic()
+            if not self._ultima_tela:
+                self._ultima_tela = self._titulo_sessao()
+            self._iniciar_locked()
+            self._acordar_locked()
+            self._cond.notify_all()
+        if not self._pausado:
+            self._progress_titulo(self._ultima_tela)
+            self._progress_anel()
+
+    def fase_sessao(self, nome: str) -> None:
+        """Troca a fase do heartbeat pré-plano (ex.: `lendo o link`)."""
+        with self._cond:
+            self._fase_sessao = nome
+            if self._sessao and not self._tela_real_exibida:
+                self._ultima_tela = self._titulo_sessao()
+            titulo = self._ultima_tela
+            mostrar = self._sessao and not self._tela_real_exibida and not self._pausado
+        if mostrar and titulo:
+            self._progress_titulo(titulo)
+            self._progress_anel()
+
+    def pausar(self) -> None:
+        """Entrega o banner ao delegado (qobuz/tidal emite o dele)."""
+        with self._cond:
+            self._pausado = True
+            self._acordar_locked()
+            self._cond.notify_all()
+
+    def retomar(self) -> None:
+        """Retoma o banner após o delegado, do piso de anel absorvido."""
+        with self._cond:
+            self._pausado = False
+            if self._sessao and not self._tela_real_exibida:
+                self._ultima_tela = self._titulo_sessao()
+            titulo = self._ultima_tela
+            self._acordar_locked()
+            self._cond.notify_all()
+        if titulo:
+            self._progress_titulo(titulo)
+            self._progress_anel()
+
+    async def drenar(self) -> None:
+        """Espera as telas pendentes exibirem (antes de delegar)."""
+        prazo = time.monotonic() + (self._pendentes_total() + 2) * (self._intervalo + 1.0) + 10.0
+        while time.monotonic() < prazo:
+            if self._pendentes_total() == 0 and self._pendente_exibicao is None:
+                return
+            await asyncio.sleep(0.05)
+
+    def _pendentes_total(self) -> int:
+        with self._cond:
+            return self._pendentes_locked()
+
+    def _acordar_locked(self) -> None:
+        loop, evento = self._loop, self._acordar_evento
+        if loop is not None and evento is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(evento.set)
+            except RuntimeError:
+                pass
+
     # -- entrada de eventos ---------------------------------------------
     def registrar_plano(self, total: int) -> int:
         """Registra o plano antes do pool; devolve o id do plano.
@@ -343,12 +460,16 @@ class Emissor:
         A ordem total nasce aqui: item posterior nunca passa na
         frente, mesmo terminando antes no paralelo.
         """
+        self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
+        _partida.parar()  # o modo completo assume o banner
         with self._cond:
             plano = _Plano(total)
+            self._anel_fecha_no_fim = True
             self._planos.append(plano)
             self._itens_sessao += plano.total
             self._atualizar_anel()
             self._iniciar_locked()
+            self._acordar_locked()
             self._cond.notify_all()
             return len(self._planos) - 1
 
@@ -362,6 +483,7 @@ class Emissor:
         with self._cond:
             if 0 <= plano_id < len(self._planos):
                 self._planos[plano_id].liberado = True
+            self._acordar_locked()
             self._cond.notify_all()
 
     def etapa_item(
@@ -402,12 +524,14 @@ class Emissor:
             if eventos and eventos[-1][0] == tela:
                 if eh_terminal:
                     plano.terminais.add(indice)
+                self._acordar_locked()
                 self._cond.notify_all()
                 return
             eventos.append((tela, eh_terminal))
             if eh_terminal:
                 plano.terminais.add(indice)
             self._iniciar_locked()
+            self._acordar_locked()
             self._cond.notify_all()
 
     def etapa_letra_item(
@@ -488,11 +612,17 @@ class Emissor:
             self._anel_total = max(self._anel_total, total_unidades, self._anel_feito)
             self._progress_anel()
 
-    def absorver_anel(self, feito: int, total: int) -> None:
-        """Anel de item delegado (qobuz/tidal): piso monotônico."""
+    def absorver_anel(self, feito: int, total: int, *, fecha_no_fim: bool = True) -> None:
+        """Piso monotônico de anel já exibido (delegado ou partida).
+
+        ``fecha_no_fim=False`` é o piso da partida: renova sem
+        regredir, mas erro antes do plano não fecha o anel em 100%.
+        """
         with self._cond:
             self._anel_feito = max(self._anel_feito, max(0, feito))
             self._anel_total = max(self._anel_total, max(0, total), self._anel_feito)
+            if fecha_no_fim and total:
+                self._anel_fecha_no_fim = True
 
     def _atualizar_anel(self, *, parcial: int = 0) -> None:
         """Anel a partir do exibido: terminais + fração da etapa."""
@@ -509,7 +639,22 @@ class Emissor:
 
     # -- exibição ---------------------------------------------------------
     def _iniciar_locked(self) -> None:
-        if self._thread is not None:
+        if self._thread is not None or self._tarefa is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        if loop is not None:
+            # Exibição na thread do laço: é dela que o `progress`
+            # chega ao banner no a-Shell (ver docstring da classe).
+            self._loop = loop
+            self._acordar_evento = asyncio.Event()
+            self._tarefa = loop.create_task(self._rodar_async())
+            return
+        if sys.platform == "ios" and not self._executar_injetado:
+            # Sem laço no iOS, thread separada não alcança o banner:
+            # `fechar()` drena na thread principal.
             return
         self._thread = thread_isolada(self._rodar, nome="dzdl-atalho", daemon=True)
         self._thread.start()
@@ -535,6 +680,7 @@ class Emissor:
                 if terminal:
                     self._item_atual += 1
                     self._pos_evento = 0
+                self._pendente_exibicao = (tela, terminal)
                 return tela, terminal
             if self._item_atual in plano.terminais or plano.liberado or self._fechando:
                 # Item encerrado sem tela (ou plano liberado/fechando):
@@ -559,33 +705,15 @@ class Emissor:
                     pendentes += len(eventos)
         return pendentes
 
-    def _rodar(self) -> None:
-        ultimo = 0.0
-        while True:
+    def _exibir(self, tela: str, terminal: bool) -> None:
+        """Mostra uma tela no banner e anda o anel (thread do laço)."""
+        with self._trava_exibicao:
             with self._cond:
-                while True:
-                    proxima = self._proxima_tela_locked()
-                    if proxima is not None:
-                        break
-                    if self._fechando:
-                        return
-                    # Sem tela nova: heartbeat só no banner renova
-                    # título/anel p/ o iOS não dar timeout numa
-                    # etapa longa (letra/capa/rede). Nunca no
-                    # terminal nem no texto final.
-                    espera = self._batida_s if self._ultima_tela else 1.0
-                    if not self._cond.wait(timeout=espera):
-                        if self._ultima_tela and not self._fechando:
-                            self.batidas.append(self._ultima_tela)
-                            self._progress_titulo(self._ultima_tela)
-                            self._progress_anel()
-            tela, terminal = proxima
-            espera = self._intervalo - (time.monotonic() - ultimo)
-            if espera > 0:
-                time.sleep(espera)
-            with self._cond:
+                if self._pendente_exibicao == (tela, terminal):
+                    self._pendente_exibicao = None
                 self.telas.append(tela)
                 self._ultima_tela = tela
+                self._tela_real_exibida = True
                 self._ultima_exibicao = time.monotonic()
                 if terminal:
                     self._terminais_exibidos += 1
@@ -596,6 +724,96 @@ class Emissor:
                     self._atualizar_anel(parcial=ESCALA_ANEL // 2)
             self._executar(tela)
             self._progress_anel()
+
+    def _batida(self) -> None:
+        """Heartbeat: renova título/anel só no banner, nunca no texto."""
+        with self._cond:
+            if self._fechando or self._pausado:
+                return
+            if self._sessao and not self._tela_real_exibida:
+                self._ultima_tela = self._titulo_sessao()
+            titulo = self._ultima_tela
+            if not titulo:
+                return
+            self.batidas.append(titulo)
+        self._progress_titulo(titulo)
+        self._progress_anel()
+
+    async def _rodar_async(self) -> None:
+        """Exibição na thread do laço: 1 s/tela, heartbeat sem tela nova."""
+        ultimo = 0.0
+        try:
+            while True:
+                with self._cond:
+                    if self._fechando:
+                        return
+                    if self._pausado:
+                        proxima = None
+                    elif self._pendente_exibicao is not None:
+                        # Consumida antes da pausa: exibe antes da próxima.
+                        proxima = self._pendente_exibicao
+                    else:
+                        proxima = self._proxima_tela_locked()
+                    tem_titulo = bool(self._ultima_tela or self._sessao)
+                if proxima is None:
+                    evento = self._acordar_evento
+                    espera = self._batida_s if tem_titulo else 1.0
+                    if evento is None:
+                        await asyncio.sleep(espera)
+                        self._batida()
+                        continue
+                    try:
+                        await asyncio.wait_for(evento.wait(), timeout=espera)
+                    except (asyncio.TimeoutError, TimeoutError):
+                        self._batida()
+                    finally:
+                        evento.clear()
+                    continue
+                tela, terminal = proxima
+                espera = self._intervalo - (time.monotonic() - ultimo)
+                if espera > 0:
+                    await asyncio.sleep(espera)
+                with self._cond:
+                    pausado = self._pausado
+                if pausado:
+                    # Delegado assumiu o banner com a tela já consumida:
+                    # ela fica pendente e `retomar`/`fechar` a exibe.
+                    await asyncio.sleep(self._batida_s)
+                    with self._cond:
+                        if not self._pausado and self._pendente_exibicao == proxima:
+                            self._exibir(tela, terminal)
+                            ultimo = time.monotonic()
+                    continue
+                self._exibir(tela, terminal)
+                ultimo = time.monotonic()
+        except asyncio.CancelledError:
+            # Laço encerrando: o que ficou no buffer (e a tela já
+            # consumida) drena no `fechar()`, na thread principal.
+            raise
+
+    def _rodar(self) -> None:
+        """Fio de exibição só sem laço e fora do iOS (testes síncronos)."""
+        ultimo = 0.0
+        while True:
+            with self._cond:
+                while True:
+                    if self._fechando:
+                        return
+                    proxima = None if self._pausado else self._proxima_tela_locked()
+                    if proxima is not None:
+                        break
+                    # Sem tela nova: heartbeat só no banner renova
+                    # título/anel p/ o iOS não dar timeout numa
+                    # etapa longa (letra/capa/rede). Nunca no
+                    # terminal nem no texto final.
+                    espera = self._batida_s if (self._ultima_tela or self._sessao) else 1.0
+                    if not self._cond.wait(timeout=espera):
+                        self._batida()
+            tela, terminal = proxima
+            espera = self._intervalo - (time.monotonic() - ultimo)
+            if espera > 0:
+                time.sleep(espera)
+            self._exibir(tela, terminal)
             ultimo = time.monotonic()
 
     def fechar(self) -> None:
@@ -604,22 +822,51 @@ class Emissor:
         O ``100%`` e o ``--done`` vêm depois da última tela: fechar
         o anel síncrono antes dos títulos drenarem mostrava 100%
         com banner atrasado. Sem plano nenhum (erro antes), não
-        inventa ``1/1``: só o ``--done``.
+        inventa ``1/1``: só o ``--done``. Chamado da thread
+        principal (fim do comando, laço já encerrado): o que a
+        tarefa de exibição não drenou sai aqui, na ordem.
         """
+        _partida.parar()
         with self._cond:
             pendentes = self._pendentes_locked()
             self._fechando = True
+            self._pausado = False
             for plano in self._planos:
                 plano.liberado = True
             thread = self._thread
+            tarefa = self._tarefa
+            self._acordar_locked()
             self._cond.notify_all()
+        if tarefa is not None and not tarefa.done():
+            try:
+                loop_atual: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+            except RuntimeError:
+                loop_atual = None
+            if loop_atual is not None and loop_atual is self._loop:
+                tarefa.cancel()
         if thread is not None:
             thread.join(timeout=(pendentes + 2) * (self._intervalo + 1.0) + 10.0)
             with self._cond:
                 if self._thread is thread:
                     self._thread = None
+        # Dreno síncrono do restante (tarefa cancelada com o laço ou
+        # iOS sem laço): tela já consumida primeiro, depois o buffer.
+        ultimo = self._ultima_exibicao
+        while True:
+            with self._cond:
+                proxima = self._pendente_exibicao or self._proxima_tela_locked()
+            if proxima is None:
+                break
+            espera = self._intervalo - (time.monotonic() - ultimo) if ultimo else 0.0
+            if espera > 0:
+                time.sleep(espera)
+            self._exibir(*proxima)
+            ultimo = time.monotonic()
         with self._cond:
-            if self._anel_total:
+            self._tarefa = None
+            self._loop = None
+            self._acordar_evento = None
+            if self._anel_total and self._anel_fecha_no_fim:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
         self._executar_progress(["--done"])
@@ -628,22 +875,43 @@ class Emissor:
         """Descarta a sessão anterior e aguarda seu emissor encerrar."""
         with self._cond:
             thread = self._thread
+            tarefa = self._tarefa
             self._fechando = True
-            # Reiniciar não deve drenar a fila antiga. Se a thread
-            # continuar viva após o timeout do join, ela pode publicar
-            # telas antigas na sessão que acabou de começar.
+            # Reiniciar não deve drenar a fila antiga. Se o fio
+            # continuar vivo após o join, ele pode publicar telas
+            # antigas na sessão que acabou de começar.
             self._planos.clear()
+            self._pendente_exibicao = None
+            self._acordar_locked()
             self._cond.notify_all()
+        if tarefa is not None and not tarefa.done():
+            try:
+                loop_atual: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+            except RuntimeError:
+                loop_atual = None
+            if loop_atual is not None and loop_atual is self._loop:
+                tarefa.cancel()
         if thread is not None:
             thread.join()
         with self._cond:
             self._thread = None
+            self._tarefa = None
+            self._loop = None
+            self._acordar_evento = None
             self._planos = []
             self._plano_atual = 0
             self._item_atual = 1
             self._pos_evento = 0
             self._fechando = False
+            self._pausado = False
+            self._sessao = False
+            self._fase_sessao = "carregando"
+            self._inicio_sessao = 0.0
+            self._tela_real_exibida = False
+            self._anel_fecha_no_fim = False
+            self._pendente_exibicao = None
             self._ultima_tela = ""
+            self._ultima_exibicao = 0.0
             self.telas = []
             self.batidas = []
             self._anel_base, self._anel_total_base = _base_anel()

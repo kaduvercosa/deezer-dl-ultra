@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Atalho do iOS sem timeout de partida (sem lançamento): o deezer
+  ganha a partida dos irmãos (`deezer_dl/_partida.py`): com
+  `--atalho`, o primeiro `progress` sai já na importação do pacote
+  e o heartbeat da sessão renova título/anel a cada 2 s cobrindo
+  login/catálogo/indexação antes do plano existir. O emissor de
+  telas passa a exibir na thread do laço via `os.system`, igual
+  qobuz/tidal -- antes chamava `subprocess.run(["progress", ...])`
+  de uma thread separada, que o ios_system do a-Shell não registra,
+  e o banner ficava em 0% "0 of 1" até o timeout do Long Command.
+  Na fila, o banner é drenado/pausado enquanto o delegado
+  (qobuz/tidal) emite o dele e retomado do piso de anel absorvido;
+  `fechar()` drena na thread principal o que o laço não exibiu.
+
 - `--force`/help/config explicados (sem lançamento): matriz do
   `--force` por comando no `docs/COMANDOS.md` e no `-h` de cada
   modo local (leitura não apaga/move/grava sozinha; destrutivo

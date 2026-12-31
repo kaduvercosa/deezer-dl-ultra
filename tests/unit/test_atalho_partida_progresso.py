@@ -1,0 +1,224 @@
+"""Atalho sem timeout: partida, heartbeat e `progress` da thread do laço.
+
+Regressão da foto de 2026-12-31 (banner em 0% "0 of 1", timeout do
+Execute Long Command, nenhum passo): o deezer não tinha a partida dos
+irmãos (nenhum `progress` antes do plano existir) e o emissor chamava
+`subprocess.run(["progress", ...])` de uma thread separada, que o
+ios_system do a-Shell não registra -- o banner nunca andava. Qobuz e
+tidal avisam já na importação e emitem do laço, via `os.system`.
+"""
+
+import asyncio
+import os
+import subprocess
+import sys
+import threading
+
+from deezer_dl import _partida
+from deezer_dl.cli import atalho as atalho_mod
+from deezer_dl.cli.atalho import Emissor
+
+
+def test_partida_avisa_ja_no_primeiro_progress(monkeypatch):
+    comandos = []
+    _partida.reiniciar()
+    monkeypatch.delenv("ULTRA_DL_FILA_SESSAO", raising=False)
+    assert _partida.ligar(executar=lambda c: comandos.append(c) or 0)
+    assert comandos[0].startswith("progress --title 'Deezer · carregando · ")
+    assert comandos[1] == "progress 1/7"
+    titulo = comandos[0].split("'", 2)[1]
+    assert len(titulo) <= 32
+    _partida.fase("indexando a biblioteca")
+    assert comandos[-1] == "progress 5/7"
+    assert all(len(c.split("'", 2)[1]) <= 32 for c in comandos if "--title" in c)
+    _partida.parar()
+    assert not _partida.ligado()
+    _partida.reiniciar()
+
+
+def test_partida_delegada_continua_do_anel_da_rodada(monkeypatch):
+    comandos = []
+    _partida.reiniciar()
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "2/3")
+    monkeypatch.setenv("ULTRA_DL_FILA_ANEL", "20000/30000")
+    assert _partida.ligar(executar=lambda c: comandos.append(c) or 0)
+    # Nunca zera: o a-Shell guarda o maior `done` e rejeitaria menor.
+    assert comandos[-1] == "progress 20001/30007"
+    _partida.reiniciar()
+
+
+def test_partida_sem_progress_desiste_sem_barulho():
+    _partida.reiniciar()
+    assert _partida.ligar(executar=lambda c: 127)
+    assert not _partida.ligado()
+    _partida.reiniciar()
+
+
+def test_import_com_atalho_liga_partida_antes_da_cli(tmp_path):
+    # Processo novo, iOS simulado: importar o pacote com --atalho já
+    # manda o primeiro `progress`, antes de qualquer módulo pesado.
+    registro = tmp_path / "progress.txt"
+    codigo = (
+        "import os, sys\n"
+        "sys.platform = 'ios'\n"
+        "def _sistema(c):\n"
+        f"    open({str(registro)!r}, 'a', encoding='utf-8').write(c + chr(10))\n"
+        "    return 0\n"
+        "os.system = _sistema\n"
+        "sys.argv = ['dzdl', 'dl', '--atalho', 'https://www.deezer.com/track/1']\n"
+        "import deezer_dl\n"
+        "assert 'deezer_dl.cli' not in sys.modules\n"
+    )
+    resultado = subprocess.run(
+        [sys.executable, "-c", codigo], capture_output=True, text=True, timeout=60, check=False
+    )
+    assert resultado.returncode == 0, resultado.stderr
+    linhas = registro.read_text(encoding="utf-8").splitlines()
+    assert "Deezer · carregando" in linhas[0]
+    assert linhas[1].startswith("progress 1/7")
+
+
+def _ios_falso(monkeypatch):
+    chamadas = []
+
+    def sistema_falso(comando):
+        chamadas.append((threading.current_thread() is threading.main_thread(), comando))
+        return 0
+
+    monkeypatch.setattr(sys, "platform", "ios")
+    monkeypatch.setattr(os, "system", sistema_falso)
+    _partida.reiniciar()
+    return chamadas
+
+
+def test_emissor_sessao_heartbeat_e_telas_da_thread_principal(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        await asyncio.sleep(0.16)  # login/catálogo: heartbeat sem plano
+        assert chamadas, "sem heartbeat antes do plano o iOS dá timeout"
+        assert all("Deezer · carregando" in c for _main, c in chamadas if "--title" in c)
+        plano = emissor.registrar_plano(1)
+        emissor.etapa_item(plano, 1, 1, "Artista — Título", "Download")
+        emissor.etapa_item(plano, 1, 1, "Artista — Título", "Pronta ✓", terminal=True)
+        emissor.liberar_plano(plano)
+        await emissor.drenar()
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    emissor.fechar()
+    assert emissor.telas == [
+        "[01/1] Artista…Título - Download",
+        "[01/1] Artista…Título - Pronta ✓",
+    ]
+    assert all(len(tela) <= 32 for tela in emissor.telas)
+    assert all(principal for principal, _c in chamadas), "progress fora da thread principal"
+    comandos = [c for _main, c in chamadas]
+    assert any("progress 1000/1000" in c for c in comandos)
+    assert comandos[-1].startswith("progress --done")
+    _partida.reiniciar()
+
+
+def test_progress_de_worker_nunca_sai(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+    fio = threading.Thread(target=Emissor._executar_progress, args=(["--title", "não pode sair"],))
+    fio.start()
+    fio.join()
+    assert chamadas == []
+    _partida.reiniciar()
+
+
+def test_pausar_entrega_banner_ao_delegado_e_retomar_renova(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        emissor.pausar()
+        chamadas.clear()
+        await asyncio.sleep(0.16)
+        assert chamadas == [], "heartbeat nosso brigando com o banner do delegado"
+        emissor.absorver_anel(20000, 30000)
+        emissor.retomar()
+        assert any("progress 20000/30000" in c for _main, c in chamadas)
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    emissor.fechar()
+    _partida.reiniciar()
+
+
+def test_fechar_drena_telas_que_o_laco_nao_exibiu(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0.2, batida_s=0.05)
+        emissor.iniciar_sessao()
+        plano = emissor.registrar_plano(1)
+        emissor.etapa_item(plano, 1, 1, "A — Um", "Download")
+        emissor.etapa_item(plano, 1, 1, "A — Um", "Pronta ✓", terminal=True)
+        emissor.liberar_plano(plano)
+        return emissor  # laço encerra sem drenar (fim do comando)
+
+    emissor = asyncio.run(cenario())
+    emissor.fechar()
+    assert emissor.telas == ["[01/1] A — Um - Download", "[01/1] A — Um - Pronta ✓"]
+    assert all(principal for principal, _c in chamadas)
+    assert chamadas[-1][1].startswith("progress --done")
+    _partida.reiniciar()
+
+
+def test_sem_subprocess_no_caminho_do_progress():
+    # Trava da armadilha: `progress` só via os.system da thread
+    # principal, igual qobuz/tidal; subprocess/thread não volta.
+    fonte = atalho_mod.__file__
+    texto = open(fonte, encoding="utf-8").read()
+    assert "subprocess" not in texto
+    assert "os.system" in texto
+
+
+def test_sessao_herda_piso_do_anel_da_partida(monkeypatch):
+    # Direto: partida publicou 2/7; o heartbeat da sessão renova
+    # 2/7 (não silêncio de anel, não regressão).
+    chamadas = _ios_falso(monkeypatch)
+    _partida.ligar(executar=lambda c: 0)
+    _partida.fase("lendo a configuração")
+    assert _partida.ultimo_anel() == (2, 7)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        await asyncio.sleep(0.12)
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    assert any("progress 2/7" in c for _main, c in chamadas)
+    assert not any("progress 1/7" in c or "progress 0/" in c for _main, c in chamadas)
+    emissor.fechar()
+    # Sem plano (erro antes), o piso da partida não vira 100%.
+    assert not any("progress 7/7" in c for _main, c in chamadas)
+    _partida.reiniciar()
+
+
+def test_sessao_delegada_nao_regride_anel_da_partida(monkeypatch):
+    chamadas = _ios_falso(monkeypatch)
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    monkeypatch.setenv("ULTRA_DL_FILA_ANEL", "20000/30000")
+    _partida.ligar(executar=lambda c: 0)
+    _partida.fase("lendo a configuração")
+    assert _partida.ultimo_anel() == (20002, 30007)
+
+    async def cenario():
+        emissor = Emissor(intervalo=0, batida_s=0.05)
+        emissor.iniciar_sessao()
+        await asyncio.sleep(0.12)
+        return emissor
+
+    emissor = asyncio.run(cenario())
+    comandos = [c for _main, c in chamadas if "progress 2" in c]
+    assert comandos and all("20002/30007" in c for c in comandos)
+    emissor.fechar()
+    _partida.reiniciar()

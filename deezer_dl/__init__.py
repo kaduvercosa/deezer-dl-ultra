@@ -8,4 +8,16 @@ conta (FLAC/320/128); sem login, oferece catálogo público e prévia
 oficial de 30s com --preview.
 """
 
+import os as _os
+import sys as _sys
+
+if (
+    "--atalho" in _sys.argv
+    or "--atalho-json" in _sys.argv
+    or _os.environ.get("DEEZER_DL_ATALHO", "").strip() == "1"
+):  # modo Atalho do iOS: avisar o iOS já na partida, igual qobuz/tidal
+    from . import _partida
+
+    _partida.ligar()
+
 __version__ = "0.1.0"

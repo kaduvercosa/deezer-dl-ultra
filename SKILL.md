@@ -218,7 +218,12 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 - Paridade 2026-12-25: COMMENT 8 categorias, letras do núcleo
   (formato/local/word-sync), demora, fila única (fallback no mesmo
   diretório enquanto o core publicado não reconhece deezer no udl),
-  Atalho 32 ordenado, capa por álbum (Apple HQ primeiro, Deezer por último; `cover_priority`/`--cover-priority`), qualidade sondada,
+  Atalho 32 ordenado (partida em `deezer_dl/_partida.py` ligada na
+  importação com `--atalho`, heartbeat de sessão a cada 2 s antes do
+  plano, emissor exibindo na thread do laço via `os.system` --
+  `progress` de thread separada/subprocesso não chega ao banner no
+  a-Shell e dava timeout em 0%; delegação drena/pausa/retoma o
+  banner), capa por álbum (Apple HQ primeiro, Deezer por último; `cover_priority`/`--cover-priority`), qualidade sondada,
   organize/tags agrupados com journal/undo. Sem publicar.
 - Entitlement tri-state: HQ/lossless/Hi-Res (`can_stream_hires`)
   só afirmados quando a resposta

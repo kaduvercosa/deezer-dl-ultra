@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, TypedDict, cast
 
-from deezer_dl import __version__
+from deezer_dl import __version__, _partida
 from deezer_dl import automacao as automacao_mod
 from deezer_dl import selecao as selecao_mod
 from deezer_dl.api import auth
@@ -5545,10 +5545,14 @@ async def _cmd_dl(
                         item,
                     )
                 )
+    if atalho_mod.ativo():
+        atalho_mod.EMISSOR.fase_sessao("entrando na conta")
     settings = await em_fio(_settings, args)
     _aplicar_flags(args, settings)
     ap = _apresentacao(settings)
     cliente = await em_fio(_cliente, args, settings)
+    if atalho_mod.ativo():
+        atalho_mod.EMISSOR.fase_sessao("lendo o link")
     perfil_atual = getattr(args, "perfil", "") or ""
     atalho = atalho_mod.ativo() or bool(getattr(args, "atalho", False))
     if settings.preview and not atalho:
@@ -8234,6 +8238,14 @@ async def _delegar_item_fila(
         argv += ["--perfil", perfil]
     if atalho:
         argv += ["--atalho", "--atalho-json"]
+    if atalho:
+        # Banner é do delegado enquanto ele roda: drena as telas
+        # nossas e pausa o heartbeat p/ não brigar com as dele.
+        if sys.platform == "ios":
+            # Fora do iOS não há banner: esperar o dreno só atrasaria
+            # o delegado por telas que ninguém vê.
+            await atalho_mod.EMISSOR.drenar()
+        atalho_mod.EMISSOR.pausar()
     ambiente = dict(os.environ)
     ambiente["ULTRA_DL_FILA_SESSAO"] = "1"
     ambiente["ULTRA_DL_FILA_POSICAO"] = f"{indice}/{total}"
@@ -8247,6 +8259,8 @@ async def _delegar_item_fila(
         saida = processo.stdout.decode("utf-8", "replace") if atalho else ""
         erro_texto = processo.stderr.decode("utf-8", "replace") if atalho else ""
     except OSError as exc:
+        if atalho:
+            atalho_mod.EMISSOR.retomar()
         motivo = f"não consegui executar o {dono}-dl-ultra: {exc}"
         if atalho:
             atalho_mod.registrar_falha(nome_item or link, motivo, programa=dono)
@@ -8257,6 +8271,7 @@ async def _delegar_item_fila(
         return 1
     if atalho:
         _registrar_delegado_atalho(dono, item, saida, erro_texto, codigo)
+        atalho_mod.EMISSOR.retomar()
     if simulacao or so_tags:
         return codigo
     if codigo == 0:
@@ -16032,8 +16047,17 @@ def main(argv: list[str] | None = None) -> int:
         # Resumo/anel são da rodada deste comando, nunca de comando
         # anterior no mesmo processo (testes, delegação).
         atalho_mod.reiniciar()
+        # Partida: avisar o iOS já (importação pode ter ligado; aqui
+        # cobre `main(argv)` programático e o env). Sem `progress`
+        # desde o início, o Long Command dá timeout em 0% sem passo.
+        _partida.ligar()
+        _partida.fase("lendo a configuração")
 
     async def _na_borda() -> int:
+        if atalho:
+            # Heartbeat da sessão na thread do laço, cobrindo
+            # login/catálogo/indexação antes do plano existir.
+            atalho_mod.EMISSOR.iniciar_sessao()
         try:
             return await chamar(_main_interno, bruto)
         finally:
