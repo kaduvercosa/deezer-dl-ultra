@@ -18,6 +18,9 @@ if (
 ):  # modo Atalho do iOS: avisar o iOS já na partida, igual qobuz/tidal
     from . import _partida
 
-    _partida.ligar()
+    # Só comando que baixa liga: consulta/simulação com o ambiente
+    # herdado não emite banner enganoso (igual irmãos).
+    if _partida.comando_baixa(_sys.argv[1:]):
+        _partida.ligar()
 
 __version__ = "0.1.0"

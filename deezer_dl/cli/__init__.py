@@ -8241,14 +8241,24 @@ async def _delegar_item_fila(
     if atalho:
         # Banner é do delegado enquanto ele roda: drena as telas
         # nossas e pausa o heartbeat p/ não brigar com as dele.
-        if sys.platform == "ios":
+        if _partida.eh_ios():
             # Fora do iOS não há banner: esperar o dreno só atrasaria
             # o delegado por telas que ninguém vê.
             await atalho_mod.EMISSOR.drenar()
         atalho_mod.EMISSOR.pausar()
     ambiente = dict(os.environ)
     ambiente["ULTRA_DL_FILA_SESSAO"] = "1"
+    # Em modo Atalho quem fecha o banner é este consumidor, só no
+    # fim da rodada: o delegado não manda `--done` no meio. No
+    # terminal o filho fecha o banner que ele mesmo abriu.
+    if atalho:
+        ambiente["ULTRA_DL_FILA_SEM_DONE"] = "1"
+    else:
+        ambiente.pop("ULTRA_DL_FILA_SEM_DONE", None)
     ambiente["ULTRA_DL_FILA_POSICAO"] = f"{indice}/{total}"
+    # indice/total são os alvos desta rodada (retry N roda 1/1):
+    # dono novo decide o `--done` pelos executados, sem canal.
+    ambiente["ULTRA_DL_FILA_EXECUTADOS"] = f"{indice}/{total}"
     ambiente["ULTRA_DL_FILA_MODO"] = "fila"
     ambiente["ULTRA_DL_FILA_ANEL"] = f"{atalho_mod.EMISSOR._anel_feito}/{atalho_mod.EMISSOR._anel_total}"
     try:
@@ -16041,20 +16051,35 @@ def main(argv: list[str] | None = None) -> int:
     reset_terminal()
     _configurar_demora_da_cli(bruto)
     _configurar_logging(bruto)
-    atalho = "--atalho" in bruto or "--atalho-json" in bruto
+    atalho = (
+        "--atalho" in bruto
+        or "--atalho-json" in bruto
+        or os.environ.get("DEEZER_DL_ATALHO", "").strip().lower() in ("1", "true", "sim")
+    )
+    # Banner (partida/sessão/`--done`) só em comando que baixa e não
+    # é simulação: `fila retry --simular --atalho`/consulta com a
+    # flag não abre banner enganoso nem fecha o que não abriu.
+    # Dry-run/simulação antes do `--`: emissor silenciado (sem
+    # telas/heartbeat/done), resumo preservado.
+    atalho_banner = atalho and _partida.comando_baixa(bruto)
+    antes_separador = bruto[: bruto.index("--")] if "--" in bruto else bruto
+    simulando = any(a in ("--simular", "--dry-run") for a in antes_separador)
     atalho_env_anterior = os.environ.get("DEEZER_DL_ATALHO")
     if atalho:
         # Resumo/anel são da rodada deste comando, nunca de comando
         # anterior no mesmo processo (testes, delegação).
         atalho_mod.reiniciar()
+        if simulando:
+            atalho_mod.EMISSOR.silenciar()
         # Partida: avisar o iOS já (importação pode ter ligado; aqui
         # cobre `main(argv)` programático e o env). Sem `progress`
         # desde o início, o Long Command dá timeout em 0% sem passo.
-        _partida.ligar()
-        _partida.fase("lendo a configuração")
+        if atalho_banner:
+            _partida.ligar()
+            _partida.fase("lendo a configuração")
 
     async def _na_borda() -> int:
-        if atalho:
+        if atalho_banner:
             # Heartbeat da sessão na thread do laço, cobrindo
             # login/catálogo/indexação antes do plano existir.
             atalho_mod.EMISSOR.iniciar_sessao()
@@ -16066,7 +16091,16 @@ def main(argv: list[str] | None = None) -> int:
             await asyncio.shield(_fechar_sessao_automacao_async(True))
 
     # Único asyncio.run do caminho principal: a borda da CLI.
-    codigo = rodar_na_borda(_na_borda())
+    # Qualquer saída fecha o banner exatamente uma vez: erro de
+    # sintaxe do parser (SystemExit), validação, dry-run, exceção
+    # e ajuda tardia não penduram o Long Command. A exceção volta
+    # a subir depois do fechamento/resumo/restauração do ambiente.
+    erro_saida: BaseException | None = None
+    try:
+        codigo = rodar_na_borda(_na_borda())
+    except BaseException as exc:  # SystemExit do argparse incluso
+        erro_saida = exc
+        codigo = exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1
     if atalho:
         # Resumo total só em comando de download; adicionar/listar/
         # config já imprimiram a confirmação em texto puro e um
@@ -16074,16 +16108,33 @@ def main(argv: list[str] | None = None) -> int:
         # Comando/ação já interpretados pelo parser: opção global
         # com valor (--perfil Casa) não desloca a classificação.
         comando, acao = _COMANDO_ATUAL
-        eh_download = comando in (
-            "dl",
-            "retry",
-            "search",
-            "lucky",
-            "sync-playlist",
-            "sync-favorites",
-            "import-playlist",
-        ) or (comando == "fila" and acao in ("baixar", "retry"))
-        atalho_mod.EMISSOR.fechar()
+        eh_download = "--simular" not in antes_separador and (
+            comando
+            in (
+                "dl",
+                "retry",
+                "search",
+                "lucky",
+                "sync-playlist",
+                "sync-favorites",
+                "import-playlist",
+            )
+            or (comando == "fila" and acao in ("baixar", "retry"))
+        )
+        # Fecha emissor E partida, nesta ordem, independente do
+        # filtro inicial: opção com valor na fila (`--directory
+        # Musica`) ou erro tardio não deixam o emissor aberto.
+        # Ambos idempotentes e respeitando canal/SEM_DONE; o
+        # silenciado (dry-run) cai no fechamento da partida.
+        # Ctrl+C/cancelamento (130/143 ou exceção): fecha rápido,
+        # sem drenar telas pendentes a 1 s cada nem anel em 100%
+        # (devin) -- resumo abaixo diz não concluído, sem sucesso.
+        interrompido = codigo in (130, 143) or isinstance(
+            erro_saida, (KeyboardInterrupt, asyncio.CancelledError)
+        )
+        if atalho_banner or _partida.aberto():
+            atalho_mod.EMISSOR.fechar(interrompido=interrompido)
+        _partida.fechar()
         if eh_download:
             if (
                 codigo not in (0, 3)
@@ -16105,6 +16156,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.pop("DEEZER_DL_ATALHO", None)
     else:
         os.environ["DEEZER_DL_ATALHO"] = atalho_env_anterior
+    if erro_saida is not None:
+        raise erro_saida
     return codigo
 
 

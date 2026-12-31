@@ -2,6 +2,75 @@
 
 ## Em desenvolvimento
 
+- Atalho: Ctrl+C fecha rápido e erro de parser fecha uma vez
+  (sem lançamento): cancelamento (130/143/`KeyboardInterrupt`/
+  `CancelledError`) não exibe mais as telas pendentes a 1 s cada
+  nem fecha o anel em 100% fingindo sucesso -- buffer descartado,
+  `--done` exatamente uma vez e resumo não concluído, igual aos
+  irmãos. Teste do erro de parser após `--` isolado de verdade
+  (todas as variáveis `ULTRA_DL_FILA*` herdadas fora; contagem do
+  `--done` com o sufixo do `os.system`): produção já fechava uma
+  vez, o teste é que contava 0 e dependia do ambiente da ordem.
+
+- Atalho: banner aberto sempre fecha, exatamente uma vez (sem
+  lançamento): posse do banner sobrevive à transferência p/ o
+  emissor; qualquer saída -- erro de sintaxe/validação (inclusive
+  `SystemExit` do parser, ex.: `dl ID --atalho -- --dry-run`),
+  dry-run/simulação, exceção, ajuda tardia -- fecha emissor/
+  partida com `progress --done` uma vez (`main` + `atexit`), sem
+  fechar o banner do pai delegado/canal/`SEM_DONE`, restaurando
+  o ambiente. `fila baixar --directory Musica --atalho` (e
+  `-dMusica`, `--quality 3`, `-es`, sinal/`=`) reconhece as
+  opções com valor do subparser: valor não vira item e a partida
+  liga. Dry-run detectável antes não abre; tardio fecha sem
+  telas, resumo mantido.
+
+- Atalho: filtro alinhado ao parser, `fila` com opção, `-vv` e
+  `--done` do retry único (sem lançamento): referência pelada
+  sem subcomando (host sem esquema, link curto, app link,
+  prefixo `programa:<id>`, ID numérico `3135556`, `@fila`) é
+  erro de uso do parser e não abre banner (forma sem `dl` é só
+  do udl); `--` antes do comando/ação idem, `dl --atalho --
+  LINK` e `fila baixar --atalho -- 1` baixam; dry-run/simulação
+  sem banner, telas, heartbeat nem andamento (emissor
+  silenciado), resumo preservado; erro inicial fecha o banner
+  quando este processo é o dono; na `fila`
+  (subparser por ação) antes da ação só valem as globais
+  (`fila -vv baixar`) e opção da ação vale depois dela
+  (`fila baixar --force`); `-v`/`-vv`/`-vvv` combinados valem,
+  com ação global (`-vr`) não; `--dry-run` não abre banner.
+  Consumidor passa `ULTRA_DL_FILA_EXECUTADOS=i/N` e dono sem
+  canal/SEM_DONE decide o `--done` por ele -- sem sinal de
+  consumidor antigo (`udl retry 1` com 2 falhas mandava posição
+  `1/2` executando um só e o pai antigo não fechava) fecha aqui
+  em vez de pendurar; no multi-item antigo fecha entre itens e o
+  próximo reabre com as telas dele (reabertura só o aparelho
+  prova).
+
+- Atalho direto/delegado sem banner congelado nem fechamento no
+  meio (sem lançamento): emissor usa o mesmo critério `eh_ios` da
+  partida (a-Shell `darwin` com HOME no container emite; macOS
+  comum não); partida/sessão/`--done` só em comando que baixa e
+  não é simulação (opção global com valor antes do subcomando não
+  suprime); consumidor dono do banner passa
+  `ULTRA_DL_FILA_SEM_DONE=1` e o delegado não fecha no meio da
+  rodada -- com canal de progresso quem fecha é o consumidor, sem
+  canal/sem-done no último item (ultra-core 0.10.8/9 antigo) fecha
+  aqui como antes. Letras: shim compatível com o núcleo publicado
+  (≤0.10.8) p/ `_inject_metadata` sem `settings`.
+
+- Atalho delegado pelo udl sem timeout em 0% (sem lançamento):
+  delegado (`python3 -m ultra_core dl --atalho LINK`), partida e
+  emissor escrevem cada tela `progress ...` no arquivo do
+  consumidor (`ULTRA_DL_FILA_PROGRESSO`), que reemite na thread
+  principal -- da thread do filho o comando nativo não chegava ao
+  banner. Com o canal presente o `--done` é do consumidor no fim
+  da rodada; sessão delegada sem canal (ultra-core publicado
+  antigo -- a outra ponta é o PR coordenado, ainda não lançado)
+  fecha aqui como antes. Partida aceita o a-Shell `darwin` com
+  HOME no container (critério leve igual ultra-core). Direto
+  inalterado.
+
 - Atalho do iOS sem timeout de partida (sem lançamento): o deezer
   ganha a partida dos irmãos (`deezer_dl/_partida.py`): com
   `--atalho`, o primeiro `progress` sai já na importação do pacote

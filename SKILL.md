@@ -575,3 +575,5 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   (bloqueios/pools/tasks/to_thread), só Ruff seguro automático,
   PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
   merge automático; 14 workflows com modelo byte a byte.
+
+- Atalho delegado pelo udl (2026-12-31, sem lançar): partida/emissor escrevem as telas no arquivo `ULTRA_DL_FILA_PROGRESSO` do consumidor, que reemite na thread principal (banner é do pai; `--done` do consumidor). Direto inalterado.
