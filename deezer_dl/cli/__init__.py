@@ -16091,7 +16091,16 @@ def main(argv: list[str] | None = None) -> int:
             await asyncio.shield(_fechar_sessao_automacao_async(True))
 
     # Único asyncio.run do caminho principal: a borda da CLI.
-    codigo = rodar_na_borda(_na_borda())
+    # Qualquer saída fecha o banner exatamente uma vez: erro de
+    # sintaxe do parser (SystemExit), validação, dry-run, exceção
+    # e ajuda tardia não penduram o Long Command. A exceção volta
+    # a subir depois do fechamento/resumo/restauração do ambiente.
+    erro_saida: BaseException | None = None
+    try:
+        codigo = rodar_na_borda(_na_borda())
+    except BaseException as exc:  # SystemExit do argparse incluso
+        erro_saida = exc
+        codigo = exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1
     if atalho:
         # Resumo total só em comando de download; adicionar/listar/
         # config já imprimiram a confirmação em texto puro e um
@@ -16112,12 +16121,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             or (comando == "fila" and acao in ("baixar", "retry"))
         )
-        if atalho_banner:
+        # Fecha emissor E partida, nesta ordem, independente do
+        # filtro inicial: opção com valor na fila (`--directory
+        # Musica`) ou erro tardio não deixam o emissor aberto.
+        # Ambos idempotentes e respeitando canal/SEM_DONE; o
+        # silenciado (dry-run) cai no fechamento da partida.
+        if atalho_banner or _partida.aberto():
             atalho_mod.EMISSOR.fechar()
-        else:
-            # Erro inicial/env sem banner do emissor: fecha a
-            # partida se ela ligou (idempotente, respeita o dono).
-            _partida.fechar()
+        _partida.fechar()
         if eh_download:
             if (
                 codigo not in (0, 3)
@@ -16139,6 +16150,8 @@ def main(argv: list[str] | None = None) -> int:
         os.environ.pop("DEEZER_DL_ATALHO", None)
     else:
         os.environ["DEEZER_DL_ATALHO"] = atalho_env_anterior
+    if erro_saida is not None:
+        raise erro_saida
     return codigo
 
 

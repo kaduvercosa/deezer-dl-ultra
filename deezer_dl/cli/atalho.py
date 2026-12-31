@@ -335,6 +335,8 @@ class Emissor:
         self._acordar_evento: asyncio.Event | None = None
         self._pausado = False  # delegado (qobuz/tidal) dono do banner
         self._silenciado = False  # dry-run/simulação: sem telas/done
+        self._aberto = False  # sessão/plano assumiu o banner
+        self._fechado = False  # fechar() idempotente (--done 1x)
         self._sessao = False  # heartbeat desde o início do comando
         self._fase_sessao = "carregando"
         self._inicio_sessao = 0.0
@@ -434,6 +436,7 @@ class Emissor:
         """
         if self._silenciado:
             return
+        self._aberto = True
         self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()
         with self._cond:
@@ -523,6 +526,7 @@ class Emissor:
         """
         if self._silenciado:
             return -1
+        self._aberto = True
         self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()  # o modo completo assume o banner
         with self._cond:
@@ -893,7 +897,13 @@ class Emissor:
         principal (fim do comando, laço já encerrado): o que a
         tarefa de exibição não drenou sai aqui, na ordem.
         """
+        if self._fechado:
+            return
+        self._fechado = True
         if self._silenciado:
+            # Sem telas/done do emissor; se a partida abriu antes da
+            # detecção do dry-run, o fechamento final do main/atexit
+            # manda o --done exatamente uma vez (não confirmar aqui).
             _partida.parar()
             return
         _partida.parar()
@@ -949,6 +959,9 @@ class Emissor:
         # fecha é este dono, como antes.
         if not _consumidor_fecha_banner():
             self._executar_progress(["--done"])
+        # Posse confirmada: dono mandou o --done ou o consumidor
+        # (canal/SEM_DONE) fecha no fim da rodada.
+        _partida.confirmar_fechado()
 
     def reiniciar(self) -> None:
         """Descarta a sessão anterior e aguarda seu emissor encerrar."""
@@ -984,6 +997,8 @@ class Emissor:
             self._fechando = False
             self._pausado = False
             self._silenciado = False
+            self._aberto = False
+            self._fechado = False
             self._sessao = False
             self._fase_sessao = "carregando"
             self._inicio_sessao = 0.0

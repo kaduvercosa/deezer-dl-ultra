@@ -448,3 +448,84 @@ def test_fechar_partida_erro_inicial_e_dry_silenciado(monkeypatch):
     emissor.tela(1, 1, "Artista — Faixa", "baixando")
     emissor.fechar()
     assert emissor.telas == []
+
+
+def test_fila_baixar_opcoes_com_valor_nao_viram_item():
+    # Subparser completo da fila: valor de opção não é o número do
+    # item (`--directory Musica` suprimia a partida e o emissor
+    # abria sem quem fechasse). Formas =/colada/combinada/sinal.
+    for argv in (
+        ["fila", "baixar", "--directory", "Musica", "--atalho"],
+        ["fila", "baixar", "-dMusica", "--atalho"],
+        ["fila", "baixar", "-d=Musica", "--atalho"],
+        ["fila", "baixar", "--directory=Musica", "--atalho"],
+        ["fila", "baixar", "-q3", "--atalho"],
+        ["fila", "baixar", "-q", "+3", "--atalho"],
+        ["fila", "baixar", "--quality=+3", "--atalho"],
+        ["fila", "baixar", "-es", "--atalho"],
+        ["fila", "baixar", "-edMusica", "--atalho"],
+        ["fila", "baixar", "-ed", "Musica", "--atalho"],
+        ["fila", "baixar", "--max-workers", "+2", "--atalho"],
+        ["fila", "baixar", "--quality", "3", "1", "--atalho"],
+        ["fila", "baixar", "--delay", "-0.5", "--atalho"],
+        ["fila", "baixar", "--lyrics-provider", "lrclib", "--atalho"],
+        ["fila", "baixar", "--perfil", "casa", "--atalho"],
+        ["fila", "baixar", "-ff", "{album}", "--atalho"],
+        ["fila", "baixar", "-ff={album}", "--atalho"],
+        ["fila", "baixar", "+1", "--atalho"],
+        ["fila", "retry", "--directory", "Musica", "--atalho"],
+        ["dl", "ID", "--atalho", "--", "--dry-run"],
+    ):
+        assert _partida.comando_baixa(argv), argv
+    for argv in (
+        ["fila", "baixar", "-ffX", "--atalho"],
+        ["fila", "baixar", "--directory", "--atalho"],
+        ["fila", "baixar", "--force=x", "--atalho"],
+        ["fila", "baixar", "--desconhecida", "x", "--atalho"],
+        ["fila", "baixar", "--dry-run", "--atalho"],
+    ):
+        assert not _partida.comando_baixa(argv), argv
+
+
+def test_banner_aberto_fecha_uma_vez_apos_parar(monkeypatch):
+    # parar() transfere a barra, não apaga o banner aberto: erro do
+    # parser depois do --/dry-run tardio fecha no fim, uma vez só.
+    _partida.reiniciar()
+    comandos = []
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    assert _partida.ligar(executar=lambda c: comandos.append(c) or 0)
+    _partida.parar()
+    assert _partida.aberto()
+    emissor = Emissor(intervalo=0)
+    emissor.silenciar()  # dry-run tardio: sem telas/done do emissor
+    emissor.fechar()
+    emissor.fechar()
+    assert "progress --done" not in comandos
+    _partida.fechar()
+    _partida.fechar()
+    assert comandos.count("progress --done") == 1
+    _partida.reiniciar()
+
+
+def test_main_erro_parser_apos_separador_fecha_banner_uma_vez(monkeypatch):
+    # `dl ID --atalho -- --dry-run`: banner abre, o parser rejeita
+    # o posicional final com SystemExit -- o main fecha emissor/
+    # partida exatamente uma vez e restaura o ambiente.
+    from deezer_dl.cli import main
+
+    chamadas = _ios_falso(monkeypatch)
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    monkeypatch.delenv("DEEZER_DL_ATALHO", raising=False)
+    try:
+        main(["dl", "3135556", "--atalho", "--", "--dry-run"])
+    except SystemExit:
+        pass
+    else:  # pragma: no cover - o parser tem de rejeitar
+        raise AssertionError("parser aceitou posicional final inválido")
+    comandos = [c for _main, c in chamadas]
+    assert comandos.count("progress --done") == 1
+    assert "DEEZER_DL_ATALHO" not in os.environ
+    _partida.reiniciar()
+    atalho_mod.reiniciar()

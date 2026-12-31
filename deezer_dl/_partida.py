@@ -33,6 +33,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import os
 import re
 import shlex
@@ -60,6 +61,7 @@ ETAPAS = (
 _estado: dict[str, Any] = {
     "executar": None,
     "ligado": False,
+    "aberto": False,  # banner aberto e ainda sem --done
     "fase": FASE_INICIAL,
     "ultimo": None,
     "tarefa": None,
@@ -209,26 +211,207 @@ def _primeiro_posicional(
     return None
 
 
-def _fila_valida(tokens: list[str]) -> bool:
-    """Depois da ação da `fila` (subparser): número opcional vale?
+# Opções do subparser `fila baixar`/`fila retry` (download completo
+# + globais recursivas + atalho/simular), espelhadas de
+# `cli._flags_download` sem importar a CLI pesada: valor de opção
+# (`--directory Musica`, `--quality 3`, `--delay 1.5`) não é o
+# número do item -- ler `Musica` como posicional suprimia a
+# partida e o emissor abria sem quem fechasse (devin).
+_FILA_BAIXAR_COM_VALOR = frozenset(
+    {
+        "-d",
+        "--directory",
+        "-q",
+        "--quality",
+        "--max-workers",
+        "--concurrency",
+        "-ff",
+        "--folder-format",
+        "-tf",
+        "--track-format",
+        "--lyrics-format",
+        "--lyrics-location",
+        "--lyrics-provider",
+        "--cover-priority",
+        "--limit-rate",
+        "--delay",
+        "--events",
+        "--on-complete",
+        "--on-error",
+        "--on-finish",
+        "--webhook",
+        "--ntfy",
+        "--rescan",
+        "-b",
+        "--blacklist",
+        "--embedded-art-size",
+        "--saved-art-size",
+        "-fbff",
+        "--fallback-folder-format",
+        "--playlist-folder-format",
+        "--multiple-disc-prefix",
+        "--multiple-disc-track-format",
+        "--ffmpeg-location",
+        "--since",
+        "--before",
+        "--filter-label",
+    }
+) | _FLAGS_COM_VALOR
+_FILA_BAIXAR_SEM_VALOR = frozenset(
+    {
+        "--dry-run",
+        "--force",
+        "--multi-tags",
+        "--no-multi-tags",
+        "--adaptive-workers",
+        "--no-pipeline",
+        "--check-storage",
+        "--no-check-storage",
+        "--no-fallback",
+        "--preview",
+        "--albums-only",
+        "--no-m3u",
+        "--no-db",
+        "--playlist-as-albums",
+        "--no-lyrics",
+        "--no-lrc-files",
+        "--lyrics-word-sync",
+        "--lyrics-auto-translation",
+        "--no-lyrics-auto-translation",
+        "--og-cover",
+        "--no-og-cover",
+        "--no-cover",
+        "--verify-download",
+        "-e",
+        "--embed-art",
+        "--no-embed-art",
+        "--multiple-disc-one-dir",
+        "--only-synced-lyrics",
+        "--no-only-synced-lyrics",
+        "--no-embed-lyrics",
+        "--no-progress",
+        "--progress-json",
+        "-s",
+        "--smart-discography",
+        "--eps",
+        "--no-credits",
+        "--with-credits",
+        "--musicbrainz",
+        "--abrir-pasta",
+        "--notificar",
+        "--simular",
+        "--atalho",
+        "--atalho-json",
+        # toggles --no-*-tag gerados de cli._AJUDA_NO_TAG
+        "--no-album-artist-tag",
+        "--no-album-title-tag",
+        "--no-track-artist-tag",
+        "--no-track-title-tag",
+        "--no-release-date-tag",
+        "--no-media-type-tag",
+        "--no-genre-tag",
+        "--no-replaygain-tag",
+        "--no-album-url-tag",
+        "--no-track-number-tag",
+        "--no-track-total-tag",
+        "--no-disc-number-tag",
+        "--no-disc-total-tag",
+        "--no-composer-tag",
+        "--no-conductor-tag",
+        "--no-ensemble-tag",
+        "--no-work-tag",
+        "--no-credits-tag",
+        "--no-release-type-tag",
+        "--no-link-tags",
+        "--no-explicit-tag",
+        "--no-copyright-tag",
+        "--no-label-tag",
+        "--no-upc-tag",
+        "--no-isrc-tag",
+    }
+) | _FLAGS_SEM_VALOR
+# Curtas com valor colado/combinadas do argparse: -dMusica, -d=Musica,
+# -q3, -edMusica, -eq3 valem; -ff/-tf/-fbff só exatas ou com =
+# (-ffX é erro de uso). Flags curtas combinam: -es, -se, -ves.
+_CURTAS_COM_VALOR = frozenset({"-d", "-q", "-b"})
+_CURTAS_SEM_VALOR = frozenset({"-v", "-e", "-s"})
+_CURTAS_MULTI_COM_VALOR = frozenset({"-ff", "-tf", "-fbff"})
 
-    `fila baixar --atalho -- 1` baixa o item 1; depois do `--`
-    só o número (`-- --atalho` é erro de uso). Opção da ação
-    antes do número vale; desconhecida fecha no erro inicial.
+
+def _valor_opcao_valido(token: str) -> bool:
+    """Valor seguinte de opção: o argparse recusa flag como valor,
+    mas aceita número negativo/sinalizado e `-` solto."""
+    if token == "-" or not token.startswith("-"):
+        return True
+    return re.fullmatch(r"-[0-9][0-9_]*(\.[0-9]*)?([eE][+-]?[0-9]+)?", token) is not None or (
+        re.fullmatch(r"-\.[0-9]+", token) is not None
+    )
+
+
+def _fila_valida(tokens: list[str]) -> bool:
+    """Depois da ação da `fila` (subparser): opções + número opcional?
+
+    Espelha o subparser `baixar`/`retry`: opção com valor pula o
+    valor (separado, `=`, colado em curta, sinalizado), flag sem
+    valor com `=valor` e opção desconhecida são erro de uso sem
+    banner; número é `type=int` (`1`, `+1`, `-1`, `001`, `1_0`),
+    no máximo um; depois do `--` só o número (`-- --atalho` é
+    erro de uso). Sem abreviação longa (`allow_abbrev=False`).
     """
     numeros = 0
     depois_separador = False
+    pula = False
     for token in tokens:
+        if pula:
+            if not _valor_opcao_valido(token):
+                return False
+            pula = False
+            continue
         if token == "--" and not depois_separador:
             depois_separador = True
             continue
         if not depois_separador and token.startswith("-") and token != "-":
+            nome, igual, _valor = token.partition("=")
+            if nome in _FILA_BAIXAR_COM_VALOR:
+                pula = not igual
+                continue
+            if nome in _FILA_BAIXAR_SEM_VALOR:
+                if igual:
+                    return False
+                continue
+            if nome in _CURTAS_MULTI_COM_VALOR:
+                pula = not igual
+                continue
+            # Curta combinada/colada: flags -v/-e/-s e, por último,
+            # curta com valor (-d/-q/-b) colada ou com valor seguinte.
+            corpo = nome[1:]
+            if corpo and all(f"-{letra}" in _CURTAS_SEM_VALOR for letra in corpo):
+                if igual:
+                    return False
+                continue
+            for corte in range(len(corpo)):
+                prefixo, resto = corpo[:corte], corpo[corte:]
+                if all(f"-{letra}" in _CURTAS_SEM_VALOR for letra in prefixo) and (
+                    f"-{resto[:1]}" in _CURTAS_COM_VALOR
+                ):
+                    # -edMusica/-eq3: valor colado; -ed/-eq: seguinte.
+                    pula = len(resto) == 1 and not igual
+                    break
+            else:
+                # Número negativo solto é o posicional type=int.
+                try:
+                    int(token)
+                except ValueError:
+                    return False
+                numeros += 1
+                continue
             continue
-        if not token.isdigit():
+        try:
+            int(token)
+        except ValueError:
             return False
         numeros += 1
-    return numeros <= 1
-
+    return not pula and numeros <= 1
 
 def comando_baixa(argv: list[str]) -> bool:
     """O argv é de um comando que baixa? (filtro leve, pré-argparse).
@@ -364,6 +547,11 @@ def ligado() -> bool:
     return bool(_estado["ligado"])
 
 
+def aberto() -> bool:
+    """Banner aberto e ainda sem ``--done`` (quem fecha pode ser o pai)."""
+    return bool(_estado.get("aberto"))
+
+
 def ligar(
     executar: Callable[[str], int] | None = None,
     plataforma: str | None = None,
@@ -378,6 +566,11 @@ def ligar(
         executar = _executar_padrao
     _estado["executar"] = executar
     _estado["ligado"] = True
+    _estado["aberto"] = True
+    # Rede sistêmica: qualquer saída (erro de sintaxe/validação,
+    # dry-run tardio, exceção, ajuda tardia, SystemExit) fecha o
+    # banner exatamente uma vez; delegado/SEM_DONE fecha o pai.
+    atexit.register(fechar)
     _estado["ultimo"] = None
     _estado["ultima_fracao"] = None
     _estado["passo"] = 1
@@ -411,11 +604,13 @@ def _enviar() -> None:
                 # aviso em vez de deixar o banner parado em "carregando".
                 if not _estado["funcionou"]:
                     _estado["ligado"] = False
+                    _estado["aberto"] = False
                 return
             _estado["funcionou"] = True
     except Exception:
         if not _estado["funcionou"]:
             _estado["ligado"] = False
+            _estado["aberto"] = False
         return
     _estado["ultimo"] = texto
     _estado["ultima_fracao"] = anel
@@ -445,7 +640,12 @@ def iniciar_batimento() -> None:
 
 
 def parar() -> None:
-    """Encerra os avisos da partida (o modo completo assume, ou não há mais nada)."""
+    """Encerra os avisos da partida (o modo completo assume a barra).
+
+    Não apaga o banner aberto: se o emissor não mandar o --done
+    (silenciado no dry-run, erro, exceção), `fechar()` no fim do
+    `main`/`atexit` ainda fecha exatamente uma vez.
+    """
     tarefa = _estado["tarefa"]
     if tarefa is not None:
         tarefa.cancel()
@@ -480,27 +680,35 @@ def _consumidor_fecha_banner() -> bool:
 
 
 def fechar() -> None:
-    """Fecha o banner da partida (`progress --done`), se ela ligou.
+    """Fecha o banner aberto, exatamente uma vez (só o dono manda --done).
 
-    Erro inicial (uso/validação/login) depois da partida e antes
-    do modo completo não pode pendurar o Long Command: o `main`
-    chama isto no fim, sempre. Idempotente; delegado com canal/
-    SEM_DONE não fecha no meio da rodada (o consumidor fecha).
+    Qualquer saída depois da partida -- erro de sintaxe/validação,
+    dry-run/simulação, exceção, ajuda tardia -- fecha aqui: o
+    `main` chama no fim e o `atexit` de `ligar()` cobre a saída
+    sem `finally`. Delegado com canal/SEM_DONE não fecha no meio
+    da rodada (o consumidor/pai fecha no fim).
     """
     executar = _estado["executar"]
-    if _estado["ligado"] and executar is not None and not _consumidor_fecha_banner():
+    if aberto() and executar is not None and not _consumidor_fecha_banner():
         try:
             executar("progress --done")
         except Exception:
             pass
+    _estado["aberto"] = False
     parar()
 
+
+def confirmar_fechado() -> None:
+    """O emissor completo já mandou o --done (ou o pai vai mandar)."""
+    _estado["aberto"] = False
+    parar()
 
 def reiniciar() -> None:
     """Zera o estado (testes e comando seguinte no mesmo processo)."""
     parar()
     _estado.update(
         executar=None,
+        aberto=False,
         fase=FASE_INICIAL,
         ultimo=None,
         funcionou=False,

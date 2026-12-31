@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- Atalho: banner aberto sempre fecha, exatamente uma vez (sem
+  lançamento): posse do banner sobrevive à transferência p/ o
+  emissor; qualquer saída -- erro de sintaxe/validação (inclusive
+  `SystemExit` do parser, ex.: `dl ID --atalho -- --dry-run`),
+  dry-run/simulação, exceção, ajuda tardia -- fecha emissor/
+  partida com `progress --done` uma vez (`main` + `atexit`), sem
+  fechar o banner do pai delegado/canal/`SEM_DONE`, restaurando
+  o ambiente. `fila baixar --directory Musica --atalho` (e
+  `-dMusica`, `--quality 3`, `-es`, sinal/`=`) reconhece as
+  opções com valor do subparser: valor não vira item e a partida
+  liga. Dry-run detectável antes não abre; tardio fecha sem
+  telas, resumo mantido.
+
 - Atalho: filtro alinhado ao parser, `fila` com opção, `-vv` e
   `--done` do retry único (sem lançamento): referência pelada
   sem subcomando (host sem esquema, link curto, app link,
