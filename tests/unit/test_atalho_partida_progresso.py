@@ -318,6 +318,40 @@ def test_comando_baixa_opcoes_globais_e_simulacao():
     assert not _partida.comando_baixa(["fila", "retry", "--simular", "--atalho"])
     assert not _partida.comando_baixa(["--sync-db", "pasta"])
     assert not _partida.comando_baixa([])
+    # Verbose repetido/combinado do argparse; com ação global não.
+    assert _partida.comando_baixa(["-vv", "dl", "LINK", "--atalho"])
+    assert _partida.comando_baixa(["-vvv", "--verbose", "-v", "dl", "LINK"])
+    assert not _partida.comando_baixa(["-vr", "dl", "LINK"])
+    assert not _partida.comando_baixa(["-vp", "dl", "LINK"])
+    assert not _partida.comando_baixa(["-vsc"])
+    assert not _partida.comando_baixa(["dl", "LINK", "--dry-run", "--atalho"])
+    # Referência pelada equivalente (host sem esquema/app/prefixo).
+    for ref in (
+        "tidal.com/browse/track/9",
+        "open.tidal.com/track/9",
+        "play.qobuz.com/track/1",
+        "open.qobuz.com/track/1",
+        "qobuz.com/track/1",
+        "open.deezer.com/track/3135556",
+        "deezer.page.link/abc",
+        "deezer://track/3135556",
+        "tidal://track/9",
+        "qobuz:123",
+        "tidal:9",
+        "deezer:3135556",
+        "@fila",
+    ):
+        assert _partida.comando_baixa([ref, "--atalho"]), ref
+    assert not _partida.comando_baixa(["https://example.com/track/1", "--atalho"])
+    assert _partida.comando_baixa(["3135556", "--atalho"])  # ID numérico pelado
+    # Fila é subparser por ação: antes da ação só globais; opção da
+    # ação vale depois dela.
+    assert _partida.comando_baixa(["fila", "-vv", "baixar", "--atalho"])
+    assert _partida.comando_baixa(["fila", "--perfil", "casa", "baixar"])
+    assert _partida.comando_baixa(["fila", "baixar", "--force", "--atalho"])
+    assert not _partida.comando_baixa(["fila", "--force", "baixar", "--atalho"])
+    assert not _partida.comando_baixa(["fila", "--atalho", "baixar"])
+    assert not _partida.comando_baixa(["fila", "baixar", "--dry-run", "--atalho"])
 
 
 def test_emissor_darwin_do_ashell_emite_e_macos_comum_nao(monkeypatch):
@@ -339,17 +373,35 @@ def test_emissor_darwin_do_ashell_emite_e_macos_comum_nao(monkeypatch):
 
 
 def test_fechar_sem_done_e_posicao_nao_fecha_banner(monkeypatch):
-    # Consumidor dono do banner (SEM_DONE) ou item antes do último
-    # (i/N): fechar aqui encerraria o banner compartilhado no meio
-    # da rodada. Sem canal/sem-done no último: consumidor antigo
-    # (ultra-core 0.10.8/9) não fecha -- fecha aqui (prova item 6).
+    # Consumidor dono do banner (SEM_DONE) ou EXECUTADOS i<N:
+    # fechar aqui encerraria o banner no meio da rodada. Posição
+    # i<N sozinha é ambígua (retry 1 com 2 falhas manda 1/2
+    # executando um) e pai antigo não fecha: sem canal/sem-done/
+    # sinal, fecha aqui p/ o banner não pendurar.
     chamadas = _ios_falso(monkeypatch)
     monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
     monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
     monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "1/3")
+    monkeypatch.setenv("ULTRA_DL_FILA_EXECUTADOS", "1/3")
     monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
     Emissor(intervalo=0).fechar()
     assert not any("--done" in c for _m, c in chamadas)
+    monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "1/2")
+    monkeypatch.setenv("ULTRA_DL_FILA_EXECUTADOS", "1/1")
+    Emissor(intervalo=0).fechar()
+    assert any("--done" in c for _m, c in chamadas)  # retry único fecha
+    chamadas.clear()
+    monkeypatch.delenv("ULTRA_DL_FILA_EXECUTADOS", raising=False)
+    Emissor(intervalo=0).fechar()
+    assert any("--done" in c for _m, c in chamadas)  # pai antigo, sem sinal
+    # Multi-item antigo: fecha entre itens e o próximo reabre com
+    # as telas dele (sequência de comandos; reabertura no aparelho
+    # só o iPhone/a-Shell real prova).
+    chamadas.clear()
+    _partida.reiniciar()
+    assert _partida.ligar()
+    textos = [c for _m, c in chamadas]
+    assert any("--title" in c for c in textos)
     monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "3/3")
     monkeypatch.setenv("ULTRA_DL_FILA_SEM_DONE", "1")
     Emissor(intervalo=0).fechar()

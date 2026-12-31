@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- Atalho: referência pelada, `fila` com opção, `-vv` e `--done`
+  do retry único (sem lançamento): partida reconhece host sem
+  esquema (www/open), link curto, app link, prefixo
+  `programa:<id>`, ID numérico pelado e `@fila`; na `fila`
+  (subparser por ação) antes da ação só valem as globais
+  (`fila -vv baixar`) e opção da ação vale depois dela
+  (`fila baixar --force`); `-v`/`-vv`/`-vvv` combinados valem,
+  com ação global (`-vr`) não; `--dry-run` não abre banner.
+  Consumidor passa `ULTRA_DL_FILA_EXECUTADOS=i/N` e dono sem
+  canal/SEM_DONE decide o `--done` por ele -- sem sinal de
+  consumidor antigo (`udl retry 1` com 2 falhas mandava posição
+  `1/2` executando um só e o pai antigo não fechava) fecha aqui
+  em vez de pendurar; no multi-item antigo fecha entre itens e o
+  próximo reabre com as telas dele (reabertura só o aparelho
+  prova).
+
 - Atalho direto/delegado sem banner congelado nem fechamento no
   meio (sem lançamento): emissor usa o mesmo critério `eh_ios` da
   partida (a-Shell `darwin` com HOME no container emite; macOS

@@ -265,13 +265,22 @@ class _Plano:
 
 
 def _consumidor_fecha_banner() -> bool:
-    """O consumidor fecha o banner só no fim da rodada? (igual tidal).
+    """O consumidor fecha o banner só no fim da rodada?
 
-    Canal de progresso, `ULTRA_DL_FILA_SEM_DONE=1` ou posição
-    `i/N` com `i < N` em sessão externa: o `--done` daqui
-    encerraria o banner compartilhado antes do último link.
+    Canal de progresso (`ULTRA_DL_FILA_PROGRESSO`) ou
+    `ULTRA_DL_FILA_SEM_DONE=1`: o pai é dono do banner e fecha no
+    fim -- o `--done` daqui encerraria no meio da rodada.
+    `ULTRA_DL_FILA_EXECUTADOS=i/N` (consumidor novo) diz a posição
+    na rodada EXECUTADA: `i < N` ainda tem item depois, não fecha.
+    Sem canal/sem-done/sinal é consumidor antigo: a posição
+    `ULTRA_DL_FILA_POSICAO=i/N` dele é ambígua -- `retry 1` com 2
+    falhas manda `1/2` executando um só, igual ao primeiro de uma
+    fila de 2 -- e confiar nela deixava o banner pendurado no
+    retry único (pai antigo também não fecha). Menor dano: fecha
+    aqui; no multi-item antigo o banner fecha entre itens e o
+    próximo reabre com as telas dele (validar no aparelho).
     """
-    if _partida.arquivo_progresso():
+    if os.environ.get("ULTRA_DL_FILA_PROGRESSO", "").strip():
         return True
     if os.environ.get("ULTRA_DL_FILA_SEM_DONE", "").strip().lower() in {
         "1",
@@ -284,7 +293,7 @@ def _consumidor_fecha_banner() -> bool:
         "true",
         "sim",
     }:
-        indice, _, total = os.environ.get("ULTRA_DL_FILA_POSICAO", "").strip().partition("/")
+        indice, _, total = os.environ.get("ULTRA_DL_FILA_EXECUTADOS", "").strip().partition("/")
         return indice.isdigit() and total.isdigit() and int(indice) < int(total)
     return False
 

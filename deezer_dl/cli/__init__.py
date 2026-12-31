@@ -8256,6 +8256,9 @@ async def _delegar_item_fila(
     else:
         ambiente.pop("ULTRA_DL_FILA_SEM_DONE", None)
     ambiente["ULTRA_DL_FILA_POSICAO"] = f"{indice}/{total}"
+    # indice/total são os alvos desta rodada (retry N roda 1/1):
+    # dono novo decide o `--done` pelos executados, sem canal.
+    ambiente["ULTRA_DL_FILA_EXECUTADOS"] = f"{indice}/{total}"
     ambiente["ULTRA_DL_FILA_MODO"] = "fila"
     ambiente["ULTRA_DL_FILA_ANEL"] = f"{atalho_mod.EMISSOR._anel_feito}/{atalho_mod.EMISSOR._anel_total}"
     try:
