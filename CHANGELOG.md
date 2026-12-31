@@ -2,6 +2,16 @@
 
 ## Em desenvolvimento
 
+- Capa Apple em `tags`: sem resultado, timeout e exceção são
+  cacheados por álbum; arquivos do mesmo álbum não repetem a busca
+  de 30 segundos. A primeira linha viva de cada etapa fica separada
+  dos blocos e a limpeza deixa espaço antes do próximo resultado.
+- Atalho iOS: exibe `Deezer · Preparando` antes de autenticação e
+  leitura do link; a sessão continua enviando heartbeat no event loop
+  da thread principal exigida pelo a-Shell.
+- CI dos três sistemas: testa contra o checkout editável de `ultra-core`
+  (`master`), não contra uma versão instalada do PyPI.
+
 - Atalho: Ctrl+C fecha rápido e erro de parser fecha uma vez
   (sem lançamento): cancelamento (130/143/`KeyboardInterrupt`/
   `CancelledError`) não exibe mais as telas pendentes a 1 s cada

@@ -736,14 +736,15 @@ def _quebrar_viva(texto: str, largura: int) -> list[str]:
     return linhas or [bruto]
 
 
-def _apagar_bloco_transitorio() -> bool:
+def _apagar_bloco_transitorio(*, avancar: bool = False) -> bool:
     """Apaga TODAS as linhas físicas do bloco transitório.
 
     O cursor fica no fim da última linha escrita: apaga ela,
     sobe apagando cada continuação e termina na primeira, pronta
-    p/ a permanente ou o próximo bloco. Sem bloco, nada escreve.
+    p/ a permanente ou o próximo bloco. `avancar` deixa uma linha
+    vazia depois da viva que terminou. Sem bloco, nada escreve.
     """
-    global _TRANSITORIA_LINHAS
+    global _TRANSITORIA_LINHAS, _bloco_emitido, _ultimo_branco_final
     with _TRAVA_TERMINAL:
         quantidade, _TRANSITORIA_LINHAS = _TRANSITORIA_LINHAS, 0
         if quantidade <= 0:
@@ -752,8 +753,13 @@ def _apagar_bloco_transitorio() -> bool:
             partes = ["\r\033[K"]
             for _ in range(quantidade - 1):
                 partes.append("\033[A\r\033[K")
+            if avancar:
+                partes.append("\n")
             sys.stderr.write("".join(partes))
             sys.stderr.flush()
+            if avancar:
+                _bloco_emitido = True
+                _ultimo_branco_final = True
         except Exception:
             pass
         return True
@@ -806,7 +812,7 @@ def _limpar_linha_transitoria() -> None:
                 _limpar()
         except Exception:
             pass
-        _apagar_bloco_transitorio()
+        _apagar_bloco_transitorio(avancar=True)
 
 
 def _escrever_linha_transitoria(texto: str) -> None:
@@ -1367,12 +1373,14 @@ class _LinhaVivaEtapas:
             if not texto:
                 if self._visivel:
                     self.marcar_apagada()
-                    _apagar_bloco_transitorio()
+                    _apagar_bloco_transitorio(avancar=True)
                     _tick_vigia_demora()
                 return
             if texto == self._ultimo_texto and self._visivel:
                 return
             _definir_dono_stderr("etapa")
+            if not self._visivel and not texto.startswith("\n"):
+                texto = "\n" + texto
             self._visivel = True
             self._ultimo_texto = texto
             _escrever_linha_transitoria(texto)
@@ -1397,7 +1405,7 @@ class _LinhaVivaEtapas:
             self._encerrada = True
             if self._visivel:
                 self.marcar_apagada()
-                _apagar_bloco_transitorio()
+                _apagar_bloco_transitorio(avancar=True)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -10493,6 +10501,15 @@ def _capas_retroativas(
 
             from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
 
+            def buscar_capa_album_cacheavel():
+                try:
+                    return buscar_capa_album(dataclasses.replace(settings, embed_art=True), cliente, [faixa])
+                except Exception:
+                    # Falha transitória também vira miss memoizado: não
+                    # repete a espera longa para cada faixa do mesmo álbum.
+                    logging.getLogger(__name__).debug("Falha na busca Apple da capa do álbum", exc_info=True)
+                    return None, ""
+
             # Álbum busca uma vez e reaproveita em todas as faixas,
             # mesmo em paralelo (single-flight por álbum).
             capa, origem = buscar_uma_vez(
@@ -10500,7 +10517,7 @@ def _capas_retroativas(
                 travas_capas,
                 trava_capas,
                 chave_capa(faixa),
-                lambda: buscar_capa_album(dataclasses.replace(settings, embed_art=True), cliente, [faixa]),
+                buscar_capa_album_cacheavel,
             )
             if not capa:
                 return (
@@ -16082,7 +16099,7 @@ def main(argv: list[str] | None = None) -> int:
         if atalho_banner:
             # Heartbeat da sessão na thread do laço, cobrindo
             # login/catálogo/indexação antes do plano existir.
-            atalho_mod.EMISSOR.iniciar_sessao()
+            atalho_mod.EMISSOR.iniciar_sessao(fase="Preparando")
         try:
             return await chamar(_main_interno, bruto)
         finally:
