@@ -28,6 +28,7 @@ import shutil
 import tempfile
 import threading
 import time
+import types
 from collections.abc import Callable
 from typing import Any
 
@@ -910,6 +911,19 @@ class MotorLetras(LyricsEngine):
     TRANSLATING_PROVIDERS: tuple[str, ...] = ("_provider_deezer",) + tuple(
         nome for nome in LyricsEngine.TRANSLATING_PROVIDERS if nome != "_provider_qobuz"
     )
+
+    def _inject_metadata(self, *args: Any, **kwargs: Any) -> Any:
+        # Compat. núcleo publicado (<=0.10.8) sem guarda em
+        # `self.settings.lyrics_word_sync` (igual qobuz/tidal):
+        # sem instância completa, padrão linha por linha.
+        if getattr(self, "settings", None) is None:
+            shim = object.__new__(MotorLetras)
+            shim.settings = types.SimpleNamespace(lyrics_word_sync=False)
+            from ultra_core.letras import engine as _engine_nucleo
+
+            shim.terminal = getattr(_engine_nucleo, "_ui_padrao", None)
+            return LyricsEngine._inject_metadata(shim, *args, **kwargs)
+        return super()._inject_metadata(*args, **kwargs)
 
     def definir_nativa(self, cliente: Any, faixa_id: str) -> None:
         """Cliente/faixa da busca corrente (por thread, motor único)."""

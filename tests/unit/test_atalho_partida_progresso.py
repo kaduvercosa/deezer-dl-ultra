@@ -56,12 +56,14 @@ def test_partida_sem_progress_desiste_sem_barulho():
 
 
 def test_import_com_atalho_liga_partida_antes_da_cli(tmp_path):
-    # Processo novo, iOS simulado: importar o pacote com --atalho já
+    # Processo novo, iOS simulado como o a-Shell `darwin` real
+    # (HOME no container; `sys.platform='ios'` quebra no Python
+    # 3.13+ fora do iOS ao importar `uuid`): importar com --atalho já
     # manda o primeiro `progress`, antes de qualquer módulo pesado.
     registro = tmp_path / "progress.txt"
     codigo = (
         "import os, sys\n"
-        "sys.platform = 'ios'\n"
+        "sys.platform = 'darwin'\n"
         "def _sistema(c):\n"
         f"    open({str(registro)!r}, 'a', encoding='utf-8').write(c + chr(10))\n"
         "    return 0\n"
@@ -70,8 +72,17 @@ def test_import_com_atalho_liga_partida_antes_da_cli(tmp_path):
         "import deezer_dl\n"
         "assert 'deezer_dl.cli' not in sys.modules\n"
     )
+    casa = str(tmp_path / "Containers" / "Data" / "Application" / "ABC-123")
+    ambiente = {**os.environ, "HOME": casa, "USERPROFILE": casa}
+    ambiente.pop("ULTRA_DL_FILA_PROGRESSO", None)
+    ambiente.pop("DEEZER_DL_ATALHO", None)
     resultado = subprocess.run(
-        [sys.executable, "-c", codigo], capture_output=True, text=True, timeout=60, check=False
+        [sys.executable, "-c", codigo],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=ambiente,
     )
     assert resultado.returncode == 0, resultado.stderr
     linhas = registro.read_text(encoding="utf-8").splitlines()
@@ -294,4 +305,56 @@ def test_done_vinculado_ao_canal_nao_so_a_sessao(monkeypatch):
         caminho = ambiente["ULTRA_DL_FILA_PROGRESSO"]
         linhas = open(caminho, encoding="utf-8").read().splitlines()
         assert linhas and "progress --done" not in linhas
+    _partida.reiniciar()
+
+
+def test_comando_baixa_opcoes_globais_e_simulacao():
+    assert _partida.comando_baixa(["--ui", "compact", "dl", "LINK", "--atalho"])
+    assert _partida.comando_baixa(["--ui=compact", "dl", "LINK"])
+    assert _partida.comando_baixa(["--perfil", "stats", "fila", "baixar"])
+    assert not _partida.comando_baixa(["--ui", "compact", "stats"])
+    assert not _partida.comando_baixa(["fila", "listar"])
+    assert not _partida.comando_baixa(["retry", "--simular"])
+    assert not _partida.comando_baixa(["fila", "retry", "--simular", "--atalho"])
+    assert not _partida.comando_baixa(["--sync-db", "pasta"])
+    assert not _partida.comando_baixa([])
+
+
+def test_emissor_darwin_do_ashell_emite_e_macos_comum_nao(monkeypatch):
+    # Mesmo critério da partida: darwin+container emite, macOS
+    # comum não -- banner não congela depois da partida (devin).
+    chamadas = []
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(os, "system", lambda c: chamadas.append(c) or 0)
+    casa = "/var/mobile/Containers/Data/Application/ABC-123"
+    monkeypatch.setenv("HOME", casa)
+    monkeypatch.setenv("USERPROFILE", casa)
+    Emissor._executar_progress(["--title", "Deezer · teste"])
+    assert chamadas and "Deezer · teste" in chamadas[0]
+    monkeypatch.setenv("HOME", "/Users/eduardo")
+    monkeypatch.setenv("USERPROFILE", "/Users/eduardo")
+    Emissor._executar_progress(["--title", "não sai"])
+    assert len(chamadas) == 1
+
+
+def test_fechar_sem_done_e_posicao_nao_fecha_banner(monkeypatch):
+    # Consumidor dono do banner (SEM_DONE) ou item antes do último
+    # (i/N): fechar aqui encerraria o banner compartilhado no meio
+    # da rodada. Sem canal/sem-done no último: consumidor antigo
+    # (ultra-core 0.10.8/9) não fecha -- fecha aqui (prova item 6).
+    chamadas = _ios_falso(monkeypatch)
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.setenv("ULTRA_DL_FILA_SESSAO", "1")
+    monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "1/3")
+    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    Emissor(intervalo=0).fechar()
+    assert not any("--done" in c for _m, c in chamadas)
+    monkeypatch.setenv("ULTRA_DL_FILA_POSICAO", "3/3")
+    monkeypatch.setenv("ULTRA_DL_FILA_SEM_DONE", "1")
+    Emissor(intervalo=0).fechar()
+    assert not any("--done" in c for _m, c in chamadas)
+    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    Emissor(intervalo=0).fechar()
+    assert any("--done" in c for _m, c in chamadas)
     _partida.reiniciar()

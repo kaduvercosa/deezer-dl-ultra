@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Atalho direto/delegado sem banner congelado nem fechamento no
+  meio (sem lançamento): emissor usa o mesmo critério `eh_ios` da
+  partida (a-Shell `darwin` com HOME no container emite; macOS
+  comum não); partida/sessão/`--done` só em comando que baixa e
+  não é simulação (opção global com valor antes do subcomando não
+  suprime); consumidor dono do banner passa
+  `ULTRA_DL_FILA_SEM_DONE=1` e o delegado não fecha no meio da
+  rodada -- com canal de progresso quem fecha é o consumidor, sem
+  canal/sem-done no último item (ultra-core 0.10.8/9 antigo) fecha
+  aqui como antes. Letras: shim compatível com o núcleo publicado
+  (≤0.10.8) p/ `_inject_metadata` sem `settings`.
+
 - Atalho delegado pelo udl sem timeout em 0% (sem lançamento):
   delegado (`python3 -m ultra_core dl --atalho LINK`), partida e
   emissor escrevem cada tela `progress ...` no arquivo do

@@ -30,7 +30,6 @@ import json
 import os
 import re
 import shlex
-import sys
 import threading
 import time
 
@@ -265,6 +264,31 @@ class _Plano:
         self.liberado = False  # chamador encerrou: drena o que houver
 
 
+def _consumidor_fecha_banner() -> bool:
+    """O consumidor fecha o banner só no fim da rodada? (igual tidal).
+
+    Canal de progresso, `ULTRA_DL_FILA_SEM_DONE=1` ou posição
+    `i/N` com `i < N` em sessão externa: o `--done` daqui
+    encerraria o banner compartilhado antes do último link.
+    """
+    if _partida.arquivo_progresso():
+        return True
+    if os.environ.get("ULTRA_DL_FILA_SEM_DONE", "").strip().lower() in {
+        "1",
+        "true",
+        "sim",
+    }:
+        return True
+    if os.environ.get("ULTRA_DL_FILA_SESSAO", "").strip().lower() in {
+        "1",
+        "true",
+        "sim",
+    }:
+        indice, _, total = os.environ.get("ULTRA_DL_FILA_POSICAO", "").strip().partition("/")
+        return indice.isdigit() and total.isdigit() and int(indice) < int(total)
+    return False
+
+
 class Emissor:
     """Buffer ordenado de telas do banner (1 s/tela, sem descartar).
 
@@ -351,7 +375,7 @@ class Emissor:
             except OSError:
                 pass
             return
-        if sys.platform != "ios":
+        if not _partida.eh_ios():
             return
         if threading.current_thread() is not threading.main_thread():
             return  # rede de segurança: nunca do worker (ver acima)
@@ -664,7 +688,7 @@ class Emissor:
             self._acordar_evento = asyncio.Event()
             self._tarefa = loop.create_task(self._rodar_async())
             return
-        if sys.platform == "ios" and not self._executar_injetado:
+        if _partida.eh_ios() and not self._executar_injetado:
             # Sem laço no iOS, thread separada não alcança o banner:
             # `fechar()` drena na thread principal.
             return
@@ -882,11 +906,14 @@ class Emissor:
                 self._anel_feito = self._anel_total
                 self._progress_anel()
         # Com o canal de progresso presente quem fecha o banner é o
-        # consumidor, no fim da rodada inteira (protocolo do
-        # ultra-core novo ainda não publicado, PR coordenado).
-        # Sessão delegada SEM canal é consumidor antigo, que não
-        # fecha -- aí quem fecha é este dono, como antes.
-        if not _partida.arquivo_progresso():
+        # consumidor, no fim da rodada inteira. Idem com
+        # `ULTRA_DL_FILA_SEM_DONE=1` (consumidor em modo Atalho sem
+        # canal) ou antes do último item (`i/N`, `i < N`): o
+        # `--done` daqui encerraria o banner compartilhado no meio.
+        # Sessão delegada sem nada disso é consumidor antigo
+        # (ultra-core 0.10.8/9 sem canal), que não fecha -- aí quem
+        # fecha é este dono, como antes.
+        if not _consumidor_fecha_banner():
             self._executar_progress(["--done"])
 
     def reiniciar(self) -> None:

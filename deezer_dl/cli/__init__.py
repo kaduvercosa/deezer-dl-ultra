@@ -8241,13 +8241,20 @@ async def _delegar_item_fila(
     if atalho:
         # Banner é do delegado enquanto ele roda: drena as telas
         # nossas e pausa o heartbeat p/ não brigar com as dele.
-        if sys.platform == "ios":
+        if _partida.eh_ios():
             # Fora do iOS não há banner: esperar o dreno só atrasaria
             # o delegado por telas que ninguém vê.
             await atalho_mod.EMISSOR.drenar()
         atalho_mod.EMISSOR.pausar()
     ambiente = dict(os.environ)
     ambiente["ULTRA_DL_FILA_SESSAO"] = "1"
+    # Em modo Atalho quem fecha o banner é este consumidor, só no
+    # fim da rodada: o delegado não manda `--done` no meio. No
+    # terminal o filho fecha o banner que ele mesmo abriu.
+    if atalho:
+        ambiente["ULTRA_DL_FILA_SEM_DONE"] = "1"
+    else:
+        ambiente.pop("ULTRA_DL_FILA_SEM_DONE", None)
     ambiente["ULTRA_DL_FILA_POSICAO"] = f"{indice}/{total}"
     ambiente["ULTRA_DL_FILA_MODO"] = "fila"
     ambiente["ULTRA_DL_FILA_ANEL"] = f"{atalho_mod.EMISSOR._anel_feito}/{atalho_mod.EMISSOR._anel_total}"
@@ -16042,6 +16049,10 @@ def main(argv: list[str] | None = None) -> int:
     _configurar_demora_da_cli(bruto)
     _configurar_logging(bruto)
     atalho = "--atalho" in bruto or "--atalho-json" in bruto
+    # Banner (partida/sessão/`--done`) só em comando que baixa e não
+    # é simulação: `fila retry --simular --atalho`/consulta com a
+    # flag não abre banner enganoso nem fecha o que não abriu.
+    atalho_banner = atalho and _partida.comando_baixa(bruto)
     atalho_env_anterior = os.environ.get("DEEZER_DL_ATALHO")
     if atalho:
         # Resumo/anel são da rodada deste comando, nunca de comando
@@ -16050,11 +16061,12 @@ def main(argv: list[str] | None = None) -> int:
         # Partida: avisar o iOS já (importação pode ter ligado; aqui
         # cobre `main(argv)` programático e o env). Sem `progress`
         # desde o início, o Long Command dá timeout em 0% sem passo.
-        _partida.ligar()
-        _partida.fase("lendo a configuração")
+        if atalho_banner:
+            _partida.ligar()
+            _partida.fase("lendo a configuração")
 
     async def _na_borda() -> int:
-        if atalho:
+        if atalho_banner:
             # Heartbeat da sessão na thread do laço, cobrindo
             # login/catálogo/indexação antes do plano existir.
             atalho_mod.EMISSOR.iniciar_sessao()
@@ -16074,16 +16086,21 @@ def main(argv: list[str] | None = None) -> int:
         # Comando/ação já interpretados pelo parser: opção global
         # com valor (--perfil Casa) não desloca a classificação.
         comando, acao = _COMANDO_ATUAL
-        eh_download = comando in (
-            "dl",
-            "retry",
-            "search",
-            "lucky",
-            "sync-playlist",
-            "sync-favorites",
-            "import-playlist",
-        ) or (comando == "fila" and acao in ("baixar", "retry"))
-        atalho_mod.EMISSOR.fechar()
+        eh_download = "--simular" not in bruto and (
+            comando
+            in (
+                "dl",
+                "retry",
+                "search",
+                "lucky",
+                "sync-playlist",
+                "sync-favorites",
+                "import-playlist",
+            )
+            or (comando == "fila" and acao in ("baixar", "retry"))
+        )
+        if atalho_banner:
+            atalho_mod.EMISSOR.fechar()
         if eh_download:
             if (
                 codigo not in (0, 3)

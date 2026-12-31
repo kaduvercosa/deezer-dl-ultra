@@ -15,7 +15,7 @@ Atalho é sempre texto puro legível — sem JSON, sem ANSI, sem caixa.
   (carregando/configuração/conta/link, renovado a cada 2 s) e as
   telas de etapa saem da thread principal, que é a que o a-Shell
   registra para o comando `progress`.
-- Delegado pelo `udl` (`python3 -m ultra_core dl --atalho LINK`): o banner é do pai desde a partida dele e as telas deste programa sobem pelo arquivo `ULTRA_DL_FILA_PROGRESSO` p/ o pai reemitir na thread principal (da thread do filho o `progress` não chegava e dava timeout em 0%); resumo total único e `--done` no fim da rodada são do pai só com o canal presente (protocolo coordenado com o PR do ultra-core, ainda não publicado; sessão sem canal fecha aqui como antes). (master, sem lançar)
+- Delegado pelo `udl` (`python3 -m ultra_core dl --atalho LINK`): o banner é do pai desde a partida dele e as telas deste programa sobem pelo arquivo `ULTRA_DL_FILA_PROGRESSO` p/ o pai reemitir na thread principal (da thread do filho o `progress` não chegava e dava timeout em 0%); resumo total único e `--done` no fim da rodada são do pai só com o canal presente (protocolo coordenado com o PR do ultra-core, ainda não publicado; sessão sem canal/sem-done no último item -- ultra-core 0.10.8/9 antigo -- fecha aqui como antes; consumidor dono do banner passa `ULTRA_DL_FILA_SEM_DONE=1` e o delegado não fecha no meio da rodada). Direto: emissor aceita o a-Shell `darwin` com HOME no container igual à partida, e consulta/ajuda/simulação não abrem banner. (master, sem lançar)
 - Demora avisa também aqui: espera longa mostra operação/serviço/
   motivo nas telas de 32 caracteres.
 - Fallback de qualidade e provedor da letra aparecem nas telas.
