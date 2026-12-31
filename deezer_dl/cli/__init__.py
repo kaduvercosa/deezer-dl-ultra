@@ -2093,7 +2093,7 @@ def _parser() -> argparse.ArgumentParser:
             "--max-workers", "--concurrency", type=_workers, default=None, help="arquivos em paralelo (1-16)"
         )
         ajuda_force_local = {
-            "tags": "refaz tags+capa+COMMENT pela config atual, sem prompt",
+            "tags": "refaz tags pela config; não rebaixa capa já validada",
             "lyrics": "rebusca/converte letra pela config atual, sem rebaixar (idempotente)",
             "duplicates": "leitura sem prompt; mover sobras é --mover (sozinho não move/apaga)",
             "cleanup": "leitura sem prompt; apagar é --apagar (sozinho não apaga)",
@@ -2138,7 +2138,11 @@ def _parser() -> argparse.ArgumentParser:
             sp.add_argument(
                 "--both", action="store_true", help="tags e capas (padrão; sem flag, pergunta no terminal)"
             )
-            sp.add_argument("--force-covers", action="store_true", help="refaz as capas pela config atual")
+            sp.add_argument(
+                "--force-covers",
+                action="store_true",
+                help="substitui capa mesmo sem melhoria, só se a Apple validar outra",
+            )
             sp.add_argument("--musicbrainz", action="store_true", help="grava IDs do MusicBrainz conferidos")
             sp.add_argument(
                 "--ffmpeg-location", default="", metavar="PASTA_OU_ARQUIVO", help="pasta ou arquivo do ffmpeg"
@@ -10433,6 +10437,11 @@ def _processar_letra_arquivo(
         return "erro", f"falha ao processar a letra: {exc}"
 
 
+def _force_covers_explicito(args: argparse.Namespace) -> bool:
+    """`--force` recalcula tags; só `--force-covers` ignora qualidade da capa."""
+    return bool(getattr(args, "force_covers", False))
+
+
 def _capas_retroativas(
     args: argparse.Namespace,
     settings: settings_mod.Settings,
@@ -10452,7 +10461,8 @@ def _capas_retroativas(
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
 
     Arquivo com DEEZER_ID sem capa ou com capa Deezer provada
-    (Apple HQ troca); ``forcar`` refaz todas pela config atual.
+    (Apple HQ troca); ``forcar`` (só ``--force-covers``) refaz
+    todas pela config e pode substituir a existente, mas exige Apple validada.
     Origem real gravada no COMMENT (deduplicado, notas 08 ficam).
     ``estado`` compartilhado (pipeline por arquivo do ``tags``)
     reaproveita cliente e cache de capa por álbum entre chamadas
@@ -13143,12 +13153,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         if getattr(args, "undo", False):
             return _desfazer_retroativo(args, pasta, "tags", settings)
         forcar_tags = bool(getattr(args, "force", False))
+        force_covers = _force_covers_explicito(args)
         if forcar_tags:
             # Config atual relida na hora; sem prompt, vence resume.
+            # A troca de capa sem melhoria exige --force-covers separado.
             settings = _settings(args)
             _resolver_ui_layout(args, settings)
-            if not getattr(args, "tags_only", False) and not getattr(args, "offline", False):
-                args.force_covers = True
         if getattr(args, "tags_only", False) and getattr(args, "covers_only", False):
             raise DeezerUltraError(
                 "tags: --tags-only e --covers-only juntos não fazem sentido (nada foi alterado)"
@@ -13165,11 +13175,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         capas_explicitas = bool(
             getattr(args, "covers_only", False)
             or getattr(args, "both", False)
-            or getattr(args, "force_covers", False)
+            or force_covers
         )
-        # --force completa tags+capa+COMMENT pela config atual,
-        # sem prompt; --offline --force fica no retag local +
-        # COMMENT deduplicado (capa não conferida, sem travar).
+        # --force refaz tags pela config e completa capa ausente/
+        # Deezer sem rebaixar Apple validada; troca sem melhoria
+        # exige --force-covers. --offline fica só no retag local.
         quer_capas = (
             bool(not getattr(args, "tags_only", False))
             and (capas_explicitas or forcar_tags or not getattr(args, "offline", False))
@@ -13296,7 +13306,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
 
             for caminho_capa in catalogo_tags:
                 if _primeira_capa(_tags_capa(caminho_capa), "deezer_id") and (
-                    getattr(args, "force_covers", False)
+                    force_covers
                     or forcar_tags
                     or not tem_capa(caminho_capa)
                     or _auditar_capa_tags(settings, caminho_capa).estado == "deezer"
@@ -13306,7 +13316,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 # Catálogo já refaz a capa destes no mesmo passo;
                 # retroativa fica p/ quem não entrou no catálogo.
                 arquivos_capas = [c for c in arquivos_capas if c not in set(arquivos_catalogo)]
-            if getattr(args, "force_covers", False) and not forcar_tags:
+            if force_covers and not forcar_tags:
                 # Capa forçada tem progresso próprio: retomada não
                 # recoloca no lote quem já teve a capa substituída
                 # nesta sequência (review devin PR #17).
@@ -13648,7 +13658,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         capas_bloqueadas = bool(
             quer_capas
             and not settings.embed_art
-            and not (getattr(args, "force_covers", False) or forcar_tags)
+            and not force_covers
         )
 
         def _ao_processar_rg(caminho: str, estado_rg: str) -> None:
@@ -13722,7 +13732,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         continuo=continuo,
                         preservar_numeracao=preservar_numeracao,
                         atualizar_capas=quer_capas,
-                        forcar_capas=forcar_tags,
+                        forcar_capas=force_covers,
                         estado=estado_catalogo,
                         etapa=etapa,
                     )
@@ -13840,11 +13850,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         pasta,
                         limite=None,
                         trabalhadores=1,
-                        forcar=bool(getattr(args, "force_covers", False)) or forcar_tags,
+                        forcar=force_covers,
                         dry_run=dry,
                         ao_processar=_ao_gravar_capa,
                         arquivos=[caminho],
-                        permitir_sem_embed=bool(getattr(args, "force_covers", False)) or forcar_tags,
+                        permitir_sem_embed=force_covers,
                         estado=estado_capas,
                         etapa=etapa,
                         detalhes=detalhes_local,
