@@ -259,7 +259,7 @@ def test_linha_viva_desenha_some_e_accent_so_no_rotulo(capsys, monkeypatch):
     assert capsys.readouterr().err == ""
     linha.limpar(1)
     linha.desenhar(agora=7.0)  # terminou: linha some
-    assert capsys.readouterr().err == "\r\033[K"
+    assert capsys.readouterr().err == "\r\033[K\033[A\r\033[K\n"
     linha.apagar()  # já apagada: nada
     assert capsys.readouterr().err == ""
 
@@ -380,8 +380,8 @@ def test_linha_viva_flush_imediato_e_sem_spam(capsys, monkeypatch):
     linha.provedor(1, "Um", "Musixmatch", 15, agora=0.0)
     linha.desenhar(agora=6.0)
     err = capsys.readouterr().err
-    assert err.startswith("\r\033[K[|] Letra: Musixmatch")
-    assert "\n" not in err  # transitória, sem linha permanente
+    assert err.replace("\r\n", "\n").startswith("\r\033[K\n[|] Letra: Musixmatch")
+    assert "\n" in err  # separação da saída anterior, sem linha permanente
     linha.desenhar(agora=6.0)
     assert capsys.readouterr().err == ""  # mesmo texto: sem spam
     linha.desenhar(agora=7.0)
@@ -663,5 +663,5 @@ def test_espera_de_demora_de_teste_anterior_nao_redesenha_ao_limpar(capsys, monk
         assert "\033[35m[|] Capa:\033[0m Apple · 6s" in capsys.readouterr().err
         linha.limpar(1)
         linha.desenhar(agora=7.0)  # tick do vigia: nada velho redesenha
-        assert capsys.readouterr().err == "\r\033[K"
+        assert capsys.readouterr().err == "\r\033[K\033[A\r\033[K\n"
     assert saida_velha == []

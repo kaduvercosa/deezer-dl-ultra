@@ -1379,10 +1379,10 @@ class _LinhaVivaEtapas:
             if texto == self._ultimo_texto and self._visivel:
                 return
             _definir_dono_stderr("etapa")
+            self._ultimo_texto = texto
             if not self._visivel and not texto.startswith("\n"):
                 texto = "\n" + texto
             self._visivel = True
-            self._ultimo_texto = texto
             _escrever_linha_transitoria(texto)
 
     def repor(self) -> None:
