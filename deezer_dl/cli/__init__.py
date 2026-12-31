@@ -13173,9 +13173,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # fica só no retag local (capa preservada).
         forcar_tags = bool(getattr(args, "force", False))
         capas_explicitas = bool(
-            getattr(args, "covers_only", False)
-            or getattr(args, "both", False)
-            or force_covers
+            getattr(args, "covers_only", False) or getattr(args, "both", False) or force_covers
         )
         # --force refaz tags pela config e completa capa ausente/
         # Deezer sem rebaixar Apple validada; troca sem melhoria
@@ -13655,11 +13653,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         conjunto_mb = set(arquivos_mb)
         conjunto_rg = set(arquivos_rg)
         # embed_art desligado: erro uma vez, não por arquivo.
-        capas_bloqueadas = bool(
-            quer_capas
-            and not settings.embed_art
-            and not force_covers
-        )
+        capas_bloqueadas = bool(quer_capas and not settings.embed_art and not force_covers)
 
         def _ao_processar_rg(caminho: str, estado_rg: str) -> None:
             # Só válido/gravado vira checkpoint; pendente/erro

@@ -1905,9 +1905,7 @@ def _buscar_e_gravar_uma_vez(
                 # origem registrada de .lrc apagado não bloqueia
                 # recriar o arquivo com candidata de nível menor.
                 saidas_sincronizadas = [
-                    s
-                    for s in saidas_letra(settings, caminho)
-                    if s["existe"] and s["sincronizada"]
+                    s for s in saidas_letra(settings, caminho) if s["existe"] and s["sincronizada"]
                 ]
                 presente = bool(saidas_sincronizadas)
                 # Origem ORIGINAL da matriz (snapshot de quem chama):
@@ -2561,6 +2559,8 @@ def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int | Non
         "unison",
         "lyricsplus",
         "simpmusic",
+        "kugou",
+        "megalobiz",
         "google",
     )
     if not any(provedor in nome for provedor in conhecidas):
@@ -4399,7 +4399,9 @@ def completar_letra(
                 # Nível nativo x existente DESTA combinação (origem
                 # original, saída presente sincronizada): pior não
                 # grava, igual/melhor sobrescreve com --force.
-                nivel_nativo = nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "") or 99
+                nivel_nativo = (
+                    nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "") or 99
+                )
                 saidas_originais = {(saida["formato"], saida["local"]): saida for saida in saidas_antes}
                 elegiveis: list[tuple[str, str, bool, int | None]] = []
                 for formato_alvo, local_alvo, exigir, limite in pendentes:
@@ -4416,7 +4418,9 @@ def completar_letra(
                         else None
                     )
                     existe_sync = bool(saida_original.get("existe") and saida_original.get("sincronizada"))
-                    if not existe_sync or (existente_combo is not None and existente_combo[0] >= nivel_nativo):
+                    if not existe_sync or (
+                        existente_combo is not None and existente_combo[0] >= nivel_nativo
+                    ):
                         elegiveis.append((formato_alvo, local_alvo, exigir, limite))
                 pendentes = elegiveis
             if texto and not (cancelar is not None and cancelar.is_set()):

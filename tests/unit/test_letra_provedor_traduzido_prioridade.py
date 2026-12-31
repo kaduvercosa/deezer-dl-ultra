@@ -1692,7 +1692,11 @@ def test_dueto_monolingue_sem_marca_nao_sobrescreve_deezer_traduzido(tmp_path, m
         for i in range(1, 9)
     )
     settings = Settings()
-    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE)
+    caminho = _arquivo(
+        tmp_path,
+        letra=DEEZER_BILINGUE,
+        letra_origem="Deezer · tradução humana no mesmo campo LYRICS, timestamps iguais · lrc/embutida",
+    )
     motor = _motor_todos(real, settings, _candidata(texto, "LrcRed"))  # dueto, sem marca
     resultado = real.completar_letra(
         settings,
@@ -1702,7 +1706,34 @@ def test_dueto_monolingue_sem_marca_nao_sobrescreve_deezer_traduzido(tmp_path, m
         engine=motor,
         force=True,
     )
-    assert resultado["source"] == "Deezer" and resultado["bilingual"]
+    assert str(resultado["source"]).startswith("Deezer")
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_dl_force_preserva_letra_local_bilingue_sem_origem_conhecida(tmp_path):
+    from deezer_dl.downloads.downloader import _restaurar_letra_antiga
+
+    caminho = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="Deezer · sincronizada · lrc/embutida",
+    )
+    antiga = {
+        "saidas": [{"formato": "lrc", "local": "embutida", "existe": True, "sincronizada": True}],
+        "origem": ("local · tradução humana no mesmo campo LYRICS, timestamps iguais · lrc/embutida"),
+        "lyrics": [DEEZER_BILINGUE],
+        "tags_letra": {
+            "lyrics_source": ["local"],
+            "lyrics_bilingual": ["1"],
+            "lyrics_lang": ["en+pt"],
+        },
+    }
+
+    restaurou, _origem = _restaurar_letra_antiga(
+        Settings(), caminho, antiga, "Deezer · sincronizada · lrc/embutida"
+    )
+
+    assert restaurou
     assert letra_embutida(caminho) == DEEZER_BILINGUE
 
 

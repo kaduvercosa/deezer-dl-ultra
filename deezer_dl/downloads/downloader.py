@@ -2354,7 +2354,8 @@ def _restaurar_letra_antiga(
 
     Por combinação formato×local: saída antiga volta se a nova
     sumiu, perdeu a sincronia ou ficou de nível pior que a antiga
-    registrada (bilíngue antiga x monolíngue nova). Saída nova
+    registrada (bilíngue antiga x monolíngue nova). Origem antiga
+    desconhecida também é preservada conservadoramente. Saída nova
     igual/melhor fica -- restaurar a embutida não desfaz a
     tradução nova do ``.lrc`` (devin PR #62). A origem final é
     recomposta saída a saída. Devolve (restaurou, origem final).
@@ -2389,6 +2390,9 @@ def _restaurar_letra_antiga(
             restaurar.add(combo)
             continue
         nivel_antigo = nivel_origem_registrada(origem_antiga, combo[0], combo[1])
+        if saida_antiga.get("sincronizada") and nivel_antigo is None:
+            restaurar.add(combo)
+            continue
         if nivel_antigo is not None:
             nivel_novo = nivel_origem_registrada(origem_nova, combo[0], combo[1])
             if nivel_novo is None or nivel_antigo[0] < nivel_novo[0]:
