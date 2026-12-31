@@ -16051,16 +16051,26 @@ def main(argv: list[str] | None = None) -> int:
     reset_terminal()
     _configurar_demora_da_cli(bruto)
     _configurar_logging(bruto)
-    atalho = "--atalho" in bruto or "--atalho-json" in bruto
+    atalho = (
+        "--atalho" in bruto
+        or "--atalho-json" in bruto
+        or os.environ.get("DEEZER_DL_ATALHO", "").strip().lower() in ("1", "true", "sim")
+    )
     # Banner (partida/sessão/`--done`) só em comando que baixa e não
     # é simulação: `fila retry --simular --atalho`/consulta com a
     # flag não abre banner enganoso nem fecha o que não abriu.
+    # Dry-run/simulação antes do `--`: emissor silenciado (sem
+    # telas/heartbeat/done), resumo preservado.
     atalho_banner = atalho and _partida.comando_baixa(bruto)
+    antes_separador = bruto[: bruto.index("--")] if "--" in bruto else bruto
+    simulando = any(a in ("--simular", "--dry-run") for a in antes_separador)
     atalho_env_anterior = os.environ.get("DEEZER_DL_ATALHO")
     if atalho:
         # Resumo/anel são da rodada deste comando, nunca de comando
         # anterior no mesmo processo (testes, delegação).
         atalho_mod.reiniciar()
+        if simulando:
+            atalho_mod.EMISSOR.silenciar()
         # Partida: avisar o iOS já (importação pode ter ligado; aqui
         # cobre `main(argv)` programático e o env). Sem `progress`
         # desde o início, o Long Command dá timeout em 0% sem passo.
@@ -16089,7 +16099,7 @@ def main(argv: list[str] | None = None) -> int:
         # Comando/ação já interpretados pelo parser: opção global
         # com valor (--perfil Casa) não desloca a classificação.
         comando, acao = _COMANDO_ATUAL
-        eh_download = "--simular" not in bruto and (
+        eh_download = "--simular" not in antes_separador and (
             comando
             in (
                 "dl",
@@ -16104,6 +16114,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         if atalho_banner:
             atalho_mod.EMISSOR.fechar()
+        else:
+            # Erro inicial/env sem banner do emissor: fecha a
+            # partida se ela ligou (idempotente, respeita o dono).
+            _partida.fechar()
         if eh_download:
             if (
                 codigo not in (0, 3)

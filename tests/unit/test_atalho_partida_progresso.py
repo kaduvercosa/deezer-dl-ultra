@@ -325,7 +325,8 @@ def test_comando_baixa_opcoes_globais_e_simulacao():
     assert not _partida.comando_baixa(["-vp", "dl", "LINK"])
     assert not _partida.comando_baixa(["-vsc"])
     assert not _partida.comando_baixa(["dl", "LINK", "--dry-run", "--atalho"])
-    # Referência pelada equivalente (host sem esquema/app/prefixo).
+    # Referência pelada sem subcomando é erro de uso do parser
+    # (quem aceita forma sem `dl` é o udl): sem banner (devin).
     for ref in (
         "tidal.com/browse/track/9",
         "open.tidal.com/track/9",
@@ -341,9 +342,20 @@ def test_comando_baixa_opcoes_globais_e_simulacao():
         "deezer:3135556",
         "@fila",
     ):
-        assert _partida.comando_baixa([ref, "--atalho"]), ref
+        assert not _partida.comando_baixa([ref, "--atalho"]), ref
     assert not _partida.comando_baixa(["https://example.com/track/1", "--atalho"])
-    assert _partida.comando_baixa(["3135556", "--atalho"])  # ID numérico pelado
+    assert not _partida.comando_baixa(["3135556", "--atalho"])  # ID exige `dl`
+    # `--` conforme o parser: antes do comando/ação é erro de uso;
+    # depois da ação só o número; termo de search depois do `--`.
+    assert _partida.comando_baixa(["dl", "--atalho", "--", "LINK"])
+    assert not _partida.comando_baixa(["--", "dl", "LINK", "--atalho"])
+    assert not _partida.comando_baixa(["--atalho", "dl", "LINK"])
+    assert not _partida.comando_baixa(["fila", "--", "baixar", "--atalho"])
+    assert _partida.comando_baixa(["fila", "baixar", "--atalho", "--", "1"])
+    assert _partida.comando_baixa(["fila", "retry", "--atalho", "--", "1"])
+    assert not _partida.comando_baixa(["fila", "retry", "--", "1", "--atalho"])
+    assert _partida.comando_baixa(["search", "--atalho", "--", "--dry-run", "termo"])
+    assert not _partida.comando_baixa(["dl", "LINK", "--simular", "--atalho"])
     # Fila é subparser por ação: antes da ação só globais; opção da
     # ação vale depois dela.
     assert _partida.comando_baixa(["fila", "-vv", "baixar", "--atalho"])
@@ -410,3 +422,29 @@ def test_fechar_sem_done_e_posicao_nao_fecha_banner(monkeypatch):
     Emissor(intervalo=0).fechar()
     assert any("--done" in c for _m, c in chamadas)
     _partida.reiniciar()
+
+
+def test_fechar_partida_erro_inicial_e_dry_silenciado(monkeypatch):
+    # Erro inicial depois da partida: fechar manda --done uma vez;
+    # delegado (SEM_DONE) não fecha no meio da rodada.
+    _partida.reiniciar()
+    comandos = []
+    monkeypatch.delenv("ULTRA_DL_FILA_PROGRESSO", raising=False)
+    monkeypatch.delenv("ULTRA_DL_FILA_SEM_DONE", raising=False)
+    assert _partida.ligar(executar=lambda c: comandos.append(c) or 0)
+    _partida.fechar()
+    _partida.fechar()
+    assert comandos.count("progress --done") == 1
+    monkeypatch.setenv("ULTRA_DL_FILA_SEM_DONE", "1")
+    comandos.clear()
+    assert _partida.ligar(executar=lambda c: comandos.append(c) or 0)
+    _partida.fechar()
+    assert "progress --done" not in comandos
+    _partida.reiniciar()
+    # Dry-run: emissor silenciado não registra plano nem emite tela.
+    emissor = Emissor(intervalo=0)
+    emissor.silenciar()
+    assert emissor.registrar_plano(1) == -1
+    emissor.tela(1, 1, "Artista — Faixa", "baixando")
+    emissor.fechar()
+    assert emissor.telas == []

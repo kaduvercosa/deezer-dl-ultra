@@ -2,10 +2,16 @@
 
 ## Em desenvolvimento
 
-- Atalho: referência pelada, `fila` com opção, `-vv` e `--done`
-  do retry único (sem lançamento): partida reconhece host sem
-  esquema (www/open), link curto, app link, prefixo
-  `programa:<id>`, ID numérico pelado e `@fila`; na `fila`
+- Atalho: filtro alinhado ao parser, `fila` com opção, `-vv` e
+  `--done` do retry único (sem lançamento): referência pelada
+  sem subcomando (host sem esquema, link curto, app link,
+  prefixo `programa:<id>`, ID numérico `3135556`, `@fila`) é
+  erro de uso do parser e não abre banner (forma sem `dl` é só
+  do udl); `--` antes do comando/ação idem, `dl --atalho --
+  LINK` e `fila baixar --atalho -- 1` baixam; dry-run/simulação
+  sem banner, telas, heartbeat nem andamento (emissor
+  silenciado), resumo preservado; erro inicial fecha o banner
+  quando este processo é o dono; na `fila`
   (subparser por ação) antes da ação só valem as globais
   (`fila -vv baixar`) e opção da ação vale depois dela
   (`fila baixar --force`); `-v`/`-vv`/`-vvv` combinados valem,

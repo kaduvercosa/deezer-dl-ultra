@@ -619,3 +619,49 @@ def test_linha_viva_encerrada_nao_redesenha_tick_tardio(capsys, monkeypatch):
     linha.desenhar(agora=24.0)  # tick tardio do relógio vazado
     linha.repor()
     assert capsys.readouterr().err == ""
+
+
+def test_espera_de_demora_de_teste_anterior_nao_redesenha_ao_limpar(capsys, monkeypatch):
+    """CI py3.13: ``Aguardando: Deezer · 24s`` vazava p/ este desenho.
+
+    O vigia padrão é global: um teste anterior configurou
+    escritor/``tty=True`` (``main`` no iOS simulado) e deixou uma
+    espera ``baixando faixa`` aberta; ao limpar a linha viva,
+    ``desenhar`` ticka o vigia e a espera velha redesenhava no
+    stderr do teste seguinte. O isolamento do conftest
+    (``demora_isolada``, igual ultra/tidal/qobuz) zera vigia e
+    dono do bloco antes/depois de cada teste.
+    """
+    import sys
+    from pathlib import Path
+
+    from ultra_core import demora
+
+    from deezer_dl import cli
+
+    caminho = Path(__file__).resolve().parent.parent / "conftest.py"
+    conftest = next(
+        modulo
+        for modulo in list(sys.modules.values())
+        if getattr(modulo, "__file__", None)
+        and Path(modulo.__file__).resolve() == caminho
+        and hasattr(modulo, "demora_isolada")
+    )
+
+    # O "teste anterior": superfície iOS + espera aberta há 24 s.
+    saida_velha: list[str] = []
+    demora.configurar_demora(escrever=saida_velha.append, tty=True, limiar_viva=5.0)
+    espera = demora.vigia_padrao().iniciar("baixando faixa", servico="Deezer", item="slide")
+    espera._registro.inicio -= 24.0
+    cli._definir_dono_stderr("demora")
+
+    monkeypatch.setattr(cli, "_terminal_vivo", lambda **kw: True)
+    with conftest.demora_isolada():
+        linha = _LinhaVivaEtapas(total=2, accent_escape="\033[35m", limiar_s=0.0)
+        linha.registrar(1, "Um", "Capa", provedor="Apple", agora=0.0)
+        linha.desenhar(agora=6.0)
+        assert "\033[35m[|] Capa:\033[0m Apple · 6s" in capsys.readouterr().err
+        linha.limpar(1)
+        linha.desenhar(agora=7.0)  # tick do vigia: nada velho redesenha
+        assert capsys.readouterr().err == "\r\033[K"
+    assert saida_velha == []

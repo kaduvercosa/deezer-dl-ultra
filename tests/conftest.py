@@ -1,9 +1,70 @@
+import contextlib
 import os
 import sys
+from collections.abc import Iterator
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _reiniciar_superficie_demora() -> None:
+    """Zera o vigia de demora e o dono do bloco transitório.
+
+    O vigia padrão de ``ultra_core.demora`` é estado global do
+    processo: ``_configurar_demora_da_cli`` (via ``main``) grava
+    escritor/``tty=True``/limiares nele e uma espera aberta num
+    teste (download em fio que o teste não esperou) continua
+    registrada. Sem reset, o teste seguinte que apaga a linha
+    viva chama ``_tick_vigia_demora`` e a espera velha redesenha
+    no stderr dele (CI py3.13: ``Aguardando: Deezer · 24s`` após
+    o limpar de ``test_linha_viva_desenha_some...``, dependente
+    da ordem sob pytest-randomly). Qobuz/tidal/ultra já isolam
+    assim; o deezer era o único sem. O dono/linha atual do bloco
+    transitório são a mesma superfície: ``desenhar`` nem desenha
+    se um dono velho ("barra") ficou registrado.
+    """
+    from ultra_core.demora import reiniciar_demora_para_testes
+
+    reiniciar_demora_para_testes()
+    cli_mod = sys.modules.get("deezer_dl.cli")
+    if cli_mod is not None:
+        with cli_mod._TRAVA_TERMINAL:
+            cli_mod._DONO_STDERR["nome"] = ""
+            cli_mod._DONO_STDERR["barra"] = None
+            cli_mod._LINHA_ETAPAS_ATUAL = None
+            cli_mod._TRANSITORIA_LINHAS = 0
+
+
+@contextlib.contextmanager
+def demora_isolada() -> Iterator[None]:
+    """Vigia padrão limpo ao entrar e ao sair; ambiente restaurado.
+
+    É o mecanismo da fixture autouse, exposto como contextmanager
+    para o teste determinístico de isolamento exercitá-lo sem
+    depender da ordem de execução dos testes (igual ultra/tidal).
+    """
+    modo_env = os.environ.pop("ULTRA_CORE_DEMORA", None)
+    _reiniciar_superficie_demora()
+    try:
+        yield
+    finally:
+        _reiniciar_superficie_demora()
+        if modo_env is None:
+            os.environ.pop("ULTRA_CORE_DEMORA", None)
+        else:
+            os.environ["ULTRA_CORE_DEMORA"] = modo_env
+
+
+@pytest.fixture(autouse=True)
+def _demora_isolada() -> Iterator[None]:
+    """Nenhum teste herda nem deixa superfície de demora p/ o próximo.
+
+    Definida antes das outras fixtures autouse para montar
+    primeiro e desmontar por último.
+    """
+    with demora_isolada():
+        yield
 
 
 @pytest.fixture(autouse=True)

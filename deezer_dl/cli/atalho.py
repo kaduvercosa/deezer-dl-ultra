@@ -334,6 +334,7 @@ class Emissor:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._acordar_evento: asyncio.Event | None = None
         self._pausado = False  # delegado (qobuz/tidal) dono do banner
+        self._silenciado = False  # dry-run/simulação: sem telas/done
         self._sessao = False  # heartbeat desde o início do comando
         self._fase_sessao = "carregando"
         self._inicio_sessao = 0.0
@@ -431,6 +432,8 @@ class Emissor:
         renova título/anel a cada ``batida_s`` até a primeira tela;
         depois, o heartbeat renova a última tela exibida.
         """
+        if self._silenciado:
+            return
         self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()
         with self._cond:
@@ -448,6 +451,8 @@ class Emissor:
 
     def fase_sessao(self, nome: str) -> None:
         """Troca a fase do heartbeat pré-plano (ex.: `lendo o link`)."""
+        if self._silenciado:
+            return
         with self._cond:
             self._fase_sessao = nome
             if self._sessao and not self._tela_real_exibida:
@@ -457,6 +462,17 @@ class Emissor:
         if mostrar and titulo:
             self._progress_titulo(titulo)
             self._progress_anel()
+
+    def silenciar(self) -> None:
+        """Dry-run/simulação: sem banner, telas, heartbeat nem --done.
+
+        O resumo final continua (é do `main`, não do emissor).
+        """
+        with self._cond:
+            self._silenciado = True
+            self._sessao = False
+            self._acordar_locked()
+            self._cond.notify_all()
 
     def pausar(self) -> None:
         """Entrega o banner ao delegado (qobuz/tidal emite o dele)."""
@@ -505,6 +521,8 @@ class Emissor:
         A ordem total nasce aqui: item posterior nunca passa na
         frente, mesmo terminando antes no paralelo.
         """
+        if self._silenciado:
+            return -1
         self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()  # o modo completo assume o banner
         with self._cond:
@@ -542,6 +560,8 @@ class Emissor:
         terminal: bool | None = None,
     ) -> None:
         """Uma etapa real de um item do plano, na ordem total."""
+        if self._silenciado:
+            return
         # Índice é posição/total do lote/fila, nunca número da
         # faixa no álbum contra total do lote ([08/01] proibido).
         total = max(1, int(total or 1))
@@ -608,6 +628,8 @@ class Emissor:
 
     # Compatibilidade com a API anterior (plano implícito único).
     def tela(self, numero: int, total: int, nome: str, etapa: str) -> None:
+        if self._silenciado:
+            return
         with self._cond:
             if not self._planos:
                 self._planos.append(_Plano(total))
@@ -871,6 +893,9 @@ class Emissor:
         principal (fim do comando, laço já encerrado): o que a
         tarefa de exibição não drenou sai aqui, na ordem.
         """
+        if self._silenciado:
+            _partida.parar()
+            return
         _partida.parar()
         with self._cond:
             pendentes = self._pendentes_locked()
@@ -958,6 +983,7 @@ class Emissor:
             self._pos_evento = 0
             self._fechando = False
             self._pausado = False
+            self._silenciado = False
             self._sessao = False
             self._fase_sessao = "carregando"
             self._inicio_sessao = 0.0
