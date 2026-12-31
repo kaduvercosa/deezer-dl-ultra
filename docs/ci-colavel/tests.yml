@@ -62,7 +62,7 @@ jobs:
       # completo, mesmas faixas do extra dev do pyproject.toml).
       - name: Install package and test dependencies
         if: ${{ matrix.python-version != '3.12' }}
-        run: python -m pip install -e "." "pytest>=8,<10" "pytest-randomly>=3.15,<6" cryptography
+        run: python -m pip install -e "." "pytest>=9,<10" "pytest-randomly>=3.15,<6" "cryptography<52"
 
       - name: Install package and test dependencies (coverage leg)
         if: ${{ matrix.python-version == '3.12' }}

@@ -236,7 +236,7 @@ dzdl doctor --canario-qualidade "<URL ou ID da faixa>"
 ## Desenvolvimento
 
 ```sh
-pip install -e ".[dev-full]"   # pytest, "ruff>=0.17.8", mypy, vulture
+pip install -e ".[dev-full]"   # "pytest>=9,<10", "ruff>=0.17.8", mypy, "vulture<3"
 pre-commit install             # hooks do Ruff (.pre-commit-config.yaml)
 ```
 

@@ -21,15 +21,17 @@ dzdl doctor
 
 ## Extras
 
-- `crypto` — `cryptography`, backend rápido de descriptografia do
-  download completo (alternativas: `pycryptodome` ou `blowfish`
-  puro Python, ou o `cryptography` já embutido no a-Shell).
+- `crypto` — `cryptography<52` (sem piso), backend rápido de
+  descriptografia do download completo (alternativas:
+  `pycryptodome` ou `blowfish` puro Python, ou o `cryptography`
+  já embutido no a-Shell, preservado pelo marker iOS).
 - `browser` — Playwright, para `dzdl login --browser` no desktop
   (depois `playwright install chromium`); sem ele, `dzdl login`
   e `dzdl login --web` funcionam.
 - `cookies` — `browser-cookie3`, para `dzdl login --from-browser`
   no desktop.
-- `speed` — rapidfuzz/brotli (fuzzy cai no `difflib` sem ele).
+- `speed` — rapidfuzz/brotli, só fora do iOS (fuzzy cai no
+  `difflib` sem ele). Pillow não é dependência deste programa.
 - `analyze` (numpy) e `duplicates` (pyacoustid): hoje nenhum
   caminho os exige (`inspect` é sem numpy, `duplicates` é
   conteúdo/ISRC); ficam pelos nomes dos irmãos, só desktop.
@@ -37,8 +39,9 @@ dzdl doctor
 - Todos os extras com binário/compilação têm marker
   `sys_platform != 'ios'`: no iOS instalam vazios, sem tentar
   compilar, e vale a alternativa sem extra acima.
-- `dev`/`dev-full` — testes e ferramentas (pytest, Ruff, mypy,
-  Vulture) para quem desenvolve.
+- `dev`/`dev-full` — testes e ferramentas (`pytest>=9,<10`, Ruff,
+  mypy, `vulture<3`) para quem desenvolve. Runtime com
+  `httpx>=0.29,<1` e build com `setuptools>=77,<85`.
 
 ## iPhone/a-Shell
 
