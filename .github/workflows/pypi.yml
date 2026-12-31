@@ -75,4 +75,4 @@ jobs:
           python -m venv /tmp/smoke
           /tmp/smoke/bin/python -m pip install --no-cache-dir dist/*.whl
           /tmp/smoke/bin/dzdl --version | grep -q "${GITHUB_REF_NAME#v}"
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1

@@ -56,13 +56,13 @@ jobs:
 
       - name: Instala o pacote (mínimo, sem [all]) e o pytest
         if: ${{ !matrix.only-binary }}
-        run: python -m pip install -e . "pytest>=8,<10" "pytest-randomly>=3.15,<6" cryptography
+        run: python -m pip install -e . "pytest>=9,<10" "pytest-randomly>=3.15,<6" "cryptography<52"
 
       - name: Instala só com wheel (--only-binary=:all:)
         if: ${{ matrix.only-binary }}
         run: >-
           python -m pip install --only-binary=:all: -e .
-          "pytest>=8,<10" "pytest-randomly>=3.15,<6" cryptography
+          "pytest>=9,<10" "pytest-randomly>=3.15,<6" "cryptography<52"
 
       # filterwarnings do pytest (ini) trata o módulo como regex;
       # PYTHONWARNINGS/-W tratam como literal e não casariam

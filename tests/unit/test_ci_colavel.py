@@ -216,3 +216,40 @@ def test_dependabot_auto_merge_espera_os_portoes():
     ):
         assert portao in modelo, portao
     assert "gh pr merge --squash" in modelo
+
+
+def test_faixas_seguras_de_dependencias_e_pin_pypa():
+    """Auditoria de dependências: faixas provadas, iOS preservado.
+
+    httpx/pytest com piso novo, setuptools/cryptography/vulture com
+    teto, compilados (cryptography/rapidfuzz/brotli) fora do iOS,
+    Pillow fora das dependências e publish pinado por SHA completo
+    (nunca branch móvel) no workflow e no modelo colável.
+    """
+    pyproject = _ler("pyproject.toml")
+    assert '"setuptools>=77,<85"' in pyproject
+    assert '"httpx[http2,socks]>=0.29,<1"' in pyproject
+    assert '"pytest>=9,<10"' in pyproject
+    assert 'minversion = "9.0"' in pyproject
+    assert '"vulture>=2.11,<3"' in pyproject
+    assert "\"cryptography<52; sys_platform != 'ios'\"" in pyproject
+    assert "\"rapidfuzz; sys_platform != 'ios'\"" in pyproject
+    assert "\"brotli; sys_platform != 'ios'\"" in pyproject
+    assert "Pillow" not in pyproject
+    requisitos = _ler("requirements.txt")
+    assert "httpx[http2,socks]>=0.29,<1" in requisitos
+    sha = "7245906fb61fa33a13554f9d5fb856fe61758086"
+    for partes in ((".github", "workflows"), ("docs", "ci-colavel")):
+        pypi = _ler(*partes, "pypi.yml")
+        assert f"pypa/gh-action-pypi-publish@{sha}" in pypi
+        assert "gh-action-pypi-publish@release/" not in pypi
+        for nome in (
+            "tests.yml",
+            "tests-crossplatform.yml",
+            "tests-python-novo.yml",
+            "arm64-semanal.yml",
+        ):
+            modelo = _ler(*partes, nome)
+            assert '"pytest>=9,<10"' in modelo, nome
+            assert '"cryptography<52"' in modelo, nome
+            assert "pytest>=8" not in modelo, nome

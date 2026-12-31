@@ -1,7 +1,8 @@
 [build-system]
 # setuptools>=77: license em expressão SPDX (PEP 639) e license-files;
 # com piso menor o build isolado antigo rejeita/ignora esses campos.
-requires = ["setuptools>=77", "wheel"]
+# Teto <85: major/faixa nova do build só depois de provada no CI.
+requires = ["setuptools>=77,<85", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -37,14 +38,15 @@ dependencies = [
     # universal chegaram ao núcleo publicado na 0.10.7. A 0.10.8 inclui
     # a correção de leitura antecipada de letras quando o áudio falta.
     "ultra-core>=0.10.8,<0.11",
-    # Pisos = mínimos que o código/núcleo usam, abaixo das versões já
-    # observadas no a-Shell (httpx 0.28.1, mutagen 1.48.1, tqdm 4.67.1,
-    # prompt-toolkit 3.0.52, colorama 0.4.6): instalar não força upgrade
-    # no aparelho. Tetos no próximo major: major novo entra só depois de
+    # Pisos = mínimos provados na auditoria de dependências; o httpx
+    # >=0.29 é Python puro (o pip atualiza no a-Shell sem compilar) e
+    # os demais ficam abaixo das versões já observadas no aparelho
+    # (mutagen 1.48.1, tqdm 4.67.1, prompt-toolkit 3.0.52, colorama
+    # 0.4.6). Tetos no próximo major: major novo entra só depois de
     # provado no CI e no a-Shell, nunca por surpresa num `pip install`.
     # http2/socks (h2/socksio, Python puro): --proxy socks5:// funciona
     # sem instalar nada a mais, inclusive no a-Shell.
-    "httpx[http2,socks]>=0.24,<1",
+    "httpx[http2,socks]>=0.29,<1",
     "mutagen>=1.45,<2",
     "colorama>=0.4.6,<1",
     "prompt_toolkit>=3,<4",
@@ -58,9 +60,10 @@ dependencies = [
 # vira vazio de propósito e vale a alternativa sem extra documentada
 # no README/wiki (blowfish puro ou cryptography já embutido no
 # a-Shell; login --web/--arl; fuzzy com difflib; inspect sem numpy;
-# duplicates por conteúdo/ISRC). Sem piso de versão no cryptography:
-# o a-Shell já traz um instalado e ele deve ser usado como está.
-crypto = ["cryptography; sys_platform != 'ios'"]
+# duplicates por conteúdo/ISRC). Cryptography sem piso e com teto
+# <52: fora do iOS não entra major novo sem prova; no iOS o marker
+# mantém o cryptography já embutido no a-Shell, usado como está.
+crypto = ["cryptography<52; sys_platform != 'ios'"]
 # Playwright traz driver binário e browser-cookie3 depende de
 # pycryptodomex compilado: desktop apenas.
 browser = ["playwright; sys_platform != 'ios'"]
@@ -81,7 +84,7 @@ all = ["deezer-dl-ultra[crypto,browser,cookies,speed,analyze,duplicates]"]
 # (main) exercitam o backend; sem ela o CI quebrava na coleta.
 # Tetos das ferramentas: major novo só depois de provado (a-Shell
 # incluso, onde a suíte também roda); o CI instala as mesmas faixas.
-dev = ["pytest>=8,<10", "pytest-cov>=5,<8", "pytest-randomly>=3.15,<6", "cryptography"]
+dev = ["pytest>=9,<10", "pytest-cov>=5,<8", "pytest-randomly>=3.15,<6", "cryptography<52"]
 # Piso do Ruff = rev do .pre-commit-config.yaml (v0.17.8) e pin exato
 # do CI (ruff.yml instala ruff==0.17.8): subir os três juntos.
 # A faixa do Ruff vai em duas entradas (piso + teto): o teste de
@@ -104,7 +107,7 @@ version = { attr = "deezer_dl.__version__" }
 include = ["deezer_dl*"]
 
 [tool.pytest.ini_options]
-minversion = "8.0"
+minversion = "9.0"
 testpaths = ["tests"]
 norecursedirs = [".git", ".pytest_cache", "__pycache__", "build", "dist"]
 addopts = "-ra --strict-markers --strict-config --tb=short"
