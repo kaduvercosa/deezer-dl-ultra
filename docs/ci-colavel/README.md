@@ -9,8 +9,8 @@ na aba Actions antes de afirmar que o workflow existe.
 
 Estado em 2026-12-29: **todos** os 14 workflows têm modelo
 (inclui o chamador `auditoria-semanal.yml` da auditoria
-compartilhada do ultra-core, foco em assincronicidade,
-reutilizável fixado por SHA, segunda 09:00 America/Recife +
+compartilhada do ultra-core, foco em assincronicidade + novidades deduplicadas em
+issue única, reutilizável fixado por SHA, segunda 09:00 America/Recife +
 manual)
 aqui, **byte a byte idênticos** aos de mesmo nome em
 `.github/workflows/` neste clone (teste

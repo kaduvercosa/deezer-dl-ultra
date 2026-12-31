@@ -577,3 +577,4 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   merge automático; 14 workflows com modelo byte a byte.
 
 - Atalho delegado pelo udl (2026-12-31, sem lançar): partida/emissor escrevem as telas no arquivo `ULTRA_DL_FILA_PROGRESSO` do consumidor, que reemite na thread principal (banner é do pai; `--done` do consumidor). Direto inalterado.
+| 2026-12-31 | **Auditoria semanal: novidades deduplicadas (sem publicar):** chamador com bump do SHA do reutilizável do ultra-core, `issues: write` e dry-run `somente-relatorio`; novidades PyPI/OSV/Python/Actions/a-Shell em issue única atualizada só com fingerprint novo, sem auto-update; sem tag/release/PyPI/wiki | `.github/workflows/auditoria-semanal.yml`, `docs/ci-colavel/`, `CHANGELOG.md`, `SKILL.md` |
