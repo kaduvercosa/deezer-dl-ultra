@@ -1,0 +1,336 @@
+"""Explícito 🅴 único igual ao qobuz (fatia 🅴).
+
+Filename/TITLE/TITLESORT com exatamente um 🅴 (álbum, faixa,
+playlist, multi-disco), limpa sem marcador mesmo com símbolo da
+API, busca/tracklist mantendo ``[E]``, advisory completo
+(EXPLICIT/ITUNESADVISORY/RATING + ``rtng`` nativo no M4A), campos
+do gateway/pública lidos sem inventar, enriquecimento quando o
+gateway omite, existente/organize/retroativos idempotentes com
+prova de identidade e ``--force`` sem rebaixar.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import importlib
+
+from deezer_dl import cli
+from deezer_dl.api.cliente import ClienteDeezer, faixa_de, resultado_de, resultado_de_gw
+from deezer_dl.api.gateway import faixa_de_gw
+from deezer_dl.api.models import Album, Faixa
+from deezer_dl.biblioteca.local import _tags, organizar, retag_agrupado
+from deezer_dl.cli.colecoes import nome_faixa
+from deezer_dl.configuracao.settings import Settings
+from deezer_dl.downloads.downloader import _existente, nome_arquivo, pasta_album
+from deezer_dl.nucleo.explicito import (
+    advisory_de_tags,
+    explicito_de_status,
+    limpar_marcador,
+    renomear_so_marcador,
+    titulo_com_marcador,
+    variantes_nome,
+)
+from deezer_dl.tags import escrita
+from tests.unit.test_devin_pr3 import _m4a_minimo
+from tests.unit.test_titlesort_albumsort_exatos import _flac, _mp3
+
+
+def _faixa(**kw) -> Faixa:
+    base = {
+        "id": "42",
+        "titulo": "Um",
+        "artista": "Artista",
+        "artista_album": "Artista",
+        "album": "Álbum",
+        "album_id": "9",
+        "numero": 1,
+        "total_faixas": 3,
+        "isrc": "BRXXX2600001",
+    }
+    base.update(kw)
+    return Faixa(**base)
+
+
+def test_helper_marcador_unico_e_status():
+    assert limpar_marcador("Um 🅴 [E] 🅴") == "Um"
+    assert titulo_com_marcador("Um [E]", True) == "Um 🅴"
+    assert titulo_com_marcador("Um 🅴", False) == "Um"
+    assert titulo_com_marcador("Um 🅴", None) == "Um"
+    assert variantes_nome("01. Um 🅴") == ["01. Um 🅴", "01. Um", "01. Um [E]"]
+    # Enum documentado: 1 explícito, 0/3 limpo, 2/6 desconhecido.
+    assert explicito_de_status(1) is True
+    assert explicito_de_status(3) is False
+    assert explicito_de_status(2) is None
+    assert explicito_de_status({"EXPLICIT_LYRICS_STATUS": 1}) is True
+    assert explicito_de_status("qualquer") is None
+    # Advisory nativo de outro programa é prova; limpo explícito também.
+    assert advisory_de_tags({"itunesadvisory": ["1"]}) is True
+    assert advisory_de_tags({"RATING": ["Explicit"]}) is True
+    assert advisory_de_tags({"itunesadvisory": ["2"]}) is False
+    assert advisory_de_tags({}) is None
+
+
+def test_filename_album_playlist_multidisco_e_limpa(tmp_path):
+    settings = Settings(directory=str(tmp_path))
+    assert nome_arquivo(settings, _faixa(explicita=True)) == "01. Um 🅴"
+    # Símbolo final da API não duplica nem fica na limpa.
+    assert nome_arquivo(settings, _faixa(titulo="Um 🅴 [E]", explicita=True)) == "01. Um 🅴"
+    assert nome_arquivo(settings, _faixa(titulo="Um 🅴", explicita=False)) == "01. Um"
+    assert nome_arquivo(settings, _faixa(titulo="Um [E]", explicita=None)) == "01. Um"
+    # Playlist usa o mesmo nome de faixa (marcador incluso).
+    playlist = _faixa(explicita=True, playlist_id="55", playlist_titulo="Mix")
+    assert nome_arquivo(settings, playlist) == "01. Um 🅴"
+    # Multi-disco padrão não perde mais o marcador.
+    multi = _faixa(explicita=True, disco=2, total_discos=2)
+    assert nome_arquivo(settings, multi) == "2.01 - Um 🅴"
+    assert nome_arquivo(settings, _faixa(explicita=False, disco=2, total_discos=2)) == "2.01 - Um"
+    # Pasta com {explicit} também é 🅴, nunca [E].
+    settings_pasta = Settings(directory=str(tmp_path), folder_format="{album_title} {explicit}")
+    assert pasta_album(settings_pasta, _faixa(explicita=True)).endswith("Álbum 🅴")
+
+
+def test_busca_tracklist_mantem_e_sem_duplicar():
+    assert nome_faixa("Um 🅴", "Artista", True) == "Um - Artista [E]"
+    assert nome_faixa("Um [E]", "Artista", None) == "Um - Artista [E]"
+    assert nome_faixa("Um", "Artista", False) == "Um - Artista"
+
+
+def test_montar_tags_titulo_advisory_completo():
+    tags = escrita.montar_tags(_faixa(titulo="Um [E]", explicita=True))
+    assert tags["TITLE"] == ["Um 🅴"] and tags["TITLESORT"] == ["Um 🅴"]
+    assert tags["EXPLICIT"] == ["1"]
+    assert tags["ITUNESADVISORY"] == ["1"]
+    assert tags["RATING"] == ["Explicit"]
+    limpa = escrita.montar_tags(_faixa(titulo="Um 🅴", explicita=False))
+    assert limpa["TITLE"] == ["Um"] and "EXPLICIT" not in limpa
+    desconhecida = escrita.montar_tags(_faixa(explicita=None))
+    assert desconhecida["TITLE"] == ["Um"] and "ITUNESADVISORY" not in desconhecida
+    sem_toggle = escrita.montar_tags(_faixa(explicita=True), omitir=("no_explicit_tag",))
+    assert "EXPLICIT" not in sem_toggle and sem_toggle["TITLE"] == ["Um 🅴"]
+
+
+def test_gravar_m4a_rtng_nativo_e_leitura(tmp_path):
+    caminho = _m4a_minimo(tmp_path / "a.m4a")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    from mutagen.mp4 import MP4
+
+    audio = MP4(str(caminho))
+    assert list(audio.tags["rtng"]) == [1]
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["titlesort"] == ["Um 🅴"]
+    assert tags["itunesadvisory"] == ["1"] and tags["explicit"] == ["1"]
+    assert tags["rating"] == ["Explicit"]
+    assert escrita.explicita_do_arquivo(str(caminho)) is True
+    # Limpa afirmada remove o rtng e o marcador.
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    audio = MP4(str(caminho))
+    assert "rtng" not in audio.tags
+    assert _tags(str(caminho))["title"] == ["Um"]
+
+
+def test_so_rtng_de_outro_programa_e_prova(tmp_path):
+    caminho = _m4a_minimo(tmp_path / "a.m4a")
+    from mutagen.mp4 import MP4
+
+    audio = MP4(str(caminho))
+    audio.add_tags()
+    audio.tags["\xa9nam"] = ["Um"]
+    audio.tags["rtng"] = [1]
+    audio.save()
+    assert escrita.explicita_do_arquivo(str(caminho)) is True
+    # Offline reconcilia do arquivo: trio completo + 🅴, idempotente.
+    alterados, erros, _g = retag_agrupado(str(tmp_path))
+    assert alterados == 1 and not erros
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["titlesort"] == ["Um 🅴"]
+    assert tags["explicit"] == ["1"] and tags["rating"] == ["Explicit"]
+    alterados2, erros2, _g2 = retag_agrupado(str(tmp_path))
+    assert alterados2 == 0 and not erros2
+
+
+def test_offline_so_rating_completa_e_limpa_remove(tmp_path):
+    caminho = _flac(tmp_path / "a.flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "RATING": ["Explicit"]},
+    )
+    alterados, erros, _g = retag_agrupado(str(tmp_path))
+    assert alterados == 1 and not erros
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["explicit"] == ["1"]
+    assert tags["itunesadvisory"] == ["1"]
+    # Limpa provada (advisory limpo consistente) tira marcador e
+    # resíduo; prova positiva conflitante venceria (sem rebaixar).
+    escrita.gravar_valores(
+        str(caminho),
+        {"EXPLICIT": ["0"], "ITUNESADVISORY": ["2"], "RATING": ["Clean"]},
+    )
+    retag_agrupado(str(tmp_path))
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um"] and "explicit" not in tags and "rating" not in tags
+
+
+def test_campos_publica_e_gateway():
+    faixa = faixa_de(
+        {
+            "id": 1,
+            "title": "Um 🅴",
+            "explicit_lyrics": False,
+            "explicit_content_lyrics": 1,
+            "artist": {"name": "Artista"},
+            "album": {"title": "Álbum [E]"},
+        }
+    )
+    assert faixa.titulo == "Um" and faixa.album == "Álbum" and faixa.explicita is True
+    editada = faixa_de({"id": 2, "title": "Um", "explicit_content_lyrics": 3})
+    assert editada.explicita is False
+    desconhecida = faixa_de({"id": 3, "title": "Um", "explicit_content_lyrics": 2})
+    assert desconhecida.explicita is None
+    album_busca = resultado_de(
+        {"id": 9, "title": "Álbum", "explicit_lyrics": True, "explicit_content_lyrics": 4},
+        "album",
+    )
+    assert album_busca.explicita is True
+    gw = faixa_de_gw({"SNG_ID": "1", "SNG_TITLE": "Um [E]", "EXPLICIT_TRACK_CONTENT": 1})
+    assert gw.titulo == "Um" and gw.explicita is True
+    gw_dict = faixa_de_gw(
+        {"SNG_ID": "1", "SNG_TITLE": "Um", "EXPLICIT_TRACK_CONTENT": {"EXPLICIT_LYRICS_STATUS": 0}}
+    )
+    assert gw_dict.explicita is False
+    gw_sem = faixa_de_gw({"SNG_ID": "1", "SNG_TITLE": "Um"})
+    assert gw_sem.explicita is None
+    album_gw = resultado_de_gw({"ALB_ID": "9", "ALB_TITLE": "Álbum 🅴", "EXPLICIT_LYRICS": "1"}, "album")
+    assert album_gw.titulo == "Álbum" and album_gw.explicita is True
+
+
+def test_enriquecimento_gateway_omite_explicito(monkeypatch):
+    cliente = ClienteDeezer(arl="arl-fake", catalog_provider="gateway,publica")
+    cliente.ultima_fonte_catalogo = "gateway"
+    publico = Album(
+        id="9",
+        titulo="Álbum",
+        explicita=True,
+        faixas=[_faixa(explicita=True), _faixa(id="43", explicita=False)],
+    )
+    monkeypatch.setattr(cliente, "_album_publico", lambda album_id: publico)
+    monkeypatch.setattr(cliente, "_album_info_publica", lambda album_id: publico)
+    album = Album(id="9", titulo="Álbum", faixas=[_faixa(explicita=None), _faixa(id="43")])
+    enriquecido = cliente._enriquecer_album(album)
+    assert enriquecido.explicita is True
+    assert [f.explicita for f in enriquecido.faixas] == [True, False]
+    # Faixa/playlist: explícito por ID, álbum parcial não marca todos.
+    faixas = [_faixa(explicita=None), _faixa(id="43", explicita=None)]
+    cliente._enriquecer_faixas(faixas)
+    assert [f.explicita for f in faixas] == [True, False]
+
+    async def _publico_async(album_id):
+        return publico
+
+    monkeypatch.setattr(cliente, "_album_publico_async", _publico_async)
+    faixas_async = [_faixa(explicita=None)]
+    asyncio.run(cliente._enriquecer_faixas_async(faixas_async))
+    assert faixas_async[0].explicita is True
+
+
+def test_existente_variantes_com_prova(tmp_path):
+    caminho = _mp3(tmp_path / "01. Um [E].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    for esperado in ("01. Um 🅴", "01. Um", "01. Um [E]"):
+        assert _existente(str(tmp_path), esperado, "42").endswith("01. Um [E].mp3")
+    # Sem DEEZER_ID, ISRC igual prova a variante; homônimo não.
+    sem_id = _mp3(tmp_path / "02. Dois.mp3")
+    escrita.gravar_valores(str(sem_id), {"TITLE": ["Dois"], "ISRC": ["BRXXX2600001"]})
+    assert _existente(str(tmp_path), "02. Dois 🅴", "42", faixa_isrc="BRXXX2600001")
+    assert _existente(str(tmp_path), "02. Dois 🅴", "42", faixa_isrc="OUTRO") == ""
+    assert _existente(str(tmp_path), "02. Dois 🅴", "42") == ""
+
+
+def test_organize_marcador_do_advisory(tmp_path):
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _flac(raiz / "01. Um [E].flac")
+    escrita.gravar(
+        str(caminho),
+        _faixa(explicita=True, numero=1),
+    )
+    planejados, erros = organizar(
+        str(raiz),
+        dry_run=True,
+        folder_format="{album_artist} - {album_title}",
+        track_format="{track_number}. {track_title_base} {explicit}",
+    )
+    assert not erros
+    destinos = [destino for _origem, destino in planejados]
+    assert any(destino.endswith("01. Um 🅴.flac") for destino in destinos)
+    assert not any("[E]" in destino for destino in destinos)
+
+
+def test_renomear_so_marcador_protecoes(tmp_path):
+    caminho = tmp_path / "01. Um [E].mp3"
+    caminho.write_bytes(b"x")
+    (tmp_path / "01. Um [E].lrc").write_text("[00:01] oi", encoding="utf-8")
+    (tmp_path / "playlist.m3u").write_text("01. Um [E].mp3\n", encoding="utf-8")
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and novo.endswith("01. Um 🅴.mp3")
+    assert (tmp_path / "01. Um 🅴.lrc").exists()
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "01. Um 🅴.mp3\n"
+    # Idempotente e desconhecido não mexe.
+    assert renomear_so_marcador(novo, True) == (novo, "")
+    assert renomear_so_marcador(novo, None) == (novo, "")
+    # Destino existente bloqueia sem sobrescrever.
+    outro = tmp_path / "02. Dois [E].mp3"
+    outro.write_bytes(b"original")
+    (tmp_path / "02. Dois 🅴.mp3").write_bytes(b"ocupante")
+    mesmo, erro2 = renomear_so_marcador(str(outro), True)
+    assert mesmo == str(outro) and "já existe" in erro2
+    assert outro.read_bytes() == b"original"
+
+
+class _ClienteExplicito:
+    def faixa(self, faixa_id):
+        return _faixa(id=faixa_id, explicita=True)
+
+
+def test_tags_online_renomeia_so_marcador_idempotente(tmp_path):
+    importlib.reload(cli)
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um [E].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    detalhes: dict = {}
+
+    def _retag(alvo):
+        return cli._tags_catalogo_retroativas(
+            argparse.Namespace(),
+            Settings(),
+            str(raiz),
+            [str(alvo)],
+            multi=False,
+            dry_run=False,
+            omitir=(),
+            trabalhadores=1,
+            detalhes=detalhes,
+            cliente=_ClienteExplicito(),
+        )
+
+    alterados, erros, _g = _retag(caminho)
+    assert alterados == 1 and not erros
+    novo = raiz / "01. Um 🅴.mp3"
+    assert novo.exists() and not caminho.exists()
+    assert any("ARQUIVO:" in diff for itens in detalhes.values() for _rel, diffs in itens for diff in diffs)
+    alterados2, erros2, _g2 = _retag(novo)
+    assert alterados2 == 0 and not erros2
+
+
+def test_force_desconhecido_nao_rebaixa_explicito(tmp_path):
+    caminho = _flac(tmp_path / "a.flac")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    # Catálogo desconhecido (None) completando/gravando não apaga.
+    assert escrita.completar_tags_faltantes(str(caminho), _faixa(explicita=None)) == []
+    escrita.gravar(str(caminho), _faixa(explicita=None))
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["explicit"] == ["1"]
+    # Helper do --force de download preserva a prova antiga.
+    efetiva = escrita.faixa_sem_rebaixar_explicito(_faixa(explicita=None), {"ITUNESADVISORY": ["1"]})
+    assert efetiva.explicita is True

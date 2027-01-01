@@ -30,6 +30,7 @@ from deezer_dl.api.models import Faixa
 from deezer_dl.downloads.transferencia import TransferenciaCancelada, retry_after_segundos
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 from deezer_dl.nucleo.executores import rodar
+from deezer_dl.nucleo.explicito import combinar_explicito, explicito_de_status, limpar_marcador
 
 GW_URL = "https://www.deezer.com/ajax/gw-light.php"
 # Timeout por fase (antes escalar 30 s p/ tudo): conectar 10 s, ler
@@ -272,12 +273,13 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         artista = artistas[0]
     if artista:
         artistas = list(dict.fromkeys([artista, *artistas]))
-    explicit_raw = _texto(dados.get("EXPLICIT_LYRICS"))
-    explicita: bool | None = None
-    if explicit_raw in ("1", "True", "true"):
-        explicita = True
-    elif explicit_raw in ("0", "False", "false"):
-        explicita = False
+    # Só leitura de campo já presente na resposta (mecanismo
+    # ARL/gateway intocado): status da faixa vence o bool legado;
+    # ausente/desconhecido degrada p/ None sem marcar.
+    explicita = combinar_explicito(
+        explicito_de_status(dados.get("EXPLICIT_TRACK_CONTENT")),
+        explicito_de_status(dados.get("EXPLICIT_LYRICS")),
+    )
     duracao = _float_opc(dados.get("DURATION"))
     compositores: list[str] = []
     creditos: dict[str, list[str]] = {}
@@ -305,10 +307,10 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     fallback: dict[str, Any] = dados["FALLBACK"] if isinstance(dados.get("FALLBACK"), dict) else {}
     return Faixa(
         id=_texto(dados.get("SNG_ID")),
-        titulo=titulo,
+        titulo=limpar_marcador(titulo),
         artista=artista,
         artista_id=_texto(dados.get("ART_ID")),
-        album=_texto(dados.get("ALB_TITLE")),
+        album=limpar_marcador(_texto(dados.get("ALB_TITLE"))),
         album_id=_texto(dados.get("ALB_ID")),
         artista_album=_texto(dados.get("ALB_ART_NAME")) or artista,
         numero=_inteiro(dados.get("TRACK_NUMBER")),
@@ -342,6 +344,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
         filesize_mp3_128=_inteiro(dados.get("FILESIZE_MP3_128")) or 0,
         gain=_float_opc(dados.get("GAIN")),
         lyrics_id=_texto(dados.get("LYRICS_ID")),
+        explicit_content_lyrics=_inteiro(dados.get("EXPLICIT_TRACK_CONTENT")),
     )
 
 

@@ -20,7 +20,7 @@ DEFAULT_QUALITY = 3  # padrão Hi-Res; quality salvo no config é preservado
 
 # Templates padrão iguais ao núcleo compartilhado (mesma organização
 # em disco do qobuz/tidal): tipo/artista - álbum (ano) [qualidade],
-# número + título base + [E], playlists em Playlist/<nome>. Quem já
+# número + título base + 🅴 (explícita), playlists em Playlist/<nome>. Quem já
 # tem template gravado no config.ini mantém o seu; pasta no layout
 # antigo (sem tipo/Playlist) continua sendo encontrada p/ existente.
 try:

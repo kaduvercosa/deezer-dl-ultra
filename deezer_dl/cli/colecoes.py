@@ -68,9 +68,16 @@ def chave_texto(texto: str) -> str:
 
 
 def nome_faixa(titulo: str, artista: str = "", explicita: bool | None = None) -> str:
-    """``Título - Artista [E]``: música-artista, sem caminho, conciso."""
-    nome = f"{titulo} - {artista}" if artista else titulo
-    if explicita:
+    """``Título - Artista [E]``: música-artista, sem caminho, conciso.
+
+    Superfície de texto mantém ``[E]`` (irmãos); marcador que já
+    veio no título (🅴/[E]) não duplica.
+    """
+    from deezer_dl.nucleo.explicito import limpar_marcador, tem_marcador
+
+    limpo = limpar_marcador(titulo)
+    nome = f"{limpo} - {artista}" if artista else limpo
+    if explicita or tem_marcador(titulo):
         nome += " [E]"
     return nome
 
@@ -125,12 +132,13 @@ def _info_local(caminho: str) -> ArquivoLocal:
         tags = _tags(caminho)
     except Exception:
         tags = {}
-    explicita_bruta = _primeira(tags, "explicit", "explicit_lyrics", "itunesadvisory")
-    explicita = True if explicita_bruta.strip().lower() in ("1", "true", "sim", "explicit") else None
+    from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador
+
+    explicita = True if advisory_de_tags(tags) else None
     return ArquivoLocal(
         caminho=caminho,
         deezer_id=id_da_tag(caminho) or _primeira(tags, "deezer_id"),
-        titulo=_primeira(tags, "title"),
+        titulo=limpar_marcador(_primeira(tags, "title")),
         artista=_primeira(tags, "artist", "albumartist"),
         isrc=_primeira(tags, "isrc").strip().upper(),
         explicita=explicita,

@@ -66,6 +66,8 @@ _ATOMOS_MP4_NOMES = {
     "soal": "albumsort",
     "soar": "artistsort",
     "soaa": "albumartistsort",
+    # Advisory nativo iTunes (inteiro): prova de explícita.
+    "rtng": "itunesadvisory",
 }
 
 
@@ -837,9 +839,15 @@ def organizar(
 
     for caminho in arquivos_organizar:
         tags = _tags_cache.get(caminho, {})
+        from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador, tem_marcador
+
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
-        album = _nome_seguro(_primeira(tags, "album"))
-        titulo = _nome_seguro(_primeira(tags, "title"))
+        album = _nome_seguro(limpar_marcador(_primeira(tags, "album")))
+        titulo_bruto = _primeira(tags, "title")
+        titulo = _nome_seguro(limpar_marcador(titulo_bruto))
+        explicita_org = advisory_de_tags(tags)
+        if explicita_org is None and tem_marcador(titulo_bruto):
+            explicita_org = True
         if not (artista and album and titulo):
             erros.append(f"{caminho}: tags insuficientes (artista/álbum/título)")
             continue
@@ -862,7 +870,7 @@ def organizar(
             "album": album,
             "album_title": album,
             "release_type": _rotulo_tipo_tags(tags),
-            "explicit": "[E]" if _primeira(tags, "explicit").lower() in ("1", "true", "yes", "sim") else "",
+            "explicit": "🅴" if explicita_org else "",
             "title": titulo,
             "track_title": titulo,
             "track_title_base": titulo,
@@ -882,7 +890,7 @@ def organizar(
             nome = (
                 track_format.format(**valores)
                 if track_format
-                else (f"{numero_fmt}. " if numero_fmt else "") + titulo
+                else (f"{numero_fmt}. " if numero_fmt else "") + titulo + (" 🅴" if explicita_org else "")
             )
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
@@ -2188,6 +2196,17 @@ def executar_retag_tarefa(
             diffs=diffs,
             omitir=omitir,
         )
+        # Offline reconcilia explícito do arquivo (advisory nativo
+        # rtng/ITUNESADVISORY/RATING ou marcador no TITLE): trio
+        # completo + exatamente um 🅴, sem prova nada muda.
+        from deezer_dl.tags import escrita as _escrita_reconcilia
+
+        diffs_explicito = _escrita_reconcilia.reconciliar_explicito_local(
+            caminho, dry_run=dry_run, omitir=omitir
+        )
+        if diffs_explicito:
+            mudou = True
+            diffs.extend(d for d in diffs_explicito if d not in diffs)
         if omitir:
             from deezer_dl.tags import escrita as _escrita
 
@@ -2495,7 +2514,9 @@ def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None)
             for parte in str(genero).split(";"):
                 if parte.strip():
                     nomes_generos.append(parte.strip())
-        if _primeira(tags, "explicit").lower() in ("1", "true", "yes", "sim"):
+        from deezer_dl.nucleo.explicito import advisory_de_tags as _advisory_tags
+
+        if _advisory_tags(tags):
             explicitas += 1
         if artista and album:
             nomes_albuns.append(f"{artista} — {album}")

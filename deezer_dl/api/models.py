@@ -92,6 +92,8 @@ class Album:
     artista_link: str = ""
     duracao_segundos: float | None = None
     record_type: str = ""  # album | ep | single | compilation (API pública)
+    # Álbum contém explícita (não prova cada faixa); ausente = None.
+    explicita: bool | None = None
 
 
 @dataclass
@@ -172,9 +174,11 @@ class ResultadoBusca:
     def meta(self) -> dict[str, object]:
         """Dict ``meta`` do ``ultra_core.ui.seletor`` (sem qualidade:
         a busca não promete tier que o plano ainda não entregou)."""
+        from deezer_dl.nucleo.explicito import limpar_marcador
+
         return {
-            "title": self.titulo,
-            "name": self.titulo,
+            "title": limpar_marcador(self.titulo),
+            "name": limpar_marcador(self.titulo),
             "artist": self.artista,
             "owner": self.artista,
             "album": self.album,
