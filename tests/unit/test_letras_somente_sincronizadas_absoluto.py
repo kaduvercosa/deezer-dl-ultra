@@ -603,3 +603,26 @@ def test_ttml_iso8859_sidecar_nao_perde_acento(tmp_path):
     assert "coração".encode() in bruto
     assert "�".encode() not in bruto
     assert b'encoding="UTF-8"' in bruto
+
+
+def test_ttml_comentario_com_declaracao_citada_nao_corrompe(tmp_path):
+    # Devin #96: declaração só vale no início; citada em comentário
+    # de TTML UTF-8 sem BOM não muda a leitura nem é reescrita.
+    caminho = _arquivo(tmp_path)
+    sidecar = os.path.splitext(caminho)[0] + ".ttml"
+    ttml = (
+        '<!-- exemplo: <?xml version="1.0" encoding="ISO-8859-1"?> -->'
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p xml:id="L1" begin="00:00:01.000" end="00:00:03.000">coração</p>'
+        "</div></body></tt>"
+    )
+    with open(sidecar, "wb") as fh:
+        fh.write(ttml.encode("utf-8"))
+    settings = Settings(lyrics_format="ttml", lyrics_location="arquivo", lyrics_word_sync=False)
+    resultado = servico.converter_letra_local(settings, caminho)
+    assert resultado["alterada"] is False, resultado
+    bruto = open(sidecar, "rb").read()
+    assert bruto == ttml.encode("utf-8")
+    assert "coração".encode() in bruto
+    assert "coraÃ§Ã£o".encode() not in bruto
+    assert b'encoding="ISO-8859-1"' in bruto  # comentário intacto

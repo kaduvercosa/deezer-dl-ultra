@@ -385,7 +385,7 @@ def _ttml_declaracao_utf8(texto: str) -> str:
     import re
 
     return re.sub(
-        r'(<\?xml[^>]*?\bencoding\s*=\s*["\'])[^"\']+(["\'])',
+        r'^(\ufeff?<\?xml[^>]*?\bencoding\s*=\s*["\'])[^"\']+(["\'])',
         r"\g<1>UTF-8\g<2>",
         texto,
         count=1,
@@ -421,7 +421,7 @@ def _ler_ttml_arquivo(caminho: str) -> str:
             except UnicodeDecodeError:
                 break
     declaracao = re.search(
-        rb'<\?xml[^>]*?\bencoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',
+        rb'^(?:\xef\xbb\xbf)?<\?xml[^>]*?\bencoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',
         bruto[:256],
         flags=re.IGNORECASE,
     )
