@@ -412,6 +412,42 @@ def test_dl_force_async_nao_rebaixa_bilingue_antiga(tmp_path):
     assert "tradução humana" in resultado.letra_origem
 
 
+def test_dl_force_preserva_letra_bilingue_local_em_downloads_repetidos(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(
+        directory=str(tmp_path),
+        quality=0,
+        max_workers=1,
+        check_storage=False,
+        embed_art=False,
+        save_cover_file=False,
+        lyrics_providers="deezer,lrcred",
+    )
+    origem_manual = "local · tradução humana no mesmo campo LYRICS, timestamps iguais · lrc/embutida"
+    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE, origem=origem_manual)
+    motor = _motor(real, settings, {"lrcred": _candidata(MONO_OUTRA, "LrcRed")})
+
+    class Cliente(_ClienteNativo):
+        def baixar_stream_completo(self, faixa, *, qualidade, allow_fallback):
+            return MP3, "MP3", ".mp3", "MP3 128kbps"
+
+    cliente = Cliente(MONO_OUTRA, False)
+    for _ in range(2):
+        resultado = baixar_faixa(
+            settings,
+            cliente,
+            _faixa(),
+            str(tmp_path),
+            destino_reservado=caminho,
+            forcar=True,
+            motor_letra=motor,
+        )
+        assert not resultado.erro
+        assert letra_embutida(caminho) == DEEZER_BILINGUE
+        assert "tradução humana" in resultado.letra_origem
+        assert "Deezer" not in resultado.letra_origem
+
+
 def test_matriz_parcial_so_mono_sobe_bilingue_fica(tmp_path):
     real = importlib.reload(servico)
     settings = Settings(

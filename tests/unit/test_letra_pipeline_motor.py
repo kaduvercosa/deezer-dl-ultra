@@ -138,7 +138,13 @@ def test_total_budget_e_on_provider_so_se_nucleo_aceita(tmp_path):
         def close(self):
             pass
 
-    resultado2 = real.buscar_e_gravar(Settings(), faixa, caminho, engine=MotorAntigo(), tempo_maximo=20)
+    caminho_antigo = str(tmp_path / "faixa-antiga.mp3")
+    with open(caminho_antigo, "wb") as fh:
+        fh.write(MP3)
+    escrita.gravar(caminho_antigo, faixa, qualidade_real="MP3 128kbps")
+    resultado2 = real.buscar_e_gravar(
+        Settings(), faixa, caminho_antigo, engine=MotorAntigo(), tempo_maximo=20
+    )
     assert resultado2["success"] is True
 
 
@@ -482,6 +488,55 @@ def test_orcamento_e_ranks_iguais_irmaos():
     assert "_provider_deezer" in motor.TRANSLATION_SEEKERS
     assert "_provider_deezer" in motor.TRANSLATING_PROVIDERS
     assert Settings().only_synced_lyrics is True
+
+
+def test_origem_desconhecida_nao_e_rank_inferior():
+    # Fonte ausente/vazia também não é nível inferior: sem rank.
+    assert servico.nivel_letra("", False) is None
+    assert servico.nivel_letra(None, True, "humana") is None
+    assert servico.nivel_letra("  ", False) is None
+    assert servico.nivel_letra("Manual", False) is None
+    assert servico.nivel_origem_registrada("Manual · sincronizada (lrc/embutida)", "lrc", "embutida") is None
+    assert servico.nivel_letra("Deezer", False) == 5
+    assert servico.nivel_letra("KuGou", False) == 6
+    assert servico.nivel_letra("Megalobiz", False) == 6
+
+
+def test_letra_sincronizada_sem_origem_nao_e_trocada(tmp_path):
+    import importlib
+
+    real = importlib.reload(servico)
+    caminho = str(tmp_path / "faixa.mp3")
+    with open(caminho, "wb") as handle:
+        handle.write(MP3)
+    faixa = _faixas(1)[0]
+    from deezer_dl.tags import escrita
+
+    escrita.gravar(caminho, faixa, qualidade_real="MP3 128kbps")
+    escrita.gravar_valores(caminho, {"LYRICS": ["[00:01.00] manual"]})
+
+    chamadas: list[str] = []
+
+    class Motor:
+        def fetch_and_inject(self, path, *_args, **_kwargs):
+            chamadas.append(path)
+            escrita.gravar_valores(path, {"LYRICS": ["[00:02.00] candidata"]})
+            return {"success": True, "source": "LRCLIB", "synchronized": True}
+
+        def close(self):
+            pass
+
+    settings = Settings()
+    settings.lyrics = True
+    settings.lyrics_format = "lrc"
+    settings.lyrics_location = "embutida"
+    resultado = real.buscar_e_gravar(settings, faixa, caminho, engine=Motor(), tempo_maximo=20)
+    assert chamadas, resultado
+    assert resultado["success"] is False
+    assert resultado.get("origem_desconhecida") is True, resultado
+    from deezer_dl.biblioteca.local import letra_embutida
+
+    assert letra_embutida(caminho) == "[00:01.00] manual"
 
 
 def test_aliases_antigos_de_provedores():

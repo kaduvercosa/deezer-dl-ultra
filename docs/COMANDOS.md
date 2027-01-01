@@ -173,15 +173,18 @@ o fallback compatível, sem depender de API nova.
   varredura, faixas na ordem do álbum; paralelo continua e
   concluído posterior bufferiza até o anterior sair, painel do
   álbum uma vez no início do grupo, linha viva só após 5 s sem
-  bloco). `--force` completa/sobrescreve tags+capa (Apple provada)+COMMENT
-  deduplicado pela config atual, sem prompt e ignorando
+  bloco). `--force` completa/sobrescreve tags+COMMENT deduplicado pela
+  config atual e completa capa ausente/Deezer sem rebaixar Apple
+  validada (troca sem melhoria só com `--force-covers`, e só se a
+  Apple validar outra; sem resultado/timeout/exceção da Apple são
+  cacheados por álbum), sem prompt e ignorando
   resume/incremental (`--offline --force` só local),
   `--max-workers` reais, `--limit` corta os tocados depois de
   resume/incremental (painel/JSON distinguem tocados/fora do lote/
   pulados, cálculo sobre o álbum inteiro), erro de catálogo entra
   em JSON/exit, `--musicbrainz` é etapa com checkpoint próprio
   (`--offline`/`--covers-only` explícitos com ele = erro de uso),
-  `embed_art=false` respeitado salvo `--force-covers`/`--force`);
+  `embed_art=false` respeitado salvo `--force-covers`);
   `--calcular-replaygain [--replaygain-tolerante]` mede com FFmpeg/EBU
   R128 (-18 LUFS) e preenche só `REPLAYGAIN_TRACK_GAIN/PEAK` ausentes/zerados
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua

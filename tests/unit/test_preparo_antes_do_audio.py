@@ -281,7 +281,7 @@ def test_delay_longo_nao_avisa_antes_de_5s(monkeypatch):
     assert escritos == []
     agora[0] += 2.0
     vigia.tick()
-    assert escritos and escritos[-1].startswith("\r")
+    assert escritos and escritos[-1].startswith("\n\r")
 
 
 def test_provisorio_de_faixa_avulsa_nao_encolhe_album_inteiro(tmp_path):

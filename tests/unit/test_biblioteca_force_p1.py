@@ -92,6 +92,13 @@ def test_tags_force_vence_resume_e_undo_restaura(tmp_path, monkeypatch, capsys):
     assert dados["alterados"] == 0
 
 
+def test_force_covers_exige_opcao_explicita():
+    from argparse import Namespace
+
+    assert not cli._force_covers_explicito(Namespace(force=True, force_covers=False))
+    assert cli._force_covers_explicito(Namespace(force=False, force_covers=True))
+
+
 def test_lyrics_json_puro_e_undo(tmp_path, monkeypatch, capsys):
     _cfg(tmp_path, monkeypatch)
     raiz = tmp_path / "musica"

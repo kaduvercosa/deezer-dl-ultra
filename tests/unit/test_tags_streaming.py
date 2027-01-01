@@ -286,11 +286,12 @@ def test_linha_viva_so_apos_5s_com_etapa_provedor_tempo_teto_e_limpeza(monkeypat
     linha2 = cli._LinhaVivaEtapas(16, limiar_s=0.0)
     linha2.registrar(1, "Faixa", "Tags", provedor="Deezer", agora=time.monotonic() - 10)
     linha2.desenhar()
-    linha2.marcar_apagada()
-    cli._apagar_bloco_transitorio()
+    linha2.apagar()
     erro = capsys.readouterr().err
     assert "Tags: Deezer" in erro
     assert "\r\x1b[K" in erro  # limpeza, não permanente
+    assert "\r\n[" in erro  # a viva começa separada do bloco anterior
+    assert erro.endswith("\n")  # e deixa espaço antes do próximo resultado
     assert cli._TRANSITORIA_LINHAS == 0
 
 
@@ -488,6 +489,49 @@ def test_capas_retroativas_no_bloco_e_erro(tmp_path, monkeypatch, capsys):
     assert "Capa embutida" in saida
     assert "capa não corrigida" in saida
     assert "Capas embutidas" in saida
+
+
+def test_falha_capa_apple_e_cacheada_uma_vez_por_album(tmp_path, monkeypatch):
+    from deezer_dl.api.models import Faixa
+    from deezer_dl.configuracao.settings import Settings
+    from deezer_dl.downloads import capa as capa_mod
+
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3", deezer_id="1", titulo="Primeira")
+    _mp3(raiz / "b.mp3", deezer_id="2", titulo="Segunda")
+    chamadas = []
+
+    class Cliente:
+        def faixa(self, faixa_id):
+            return Faixa(
+                id=faixa_id,
+                titulo=f"Faixa {faixa_id}",
+                artista="Artista",
+                album="Álbum",
+                album_id="album-compartilhado",
+            )
+
+    def capa_timeout(*_args, **_kwargs):
+        chamadas.append(1)
+        raise TimeoutError("Apple indisponível")
+
+    monkeypatch.setattr(capa_mod, "buscar_capa_album", capa_timeout)
+    gravadas, erros = cli._capas_retroativas(
+        argparse.Namespace(force_covers=True),
+        Settings(),
+        str(raiz),
+        limite=None,
+        trabalhadores=2,
+        forcar=False,
+        dry_run=False,
+        arquivos=[str(raiz / "a.mp3"), str(raiz / "b.mp3")],
+        estado={"cliente": Cliente()},
+    )
+
+    assert gravadas == 0
+    assert chamadas == [1]
+    assert len(erros) == 2
+    assert all("nenhuma capa encontrada" in erro for erro in erros)
 
 
 def test_simulacao_resumo_e_comando_para_aplicar(tmp_path, monkeypatch, capsys):

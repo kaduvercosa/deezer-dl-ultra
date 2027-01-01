@@ -2354,7 +2354,8 @@ def _restaurar_letra_antiga(
 
     Por combinação formato×local: saída antiga volta se a nova
     sumiu, perdeu a sincronia ou ficou de nível pior que a antiga
-    registrada (bilíngue antiga x monolíngue nova). Saída nova
+    registrada (bilíngue antiga x monolíngue nova). Origem antiga
+    desconhecida também é preservada conservadoramente. Saída nova
     igual/melhor fica -- restaurar a embutida não desfaz a
     tradução nova do ``.lrc`` (devin PR #62). A origem final é
     recomposta saída a saída. Devolve (restaurou, origem final).
@@ -2389,6 +2390,9 @@ def _restaurar_letra_antiga(
             restaurar.add(combo)
             continue
         nivel_antigo = nivel_origem_registrada(origem_antiga, combo[0], combo[1])
+        if saida_antiga.get("sincronizada") and nivel_antigo is None:
+            restaurar.add(combo)
+            continue
         if nivel_antigo is not None:
             nivel_novo = nivel_origem_registrada(origem_nova, combo[0], combo[1])
             if nivel_novo is None or nivel_antigo[0] < nivel_novo[0]:
@@ -2419,6 +2423,8 @@ def _restaurar_letra_antiga(
         for campo in ("lyrics_source", "lyrics_bilingual", "lyrics_lang"):
             if tags_letra_antiga.get(campo):
                 valores_restaurar[campo.upper()] = list(tags_letra_antiga[campo])
+            else:
+                remover_tags_letra.append(campo.upper())
     if valores_restaurar or remover_tags_letra:
         tags_escrita.gravar_valores(destino, valores_restaurar, removidas=remover_tags_letra)
     base_nova = os.path.splitext(destino)[0]
@@ -2434,18 +2440,25 @@ def _restaurar_letra_antiga(
         except OSError:
             pass  # sidecar somente leitura não derruba o re-download
     origem_restaurada = _origem_restrita(origem_antiga, restaurar)
-    if origem_restaurada:
-        origem_final = "; ".join(
-            parte
-            for parte in (
-                _origem_restrita(origem_nova, set(novas) - restaurar),
-                origem_restaurada,
-            )
-            if parte
+    origem_final = "; ".join(
+        parte
+        for parte in (
+            _origem_restrita(origem_nova, set(novas) - restaurar),
+            origem_restaurada,
         )
-        tags_escrita.atualizar_slot_comentario(destino, "letra", origem_final)
-    else:
-        origem_final = origem_nova or "anterior · sem sincronização"
+        if parte
+    )
+    if not origem_final:
+        sincronizada_antiga = any(
+            saida.get("sincronizada") and (saida["formato"], saida["local"]) in restaurar for saida in antigas
+        )
+        origem_final = (
+            "anterior · sincronizada · origem não registrada"
+            if sincronizada_antiga
+            else "anterior · sem sincronização"
+        )
+    # Não atribui à letra antiga a fonte nova que foi desfeita.
+    tags_escrita.atualizar_slot_comentario(destino, "letra", origem_final)
     return True, origem_final
 
 

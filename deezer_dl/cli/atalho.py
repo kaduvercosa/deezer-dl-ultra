@@ -426,7 +426,7 @@ class Emissor:
             base = base[: TITULO_MAX - len(sufixo) - 1].rstrip() + "…"
         return base + sufixo
 
-    def iniciar_sessao(self) -> None:
+    def iniciar_sessao(self, *, fase: str | None = None) -> None:
         """Heartbeat do banner desde o início do comando (thread do laço).
 
         Cobre login/catálogo/indexação antes do plano existir -- sem
@@ -441,6 +441,8 @@ class Emissor:
         self.absorver_anel(*_partida.ultimo_anel(), fecha_no_fim=False)
         _partida.parar()
         with self._cond:
+            if fase:
+                self._fase_sessao = fase
             if not self._sessao:
                 self._sessao = True
                 self._inicio_sessao = time.monotonic()

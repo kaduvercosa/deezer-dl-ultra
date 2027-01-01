@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- Capa Apple em `tags`: sem resultado, timeout e exceção são
+  cacheados por álbum; arquivos do mesmo álbum não repetem a busca
+  de 30 segundos. A primeira linha viva de cada etapa fica separada
+  dos blocos e a limpeza deixa espaço antes do próximo resultado.
+- `tags --force` recalcula tags sem implicar troca forçada de capa;
+  somente `--force-covers` pode substituir uma existente por Apple
+  validada. Em letras, `--force` conserva sincronizada de origem
+  desconhecida e não grava candidata vazia ou sem rank conhecido.
+- Atalho iOS: exibe `Deezer · Preparando` antes de autenticação e
+  leitura do link; a sessão continua enviando heartbeat no event loop
+  da thread principal exigida pelo a-Shell.
+- CI dos três sistemas: testa contra o checkout editável de `ultra-core`
+  fixado no SHA do merge do PR #112 na `master`
+  (`e7b3ef7bc3e54181f37abefbe2c9a2b5a85c46c1`), não contra uma versão
+  instalada do PyPI.
+
 - **Dependências seguras, sem publicar:** `httpx>=0.29,<1`,
   `pytest>=9,<10` (pyproject, workflows e modelos coláveis),
   build com `setuptools>=77,<85` e teto `cryptography<52` sem

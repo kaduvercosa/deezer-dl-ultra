@@ -103,6 +103,15 @@ def test_emissor_heartbeat_so_no_banner():
     assert len(telas) == 2  # heartbeat não vira tela nem texto final
 
 
+def test_atualizacao_inicia_com_fase_preparando():
+    telas = []
+    emissor = Emissor(intervalo=0, executar=telas.append)
+    emissor._progress_titulo = telas.append
+    emissor.iniciar_sessao(fase="Preparando")
+    assert telas[0].startswith("Deezer · Preparando")
+    emissor.fechar(interrompido=True)
+
+
 def test_resumo_sucesso_com_nome_e_falha_antes_do_plano():
     atalho_mod.reiniciar()
     atalho_mod.registrar(
@@ -303,6 +312,8 @@ def test_delegado_dry_run_sem_programa_nao_mexe_na_fila(tmp_path, monkeypatch) -
     import argparse
     import json as _json
 
+    from ultra_core.orquestrador import programas
+
     from deezer_dl.cli import _delegar_item_fila
 
     caminho = tmp_path / "000001-qobuz.json"
@@ -315,6 +326,7 @@ def test_delegado_dry_run_sem_programa_nao_mexe_na_fila(tmp_path, monkeypatch) -
         "flags": [],
         "caminho": str(caminho),
     }
+    monkeypatch.setattr(programas, "resolver", lambda *_args: None)
     monkeypatch.setattr("shutil.which", lambda _nome: None)
     codigo = _delegar_item_fila(
         argparse.Namespace(tag_only=False, no_sentinel=False),

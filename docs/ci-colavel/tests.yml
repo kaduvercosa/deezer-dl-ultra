@@ -47,12 +47,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Checkout editable ultra-core source
+        uses: actions/checkout@v7
+        with:
+          repository: kaduvercosa/ultra-core
+          # Fonte editável reproduzível; SHA do merge do core PR #112 na master.
+          ref: e7b3ef7bc3e54181f37abefbe2c9a2b5a85c46c1
+          path: .ultra-core
+          persist-credentials: false
+
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
-          cache-dependency-path: pyproject.toml
+          cache-dependency-path: |
+            pyproject.toml
+            .ultra-core/pyproject.toml
 
       # Sem atualizar o pip a cada perna da matriz: o pip do
       # setup-python basta. Cobertura é só da perna 3.12 (única que
@@ -67,6 +78,9 @@ jobs:
       - name: Install package and test dependencies (coverage leg)
         if: ${{ matrix.python-version == '3.12' }}
         run: python -m pip install -e ".[dev]"
+
+      - name: Use editable ultra-core source
+        run: python -m pip install --no-deps -e ./.ultra-core
 
       - name: Run unit tests
         if: ${{ runner.os != 'Linux' || matrix.python-version != '3.12' }}

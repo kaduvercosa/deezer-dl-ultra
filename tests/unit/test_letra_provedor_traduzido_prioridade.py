@@ -1483,6 +1483,28 @@ def _motor_todos(real, settings, lrcred):
     return motor
 
 
+@pytest.mark.parametrize(("nome", "fonte"), [("kugou", "KuGou"), ("megalobiz", "Megalobiz")])
+def test_provedor_sincronizado_kugou_e_megalobiz_nao_e_descartado(tmp_path, nome, fonte):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers=nome)
+    candidata = _candidata(SYNC_SEM, fonte)
+    motor = _motor_todos(real, settings, None)
+    setattr(motor, f"_provider_{nome}", lambda _query: candidata)
+    caminho = _arquivo(tmp_path, letra="", letra_origem="")
+
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+    )
+
+    assert resultado["success"] and resultado["alterada"]
+    assert resultado["source"] == fonte
+    assert letra_embutida(caminho) == SYNC_SEM
+
+
 def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
     real = importlib.reload(servico)
     settings = Settings()  # padrão: provedores vazios = todos
@@ -1692,7 +1714,11 @@ def test_dueto_monolingue_sem_marca_nao_sobrescreve_deezer_traduzido(tmp_path, m
         for i in range(1, 9)
     )
     settings = Settings()
-    caminho = _arquivo(tmp_path, letra=DEEZER_BILINGUE)
+    caminho = _arquivo(
+        tmp_path,
+        letra=DEEZER_BILINGUE,
+        letra_origem="Deezer · tradução humana no mesmo campo LYRICS, timestamps iguais · lrc/embutida",
+    )
     motor = _motor_todos(real, settings, _candidata(texto, "LrcRed"))  # dueto, sem marca
     resultado = real.completar_letra(
         settings,
@@ -1702,8 +1728,69 @@ def test_dueto_monolingue_sem_marca_nao_sobrescreve_deezer_traduzido(tmp_path, m
         engine=motor,
         force=True,
     )
-    assert resultado["source"] == "Deezer" and resultado["bilingual"]
+    assert str(resultado["source"]).startswith("Deezer")
     assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_dl_force_preserva_letra_local_bilingue_sem_origem_conhecida(tmp_path):
+    from deezer_dl.downloads.downloader import _restaurar_letra_antiga
+
+    caminho = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="Deezer · sincronizada · lrc/embutida",
+    )
+    antiga = {
+        "saidas": [{"formato": "lrc", "local": "embutida", "existe": True, "sincronizada": True}],
+        "origem": ("local · tradução humana no mesmo campo LYRICS, timestamps iguais · lrc/embutida"),
+        "lyrics": [DEEZER_BILINGUE],
+        "tags_letra": {
+            "lyrics_source": ["local"],
+            "lyrics_bilingual": ["1"],
+            "lyrics_lang": ["en+pt"],
+        },
+    }
+
+    restaurou, _origem = _restaurar_letra_antiga(
+        Settings(), caminho, antiga, "Deezer · sincronizada · lrc/embutida"
+    )
+
+    assert restaurou
+    assert letra_embutida(caminho) == DEEZER_BILINGUE
+
+
+def test_dl_force_repetido_nao_atribui_origem_nova_a_letra_manual(tmp_path):
+    from deezer_dl.biblioteca.local import _tags
+    from deezer_dl.downloads.downloader import _restaurar_letra_antiga
+
+    caminho = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="Deezer · sincronizada · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho,
+        {"LYRICS_SOURCE": ["Deezer"], "LYRICS_BILINGUAL": ["0"], "LYRICS_LANG": ["pt"]},
+    )
+    antiga = {
+        "saidas": [{"formato": "lrc", "local": "embutida", "existe": True, "sincronizada": True}],
+        "origem": "",
+        "lyrics": [DEEZER_BILINGUE],
+        "tags_letra": {},
+    }
+
+    for _ in range(2):
+        restaurou, origem = _restaurar_letra_antiga(
+            Settings(), caminho, antiga, "Deezer · sincronizada · lrc/embutida"
+        )
+        assert restaurou
+        assert "Deezer" not in origem
+        assert "origem não registrada" in origem
+        assert letra_embutida(caminho) == DEEZER_BILINGUE
+        tags = _tags(caminho)
+        assert not tags.get("lyrics_source")
+        assert not tags.get("lyrics_bilingual")
+        assert "Deezer" not in servico.origem_letra_registrada(caminho)
 
 
 def test_bilingue_sem_marca_estruturada_vira_traducao_no_ttml(tmp_path):

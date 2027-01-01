@@ -1899,12 +1899,15 @@ def _buscar_e_gravar_uma_vez(
                 # ou sem tradução -- nem com --force. Igual ou
                 # melhor sobrescreve (refresh/upgrade do force).
                 # Escolha explícita sem o Deezer (``--provedor
-                # lrcred``) é ordem do usuário: a fonte escolhida
-                # sobrescreve mesmo a existente de nível melhor.
+                # lrcred``) pode sobrescrever uma origem conhecida de
+                # nível melhor; origem desconhecida continua protegida.
                 # Barreira só de saída que existe sincronizada:
                 # origem registrada de .lrc apagado não bloqueia
                 # recriar o arquivo com candidata de nível menor.
-                presente = any(s["existe"] and s["sincronizada"] for s in saidas_letra(settings, caminho))
+                saidas_sincronizadas = [
+                    s for s in saidas_letra(settings, caminho) if s["existe"] and s["sincronizada"]
+                ]
+                presente = bool(saidas_sincronizadas)
                 # Origem ORIGINAL da matriz (snapshot de quem chama):
                 # gravar uma combinação troca o COMMENT e a próxima
                 # não pode perder a barreira da saída ainda presente
@@ -1915,22 +1918,30 @@ def _buscar_e_gravar_uma_vez(
                 # melhor nível provado p/ esta combinação, com a
                 # prioridade Deezer e a exceção de provedor explícito
                 # abaixo intactas (devin PR #71).
-                niveis_existentes = [
-                    nivel
-                    for nivel in (
-                        nivel_origem_registrada(
-                            origem_registrada or "",
-                            settings.lyrics_format,
-                            settings.lyrics_location,
-                        ),
-                        nivel_origem_registrada(
-                            origem_tags_original,
-                            settings.lyrics_format,
-                            settings.lyrics_location,
-                        ),
-                    )
-                    if nivel is not None
-                ]
+                niveis_existentes: list[tuple[int, str, bool]] = []
+                for saida_existente in saidas_sincronizadas:
+                    niveis_destino = [
+                        nivel
+                        for origem in (origem_registrada or "", origem_tags_original)
+                        if (
+                            nivel := nivel_origem_registrada(
+                                origem,
+                                saida_existente["formato"],
+                                saida_existente["local"],
+                            )
+                        )
+                        is not None
+                    ]
+                    if not niveis_destino:
+                        return {
+                            "success": False,
+                            "source": origem_tags_original or origem_registrada or None,
+                            "synchronized": True,
+                            "preservada_sem_rebaixar": True,
+                            "origem_desconhecida": True,
+                            "error": "letra sincronizada mantida (origem/qualidade desconhecida)",
+                        }
+                    niveis_existentes.extend(niveis_destino)
                 existente = (
                     min(niveis_existentes, key=lambda nivel: nivel[0])
                     if presente and niveis_existentes
@@ -1941,6 +1952,15 @@ def _buscar_e_gravar_uma_vez(
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
                 )
+                if novo is None:
+                    return {
+                        "success": False,
+                        "source": resultado.get("source"),
+                        "synchronized": True,
+                        "preservada_sem_rebaixar": True,
+                        "origem_desconhecida": True,
+                        "error": "candidata mantida fora (origem/qualidade desconhecida)",
+                    }
                 if nivel_maximo_exclusivo is not None and (
                     not resultado.get("bilingual") or novo >= nivel_maximo_exclusivo
                 ):
@@ -2506,7 +2526,7 @@ def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
     return {(fmt, loc) for fmt in formatos for loc in locais if fmt and loc}
 
 
-def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int:
+def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int | None:
     """Nível de prioridade da letra sincronizada (menor vence).
 
     Entrega: Deezer com tradução humana > provedor externo com
@@ -2518,10 +2538,34 @@ def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int:
     humana; 2 = externa humana; 3 = Deezer automática; 4 =
     externa automática; 5 = Deezer sem tradução; 6 = outra sem
     tradução. Serve p/ nunca rebaixar a existente quando a
-    cascata não acha válida melhor ou igual (``--force``).
+    cascata não acha válida melhor ou igual (``--force``). Fonte
+    ausente/desconhecida retorna ``None``: não é nível inferior.
     """
     tipo = str(tipo_traducao or "").strip().lower()
-    deezer = str(fonte or "").strip().lower() == "deezer"
+    nome = str(fonte or "").strip().lower()
+    if not nome:
+        return None
+    conhecidas = (
+        "deezer",
+        "qobuz",
+        "tidal",
+        "lrclib",
+        "lrc.red",
+        "lrcred",
+        "betterlyrics",
+        "musixmatch",
+        "musicmatch",
+        "binilyrics",
+        "unison",
+        "lyricsplus",
+        "simpmusic",
+        "kugou",
+        "megalobiz",
+        "google",
+    )
+    if not any(provedor in nome for provedor in conhecidas):
+        return None
+    deezer = "deezer" in nome
     if bilingue and tipo not in ("automatica", "automática", "automatic"):
         return 1 if deezer else 2
     if bilingue:
@@ -2535,7 +2579,8 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
     Só parte da origem que cobre a combinação formato×local
     pedida (parte legada sem combinação cobre todas) e que diz
     ``sincronizada`` conta: letra sem sincronia/manual não cria
-    barreira contra sincronizada nova. ``None`` = sem barreira.
+    barreira contra sincronizada nova. ``None`` = sem origem conhecida
+    para comparar; saída sincronizada presente deve ser preservada.
     """
     melhor: tuple[int, str, bool] | None = None
     for parte in (origem or "").split("; "):
@@ -2564,6 +2609,8 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
                     tipo = texto_baixo.partition(marca)[2].split(" ", 1)[0].strip("·,()")
                     break
         nivel = nivel_letra(fonte, bilingue, tipo)
+        if nivel is None:
+            continue
         if melhor is None or nivel < melhor[0]:
             melhor = (nivel, fonte, bilingue)
     return melhor
@@ -4352,7 +4399,9 @@ def completar_letra(
                 # Nível nativo x existente DESTA combinação (origem
                 # original, saída presente sincronizada): pior não
                 # grava, igual/melhor sobrescreve com --force.
-                nivel_nativo = nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "")
+                nivel_nativo = (
+                    nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "") or 99
+                )
                 saidas_originais = {(saida["formato"], saida["local"]): saida for saida in saidas_antes}
                 elegiveis: list[tuple[str, str, bool, int | None]] = []
                 for formato_alvo, local_alvo, exigir, limite in pendentes:
@@ -4368,7 +4417,10 @@ def completar_letra(
                         if saida_original.get("existe") and saida_original.get("sincronizada")
                         else None
                     )
-                    if existente_combo is None or existente_combo[0] >= nivel_nativo:
+                    existe_sync = bool(saida_original.get("existe") and saida_original.get("sincronizada"))
+                    if not existe_sync or (
+                        existente_combo is not None and existente_combo[0] >= nivel_nativo
+                    ):
                         elegiveis.append((formato_alvo, local_alvo, exigir, limite))
                 pendentes = elegiveis
             if texto and not (cancelar is not None and cancelar.is_set()):
