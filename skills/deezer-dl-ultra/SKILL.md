@@ -167,6 +167,17 @@ conhece.
   ação, manual/sem idioma não busca e `dl --force` nunca
   rebaixa bilíngue antiga. Testes:
   `tests/unit/test_sonda_fase3_fatia_d.py`.
+- **Explícito 🅴 único** (2027-01-01, sem publicar): filename/
+  TITLE/TITLESORT com exatamente um 🅴 igual ao qobuz (álbum/
+  faixa/playlist/multi-disco), limpa sem marcador, busca/
+  tracklist com `[E]`; advisory EXPLICIT/ITUNESADVISORY/RATING
+  + `rtng` M4A, leitura alheia como prova; gateway/pública lidos
+  sem inventar campo, enriquecimento por ID se o gateway omite,
+  desconhecido sem marcar/rebaixar; existente variantes com
+  DEEZER_ID/ISRC, `tags` online renomeia só-marcador protegido,
+  offline/organize reconciliam. Helper
+  `deezer_dl/nucleo/explicito.py`; testes
+  `test_explicit_marcador_unico.py`.
 - **Force sem rebaixar** (PR #91, 2026-12-31): `tags --force` refaz
   tags/COMMENT e completa capa ausente/Deezer, mas não implica
   `--force-covers` -- troca de capa sem melhoria só explícita, com

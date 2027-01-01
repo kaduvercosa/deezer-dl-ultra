@@ -32,6 +32,7 @@ from deezer_dl.biblioteca.local import (
     letra_embutida,
     reescrever_journal,
 )
+from deezer_dl.nucleo.explicito import atualizar_m3u_colecao, variantes_nome
 
 _SIDECARS = (".lrc", ".ttml")
 _MAX_LOTES_POR_RAIZ = 20
@@ -367,32 +368,85 @@ def _resumo_estado(caminho: str) -> str:
     return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
 
 
+def _destino_renomeado(
+    absoluto: str, renomeados: dict[str, str] | None, estado: dict[str, Any] | None = None
+) -> str:
+    """Destino do renomeio só-marcador (mapa ou variante irmã única).
+
+    Sem mapa (queda dura antes do fechamento), o pendente só tem o
+    caminho antigo: a variante 🅴/[E]/sem existente ao lado, única,
+    é o destino; ambíguo ou ausente mantém o original.
+    """
+    if renomeados:
+        for origem, destino in renomeados.items():
+            if os.path.abspath(origem) == absoluto and os.path.isfile(destino):
+                return os.path.abspath(destino)
+    if os.path.isfile(absoluto):
+        return absoluto
+    pasta, nome = os.path.split(absoluto)
+    tronco, ext = os.path.splitext(nome)
+    existentes = [
+        os.path.join(pasta, variante + ext)
+        for variante in variantes_nome(tronco)
+        if os.path.isfile(os.path.join(pasta, variante + ext))
+    ]
+    if len(existentes) != 1:
+        return absoluto
+    # Vizinha só-marcador sem prova é outra gravação: só aceita com
+    # DEEZER_ID ou ISRC do snapshot iguais aos da candidata.
+    tags_antes = (estado or {}).get("tags") or {}
+    id_antes = str((tags_antes.get("deezer_id") or [""])[0]).strip()
+    isrc_antes = str((tags_antes.get("isrc") or [""])[0]).strip().upper().replace("-", "")
+    if not id_antes and not isrc_antes:
+        return absoluto
+    tags_candidata = _tags(existentes[0])
+    id_candidata = str((tags_candidata.get("deezer_id") or [""])[0]).strip()
+    isrc_candidata = str((tags_candidata.get("isrc") or [""])[0]).strip().upper().replace("-", "")
+    if (id_antes and id_candidata == id_antes) or (
+        isrc_antes and isrc_candidata == isrc_antes and not id_candidata
+    ):
+        return existentes[0]
+    return absoluto
+
+
 def gravar_lote(
     diario: str,
     raiz: str,
     antes: dict[str, dict[str, Any]],
     *,
     apenas: set[str] | None = None,
+    renomeados: dict[str, str] | None = None,
 ) -> int:
-    """Fecha o lote: só arquivos que mudaram (e foram tocados) entram."""
+    """Fecha o lote: só arquivos que mudaram (e foram tocados) entram.
+
+    Renomeio só-marcador entra mesmo sem mudança de tag: o registro
+    guarda ``caminho`` (destino) e ``caminho_original`` p/ o undo
+    restaurar tags, nome e sidecars.
+    """
     mudados = []
     for caminho, estado in antes.items():
         absoluto = os.path.abspath(caminho)
         if apenas is not None and absoluto not in {os.path.abspath(c) for c in apenas}:
             continue
-        if os.path.isfile(absoluto) and _mudou(estado, absoluto):
-            depois_sidecars = _sidecars_bytes(absoluto)
+        destino = _destino_renomeado(absoluto, renomeados, estado)
+        if os.path.isfile(destino) and (destino != absoluto or _mudou(estado, destino)):
+            depois_sidecars = _sidecars_bytes(destino)
             tocados = [
                 ext
                 for ext in _SIDECARS
                 if (estado.get("sidecars_bytes") or {}).get(ext) != depois_sidecars.get(ext)
+                # Renomeio: sidecar que já morava no destino (sem
+                # origem) é preexistente, não nasceu no lote -- o
+                # undo não pode apagá-lo.
+                and not (destino != absoluto and not (estado.get("sidecars_bytes") or {}).get(ext))
             ]
             mudados.append(
                 {
                     **estado,
-                    "caminho": absoluto,
-                    "sha256_depois": _hash_arquivo(absoluto),
-                    "resumo_depois": _resumo_estado(absoluto),
+                    "caminho": destino,
+                    **({"caminho_original": absoluto} if destino != absoluto else {}),
+                    "sha256_depois": _hash_arquivo(destino),
+                    "resumo_depois": _resumo_estado(destino),
                     "sidecars_tocados": tocados,
                     "sidecars_depois": {
                         ext: [
@@ -472,11 +526,13 @@ def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]
     )
     estado: dict[str, Any] = {"fechado": False, "gravados": 0, "antes": antes}
 
-    def fechar(apenas: set[str] | None = None) -> int:
+    def fechar(apenas: set[str] | None = None, renomeados: dict[str, str] | None = None) -> int:
         if not estado["fechado"]:
             estado["fechado"] = True
             try:
-                estado["gravados"] = gravar_lote(diario, raiz, estado["antes"], apenas=apenas)
+                estado["gravados"] = gravar_lote(
+                    diario, raiz, estado["antes"], apenas=apenas, renomeados=renomeados
+                )
             finally:
                 # Watch fecha lote a cada varredura: sem liberar o
                 # callback/snapshot, capas acumulam na memória.
@@ -755,6 +811,11 @@ def ler_lote(diario: str, raiz: str) -> list[str]:
     ]
 
 
+def _atualizar_m3u_undo(antigo: str, novo: str) -> list[str]:
+    """Linha do playlist.m3u (pasta ou ancestral) acompanha o nome."""
+    return atualizar_m3u_colecao(antigo, novo)
+
+
 def desfazer(
     diario: str,
     raiz: str,
@@ -863,7 +924,51 @@ def desfazer(
                 )
                 pendentes.append(estado)
                 continue
-        restaurados.append(caminho)
+        _original_bruto = str(estado.get("caminho_original") or "")
+        original = os.path.abspath(_original_bruto) if _original_bruto else ""
+        if original and original != caminho and os.path.lexists(original):
+            erros.append(f"{original}: destino do undo já existe; undo pulado")
+            pendentes.append(estado)
+            continue
+        if not forcar and original and original != caminho:
+            # Sidecar que volta p/ o nome original: arquivo criado
+            # depois no caminho original (edição nova do usuário)
+            # não pode ser sobrescrito pelos bytes do snapshot.
+            pasta_sc = os.path.dirname(caminho) or "."
+            atuais_sc = _sidecars_bytes(caminho)
+            nomes_atuais = {
+                _chave_caminho(os.path.join(pasta_sc, str(item["nome"])))
+                for itens in atuais_sc.values()
+                for item in itens
+            }
+            conflito_sc = ""
+            if isinstance(estado.get("sidecars_bytes"), dict):
+                for itens in estado["sidecars_bytes"].values():
+                    for item in itens or []:
+                        if not isinstance(item, dict) or not item.get("nome"):
+                            continue
+                        alvo_sc = os.path.join(pasta_sc, str(item["nome"]))
+                        if _chave_caminho(alvo_sc) in nomes_atuais:
+                            continue
+                        if os.path.isfile(alvo_sc):
+                            try:
+                                with open(alvo_sc, "rb") as fh_sc:
+                                    conteudo_sc = fh_sc.read()
+                            except OSError:
+                                conteudo_sc = b""
+                            if conteudo_sc != base64.b64decode(str(item.get("b64") or "")):
+                                conflito_sc = alvo_sc
+                                break
+                    if conflito_sc:
+                        break
+            if conflito_sc:
+                erros.append(
+                    f"{conflito_sc}: letra externa criada depois no nome original; "
+                    "undo pulado (use --force p/ sobrescrever)"
+                )
+                pendentes.append(estado)
+                continue
+        restaurados.append(original or caminho)
         if dry_run:
             continue
         try:
@@ -910,6 +1015,11 @@ def desfazer(
                         _gravar_bytes_atomico(
                             alvo_sidecar, str(texto).replace("\n", os.linesep).encode("utf-8")
                         )
+            if original and original != caminho:
+                # Nome volta por último; sidecars já restaurados com
+                # o nome original, M3U acompanha a linha exata.
+                os.rename(caminho, original)
+                erros.extend(_atualizar_m3u_undo(caminho, original))
         except Exception as exc:
             restaurados.pop()
             erros.append(f"{caminho}: {exc}")

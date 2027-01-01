@@ -27,6 +27,15 @@ from ultra_core.comentario import (
 )
 
 from deezer_dl.api.models import Faixa
+from deezer_dl.nucleo.explicito import (
+    ADVISORY_EXPLICITO,
+    CHAVES_ADVISORY,
+    advisory_de_tags,
+    avaliacoes_rating,
+    limpar_marcador,
+    tem_marcador,
+    titulo_com_marcador,
+)
 
 
 def lang_uslt(texto: str) -> str:
@@ -343,17 +352,20 @@ def montar_tags(
         if limpos:
             tags[chave] = limpos if multi else [", ".join(limpos)]
 
-    por("TITLE", faixa.titulo)
-    # Ordenação exata: mesma grafia do título/álbum, sem tirar
+    # Título limpo + exatamente um 🅴 se explícita (igual qobuz);
+    # limpa sem marcador mesmo se a API trouxer o símbolo final.
+    titulo_final = titulo_com_marcador(faixa.titulo, faixa.explicita)
+    por("TITLE", titulo_final)
+    # Ordenação exata: cópia do TITLE final (🅴 incluso), sem tirar
     # artigo nem gerar código (player ordena pela letra real).
-    por("TITLESORT", faixa.titulo)
+    por("TITLESORT", titulo_final)
     lista("ARTIST", faixa.artistas or [faixa.artista])
     lista(
         "ALBUMARTIST",
         faixa.artistas_album or [faixa.artista_album or faixa.artista],
     )
-    por("ALBUM", faixa.album)
-    por("ALBUMSORT", faixa.album)
+    por("ALBUM", limpar_marcador(faixa.album))
+    por("ALBUMSORT", limpar_marcador(faixa.album))
     por("DATE", faixa.data or faixa.ano)
     por("ISRC", faixa.isrc)
     por("DEEZER_ID", faixa.id)
@@ -409,10 +421,12 @@ def montar_tags(
         por("UPC", faixa.upc)
     if faixa.bpm:
         por("BPM", f"{faixa.bpm:g}")
-    # Explícita só quando o catálogo afirma: ausência é o valor de
-    # "não explícita" e ``None`` (desconhecido) não inventa nem apaga.
+    # Advisory completo igual aos irmãos, só quando o catálogo
+    # afirma explícita: ``None`` (desconhecido) não inventa nem
+    # apaga; limpa afirmada remove o resíduo em quem grava.
     if faixa.explicita:
-        por("EXPLICIT", "1")
+        for chave_advisory, valor_advisory in ADVISORY_EXPLICITO.items():
+            por(chave_advisory, valor_advisory)
     if musicbrainz_ids:
         # Só IDs conferidos pelo núcleo (título/versão/álbum/artista);
         # ausente não apaga o que outro programa gravou.
@@ -427,6 +441,40 @@ def montar_tags(
     for chave in chaves_removidas(omitir):
         tags.pop(chave, None)
     return tags
+
+
+def explicita_do_arquivo(caminho: str) -> bool | None:
+    """Prova de explícita no arquivo: advisory nativo ou 🅴/[E] no TITLE.
+
+    Arquivo de outro programa só com ``rtng``/``ITUNESADVISORY``/
+    ``RATING`` conta como explícito; valor limpo explícito prova o
+    contrário; sem prova, ``None`` (não rebaixa nem inventa).
+    """
+    presentes = _presentes_tags(caminho)
+    advisory = advisory_de_tags(presentes)
+    if advisory is not None:
+        return advisory
+    titulo = (presentes.get("TITLE") or [""])[0]
+    return True if tem_marcador(titulo) else None
+
+
+def faixa_sem_rebaixar_explicito(faixa: Faixa, tags_antigas: dict[str, list[str]]) -> Faixa:
+    """Catálogo desconhecido (``None``) não apaga explícito provado."""
+    if faixa.explicita is not None:
+        return faixa
+    advisory = advisory_de_tags(tags_antigas)
+    titulo = (tags_antigas.get("TITLE") or tags_antigas.get("title") or [""])[0]
+    if advisory or tem_marcador(titulo):
+        import dataclasses
+
+        return dataclasses.replace(faixa, explicita=True)
+    return faixa
+
+
+def _faixa_efetiva(caminho: str, faixa: Faixa) -> Faixa:
+    if faixa.explicita is not None:
+        return faixa
+    return faixa_sem_rebaixar_explicito(faixa, _presentes_tags(caminho))
 
 
 def _mime_capa(capa: bytes) -> str:
@@ -465,6 +513,7 @@ def gravar(
     ``omitir`` são os toggles ``no_*_tag`` ligados: a tag não entra
     e a existente sai. ``dry_run`` calcula o diff sem gravar nada.
     """
+    faixa = _faixa_efetiva(caminho, faixa)
     extensao = os.path.splitext(caminho)[1].lower()
     comentarios = ler_comentarios(caminho)
     sem_comentario = not comentarios
@@ -501,6 +550,16 @@ def gravar(
         # Catálogo afirma "não explícita": resíduo de gravação
         # anterior sai (ausência é o valor, igual aos irmãos).
         removidas.extend(("EXPLICIT", "ITUNESADVISORY", "RATING"))
+    # RATING em estrelas é avaliação do usuário, não advisory:
+    # nunca sobrescrever/apagar (EXPLICIT/ITUNESADVISORY carregam
+    # o aviso quando a avaliação ocupa o RATING).
+    avaliacoes = avaliacoes_rating(_presentes_tags(caminho).get("RATING"))
+    if avaliacoes:
+        if tags.get("RATING") == ["Explicit"]:
+            tags.pop("RATING")
+        if "RATING" in removidas:
+            removidas = [chave for chave in removidas if chave != "RATING"]
+            tags["RATING"] = avaliacoes
     if len(comentarios) > 1:
         # Nota adicional distinta fica; duplicata do gerenciado sai
         # mesmo quando o gerenciado já estava canônico.
@@ -556,6 +615,51 @@ def gravar_valores(
     return []
 
 
+def reconciliar_explicito_local(
+    caminho: str, *, dry_run: bool = False, omitir: Collection[str] = ()
+) -> list[str]:
+    """Offline: advisory/TITLE/TITLESORT reconciliam do próprio arquivo.
+
+    Prova é o advisory nativo (``rtng`` incluso) ou o marcador no
+    TITLE; sem prova, nada muda (desconhecido não rebaixa). Explícita
+    completa o trio e exatamente um 🅴; limpa provada tira o resíduo.
+    Devolve diffs ``CHAVE: antigo -> novo``.
+    """
+    presentes = _presentes_tags(caminho)
+    titulo = (presentes.get("TITLE") or [""])[0]
+    explicita = advisory_de_tags(presentes)
+    if explicita is None and tem_marcador(titulo):
+        explicita = True
+    if explicita is None:
+        return []
+    valores: dict[str, list[str]] = {}
+    if titulo and "no_track_title_tag" not in omitir:
+        final = titulo_com_marcador(titulo, explicita)
+        valores["TITLE"] = [final]
+        valores["TITLESORT"] = [final]
+    removidas: list[str] = []
+    # Avaliação em estrelas no RATING fica: advisory vai em
+    # EXPLICIT/ITUNESADVISORY e limpa só tira o resíduo advisory.
+    avaliacoes = avaliacoes_rating(presentes.get("RATING"))
+    if explicita:
+        if "no_explicit_tag" not in omitir:
+            valores.update({chave: [valor] for chave, valor in ADVISORY_EXPLICITO.items()})
+            if avaliacoes:
+                valores.pop("RATING", None)
+    else:
+        removidas = list(CHAVES_ADVISORY)
+        if avaliacoes:
+            removidas.remove("RATING")
+            valores["RATING"] = avaliacoes
+    mudancas = gravar_valores(caminho, valores, dry_run=dry_run, removidas=removidas)
+    diffs: list[str] = []
+    for chave in mudancas:
+        antigo = "; ".join(presentes.get(chave, [])) or "(vazio)"
+        novo = "; ".join(valores.get(chave, [])) or "(removida)"
+        diffs.append(f"{chave}: {antigo} -> {novo}")
+    return diffs
+
+
 def atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> list[str]:
     """Atualiza um slot do COMMENT (deduplicado, notas 08 mantidas).
 
@@ -604,6 +708,8 @@ ROTULOS_TAGS = {
     "CONDUCTOR": "regente",
     "COMMENT": "COMMENT",
     "EXPLICIT": "explícita",
+    "ITUNESADVISORY": "explícita (iTunes)",
+    "RATING": "explícita (rating)",
     "BPM": "BPM",
     "RELEASETYPE": "tipo de lançamento",
 }
@@ -1236,6 +1342,7 @@ def tags_faltantes(
     (capa/letra/qualidade/links). Só entra no diff o que difere do
     presente: segunda passada não regrava nada.
     """
+    faixa = _faixa_efetiva(caminho, faixa)
     comentarios = ler_comentarios(caminho)
     esperadas = montar_tags(
         faixa,
@@ -1252,11 +1359,21 @@ def tags_faltantes(
     # campos multi; ``esperadas`` já vem formatada p/ gravar direto.
     catalogo_cru = montar_tags(faixa, multi=True, omitir=omitir)
     presentes = _presentes_tags(caminho)
+    # TITLE local editado fica, mas o marcador reconcilia com o
+    # catálogo (🅴 único se explícita, nenhum se limpa); sem prova
+    # (None) o título local não é tocado.
+    if faixa.explicita is not None and presentes.get("TITLE") and "no_track_title_tag" not in omitir:
+        esperadas["TITLE"] = [titulo_com_marcador(presentes["TITLE"][0], faixa.explicita)]
     ordenacao_presente = _representacoes_ordenacao(caminho)
     fontes_locais = _fontes_ordenacao(caminho)
+    # Sort copia o TITLE/ALBUM que fica no arquivo (local editado
+    # vence o catálogo), com o marcador reconciliado.
+    titulo_que_fica = fontes_locais["TITLESORT"] or faixa.titulo
+    if faixa.explicita is not None:
+        titulo_que_fica = titulo_com_marcador(titulo_que_fica, faixa.explicita)
     fontes_finais = {
-        "TITLESORT": fontes_locais["TITLESORT"] or faixa.titulo,
-        "ALBUMSORT": fontes_locais["ALBUMSORT"] or faixa.album,
+        "TITLESORT": titulo_que_fica,
+        "ALBUMSORT": limpar_marcador(fontes_locais["ALBUMSORT"] or faixa.album),
     }
     faltantes: dict[str, list[str]] = {}
 
@@ -1288,6 +1405,17 @@ def tags_faltantes(
             atuais_numero = presentes.get(numero_chave, [""])
             tem_total = bool(atuais) or "/" in atuais_numero[0]
             if not tem_total:
+                faltantes[chave] = valores
+            continue
+        if chave in CHAVES_ADVISORY and atuais and atuais != valores:
+            # RATING em estrelas é avaliação: completar não troca.
+            if chave != "RATING" or not avaliacoes_rating(atuais):
+                faltantes[chave] = valores
+            continue
+        if chave in ("TITLE", "ALBUM") and atuais and atuais != valores:
+            # Só o marcador difere (base igual): reconcilia; título
+            # local editado de verdade continua preservado acima.
+            if limpar_marcador(atuais[0]) == limpar_marcador(valores[0]):
                 faltantes[chave] = valores
             continue
         if chave == "DATE" and atuais:
@@ -1337,6 +1465,7 @@ def completar_tags_faltantes(
     manda tirar), mas valor existente diferente nunca é trocado e
     segunda passada sem faltante não regrava nada.
     """
+    faixa = _faixa_efetiva(caminho, faixa)
     faltantes = tags_faltantes(
         caminho,
         faixa,
@@ -1353,6 +1482,12 @@ def completar_tags_faltantes(
         for chave in ("EXPLICIT", "ITUNESADVISORY", "RATING"):
             if chave not in removidas:
                 removidas.append(chave)
+    avaliacoes = avaliacoes_rating(_presentes_tags(caminho).get("RATING"))
+    if avaliacoes and "RATING" in removidas:
+        # Limpa/toggle tira o advisory, não a avaliação em estrelas.
+        removidas = [chave for chave in removidas if chave != "RATING"]
+        if _presentes_tags(caminho).get("RATING") != avaliacoes:
+            faltantes["RATING"] = avaliacoes
     comentarios = ler_comentarios(caminho)
     if len(comentarios) > 1:
         base = faltantes["COMMENT"][0] if faltantes.get("COMMENT") else deduplicar_comentario(comentarios[0])
@@ -1475,6 +1610,8 @@ _ATOMOS_MP4 = {
     "ALBUMSORT": "soal",
     "ARTISTSORT": "soar",
     "ALBUMARTISTSORT": "soaa",
+    # Advisory nativo do iTunes: inteiro (1 explícito), não freeform.
+    "ITUNESADVISORY": "rtng",
 }
 
 
@@ -1584,12 +1721,24 @@ def _gravar_mp4(
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
         if valores:
-            # Campo multi/ordenação perde a representação livre
-            # velha; nota livre de COMMENT/TITLE de outro editor fica.
-            if (chave in CAMPOS_MULTI or chave in CAMPOS_ORDENACAO) and _apagar_livres(chave):
+            # Campo multi/ordenação/advisory perde a representação
+            # livre velha; nota livre de COMMENT/TITLE fica.
+            if (chave in CAMPOS_MULTI or chave in CAMPOS_ORDENACAO or chave in CHAVES_ADVISORY) and (
+                _apagar_livres(chave)
+            ):
                 if chave not in mudancas:
                     mudancas.append(chave)
-            if list(audio.tags.get(atomo, [])) != valores:
+            if atomo == "rtng":
+                # rtng é inteiro no átomo; "1" do advisory vira 1.
+                try:
+                    inteiros = [int(float(valores[0])) or 1]
+                except (TypeError, ValueError):
+                    inteiros = [1]
+                if list(audio.tags.get(atomo, [])) != inteiros:
+                    audio.tags[atomo] = inteiros
+                    if chave not in mudancas:
+                        mudancas.append(chave)
+            elif list(audio.tags.get(atomo, [])) != valores:
                 audio.tags[atomo] = valores
                 if chave not in mudancas:
                     mudancas.append(chave)

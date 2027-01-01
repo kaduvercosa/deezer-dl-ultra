@@ -74,6 +74,7 @@ from deezer_dl.downloads.transferencia import (
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.nucleo.executores import rodar, rodar_isolado, thread_isolada
+from deezer_dl.nucleo.explicito import MARCADOR, avaliacoes_rating, limpar_marcador, variantes_nome
 from deezer_dl.tags import escrita as tags_escrita
 
 _EXTENSOES_CONHECIDAS = (".flac", ".mp3", ".opus", ".ogg", ".m4a", ".mp4")
@@ -255,17 +256,17 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
         "disc_number": faixa.disco or 1,
-        "title": faixa.titulo,
-        "track_title": faixa.titulo,
-        "track_title_base": faixa.titulo,
+        "title": limpar_marcador(faixa.titulo),
+        "track_title": limpar_marcador(faixa.titulo),
+        "track_title_base": limpar_marcador(faixa.titulo),
         "artist": faixa.artista,
         "album_artist": artista_principal(
             faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
         ),
-        "album": faixa.album,
-        "album_title": faixa.album,
+        "album": limpar_marcador(faixa.album),
+        "album_title": limpar_marcador(faixa.album),
         "release_type": _rotulo_tipo(faixa),
-        "explicit": "[E]" if faixa.explicita else "",
+        "explicit": MARCADOR if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "id": faixa.id,
     }
@@ -275,7 +276,9 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     try:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
-        nome = f"{valores['track_number']}. {faixa.titulo}"
+        nome = f"{valores['track_number']}. {limpar_marcador(faixa.titulo)}" + (
+            f" {MARCADOR}" if faixa.explicita else ""
+        )
     return _limpar_nome(_colapsar_vazios(nome)) or faixa.id
 
 
@@ -310,10 +313,10 @@ def pasta_album(settings: Settings, faixa: Faixa, *, quality_tag: str = "", form
             faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
         ),
         "artist": faixa.artista,
-        "album": faixa.album,
-        "album_title": faixa.album,
+        "album": limpar_marcador(faixa.album),
+        "album_title": limpar_marcador(faixa.album),
         "release_type": _rotulo_tipo(faixa),
-        "explicit": "[E]" if faixa.explicita else "",
+        "explicit": MARCADOR if faixa.explicita else "",
         "year": _ano_faixa(faixa),
         "quality_tag": quality_tag,
     }
@@ -508,11 +511,9 @@ def _existente(
     # achados pelo índice da pasta, como no tidal.
     import unicodedata
 
-    nomes = [nome]
-    if nome.endswith(" [E]"):
-        nomes.append(nome[: -len(" [E]")])
-    else:
-        nomes.append(nome + " [E]")
+    # Variantes só-marcador (🅴/[E]/sem): nome alternativo só com
+    # identidade provada (DEEZER_ID ou ISRC), nunca homônimo.
+    nomes = variantes_nome(nome)
     indice: dict[str, list[str]] = {}
     try:
         for entrada in os.listdir(pasta):
@@ -541,11 +542,14 @@ def _existente(
                     continue  # alias ambíguo sem identidade provada
                 if faixa_id and tag and tag != faixa_id:
                     continue
-                if isrc_pedido and not tag:
-                    isrc_tag = isrc_da_tag(caminho)
-                    if isrc_tag and isrc_tag != isrc_pedido:
-                        continue  # homônimo de outra gravação
-                if nome_candidato != nome and tag != faixa_id:
+                isrc_tag = isrc_da_tag(caminho) if isrc_pedido and not tag else ""
+                if isrc_tag and isrc_tag != isrc_pedido:
+                    continue  # homônimo de outra gravação
+                if (
+                    nome_candidato != nome
+                    and tag != faixa_id
+                    and not (isrc_pedido and isrc_tag == isrc_pedido)
+                ):
                     continue  # nome alternativo só com identidade provada
                 if reutilizavel is not None and not reutilizavel(caminho):
                     continue  # prévia/MP3 de fallback não esconde o FLAC ao lado
@@ -795,8 +799,14 @@ def nomes_m3u_colecao(
             # Pedido completo nunca resolve p/ prévia vizinha
             # (devin PR #8): .mp3 prévia ordena antes do .flac.
             reutilizavel = None if settings.preview else lambda caminho: not _arquivo_preview(caminho)
-            esperado = _existente(plano.pasta, nome_base, faixa.id, reutilizavel=reutilizavel) or _existente(
-                plano.pasta, f"{nome_base} [{faixa.id}]", faixa.id, reutilizavel=reutilizavel
+            esperado = _existente(
+                plano.pasta, nome_base, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc
+            ) or _existente(
+                plano.pasta,
+                f"{nome_base} [{faixa.id}]",
+                faixa.id,
+                reutilizavel=reutilizavel,
+                faixa_isrc=faixa.isrc,
             )
             if esperado:
                 esperados[posicao] = os.path.basename(esperado)
@@ -846,6 +856,8 @@ def _destino_livre(
     *,
     extensao: str = ".mp3",
     reutilizavel: Callable[[str], bool] | None = None,
+    faixa_isrc: str = "",
+    somente_extensao: bool = False,
 ) -> str:
     """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
 
@@ -863,8 +875,16 @@ def _destino_livre(
     # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
     # Extensão pedida primeiro (MP3 íntegro vence FLAC truncado
     # homônimo; FLAC pedido vence MP3), demais como reutilização.
-    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
-    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
+    # Ajuste de extensão: alvo tem de ter a extensão pedida, senão
+    # o MP3 de origem volta pelo ISRC e recebe áudio FLAC (devin).
+    ordem_ext = (
+        (extensao,)
+        if somente_extensao
+        else (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    )
+    existente = _existente(
+        pasta, nome, faixa_id, reutilizavel=reutilizavel, faixa_isrc=faixa_isrc, extensoes=ordem_ext
+    )
     if existente and _chave_caminho(existente) not in usados:
         return existente
     candidato = os.path.join(pasta, nome + extensao)
@@ -879,10 +899,38 @@ def _destino_livre(
             continue
         if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
             continue
+        if (
+            os.path.isfile(candidato)
+            and faixa_isrc
+            and isrc_da_tag(candidato)
+            and isrc_da_tag(candidato) != faixa_isrc.strip().upper().replace("-", "")
+            and id_da_tag(candidato) != faixa_id
+        ):
+            continue  # homônimo de outra gravação (ISRC divergente)
         if os.path.isfile(candidato) and not _aceita(candidato):
             continue
         return candidato
-    return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}{extensao}")
+    # Último recurso também não sobrescreve: contador sobe até
+    # nome livre (ou da própria faixa).
+    contador = len(usados)
+    while True:
+        candidato = os.path.join(pasta, f"{nome} [{faixa_id}] {contador}{extensao}")
+        isrc_candidato = isrc_da_tag(candidato) if os.path.isfile(candidato) else ""
+        if _chave_caminho(candidato) not in usados and (
+            not os.path.isfile(candidato)
+            or (
+                id_da_tag(candidato) in ("", faixa_id)
+                and _aceita(candidato)
+                and not (
+                    faixa_isrc
+                    and isrc_candidato
+                    and isrc_candidato != faixa_isrc.strip().upper().replace("-", "")
+                    and id_da_tag(candidato) != faixa_id
+                )
+            )
+        ):
+            return candidato
+        contador += 1
 
 
 def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
@@ -978,10 +1026,10 @@ def _pastas_legadas_ano_vazio(
             faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
         ),
         "artist": faixa.artista,
-        "album": faixa.album,
-        "album_title": faixa.album,
+        "album": limpar_marcador(faixa.album),
+        "album_title": limpar_marcador(faixa.album),
         "release_type": _rotulo_tipo(faixa),
-        "explicit": "[E]" if faixa.explicita else "",
+        "explicit": MARCADOR if faixa.explicita else "",
         "year": "",
     }
 
@@ -1055,7 +1103,9 @@ def _existente_etiquetado(
     for variante in variantes:
         pasta = os.path.join(variante, subpasta) if subpasta else variante
         for candidato_nome in (nome, f"{nome} [{faixa.id}]"):
-            achado = _existente(pasta, candidato_nome, faixa.id, reutilizavel=reutilizavel)
+            achado = _existente(
+                pasta, candidato_nome, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc
+            )
             if achado and id_da_tag(achado) == faixa.id and _chave_caminho(achado) not in usados:
                 return achado
     return ""
@@ -1174,7 +1224,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 contagem[faixa.id] = contagem.get(faixa.id, 0) + 1
             repetidos = {faixa_id for faixa_id, total in contagem.items() if total > 1}
             # Mesmo reconhecimento de _existente: alias de caixa/
-            # Unicode (.MP3, NFD) e nome com/sem [E] do esperado
+            # Unicode (.MP3, NFD) e nome com/sem marcador (🅴/[E]) do esperado
             # também é o arquivo daquela ocorrência (devin #60).
             indices: dict[str, dict[str, str]] = {}
             for faixa in todas:
@@ -1191,13 +1241,11 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                     except OSError:
                         indices[pasta] = {}
                 nome = nome_arquivo(settings, faixa)
-                sem_explicito = nome[: -len(" [E]")] if nome.endswith(" [E]") else nome
                 candidatos = {
-                    nome,
+                    *variantes_nome(nome),
                     f"{nome} [{faixa.id}]",
-                    sem_explicito,
-                    f"{sem_explicito} [E]",
-                    f"{nome} [{faixa.id}] [E]",
+                    f"{limpar_marcador(nome)} [{faixa.id}] {MARCADOR}",
+                    f"{limpar_marcador(nome)} [{faixa.id}] [E]",
                 }
                 for candidato in candidatos:
                     for extensao in _EXTENSOES_CONHECIDAS:
@@ -1209,15 +1257,13 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     def achado_por_id(pasta: str, faixa: Faixa, ocupados: set[str]) -> str:
         """Renomeado à mão com o DEEZER_ID desta faixa, ou ``""``."""
         nome = nome_arquivo(settings, faixa)
-        sem_explicito = nome[: -len(" [E]")] if nome.endswith(" [E]") else nome
         proprios = {
             _chave_caminho(candidato)
             for candidato in (
-                nome,
+                *variantes_nome(nome),
                 f"{nome} [{faixa.id}]",
-                sem_explicito,
-                f"{sem_explicito} [E]",
-                f"{nome} [{faixa.id}] [E]",
+                f"{limpar_marcador(nome)} [{faixa.id}] {MARCADOR}",
+                f"{limpar_marcador(nome)} [{faixa.id}] [E]",
             )
         }
         protegidos = protegidos_por_id().get(faixa.id, set())
@@ -1242,10 +1288,14 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
         pasta = os.path.join(raiz, subpasta) if subpasta else raiz
         nome = nome_arquivo(settings, faixa)
         for candidato in (nome, f"{nome} [{faixa.id}]"):
-            achado = _existente(pasta, candidato, faixa.id, reutilizavel=reutilizavel)
+            achado = _existente(pasta, candidato, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc)
             if (
                 achado
-                and (not exigir_id or id_da_tag(achado) == faixa.id)
+                and (
+                    not exigir_id
+                    or id_da_tag(achado) == faixa.id
+                    or (faixa.isrc and isrc_da_tag(achado) == faixa.isrc.strip().upper().replace("-", ""))
+                )
                 and _chave_caminho(achado) not in ocupados
             ):
                 return achado
@@ -1295,6 +1345,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             ocupados,
             extensao=ext,
             reutilizavel=reutilizavel,
+            faixa_isrc=faixa.isrc,
         )
         if esperado_existente(destino, faixa):
             return destino
@@ -1439,6 +1490,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                         usados,
                         extensao=ext,
                         reutilizavel=reutilizavel,
+                        faixa_isrc=faixa.isrc,
                     )
         if not destino and plano.tipo_destino == "album":
             # Entrega antiga em pasta com () de ano vazio é a mesma
@@ -1522,9 +1574,10 @@ def localizar_arquivos_existentes(
                     candidato_nome,
                     faixa.id,
                     reutilizavel=lambda caminho: not _arquivo_preview(caminho),
+                    faixa_isrc=faixa.isrc,
                 )
                 if not achado and previa_guardada is None:
-                    previa = _existente(pasta, candidato_nome, faixa.id)
+                    previa = _existente(pasta, candidato_nome, faixa.id, faixa_isrc=faixa.isrc)
                     if previa and (raiz == plano.pasta or id_da_tag(previa) == faixa.id):
                         previa_guardada = (previa, raiz)
                 if not achado:
@@ -1562,8 +1615,15 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
     # Prévia nunca grava por cima da faixa completa no ajuste de
     # extensão (devin PR #60): completo existente bloqueia o
     # candidato e o destino livre só aceita prévia como alvo.
+    isrc_candidato = isrc_da_tag(candidato) if os.path.isfile(candidato) else ""
     if os.path.isfile(candidato) and (
         id_da_tag(candidato) not in ("", faixa.id)
+        or (
+            faixa.isrc
+            and isrc_candidato
+            and isrc_candidato != faixa.isrc.strip().upper().replace("-", "")
+            and id_da_tag(candidato) != faixa.id
+        )
         or not _reutilizavel(settings, candidato)
         or (settings.preview and not _arquivo_preview(candidato))
     ):
@@ -1574,6 +1634,8 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
             set(),
             extensao=extensao,
             reutilizavel=lambda c: _arquivo_preview(c) if settings.preview else _reutilizavel(settings, c),
+            faixa_isrc=faixa.isrc,
+            somente_extensao=True,
         )
     return candidato
 
@@ -2646,6 +2708,7 @@ def baixar_faixa(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
+                faixa_isrc=faixa.isrc,
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
@@ -2661,6 +2724,7 @@ def baixar_faixa(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
+            faixa_isrc=faixa.isrc,
         )
         if os.path.isfile(destino) and (forcar or _reutilizavel(settings, destino)):
             resultado_existente = _existente(destino)
@@ -2806,6 +2870,10 @@ def baixar_faixa(
                     f"incompleto ({auditoria_substituto.estado}: {auditoria_substituto.motivo}); "
                     "arquivo original mantido"
                 )
+        if (motivo_rebaixar or forcar_existente) and tags_antigas:
+            # --force sem rebaixar: catálogo desconhecido não apaga
+            # advisory/🅴 provados no arquivo que sai.
+            faixa = tags_escrita.faixa_sem_rebaixar_explicito(faixa, tags_antigas)
         ids_mb_novos = ids_musicbrainz(settings, faixa)
         tags_escrita.gravar(
             temporario,
@@ -2853,6 +2921,11 @@ def baixar_faixa(
                 )
                 and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
             }
+            # RATING em estrelas é avaliação do usuário: volta p/
+            # o substituto mesmo com advisory do catálogo/limpa.
+            _avaliacoes = avaliacoes_rating(tags_antigas.get("rating") or tags_antigas.get("RATING"))
+            if _avaliacoes:
+                preservar["RATING"] = _avaliacoes
             # Total local de faixa/disco (MP3 lê "3/16" junto) fica
             # quando o catálogo só fornece o número.
             for chave_par, chave_numero, chave_total in (
@@ -3397,6 +3470,8 @@ async def baixar_faixa_async(
                     f"incompleto ({auditoria_substituto.estado}: {auditoria_substituto.motivo}); "
                     "arquivo original mantido"
                 )
+        if (motivo_rebaixar or forcar_existente) and tags_antigas:
+            faixa = tags_escrita.faixa_sem_rebaixar_explicito(faixa, tags_antigas)
         ids_mb_novos = await ids_musicbrainz_async(settings, faixa)
         await rodar(
             "escrita",
@@ -3446,6 +3521,11 @@ async def baixar_faixa_async(
                 )
                 and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
             }
+            # RATING em estrelas é avaliação do usuário: volta p/
+            # o substituto mesmo com advisory do catálogo/limpa.
+            _avaliacoes = avaliacoes_rating(tags_antigas.get("rating") or tags_antigas.get("RATING"))
+            if _avaliacoes:
+                preservar["RATING"] = _avaliacoes
             # Total local de faixa/disco (MP3 lê "3/16" junto) fica
             # quando o catálogo só fornece o número.
             for chave_par, chave_numero, chave_total in (
@@ -3696,12 +3776,13 @@ def _booklet_cobre_plano(plano: PlanoLote, texto: str) -> bool:
     """O Tracklist lista todas as faixas dos créditos atuais?"""
     listadas: dict[str, int] = {}
     for titulo in re.findall(r"(?m)^\[\d+(?:\.\d+)?\] (.+?)\s{2,}\[\d+:\d+\]\s*$", texto):
-        titulo = titulo.removesuffix(" [E]").strip()
+        titulo = limpar_marcador(titulo)
         listadas[titulo] = listadas.get(titulo, 0) + 1
     for faixa in _faixas_creditos(plano):
-        if not listadas.get(faixa.titulo, 0):
+        titulo_faixa = limpar_marcador(faixa.titulo)
+        if not listadas.get(titulo_faixa, 0):
             return False
-        listadas[faixa.titulo] -= 1
+        listadas[titulo_faixa] -= 1
     return True
 
 
@@ -3791,7 +3872,7 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
         creditos = _faixas_creditos(plano)
         qualidade = next((r.qualidade_real for r in prontas if r.qualidade_real), "")
         album = {
-            "titulo": primeira.album or primeira.titulo,
+            "titulo": limpar_marcador(primeira.album or primeira.titulo),
             "artista": primeira.artista_album or primeira.artista,
             "compositor": ", ".join(dict.fromkeys(c for f in creditos for c in f.compositores)),
             "rotulo": primeira.gravadora or "Independent",
@@ -3805,7 +3886,7 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
                 {
                     "numero": f.numero or 0,
                     "disco": f.disco or 1,
-                    "titulo": f.titulo,
+                    "titulo": limpar_marcador(f.titulo),
                     "explicito": bool(f.explicita),
                     "duracao": int(f.duracao_segundos or 0),
                     "creditos": list(f.compositores),

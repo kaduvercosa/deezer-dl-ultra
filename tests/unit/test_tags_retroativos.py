@@ -497,11 +497,13 @@ class _ClienteCompleto:
 
 
 def _retag_catalogo(raiz, cliente, *, multi):
+    # Explícita do catálogo renomeia só o marcador: a.mp3 -> a 🅴.mp3.
+    caminho = raiz / "a 🅴.mp3" if (raiz / "a 🅴.mp3").exists() else raiz / "a.mp3"
     return cli._tags_catalogo_retroativas(
         argparse.Namespace(),
         Settings(),
         str(raiz),
-        [str(raiz / "a.mp3")],
+        [str(caminho)],
         multi=multi,
         dry_run=False,
         omitir=(),
@@ -518,8 +520,8 @@ def test_tags_catalogo_completo_idempotente_multi_on(tmp_path):
     cliente = _ClienteCompleto()
     alterados, erros, _g = _retag_catalogo(raiz, cliente, multi=True)
     assert alterados == 1 and not erros
-    tags = _tags(str(raiz / "a.mp3"))
-    assert tags["title"] == ["Faixa Nova"]
+    tags = _tags(str(raiz / "a 🅴.mp3"))
+    assert tags["title"] == ["Faixa Nova 🅴"]
     assert tags["artist"] == ["Artista", "Convidada"]
     assert tags["albumartist"] == ["Artista"]
     assert tags["album"] == ["Álbum"]
@@ -534,7 +536,7 @@ def test_tags_catalogo_completo_idempotente_multi_on(tmp_path):
     assert "comment" in tags and "Deezer" in tags["comment"][0]
     from deezer_dl.biblioteca.local import tem_capa
 
-    assert tem_capa(str(raiz / "a.mp3"))
+    assert tem_capa(str(raiz / "a 🅴.mp3"))
     # Segunda passada: nada muda. Capa Deezer procura Apple de
     # novo (prioridade), mas a mesma capa não é regravada.
     alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=True)
@@ -549,7 +551,7 @@ def test_tags_catalogo_completo_idempotente_multi_off(tmp_path):
     cliente = _ClienteCompleto()
     alterados, erros, _g = _retag_catalogo(raiz, cliente, multi=False)
     assert alterados == 1 and not erros
-    tags = _tags(str(raiz / "a.mp3"))
+    tags = _tags(str(raiz / "a 🅴.mp3"))
     assert tags["artist"] == ["Artista, Convidada"]
     assert tags["genre"] == ["MPB, Pop"]
     alterados2, erros2, _g2 = _retag_catalogo(raiz, cliente, multi=False)
@@ -570,7 +572,7 @@ def test_tags_catalogo_preserva_notas_mp3_e_total_discos(tmp_path):
     audio.save()
     alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
     assert alterados == 1 and not erros
-    audio = MutagenMP3(caminho)
+    audio = MutagenMP3(str(raiz / "a 🅴.mp3"))
     quadros = audio.tags.getall("COMM")
     valores = [str(v) for q in quadros for v in q.text]
     assert "Minha nota" in valores
@@ -596,7 +598,7 @@ def test_tags_catalogo_preserva_numeracao_playlist(tmp_path):
     audio.save()
     alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
     assert alterados == 1 and not erros
-    tags = _tags(caminho)
+    tags = _tags(str(raiz / "a 🅴.mp3"))
     assert tags["tracknumber"] == ["8/30"]  # posição da playlist, não do álbum
     assert tags["deezer_playlist_id"] == ["55"]
     assert tags["deezer_playlist_title"] == ["Minha Playlist"]
@@ -618,4 +620,4 @@ def test_tags_catalogo_preserva_numeracao_playlist_legada(tmp_path):
     (raiz / ".missing.txt").write_text("#contexto:playlist-id:55|Minha Playlist\n", encoding="utf-8")
     alterados, erros, _g = _retag_catalogo(raiz, _ClienteCompleto(), multi=True)
     assert alterados == 1 and not erros
-    assert _tags(caminho)["tracknumber"] == ["8/30"]
+    assert _tags(str(raiz / "a 🅴.mp3"))["tracknumber"] == ["8/30"]

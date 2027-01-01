@@ -42,7 +42,7 @@ def test_templates_padrao_iguais_nucleo(tmp_path):
     assert pasta_album(settings, faixa, quality_tag="FLAC 16/44,1") == os.path.join(
         str(tmp_path), "Album", "Earth, Wind & Fire - Álbum (2020) [FLAC 16／44,1]"
     )
-    assert nome_arquivo(settings, faixa) == "03. Um [E]"
+    assert nome_arquivo(settings, faixa) == "03. Um 🅴"
     assert pasta_playlist(settings, "Minha Lista") == os.path.join(str(tmp_path), "Playlist", "Minha Lista")
 
 

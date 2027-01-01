@@ -2,6 +2,29 @@
 
 ## Em desenvolvimento
 
+- Explícito 🅴 único, igual ao qobuz (sem publicar): filename,
+  TITLE e TITLESORT com exatamente um 🅴 em álbum, faixa, playlist
+  e multi-disco (template padrão de vários discos ganhou
+  `{explicit}`); limpa sem marcador mesmo com símbolo final da
+  API; busca/tracklist mantêm `[E]`. Advisory completo
+  `EXPLICIT=1`/`ITUNESADVISORY=1`/`RATING=Explicit`, com `rtng`
+  nativo no M4A e leitura de advisory de outro programa como
+  prova. Campos já presentes nas respostas são lidos
+  (`EXPLICIT_LYRICS`/`EXPLICIT_TRACK_CONTENT` do gateway,
+  `explicit_lyrics`/`explicit_content_lyrics` da pública, álbum
+  incluso); gateway omitindo, o enriquecimento completa pela
+  pública por ID da faixa e desconhecido degrada sem marcar nem
+  rebaixar. Existente reconhece variantes 🅴/[E]/sem com prova
+  DEEZER_ID/ISRC; `tags` online reconcilia e renomeia só o
+  marcador (destino existente bloqueia, sidecars/M3U acompanham),
+  offline reconcilia do arquivo e `organize` usa o mesmo 🅴.
+  Renomeio serializado com destino reservado (paralelo não
+  sobrescreve), `playlist.m3u` de ancestral (multi-disco)
+  acompanha, undo não sobrescreve sidecar criado no nome
+  original, `RATING` em estrelas é avaliação preservada,
+  `--incremental` invalida checkpoint anterior ao marcador e
+  renomeio bloqueado fica pendente p/ retomada.
+
 - Linha viva única de verdade (foto 2027-01-01, faixa 10/14 com
   duas ``Aguardando: MusicBrainz`` de 5s e 7s e saltos de tela):
   o escritor da demora reconhece o protocolo inteiro do vigia do

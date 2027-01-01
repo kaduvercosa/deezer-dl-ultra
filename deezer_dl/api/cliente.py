@@ -38,6 +38,7 @@ from deezer_dl.downloads.transferencia import (
 )
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 from deezer_dl.nucleo.executores import rodar
+from deezer_dl.nucleo.explicito import combinar_explicito, explicito_de_status, limpar_marcador
 
 BASE = "https://api.deezer.com"
 _LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
@@ -122,6 +123,27 @@ def _bool_ou_none(valor: object) -> bool | None:
     return valor if isinstance(valor, bool) else None
 
 
+def _explicita_publica(dados: dict[str, Any]) -> bool | None:
+    """``explicit_content_lyrics`` (status) + ``explicit_lyrics`` (bool).
+
+    Status granular vence (editado=3 é limpo mesmo com bool velho);
+    campo ausente/desconhecido degrada p/ ``None`` sem marcar.
+    """
+    bool_bruto = dados.get("explicit_lyrics")
+    return combinar_explicito(
+        explicito_de_status(dados.get("explicit_content_lyrics")),
+        bool_bruto if isinstance(bool_bruto, bool) else explicito_de_status(bool_bruto),
+    )
+
+
+def _explicita_gw(item: dict[str, Any]) -> bool | None:
+    """Gateway: ``EXPLICIT_TRACK_CONTENT`` + ``EXPLICIT_LYRICS`` já na resposta."""
+    return combinar_explicito(
+        explicito_de_status(item.get("EXPLICIT_TRACK_CONTENT")),
+        explicito_de_status(item.get("EXPLICIT_LYRICS")),
+    )
+
+
 def _ano(data: str) -> int | None:
     return _inteiro(data[:4]) if len(data) >= 4 else None
 
@@ -152,15 +174,15 @@ def resultado_de(item: dict[str, Any], tipo: str) -> ResultadoBusca:
     return ResultadoBusca(
         id=_texto(item.get("id")),
         tipo=tipo,
-        titulo=_texto(item.get("title")) or _texto(item.get("name")),
+        titulo=limpar_marcador(_texto(item.get("title")) or _texto(item.get("name"))),
         artista=_texto(artista.get("name")) or _texto(criador.get("name")),
         artista_id=_texto(artista.get("id")),
-        album=_texto(album.get("title")),
+        album=limpar_marcador(_texto(album.get("title"))),
         album_id=_texto(album.get("id")),
         duracao_segundos=float(duracao) if isinstance(duracao, (int, float)) and duracao else None,
         ano=_ano(data),
         data=data,
-        explicita=bool(item["explicit_lyrics"]) if "explicit_lyrics" in item else None,
+        explicita=_explicita_publica(item),
         rank=_inteiro(item.get("rank")),
         total_faixas=total,
         capa_url=capa,
@@ -209,10 +231,10 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
     bpm = dados.get("bpm")
     return Faixa(
         id=_texto(dados.get("id")),
-        titulo=_texto(dados.get("title")),
+        titulo=limpar_marcador(_texto(dados.get("title"))),
         artista=_texto(artista.get("name")),
         artista_id=_texto(artista.get("id")),
-        album=_texto(album_dados.get("title")) or (album.titulo if album else ""),
+        album=limpar_marcador(_texto(album_dados.get("title")) or (album.titulo if album else "")),
         album_id=_texto(album_dados.get("id")) or (album.id if album else ""),
         artista_album=(album.artista if album else _texto(artista.get("name"))),
         numero=_inteiro(dados.get("track_position")),
@@ -223,7 +245,7 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         ano=_ano(data),
         data=data,
         isrc=_texto(dados.get("isrc")),
-        explicita=bool(dados["explicit_lyrics"]) if "explicit_lyrics" in dados else None,
+        explicita=_explicita_publica(dados),
         capa_url=capa,
         compositores=compositores,
         creditos={k: list(dict.fromkeys(v)) for k, v in creditos.items()},
@@ -248,11 +270,7 @@ def resultado_de_gw(item: dict[str, Any], tipo: str) -> ResultadoBusca:
     """Item ``SNG_/ALB_/ART_/PLAYLIST_`` do gateway -> ResultadoBusca."""
     data = _texto(item.get("DIGITAL_RELEASE_DATE")) or _texto(item.get("PHYSICAL_RELEASE_DATE"))
     duracao = item.get("DURATION")
-    explicita = None
-    if _texto(item.get("EXPLICIT_LYRICS")) in ("1", "True", "true"):
-        explicita = True
-    elif _texto(item.get("EXPLICIT_LYRICS")) in ("0", "False", "false"):
-        explicita = False
+    explicita = _explicita_gw(item)
     if tipo == "track":
         titulo = _texto(item.get("SNG_TITLE"))
         versao = _texto(item.get("VERSION"))
@@ -261,10 +279,10 @@ def resultado_de_gw(item: dict[str, Any], tipo: str) -> ResultadoBusca:
         return ResultadoBusca(
             id=_texto(item.get("SNG_ID")),
             tipo=tipo,
-            titulo=titulo,
+            titulo=limpar_marcador(titulo),
             artista=_texto(item.get("ART_NAME")),
             artista_id=_texto(item.get("ART_ID")),
-            album=_texto(item.get("ALB_TITLE")),
+            album=limpar_marcador(_texto(item.get("ALB_TITLE"))),
             album_id=_texto(item.get("ALB_ID")),
             duracao_segundos=float(duracao)
             if isinstance(duracao, (int, float)) and duracao
@@ -282,9 +300,10 @@ def resultado_de_gw(item: dict[str, Any], tipo: str) -> ResultadoBusca:
         return ResultadoBusca(
             id=_texto(item.get("ALB_ID")),
             tipo=tipo,
-            titulo=_texto(item.get("ALB_TITLE")),
+            titulo=limpar_marcador(_texto(item.get("ALB_TITLE"))),
             artista=_texto(item.get("ART_NAME")),
             artista_id=_texto(item.get("ART_ID")),
+            explicita=explicita,
             duracao_segundos=_float_texto(duracao),
             ano=_ano(data),
             data=data,
@@ -668,8 +687,34 @@ class ClienteDeezer:
     @staticmethod
     def _album_incompleto(album: Album) -> bool:
         return not (
-            album.genero and album.data and album.ano and album.gravadora and album.upc and album.record_type
+            album.genero
+            and album.data
+            and album.ano
+            and album.gravadora
+            and album.upc
+            and album.record_type
+            and album.explicita is not None
+            and all(faixa.explicita is not None for faixa in album.faixas)
         )
+
+    @staticmethod
+    def _completar_explicita(album: Album, publico: Album) -> None:
+        """Explícito que o gateway omitiu completa na pública, por ID.
+
+        Álbum parcialmente explícito não marca faixa nenhuma: só o
+        campo da própria faixa (mesmo ID) preenche ``explicita``.
+        """
+        if album.explicita is None:
+            album.explicita = publico.explicita
+        por_id = {faixa.id: faixa for faixa in publico.faixas if faixa.id}
+        for faixa in album.faixas:
+            correspondente = por_id.get(faixa.id)
+            if correspondente is None:
+                continue
+            if faixa.explicita is None:
+                faixa.explicita = correspondente.explicita
+            if faixa.explicit_content_lyrics is None:
+                faixa.explicit_content_lyrics = correspondente.explicit_content_lyrics
 
     @staticmethod
     def _completar_faixa(faixa: Faixa, album: Album) -> None:
@@ -699,6 +744,13 @@ class ClienteDeezer:
             publico = self._album_info_publica(album.id)
         except Exception:
             return album
+        # Explícito omitido pelo gateway só a tracklist pública
+        # prova por faixa; falha dela não perde os metadados.
+        if any(faixa.explicita is None for faixa in album.faixas):
+            try:
+                publico.faixas = self._album_publico(album.id).faixas
+            except Exception:
+                pass
         album.generos = album.generos or list(publico.generos)
         album.genero = album.genero or publico.genero
         album.data = album.data or publico.data
@@ -709,6 +761,7 @@ class ClienteDeezer:
         album.total_faixas = album.total_faixas or publico.total_faixas
         album.capa_url = album.capa_url or publico.capa_url
         album.duracao_segundos = album.duracao_segundos or publico.duracao_segundos
+        self._completar_explicita(album, publico)
         for faixa in album.faixas:
             self._completar_faixa(faixa, album)
         self.ultimo_fallback_catalogo = "metadados: API pública"
@@ -721,18 +774,44 @@ class ClienteDeezer:
         por_album: dict[str, list[Faixa]] = {}
         for faixa in faixas:
             if faixa.album_id and not (
-                faixa.genero and faixa.data and faixa.ano and faixa.gravadora and faixa.upc
+                faixa.genero
+                and faixa.data
+                and faixa.ano
+                and faixa.gravadora
+                and faixa.upc
+                and faixa.explicita is not None
             ):
                 por_album.setdefault(faixa.album_id, []).append(faixa)
         completou = False
         for album_id, grupo in por_album.items():
             try:
-                publico = self._album_info_publica(album_id)
+                if any(faixa.explicita is None for faixa in grupo):
+                    publico = self._album_publico(album_id)
+                else:
+                    publico = self._album_info_publica(album_id)
             except Exception:
                 continue
+            # Explícito por ID da própria faixa, nunca pelo álbum.
+            por_id = {f.id: f for f in publico.faixas if f.id}
             for faixa in grupo:
                 self._completar_faixa(faixa, publico)
+                correspondente = por_id.get(faixa.id)
+                if correspondente is not None and faixa.explicita is None:
+                    faixa.explicita = correspondente.explicita
+                    if faixa.explicit_content_lyrics is None:
+                        faixa.explicit_content_lyrics = correspondente.explicit_content_lyrics
             completou = True
+        # Faixa avulsa sem álbum: explícito omitido completa na faixa pública.
+        for faixa in faixas:
+            if faixa.explicita is None and not faixa.album_id and faixa.id:
+                try:
+                    publica = self._faixa_publica(faixa.id)
+                except Exception:
+                    continue
+                faixa.explicita = publica.explicita
+                if faixa.explicit_content_lyrics is None:
+                    faixa.explicit_content_lyrics = publica.explicit_content_lyrics
+                completou = True
         if completou:
             self.ultimo_fallback_catalogo = "metadados: API pública"
         return faixas
@@ -793,7 +872,7 @@ class ClienteDeezer:
         genero = ", ".join(lista_generos)
         album = Album(
             id=_texto(dados.get("id")),
-            titulo=_texto(dados.get("title")),
+            titulo=limpar_marcador(_texto(dados.get("title"))),
             artista=_texto(artista.get("name")),
             artista_id=_texto(artista.get("id")),
             ano=_ano(_texto(dados.get("release_date"))),
@@ -808,6 +887,7 @@ class ClienteDeezer:
             artista_link=_texto(artista.get("link")),
             duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
             record_type=_texto(dados.get("record_type")).lower(),
+            explicita=_explicita_publica(dados),
         )
         return album
 
@@ -856,7 +936,7 @@ class ClienteDeezer:
             faixa.playlist_titulo = _texto(dados.get("title"))
         return Playlist(
             id=_texto(dados.get("id")),
-            titulo=_texto(dados.get("title")),
+            titulo=limpar_marcador(_texto(dados.get("title"))),
             faixas=faixas,
             capa_url=_texto(dados.get("picture_xl")) or _texto(dados.get("picture_big")),
             curador=_texto(criador.get("name")),
@@ -933,7 +1013,7 @@ class ClienteDeezer:
             generos = [g for g in generos if g]
         album = Album(
             id=_texto(dados.get("ALB_ID")) or str(album_id),
-            titulo=_texto(dados.get("ALB_TITLE")),
+            titulo=limpar_marcador(_texto(dados.get("ALB_TITLE"))),
             artista=_texto(dados.get("ART_NAME")),
             artista_id=_texto(dados.get("ART_ID")),
             ano=_ano(data),
@@ -950,6 +1030,7 @@ class ClienteDeezer:
             else "",
             duracao_segundos=_float_texto(dados.get("DURATION")),
             record_type="single" if _texto(dados.get("TYPE")) == "0" else "",
+            explicita=_explicita_gw(dados),
         )
         if com_faixas:
             if album.total_faixas and len(brutas) < album.total_faixas:
@@ -1687,6 +1768,11 @@ class ClienteDeezer:
             publico = await self._album_info_publica_async(album.id)
         except Exception:
             return album
+        if any(faixa.explicita is None for faixa in album.faixas):
+            try:
+                publico.faixas = (await self._album_publico_async(album.id)).faixas
+            except Exception:
+                pass
         album.generos = album.generos or list(publico.generos)
         album.genero = album.genero or publico.genero
         album.data = album.data or publico.data
@@ -1697,6 +1783,7 @@ class ClienteDeezer:
         album.total_faixas = album.total_faixas or publico.total_faixas
         album.capa_url = album.capa_url or publico.capa_url
         album.duracao_segundos = album.duracao_segundos or publico.duracao_segundos
+        self._completar_explicita(album, publico)
         for faixa in album.faixas:
             self._completar_faixa(faixa, album)
         self.ultimo_fallback_catalogo = "metadados: API pública"
@@ -1709,18 +1796,42 @@ class ClienteDeezer:
         por_album: dict[str, list[Faixa]] = {}
         for faixa in faixas:
             if faixa.album_id and not (
-                faixa.genero and faixa.data and faixa.ano and faixa.gravadora and faixa.upc
+                faixa.genero
+                and faixa.data
+                and faixa.ano
+                and faixa.gravadora
+                and faixa.upc
+                and faixa.explicita is not None
             ):
                 por_album.setdefault(faixa.album_id, []).append(faixa)
         completou = False
         for album_id, grupo in por_album.items():
             try:
-                publico = await self._album_info_publica_async(album_id)
+                if any(faixa.explicita is None for faixa in grupo):
+                    publico = await self._album_publico_async(album_id)
+                else:
+                    publico = await self._album_info_publica_async(album_id)
             except Exception:
                 continue
+            por_id = {f.id: f for f in publico.faixas if f.id}
             for faixa in grupo:
                 self._completar_faixa(faixa, publico)
+                correspondente = por_id.get(faixa.id)
+                if correspondente is not None and faixa.explicita is None:
+                    faixa.explicita = correspondente.explicita
+                    if faixa.explicit_content_lyrics is None:
+                        faixa.explicit_content_lyrics = correspondente.explicit_content_lyrics
             completou = True
+        for faixa in faixas:
+            if faixa.explicita is None and not faixa.album_id and faixa.id:
+                try:
+                    publica = await self._faixa_publica_async(faixa.id)
+                except Exception:
+                    continue
+                faixa.explicita = publica.explicita
+                if faixa.explicit_content_lyrics is None:
+                    faixa.explicit_content_lyrics = publica.explicit_content_lyrics
+                completou = True
         if completou:
             self.ultimo_fallback_catalogo = "metadados: API pública"
         return faixas
@@ -1783,7 +1894,7 @@ class ClienteDeezer:
         genero = ", ".join(lista_generos)
         album = Album(
             id=_texto(dados.get("id")),
-            titulo=_texto(dados.get("title")),
+            titulo=limpar_marcador(_texto(dados.get("title"))),
             artista=_texto(artista.get("name")),
             artista_id=_texto(artista.get("id")),
             ano=_ano(_texto(dados.get("release_date"))),
@@ -1798,6 +1909,7 @@ class ClienteDeezer:
             artista_link=_texto(artista.get("link")),
             duracao_segundos=float(dados["duration"]) if dados.get("duration") else None,
             record_type=_texto(dados.get("record_type")).lower(),
+            explicita=_explicita_publica(dados),
         )
         return album
 
@@ -1853,7 +1965,7 @@ class ClienteDeezer:
             faixa.playlist_titulo = _texto(dados.get("title"))
         return Playlist(
             id=_texto(dados.get("id")),
-            titulo=_texto(dados.get("title")),
+            titulo=limpar_marcador(_texto(dados.get("title"))),
             faixas=faixas,
             capa_url=_texto(dados.get("picture_xl")) or _texto(dados.get("picture_big")),
             curador=_texto(criador.get("name")),
@@ -1930,7 +2042,7 @@ class ClienteDeezer:
             generos = [g for g in generos if g]
         album = Album(
             id=_texto(dados.get("ALB_ID")) or str(album_id),
-            titulo=_texto(dados.get("ALB_TITLE")),
+            titulo=limpar_marcador(_texto(dados.get("ALB_TITLE"))),
             artista=_texto(dados.get("ART_NAME")),
             artista_id=_texto(dados.get("ART_ID")),
             ano=_ano(data),
@@ -1947,6 +2059,7 @@ class ClienteDeezer:
             else "",
             duracao_segundos=_float_texto(dados.get("DURATION")),
             record_type="single" if _texto(dados.get("TYPE")) == "0" else "",
+            explicita=_explicita_gw(dados),
         )
         if com_faixas:
             if album.total_faixas and len(brutas) < album.total_faixas:

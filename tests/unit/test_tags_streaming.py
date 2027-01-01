@@ -363,7 +363,9 @@ def test_sem_simbolo_nem_explicito_extra_e_comment_por_slots(tmp_path, monkeypat
     assert cli.main(["tags", str(raiz), "--offline"]) == 0
     saida = capsys.readouterr().out
     assert "[01/01] Artista - Faixa" in saida
-    assert "🅴" not in saida and "✓" not in saida and "[+]" not in saida
+    # Sem símbolo extra no cabeçalho; 🅴 só no diff de TITLE/TITLESORT.
+    assert "Artista - Faixa 🅴" not in saida and "✓" not in saida and "[+]" not in saida
+    assert "+ Faixa 🅴" in saida
 
     diffs = diffs_comentario_slots(
         "Fonte: Deezer\nCapa embutida: Deezer\nnota do usuario",

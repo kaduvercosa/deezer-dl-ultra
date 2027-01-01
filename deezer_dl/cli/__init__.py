@@ -2849,17 +2849,14 @@ def _nome_musica_artista(caminho: str, *, marcar_explicito: bool = True) -> str:
     """
     try:
         from deezer_dl.biblioteca.local import _primeira, _tags
+        from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador, tem_marcador
 
         tags_arquivo = _tags(caminho)
         artista = _primeira(tags_arquivo, "artist", "albumartist")
-        titulo = _primeira(tags_arquivo, "title")
-        explicito = _primeira(tags_arquivo, "explicit").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "sim",
-            "explicit",
-        )
+        titulo_bruto = _primeira(tags_arquivo, "title")
+        titulo = limpar_marcador(titulo_bruto)
+        # Advisory nativo (rtng incluso) ou marcador no TITLE: um só 🅴.
+        explicito = bool(advisory_de_tags(tags_arquivo)) or tem_marcador(titulo_bruto)
     except Exception:
         artista = titulo = ""
         explicito = False
@@ -11156,9 +11153,33 @@ def _tags_catalogo_retroativas(
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
             continue
-        if not mudancas:
-            if ao_processar is not None and not dry_run and not incompleto:
-                ao_processar(caminho)  # type: ignore[operator]
+        # Online reconcilia e renomeia só o marcador do nome
+        # ([E]/sem -> 🅴 se explícita; limpa perde o marcador), com
+        # proteções: destino existente nunca é sobrescrito, sidecars
+        # acompanham e desconhecido não mexe nem rebaixa.
+        from deezer_dl.nucleo.explicito import renomear_so_marcador as _renomear_marcador
+
+        caminho_original = caminho
+        diff_renomeio = ""
+        explicita_efetiva = faixa.explicita
+        if explicita_efetiva is None:
+            explicita_efetiva = _escrita.explicita_do_arquivo(caminho)
+        caminho_novo, erro_renomeio = _renomear_marcador(caminho, explicita_efetiva, dry_run=dry_run)
+        if erro_renomeio:
+            erros.append(f"{os.path.basename(caminho)}: {erro_renomeio}")
+            if ao_falhar is not None and not dry_run:
+                ao_falhar(caminho)  # type: ignore[operator]
+        if caminho_novo != caminho:
+            # Renomeio feito mesmo com aviso (ex.: playlist não
+            # sincronizada): diff e mapa acompanham o nome novo.
+            diff_renomeio = f"ARQUIVO: {os.path.basename(caminho)} -> {os.path.basename(caminho_novo)}"
+            caminho = caminho_novo
+            estado.setdefault("renomeados", {})[caminho_original] = caminho
+        if not mudancas and not diff_renomeio:
+            # Renomeio bloqueado deixa pendente p/ retomada: o
+            # ao_falhar já marcou, concluir aqui apagaria a marca.
+            if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
+                ao_processar(caminho_original)  # type: ignore[operator]
             continue
         alterados += 1
         por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
@@ -11210,9 +11231,11 @@ def _tags_catalogo_retroativas(
                 )
             else:
                 diffs.append(f"{chave}: {antigo} -> {novo}")
+        if diff_renomeio:
+            diffs.append(diff_renomeio)
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
-        if ao_processar is not None and not dry_run and not incompleto:
-            ao_processar(caminho)  # type: ignore[operator]
+        if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
+            ao_processar(caminho_original)  # type: ignore[operator]
     if estado.get("pipeline"):
         # Pipeline por arquivo: quem coordena agrega falhas e
         # incompletos do lote inteiro uma vez só, igual ao lote.
@@ -12843,12 +12866,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             try:
                 dados_um = inspecionar(caminho)
                 tags_um = _tags(caminho)
-                dados_um["explicita"] = _primeira(tags_um, "explicit").lower() in (
-                    "1",
-                    "true",
-                    "yes",
-                    "sim",
-                )
+                from deezer_dl.nucleo.explicito import advisory_de_tags as _advisory_um
+
+                dados_um["explicita"] = bool(_advisory_um(tags_um))
                 dados_um["deezer_id"] = _primeira(tags_um, "deezer_id")
                 dados_um["isrc"] = _primeira(tags_um, "isrc")
                 dados_um["problemas"] = auditar_arquivo(caminho, dados_um)
@@ -13122,8 +13142,13 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                 )
                 continue
-            nome = " - ".join(x for x in (str(dados["artista"]), str(dados["titulo"])) if x)
-            if dados.get("explicita"):
+            from deezer_dl.nucleo.explicito import limpar_marcador as _limpar_marcador_inspect
+            from deezer_dl.nucleo.explicito import tem_marcador as _tem_marcador_inspect
+
+            nome = " - ".join(
+                x for x in (str(dados["artista"]), _limpar_marcador_inspect(str(dados["titulo"]))) if x
+            )
+            if dados.get("explicita") or _tem_marcador_inspect(str(dados["titulo"])):
                 nome += " [E]"
             detalhe = dados.get("detalhe") if isinstance(dados.get("detalhe"), dict) else {}
             letras_det = detalhe.get("letras") if isinstance(detalhe, dict) else None
@@ -13510,10 +13535,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # ReplayGain segue separado. O sufixo de versão invalida o
         # checkpoint anterior ao TITLESORT/ALBUMSORT exato: sem ele
         # o --incremental pulava arquivo já feito e o código de
-        # ordenação errado nunca era corrigido.
+        # ordenação errado nunca era corrigido. A versão atual
+        # invalida também o anterior ao marcador 🅴 único/advisory:
+        # faixa explícita já feita sem 🅴 no título precisa voltar.
         modo_tags = ":".join(
             [
-                "tags-sort-exato",
+                "tags-explicito-unico",
                 "multi" if multi else "single",
                 "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
@@ -13956,6 +13983,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             rg_detalhes: list[str] = []
             rels_retag: set[str] = set()
             capas_catalogo = 0
+            caminho_original_pipeline = caminho
             nome_viva = _nome_musica_artista(caminho, marcar_explicito=False)
 
             def etapa(nome_etapa: str, provedor: str, teto: float) -> None:
@@ -14011,6 +14039,10 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                     for grupo_cat, total_cat in grupos_cat.items():
                         por_grupo_local[grupo_cat] = max(por_grupo_local.get(grupo_cat, 0), total_cat)
+                    # Rename só-marcador do catálogo: etapas seguintes
+                    # (MusicBrainz/capas/ReplayGain) seguem o nome novo;
+                    # a pertinência aos conjuntos é pelo nome original.
+                    caminho = estado_catalogo.get("renomeados", {}).get(caminho, caminho)
                     if (
                         not _parar_trabalho()
                         and caminho in falhos_catalogo
@@ -14044,7 +14076,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     for diff_rel in diffs_rel
                     if diff_rel.startswith("COVER:")
                 )
-                if not _parar_trabalho() and quer_mb and caminho in conjunto_mb:
+                if not _parar_trabalho() and quer_mb and caminho_original_pipeline in conjunto_mb:
                     etapa("Tags", "MusicBrainz", 0.0)
                     from deezer_dl.biblioteca.local import _tags as _tags_mb
                     from deezer_dl.downloads.downloader import ids_musicbrainz
@@ -14109,7 +14141,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 if (
                     not _parar_trabalho()
                     and quer_capas
-                    and caminho in conjunto_capas
+                    and caminho_original_pipeline in conjunto_capas
                     and not capas_bloqueadas
                 ):
                     etapa("Capa", "Apple", 30.0)
@@ -14130,7 +14162,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                     capas_local += capas_retro
                     erros_local.extend(erros_capas)
-                if not _parar_trabalho() and calcular_rg and caminho in conjunto_rg:
+                if not _parar_trabalho() and calcular_rg and caminho_original_pipeline in conjunto_rg:
                     etapa("Tags", "ReplayGain", 0.0)
                     from deezer_dl.tags import replaygain as _rg
 
@@ -14401,7 +14433,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     progresso_fim.terminar()
         undo_gravados = 0
         if not dry and snapshot_tags:
-            undo_gravados = _fechar_undo_tags(apenas=tocados_tags)
+            undo_gravados = _fechar_undo_tags(
+                apenas=tocados_tags, renomeados=estado_catalogo.get("renomeados") or {}
+            )
         tocados_retag = set(arquivos_tags) | set(arquivos_catalogo) | set(arquivos_mb)
         relatorio = {
             "pasta": pasta,

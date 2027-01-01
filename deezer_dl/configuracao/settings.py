@@ -130,7 +130,7 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig(
         "multiple_disc_track_format",
         "texto",
-        "{disc_number}.{track_number} - {track_title_base}",
+        "{disc_number}.{track_number} - {track_title_base} {explicit}",
         descricao="formato da faixa em vários discos",
     ),
     # Legada morta: credencial mora em credentials.json (0600), sem
@@ -468,7 +468,7 @@ class Settings:
     folder_format: str = DEFAULT_FOLDER_FORMAT
     track_format: str = DEFAULT_TRACK_FORMAT
     playlist_folder: str = DEFAULT_PLAYLIST_FOLDER_FORMAT
-    multiple_disc_track_format: str = "{disc_number}.{track_number} - {track_title_base}"
+    multiple_disc_track_format: str = "{disc_number}.{track_number} - {track_title_base} {explicit}"
     max_workers: int = 3
     check_storage: bool = True
     multi_value_tags: bool = False

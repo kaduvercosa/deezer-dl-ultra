@@ -418,7 +418,7 @@ def test_tags_faltantes_completam_sem_trocar_valor_presente(tmp_path, monkeypatc
     from deezer_dl.biblioteca.local import _tags
 
     tags = _tags(caminho)
-    assert tags["title"] == ["Título editado"]
+    assert tags["title"] == ["Título editado 🅴"]  # editado fica, marcador reconcilia
     assert tags["genre"] == ["Pop"]
     assert tags["date"] == ["2026-01-02"]
 
@@ -570,6 +570,8 @@ def test_tags_force_completa_capa_comment_e_offline_deduplica(tmp_path, monkeypa
     assert cli.main(["tags", str(raiz), "--force"]) == 0
     saida = capsys.readouterr().out
     assert "COVER" in saida or "Capas" in saida
+    # Explícita: tags online renomeia só o marcador.
+    caminho = str(raiz / "03. Música 🅴.mp3")
     assert capa_embutida_bytes(caminho) == CAPA_APPLE
     comentario = escrita.ler_comentario(caminho)
     assert comentario.count("Nota minha") == 1

@@ -70,7 +70,7 @@ def test_no_tag_omite_e_remove_existente_sem_apagar_o_resto(tmp_path):
     tags = _tags_mp3(caminho)
     assert "genre" not in tags and "isrc" not in tags
     assert "replaygain_track_gain" not in tags
-    assert tags["title"] == ["Um"] and tags["explicit"] == ["1"]
+    assert tags["title"] == ["Um 🅴"] and tags["explicit"] == ["1"]
     from mutagen.id3 import ID3
 
     assert str(ID3(caminho).get("TRCK")) == "1"  # total saiu, número ficou

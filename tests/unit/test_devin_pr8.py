@@ -240,7 +240,7 @@ def test_devin_tags_interrompido_mantem_checkpoint_dos_concluidos(tmp_path, monk
     progresso = Progresso.abrir(
         str(tmp_path / "cfg"),
         str(raiz),
-        "tags-sort-exato:single:por-disco:sem-omitir:capa:apple,deezer:embed:sem-mb",
+        "tags-explicito-unico:single:por-disco:sem-omitir:capa:apple,deezer:embed:sem-mb",
     )
     assert progresso.interrompido
     progresso.ligar_pulo()
