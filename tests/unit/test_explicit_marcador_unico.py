@@ -695,10 +695,41 @@ def test_devin99_reversao_nao_sobrescreve_origem_recriada(tmp_path, monkeypatch)
 def test_devin99_m3u_cp932_outras_entradas_intactas(tmp_path):
     caminho = tmp_path / "Faixa.mp3"
     caminho.write_bytes(b"x")
+    (tmp_path / "ブルー.mp3").write_bytes(b"y")
     original = "Faixa.mp3\nブルー.mp3\n".encode("cp932")
     (tmp_path / "playlist.m3u").write_bytes(original)
     novo, erro = renomear_so_marcador(str(caminho), True)
     assert not erro and novo.endswith("Faixa 🅴.mp3")
-    bruto = (tmp_path / "playlist.m3u").read_bytes()
-    # Linha alterada em UTF-8; a entrada CP932 fica byte a byte.
-    assert bruto == "Faixa 🅴.mp3\n".encode() + "ブルー.mp3\n".encode("cp932")
+    # CP932 identificada pelas entradas em disco: arquivo inteiro
+    # transcodifica p/ UTF-8, sem mojibake nem híbrido.
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Faixa 🅴.mp3\nブルー.mp3\n"
+
+
+def test_devin99_m3u_cp1252_transcodifica_inteira(tmp_path):
+    caminho = tmp_path / "Faixa.mp3"
+    caminho.write_bytes(b"x")
+    (tmp_path / "Canção.mp3").write_bytes(b"y")
+    (tmp_path / "playlist.m3u").write_bytes("Faixa.mp3\nCanção.mp3\n".encode("cp1252"))
+    _novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro
+    # Um leitor só resolve as duas: arquivo inteiro em UTF-8.
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Faixa 🅴.mp3\nCanção.mp3\n"
+
+
+def test_devin99_m3u_utf8_nao_confunde_candidato_cp1252(tmp_path):
+    caminho = tmp_path / "CafÃ©.mp3"
+    caminho.write_bytes(b"x")
+    (tmp_path / "Café.mp3").write_bytes(b"y")
+    (tmp_path / "playlist.m3u").write_text("Café.mp3\nCafÃ©.mp3\n", encoding="utf-8")
+    _novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Café.mp3\nCafÃ© 🅴.mp3\n"
+
+
+def test_devin99_m3u_quebras_cr(tmp_path):
+    caminho = tmp_path / "Faixa.mp3"
+    caminho.write_bytes(b"x")
+    (tmp_path / "playlist.m3u").write_bytes(b"#EXTM3U\rFaixa.mp3\rOutra.mp3\r")
+    _novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro
+    assert (tmp_path / "playlist.m3u").read_bytes() == "#EXTM3U\rFaixa 🅴.mp3\rOutra.mp3\r".encode()

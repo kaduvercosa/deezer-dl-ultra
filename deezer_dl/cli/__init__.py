@@ -11169,7 +11169,9 @@ def _tags_catalogo_retroativas(
             erros.append(f"{os.path.basename(caminho)}: {erro_renomeio}")
             if ao_falhar is not None and not dry_run:
                 ao_falhar(caminho)  # type: ignore[operator]
-        elif caminho_novo != caminho:
+        if caminho_novo != caminho:
+            # Renomeio feito mesmo com aviso (ex.: playlist não
+            # sincronizada): diff e mapa acompanham o nome novo.
             diff_renomeio = f"ARQUIVO: {os.path.basename(caminho)} -> {os.path.basename(caminho_novo)}"
             caminho = caminho_novo
             estado.setdefault("renomeados", {})[caminho_original] = caminho

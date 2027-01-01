@@ -184,6 +184,15 @@ def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tu
     base = limpar_marcador(nome)
     novo_nome = f"{base} {MARCADOR}" if explicita else base
     if novo_nome == nome:
+        if not dry_run:
+            # Retomada: nome já certo, mas a playlist pode ter ficado
+            # para trás numa tentativa anterior; sincroniza variantes.
+            avisos = []
+            for variante in variantes_nome(nome):
+                if variante != nome:
+                    avisos.extend(atualizar_m3u_colecao(os.path.join(pasta, variante + extensao), caminho))
+            if avisos:
+                return caminho, "; ".join(avisos)
         return caminho, ""
     destino = os.path.join(pasta, novo_nome + extensao)
     # Colisão: qualquer entrada da pasta com a mesma chave dobrada
@@ -260,14 +269,14 @@ def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tu
         if isinstance(exc, FileExistsError):
             return caminho, f"renomear marcador: destino já existe: {exc.filename or destino}"
         return caminho, f"renomear marcador: {exc}"
-    atualizar_m3u_colecao(caminho, destino)
-    return destino, ""
+    avisos = atualizar_m3u_colecao(caminho, destino)
+    return destino, "; ".join(avisos)
 
 
 _TRAVA_M3U = threading.Lock()
 
 
-def atualizar_m3u_colecao(antigo: str, novo: str) -> None:
+def atualizar_m3u_colecao(antigo: str, novo: str) -> list[str]:
     """Atualiza a entrada do arquivo nos ``playlist.m3u`` da coleção.
 
     A playlist pode morar na pasta da faixa ou num ancestral
@@ -275,64 +284,96 @@ def atualizar_m3u_colecao(antigo: str, novo: str) -> None:
     cada ancestral com ``playlist.m3u`` é conferido e só a linha que
     resolve exatamente p/ o caminho antigo (relativa àquele M3U) é
     trocada -- homônima de outra pasta não é tocada. Sobe no máximo
-    alguns níveis p/ não varrer a biblioteca inteira.
+    alguns níveis p/ não varrer a biblioteca inteira. Devolve avisos
+    de playlist que não deu p/ sincronizar com segurança.
     """
+    avisos: list[str] = []
     with _TRAVA_M3U:
         pasta = os.path.dirname(os.path.abspath(novo))
         for _nivel in range(5):
-            _atualizar_m3u_pasta(pasta, antigo, novo)
+            aviso = _atualizar_m3u_pasta(pasta, antigo, novo)
+            if aviso:
+                avisos.append(aviso)
             pai = os.path.dirname(pasta)
             if pai == pasta:
                 break
             pasta = pai
+    return avisos
 
 
-def _atualizar_m3u_pasta(pasta: str, antigo: str, novo: str) -> None:
+def _identificar_codificacao_m3u(bruto: bytes, pasta: str) -> tuple[str, str] | None:
+    """``(texto, codificação)`` de uma codificação única p/ o arquivo.
+
+    UTF-8 válido manda. Senão CP1252 x CP932 são desempatados pelas
+    entradas que existem em disco (playlist legada aponta p/ arquivos
+    reais); empate fica no CP1252 do organizador. Nenhuma decodifica
+    sem substituição -> ``None`` (não gravar híbrida nem mojibake).
+    """
+    corpo = bruto.removeprefix(b"\xef\xbb\xbf")
+    try:
+        return corpo.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        pass
+    candidatos: list[tuple[int, int, str, str]] = []
+    for prioridade, codificacao in enumerate(("cp1252", "cp932")):
+        try:
+            texto = corpo.decode(codificacao)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        pontos = 0
+        for linha in re.split(r"\r\n|\r|\n", texto):
+            entrada = linha.strip().replace("\\", "/")
+            if entrada and not entrada.startswith("#"):
+                if os.path.exists(os.path.join(pasta, entrada)):
+                    pontos += 1
+        candidatos.append((pontos, -prioridade, texto, codificacao))
+    if not candidatos:
+        return None
+    candidatos.sort(reverse=True)
+    _pontos, _prioridade, texto, codificacao = candidatos[0]
+    return texto, codificacao
+
+
+def _atualizar_m3u_pasta(pasta: str, antigo: str, novo: str) -> str:
     caminho_m3u = os.path.join(pasta, "playlist.m3u")
     try:
         with open(caminho_m3u, "rb") as fh:
             bruto = fh.read()
     except OSError:
-        return
+        return ""
     rel_antigo = os.path.relpath(os.path.abspath(antigo), pasta)
     rel_novo = os.path.relpath(os.path.abspath(novo), pasta)
     if rel_antigo.startswith(".." + os.sep):
-        return
-    # Substituição em bytes, só na linha alterada: playlist antiga
-    # pode ser CP1252/CP932 e decodificar o arquivo inteiro numa
-    # codificação presumida corromperia as outras entradas ao
-    # regravar. A linha nova sai em UTF-8 (🅴 não cabe em CP1252);
-    # as demais linhas ficam byte a byte como estavam.
-    candidatos: list[tuple[bytes, str]] = []
-    for codificacao in ("utf-8", "cp1252"):
-        try:
-            candidatos.append((rel_antigo.replace(os.sep, "/").encode(codificacao), codificacao))
-        except UnicodeEncodeError:
-            continue
-    linhas = bruto.split(b"\n")
+        return ""
+    identificado = _identificar_codificacao_m3u(bruto, pasta)
+    if identificado is None:
+        return f"playlist não sincronizada (codificação ilegível): {caminho_m3u}"
+    texto_m3u, codificacao = identificado
+    # Terminadores CR, LF e CRLF preservados por linha.
+    partes = re.split(r"(\r\n|\r|\n)", texto_m3u)
     mudou = False
-    for indice, linha in enumerate(linhas):
-        texto = linha.strip().removeprefix(b"\xef\xbb\xbf").replace(b"\\", b"/")
-        for candidato, codificacao in candidatos:
-            if texto != candidato:
-                continue
-            separador = "/" if b"/" in linha or b"\\" in linha else os.sep
-            nova_texto = rel_novo.replace(os.sep, separador)
-            try:
-                nova_linha = nova_texto.encode(codificacao)
-            except UnicodeEncodeError:
-                nova_linha = nova_texto.encode("utf-8")
-            if linha.startswith(b"\xef\xbb\xbf"):
-                nova_linha = b"\xef\xbb\xbf" + nova_linha
-            if linha.endswith(b"\r"):
-                nova_linha += b"\r"
-            linhas[indice] = nova_linha
-            mudou = True
-            break
+    for indice in range(0, len(partes), 2):
+        linha = partes[indice]
+        if linha.strip().replace("\\", "/") != rel_antigo.replace(os.sep, "/"):
+            continue
+        separador = "/" if "/" in linha or "\\" in linha else os.sep
+        partes[indice] = rel_novo.replace(os.sep, separador)
+        mudou = True
     if not mudou:
-        return
+        return ""
+    novo_texto = "".join(partes)
+    try:
+        # Codificação original quando comporta o nome novo; senão o
+        # arquivo inteiro transcodifica p/ UTF-8 (nunca híbrido).
+        novo_bruto = novo_texto.encode(codificacao)
+    except UnicodeEncodeError:
+        novo_bruto = novo_texto.encode("utf-8")
+        codificacao = "utf-8"
+    if bruto.startswith(b"\xef\xbb\xbf") and codificacao == "utf-8":
+        novo_bruto = b"\xef\xbb\xbf" + novo_bruto
     try:
         with open(caminho_m3u, "wb") as fh:
-            fh.write(b"\n".join(linhas))
-    except OSError:
-        pass
+            fh.write(novo_bruto)
+    except OSError as exc:
+        return f"playlist não sincronizada ({exc}): {caminho_m3u}"
+    return ""

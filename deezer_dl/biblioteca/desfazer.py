@@ -811,9 +811,9 @@ def ler_lote(diario: str, raiz: str) -> list[str]:
     ]
 
 
-def _atualizar_m3u_undo(antigo: str, novo: str) -> None:
+def _atualizar_m3u_undo(antigo: str, novo: str) -> list[str]:
     """Linha do playlist.m3u (pasta ou ancestral) acompanha o nome."""
-    atualizar_m3u_colecao(antigo, novo)
+    return atualizar_m3u_colecao(antigo, novo)
 
 
 def desfazer(
@@ -1019,7 +1019,7 @@ def desfazer(
                 # Nome volta por último; sidecars já restaurados com
                 # o nome original, M3U acompanha a linha exata.
                 os.rename(caminho, original)
-                _atualizar_m3u_undo(caminho, original)
+                erros.extend(_atualizar_m3u_undo(caminho, original))
         except Exception as exc:
             restaurados.pop()
             erros.append(f"{caminho}: {exc}")
