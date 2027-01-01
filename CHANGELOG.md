@@ -21,7 +21,9 @@
   preservando alternativa, outro idioma e multivalor restante;
   sem force nada é reescrito à toa e entrega nova já nasce no
   layout (download/fila/retry/Atalho/`lyrics`/`tags`, FLAC/MP3
-  TXXX com USLT de tradução preservado/M4A freeform).
+  TXXX com USLT de tradução preservado/M4A freeform). Offset
+  próprio, alternativa e outro idioma nunca são apagados nem
+  misturados na migração (devin PR #100).
 
 - Explícito 🅴 único, igual ao qobuz (sem publicar): filename,
   TITLE e TITLESORT com exatamente um 🅴 em álbum, faixa, playlist
