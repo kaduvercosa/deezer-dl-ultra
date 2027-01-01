@@ -2,6 +2,20 @@
 
 ## Em desenvolvimento
 
+- Linha viva única de verdade (foto 2027-01-01, faixa 10/14 com
+  duas ``Aguardando: MusicBrainz`` de 5s e 7s e saltos de tela):
+  o escritor da demora reconhece o protocolo inteiro do vigia do
+  núcleo (primeira aparição, atualização e apagar), sem a
+  primeira virar permanente nem o apagar recursar despejando
+  linhas em branco. Etapa e demora dividem uma linha só,
+  atualizando no mesmo lugar; ao encerrar uma, a outra assume a
+  mesma linha, e a permanente nasce na linha da viva (``Capa
+  salva`` no lugar de ``Capa: Apple``, ``Concluído`` sem branco
+  interno depois de ``Baixando``), sem pular linha. Respiro (um
+  branco) só entre blocos/painel; sequencial com a viva colada
+  abaixo da barra. Múltiplos vigias seguem agregados numa
+  linha só (a mais antiga), a-Shell/iPad igual ao terminal.
+
 - Letra: idioma alvo padrão `pt-BR` quando ausente no config
   (nativa pede `Accept-Language: pt-BR`); explícito e vazio
   preservados. Hierarquia nova: PT humana > PT automática

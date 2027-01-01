@@ -97,6 +97,7 @@ from deezer_dl.nucleo.orquestracao import (
 from deezer_dl.ui.apresentacao import (
     Apresentacao,
     apresentacao,
+    definir_antes_permanente,
     definir_quiet,
     destino_curto,
     destino_relativo,
@@ -191,8 +192,19 @@ _TRAVA_TERMINAL = threading.RLock()
 _DONO_STDERR: dict[str, Any] = {"nome": "", "barra": None}
 _LINHA_ETAPAS_ATUAL: Any = None
 # Linhas físicas do bloco transitório fora da barra (etapa/demora):
-# a substituição sobe e apaga cada uma, nunca deixa resto.
+# a substituição sobe e apaga cada uma, nunca deixa resto. O bloco
+# é UM só p/ etapa e demora e a viva ocupa uma linha comum do
+# bloco corrente: atualizar troca o texto no mesmo lugar e a
+# permanente que a substitui (``Capa salva``, ``Concluído``)
+# nasce na mesma linha, sem ``\n`` extra. Respiro (um branco) é
+# só entre blocos/painel: bloco fechado marca
+# ``_SEPARADOR_PENDENTE`` e a próxima viva/permanente emite esse
+# branco uma vez; dentro de Baixando/Concluído não há branco.
+# ``_TRANSITORIA_SEPARADA`` lembra que já há um branco acima da
+# viva (ou da linha que ela deixou), p/ ninguém somar outro.
 _TRANSITORIA_LINHAS = 0
+_SEPARADOR_PENDENTE = False
+_TRANSITORIA_SEPARADA = False
 _QUADROS_SPINNER = "|/-\\"
 
 
@@ -215,10 +227,21 @@ def _dono_stderr() -> str:
 
 
 def _tick_vigia_demora() -> None:
-    """Devolve a linha ao vigia: redesenha já se há espera devida."""
-    try:
-        from ultra_core.demora import vigia_padrao
+    """Devolve o bloco ao vigia: redesenha já se há espera devida.
 
+    Com o bloco de outra dona (etapa/barra) ou sem bloco, o
+    relógio do núcleo zera antes: o tick que foi bloqueado pela
+    etapa contava como desenho e o throttle de ~1s deixava a
+    tela só com o branco na entrega etapa -> demora. O apagar
+    do núcleo aqui é ignorado pelo escritor (dono não é a
+    demora); quem desenha é o tick seguinte, no mesmo bloco.
+    Com a demora já dona, o throttle normal evita spam.
+    """
+    try:
+        from ultra_core.demora import limpar_linha_viva, vigia_padrao
+
+        if _dono_stderr() != "demora":
+            limpar_linha_viva()
         vigia_padrao().tick()
     except Exception:
         pass
@@ -229,14 +252,30 @@ def _definir_linha_etapas_atual(linha: Any) -> None:
     _LINHA_ETAPAS_ATUAL = linha
 
 
-def _repor_linha_viva() -> None:
+def _repor_linha_viva() -> bool:
     """Permanente saiu: a viva da etapa em curso volta embaixo."""
     linha = _LINHA_ETAPAS_ATUAL
-    if linha is not None:
-        try:
-            linha.repor()
-        except Exception:
-            pass
+    if linha is None:
+        return False
+    try:
+        linha.repor()
+    except Exception:
+        return False
+    return bool(getattr(linha, "_visivel", False)) or _dono_stderr() == "etapa"
+
+
+def _repor_viva_ou_demora() -> None:
+    """Após permanente: etapa devida manda; sem ela, a demora volta.
+
+    Sem isto a espera do vigia (MusicBrainz etc.) só voltava no
+    tick seguinte do núcleo -- ou nem voltava na tela se o tick
+    era o da etapa que acabou de encerrar. Um bloco só: se a
+    etapa desenhou, o dono é ela e a demora não disputa.
+    """
+    if _repor_linha_viva():
+        return
+    if _dono_stderr() not in ("barra", "etapa"):
+        _tick_vigia_demora()
 
 
 def _spinner(agora: float) -> str:
@@ -264,7 +303,7 @@ def _linha(texto: Any, *, recuo: int = 0) -> None:
             if barra is not None:
                 barra.retomar()
             else:
-                _repor_linha_viva()
+                _repor_viva_ou_demora()
 
 
 def _combinar_codigos(*codigos: int) -> int:
@@ -296,7 +335,7 @@ def _aviso(texto: Any, *, erro: bool = False) -> None:
             if barra is not None:
                 barra.retomar()
             else:
-                _repor_linha_viva()
+                _repor_viva_ou_demora()
 
 
 _RE_ANSI_CLI = re.compile(r"\x1b\[[0-9;]*m")
@@ -737,15 +776,16 @@ def _quebrar_viva(texto: str, largura: int) -> list[str]:
     return linhas or [bruto]
 
 
-def _apagar_bloco_transitorio(*, avancar: bool = False) -> bool:
-    """Apaga TODAS as linhas físicas do bloco transitório.
+def _apagar_bloco_transitorio() -> bool:
+    """Apaga TODAS as linhas físicas da viva, sem avançar.
 
-    O cursor fica no fim da última linha escrita: apaga ela,
-    sobe apagando cada continuação e termina na primeira, pronta
-    p/ a permanente ou o próximo bloco. `avancar` deixa uma linha
-    vazia depois da viva que terminou. Sem bloco, nada escreve.
+    O cursor termina na primeira linha da viva: a permanente
+    que vem em seguida nasce nessa mesma linha (``Capa salva``
+    no lugar de ``Capa: Apple``, ``Concluído`` no lugar da
+    etapa), sem pular linha nem somar branco dentro do bloco.
+    Sem bloco, nada escreve.
     """
-    global _TRANSITORIA_LINHAS, _bloco_emitido, _ultimo_branco_final
+    global _TRANSITORIA_LINHAS
     with _TRAVA_TERMINAL:
         quantidade, _TRANSITORIA_LINHAS = _TRANSITORIA_LINHAS, 0
         if quantidade <= 0:
@@ -754,58 +794,100 @@ def _apagar_bloco_transitorio(*, avancar: bool = False) -> bool:
             partes = ["\r\033[K"]
             for _ in range(quantidade - 1):
                 partes.append("\033[A\r\033[K")
-            if avancar:
-                partes.append("\n")
             sys.stderr.write("".join(partes))
             sys.stderr.flush()
-            if avancar:
-                _bloco_emitido = True
-                _ultimo_branco_final = True
         except Exception:
             pass
         return True
 
 
-def _escrever_bloco_transitorio(texto: str) -> None:
-    """Substitui o bloco transitório pelo texto quebrado, flush."""
-    global _TRANSITORIA_LINHAS
-    respiro = texto.startswith("\n")  # linha em branco antes da viva
-    linhas = _quebrar_viva(texto.removeprefix("\n"), _largura_terminal())
-    if respiro and linhas:
-        linhas.insert(0, "")
+def _marcar_separador() -> None:
+    """Bloco fechado: próximo bloco/viva ganha um branco antes."""
+    global _SEPARADOR_PENDENTE, _TRANSITORIA_SEPARADA, _bloco_emitido
     with _TRAVA_TERMINAL:
-        apagou = _apagar_bloco_transitorio()
-        if not linhas:
-            return
+        _SEPARADOR_PENDENTE = True
+        _TRANSITORIA_SEPARADA = False
+        _bloco_emitido = True
+
+
+def _escrever_bloco_transitorio(texto: str) -> None:
+    """Substitui a viva única no mesmo lugar, sem branco próprio.
+
+    Etapa e demora escrevem aqui: quem chega depois sobrescreve
+    a viva inteira, nunca soma uma segunda embaixo. O branco
+    antes dela só existe quando o bloco anterior fechou
+    (``_SEPARADOR_PENDENTE``: painel/bloco concluído) e é emitido
+    uma vez, antes da primeira viva; dentro de Baixando/
+    Concluído a viva cola na linha anterior do bloco.
+    """
+    global _TRANSITORIA_LINHAS, _SEPARADOR_PENDENTE, _TRANSITORIA_SEPARADA
+    linhas = _quebrar_viva(str(texto or "").lstrip("\n"), _largura_terminal())
+    if not linhas:
+        return
+    with _TRAVA_TERMINAL:
+        substituindo = _apagar_bloco_transitorio()
+        separador = ""
+        if not substituindo and _SEPARADOR_PENDENTE:
+            separador = "\n"  # respiro entre blocos, uma vez só
+            _TRANSITORIA_SEPARADA = True
+        _SEPARADOR_PENDENTE = False
         try:
-            # Apagar já deixou a 1ª linha limpa no col. 0; sem
-            # bloco anterior, o prefixo limpa a linha corrente.
-            prefixo = "" if apagou else "\r\033[K"
-            sys.stderr.write(prefixo + "\r\n".join(linhas))
+            prefixo = "" if substituindo else "\r\033[K"
+            sys.stderr.write(separador + prefixo + "\r\n".join(linhas))
             sys.stderr.flush()
             _TRANSITORIA_LINHAS = len(linhas)
         except Exception:
             _TRANSITORIA_LINHAS = 0
 
 
-def _limpar_linha_transitoria() -> None:
-    """Apaga a viva (todas as linhas) antes de linha permanente.
+def _sumir_bloco_transitorio() -> bool:
+    """Viva terminou sem permanente: some sem pular linha.
 
-    Sem isto o print permanente cola no fim da transitória e as
-    duas viram uma linha física só. Ela volta embaixo da
-    permanente se a etapa continua (``_repor_linha_viva``). Com a
-    barra dona do stderr, não apaga a barra: quem imprime
-    permanente suspende/retoma a barra (_linha/_aviso).
+    O cursor fica na linha dela: a próxima viva volta no mesmo
+    lugar e a próxima permanente nasce nessa linha. Se já havia
+    respiro acima (``_TRANSITORIA_SEPARADA``), ele continua sendo
+    o único branco entre os blocos.
     """
+    with _TRAVA_TERMINAL:
+        return _apagar_bloco_transitorio()
+
+
+def _limpar_linha_transitoria() -> bool:
+    """Apaga a viva antes de permanente, na mesma linha dela.
+
+    Devolve se já há um branco antes da permanente (respiro
+    emitido agora ou acima da viva que sumiu): quem imprime
+    painel/bloco com lead próprio não soma outro. Sem viva e
+    com separador pendente, emite o respiro entre blocos aqui.
+    Dentro do bloco (Baixando -> Concluído) não há branco.
+    Com a barra dona, não apaga a barra: quem imprime
+    permanente suspende/retoma (_linha/_aviso/hook).
+    """
+    global _SEPARADOR_PENDENTE, _TRANSITORIA_SEPARADA
     if not _terminal_vivo() or _dono_stderr() == "barra":
-        return
+        return False
     with _TRAVA_TERMINAL:
         if _LINHA_ETAPAS_ATUAL is not None:
             _LINHA_ETAPAS_ATUAL.marcar_apagada()
+        _liberar_dono_stderr("demora")
+        branco_antes = _TRANSITORIA_SEPARADA
+        if _TRANSITORIA_LINHAS > 0:
+            _apagar_bloco_transitorio()
+        elif _SEPARADOR_PENDENTE:
+            try:
+                sys.stderr.write("\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
+            branco_antes = True
+        _SEPARADOR_PENDENTE = False
+        _TRANSITORIA_SEPARADA = False
         try:
-            # Núcleo publicado antigo pode não ter limpar_linha_viva:
-            # o apagar do bloco abaixo cobre; com o novo, ele
-            # também zera o relógio do redesenho.
+            # Zera o relógio/estado do vigia do núcleo p/ a espera
+            # redesenhar já embaixo da permanente. O escritor da
+            # demora reconhece o apagar do núcleo e ignora aqui
+            # (dono já liberado, bloco já apagado): sem recursão
+            # nem linhas em branco repetidas (foto 2027-01-01).
             from ultra_core import demora as _demora
 
             _limpar = getattr(_demora, "limpar_linha_viva", None)
@@ -813,11 +895,89 @@ def _limpar_linha_transitoria() -> None:
                 _limpar()
         except Exception:
             pass
-        _apagar_bloco_transitorio(avancar=True)
+        return branco_antes
+
+
+def _antes_linha_permanente(
+    com_respiro: bool, *, bloco: bool = False
+) -> tuple[Callable[[], None], bool] | None:
+    """Hook das superfícies ``emitir*``: viva vira permanente.
+
+    ``com_respiro`` = bloco que normalmente põe um branco antes
+    (retroativos/apresentação). Com viva na tela, a permanente
+    nasce na linha dela e o respiro é suprimido (o branco entre
+    blocos já está acima da viva, se havia); sem viva, o respiro
+    sai uma vez. Devolve ``(repor, respiro)``: ``repor`` roda
+    depois da permanente -- bloco fechado marca separador e a
+    viva volta embaixo com um branco; linha solta não separa e
+    a viva volta colada, dentro do bloco corrente.
+    """
+    global _SEPARADOR_PENDENTE, _TRANSITORIA_SEPARADA
+    if not _terminal_vivo():
+        return None
+    with _TRAVA_TERMINAL:
+        barra = _DONO_STDERR["barra"] if _DONO_STDERR["nome"] == "barra" else None
+        if barra is not None:
+            barra.suspender()
+
+            def _retomar_barra() -> None:
+                with _TRAVA_TERMINAL:
+                    if bloco:
+                        _marcar_separador()
+                    barra.retomar()
+
+            return _retomar_barra, False
+        tinha_viva = _TRANSITORIA_LINHAS > 0
+        separada = _TRANSITORIA_SEPARADA
+        pendente = _SEPARADOR_PENDENTE
+        if _LINHA_ETAPAS_ATUAL is not None:
+            _LINHA_ETAPAS_ATUAL.marcar_apagada()
+        _liberar_dono_stderr("demora")
+        if tinha_viva:
+            _apagar_bloco_transitorio()
+            respiro = False  # permanente na linha da viva
+        elif separada:
+            respiro = False  # branco entre blocos já está acima
+        elif com_respiro:
+            respiro = True  # bloco novo: um branco antes, uma vez
+        elif pendente:
+            try:
+                sys.stderr.write("\n")
+                sys.stderr.flush()
+            except Exception:
+                pass
+            respiro = False
+        else:
+            respiro = False
+        _SEPARADOR_PENDENTE = False
+        _TRANSITORIA_SEPARADA = False
+        try:
+            from ultra_core import demora as _demora
+
+            _limpar = getattr(_demora, "limpar_linha_viva", None)
+            if _limpar is not None:
+                _limpar()
+        except Exception:
+            pass
+
+        def _repor() -> None:
+            with _TRAVA_TERMINAL:
+                if bloco:
+                    _marcar_separador()
+                _repor_viva_ou_demora()
+
+        return _repor, respiro
+
+
+# As superfícies permanentes da UI (emitir/emitir_linha/
+# emitir_aviso e os blocos retroativos) passam por este hook:
+# nenhuma permanente nasce colada na viva nem a deixa órfã
+# virando linha repetida em cima do conteúdo seguinte.
+definir_antes_permanente(_antes_linha_permanente)
 
 
 def _escrever_linha_transitoria(texto: str) -> None:
-    """Bloco transitório único: sobrescreve tudo, flush, sem cortar."""
+    """Viva única: sobrescreve tudo no mesmo lugar, flush."""
     if not _terminal_vivo() or _dono_stderr() == "barra":
         return
     with _TRAVA_TERMINAL:
@@ -833,7 +993,8 @@ class _BarraSequencial:
     em pré-busca não ficam mudos), fechando sem deixar linha
     (``leave=False``) antes da árvore. A etapa (capa/letra/áudio,
     provedor, tempo, stall/retry) vai na linha viva logo abaixo
-    da barra -- não no postfix, que o tqdm cortava na tela de
+    da barra, dentro do bloco da faixa (respiro só entre blocos)
+    -- não no postfix, que o tqdm cortava na tela de
     40 colunas do iPhone (``Let`` no lugar de ``Letra
     Musixmatch 6s de 15s``). O paralelo não tem barra: a mesma
     viva agregada fica no fim, abaixo das prontas. Redesenho da
@@ -882,7 +1043,9 @@ class _BarraSequencial:
                 return  # viva de etapas assume; não tenta tqdm de novo
             try:
                 if self._barra is not None and self._indice != indice:
-                    self.fechar()
+                    # Troca de faixa: a barra nova nasce já; redesenhar
+                    # a demora aqui a deixaria órfã sob a barra nova.
+                    self.fechar(redesenhar=False)
                 if self._barra is None:
                     self._criar(indice)
                     barra = self._barra
@@ -972,7 +1135,7 @@ class _BarraSequencial:
                 return
             try:
                 if self._barra is not None and self._indice != indice:
-                    self.fechar()
+                    self.fechar(redesenhar=False)
                 if self._barra is None:
                     if prog.estado == "concluido":
                         return
@@ -1057,7 +1220,13 @@ class _BarraSequencial:
                     pass
             self._desenhar_viva()
 
-    def fechar(self) -> None:
+    def fechar(self, *, redesenhar: bool = True) -> None:
+        """Fecha a barra e devolve o bloco à etapa/demora.
+
+        ``redesenhar=False`` quando quem chama já vai imprimir a
+        permanente ou nascer outra barra: desenhar a viva só p/
+        apagar em seguida é o salto/flicker da foto.
+        """
         with _TRAVA_TERMINAL:
             barra, self._barra = self._barra, None
             self._indice = None
@@ -1074,9 +1243,12 @@ class _BarraSequencial:
             except Exception:
                 pass
             # Devolve o bloco à viva de etapas/vigia: etapa ainda
-            # ativa redesenha já abaixo, sem esperar o tick.
+            # ativa redesenha já no lugar da barra, sem esperar o
+            # tick; sem etapa devida, a demora assume a mesma
+            # linha única, dentro do bloco da faixa.
             _liberar_dono_stderr("barra")
-            _tick_vigia_demora()
+            if redesenhar:
+                _repor_viva_ou_demora()
 
 
 @dataclass
@@ -1134,8 +1306,8 @@ class _LinhaVivaEtapas:
     # reload do módulo nos testes de tags vazava entre classes).
     limiar_s: float | None = None
     ao_repor: Callable[[], None] | None = None
-    # Só a viva da capa, enquanto está colada no painel (antes da
-    # primeira largada), pula uma linha.
+    # Compatível: o respiro antes da viva da capa é o separador
+    # do painel (entre blocos), não um branco próprio da viva.
     respiro_capa: bool = False
     # Com a barra do tqdm o áudio não tem viva: barra parada já diz.
     ocultar_audio: bool = False
@@ -1349,8 +1521,9 @@ class _LinhaVivaEtapas:
             faixas_esperando = len({i.indice for i in devidos})
             if faixas_esperando > 1:
                 partes.append(f"{faixas_esperando} esperas")
-            salto = "\n" if self.respiro_capa and item.etapa == "Capa" else ""
-            return salto + " · ".join(partes)
+            # Respiro é entre blocos/painel, nunca dentro do
+            # texto da viva: ela ocupa uma linha comum do bloco.
+            return " · ".join(partes)
 
     def postfix(self, indice: int | None, *, agora: float | None = None) -> str:
         """Etapa curta da faixa (compatível; a tela usa ``texto``)."""
@@ -1366,7 +1539,14 @@ class _LinhaVivaEtapas:
             return f"{item.etapa} {trecho}"
 
     def desenhar(self, *, agora: float | None = None, indice_atual: int | None = None) -> None:
-        """Substitui o bloco transitório; sem etapa, ele some."""
+        """Substitui o bloco único; sem etapa, entrega p/ a demora.
+
+        Atualizar é no mesmo lugar: nada de a viva subir/descer
+        uma linha entre o primeiro desenho e os ticks seguintes.
+        Ao encerrar, a demora devida sobrescreve a mesma linha;
+        sem demora, ela some sem pular linha e a permanente
+        seguinte nasce ali.
+        """
         if self._encerrada or _dono_stderr() == "barra":
             return
         texto = self.texto(agora=agora, indice_atual=indice_atual)
@@ -1374,15 +1554,14 @@ class _LinhaVivaEtapas:
             if not texto:
                 if self._visivel:
                     self.marcar_apagada()
-                    _apagar_bloco_transitorio(avancar=True)
                     _tick_vigia_demora()
+                    if _dono_stderr() != "demora":
+                        _sumir_bloco_transitorio()
                 return
-            if texto == self._ultimo_texto and self._visivel:
+            if texto == self._ultimo_texto and self._visivel and _dono_stderr() == "etapa":
                 return
             _definir_dono_stderr("etapa")
             self._ultimo_texto = texto
-            if not self._visivel and not texto.startswith("\n"):
-                texto = "\n" + texto
             self._visivel = True
             _escrever_linha_transitoria(texto)
 
@@ -1400,13 +1579,30 @@ class _LinhaVivaEtapas:
             self._ultimo_texto = ""
             _liberar_dono_stderr("etapa")
 
+    def sumir(self) -> None:
+        """Some sem encerrar: permanente nasce na linha dela.
+
+        Diferente de ``apagar`` (fecho definitivo), a viva pode
+        voltar depois -- ``Capa salva`` substitui ``Capa: Apple``
+        e a etapa do áudio desenha de novo no bloco seguinte.
+        """
+        with _TRAVA_TERMINAL:
+            if self._visivel:
+                self.marcar_apagada()
+                _sumir_bloco_transitorio()
+
     def apagar(self) -> None:
-        """Fecho definitivo: some e nenhum tick tardio redesenha."""
+        """Fecho definitivo: some e nenhum tick tardio redesenha.
+
+        Some sem pular linha: a permanente seguinte (resumo/
+        capa) nasce na linha dela, com respiro só se o bloco
+        anterior já tinha fechado.
+        """
         with _TRAVA_TERMINAL:
             self._encerrada = True
             if self._visivel:
                 self.marcar_apagada()
-                _apagar_bloco_transitorio(avancar=True)
+                _sumir_bloco_transitorio()
 
 
 class _Parser(argparse.ArgumentParser):
@@ -3045,22 +3241,38 @@ _ultimo_branco_final = False
 _COMANDO_ATUAL: tuple[str, str] = ("", "")
 
 
-def _lead_bloco() -> bool:
-    """Lead do painel/resumo: um branco antes, salvo se já há um."""
-    return not _ultimo_branco_final
+def _lead_bloco(branco_antes: bool = False) -> bool:
+    """Lead do painel/resumo: um branco antes, salvo se já há um.
+
+    ``branco_antes`` vem de ``_limpar_linha_transitoria``: viva
+    separada do bloco anterior (ou separador já emitido) já é o
+    respiro -- o painel nasce na linha da viva, sem somar outro.
+    """
+    return not branco_antes and not _ultimo_branco_final
 
 
 def _marcar_bloco_emitido(terminal: Any = None) -> None:
-    """Bloco com lead próprio (painel/resumo): marca e lê o branco final."""
-    global _bloco_emitido, _ultimo_branco_final
+    """Painel/resumo fechou: próximo bloco/viva separado por um branco.
+
+    Se o núcleo já terminou em linha vazia, esse branco é o
+    respiro: a próxima viva nasce na linha corrente (separada),
+    sem emitir outro.
+    """
+    global _bloco_emitido, _ultimo_branco_final, _SEPARADOR_PENDENTE, _TRANSITORIA_SEPARADA
     _bloco_emitido = True
     _ultimo_branco_final = bool(getattr(terminal, "_ultima_linha_vazia", False))
+    if _ultimo_branco_final:
+        _SEPARADOR_PENDENTE = False
+        _TRANSITORIA_SEPARADA = True
+    else:
+        _marcar_separador()
 
 
 def _respiro() -> None:
+    """Um branco entre blocos, sem somar ao que a viva já separou."""
     global _bloco_emitido, _ultimo_branco_final
-    _limpar_linha_transitoria()
-    if _bloco_emitido and not _ultimo_branco_final and not quiet_ativo():
+    branco_antes = _limpar_linha_transitoria()
+    if not branco_antes and _bloco_emitido and not _ultimo_branco_final and not quiet_ativo():
         print(flush=True)
     _bloco_emitido = True
     _ultimo_branco_final = False
@@ -3073,6 +3285,8 @@ def _emitir_linhas(linhas: list[str]) -> None:
         with _TRAVA_TERMINAL:
             _respiro()
             print("\n".join(linhas), flush=True)
+            _marcar_separador()  # bloco fechado: viva volta separada
+            _repor_viva_ou_demora()
 
 
 def _nome_item_resumo(resultado: ResultadoItem) -> str:
@@ -3327,6 +3541,7 @@ def _emitir_fecho_faixa(
     dry_run: bool = False,
     avisos_ramo: list[tuple[str, str]] | None = None,
     indice: str = "",
+    separada: bool = False,
 ) -> None:
     """Fecha UMA faixa na árvore, na ordem de conclusão (qobuz).
 
@@ -3370,6 +3585,12 @@ def _emitir_fecho_faixa(
                 )
             return
         token_vista = terminal.begin_track_view(parallel=True)
+        if separada:
+            # Já há respiro acima (viva separada/separador emitido):
+            # o núcleo não prefixa outro branco no bloco atômico.
+            vista = terminal._vista.get()
+            if vista is not None:
+                vista.separada_do_anterior = True
         try:
             if resultado.erro:
                 terminal.anotar_ramo("Erro", resultado.erro)
@@ -3471,7 +3692,7 @@ def _resumo_lote(
     total_bytes = sum(r.tamanho_bytes for r in baixadas) or None
     terminal = ap.terminal
     with _TRAVA_TERMINAL:
-        _limpar_linha_transitoria()
+        branco_antes = _limpar_linha_transitoria()
         terminal.summary_downloads(
             kind,
             nome_resumo,
@@ -3489,7 +3710,7 @@ def _resumo_lote(
             itens=itens,
             max_itens=5,
             qualidade=qualidade,
-            lead=_lead_bloco(),
+            lead=_lead_bloco(branco_antes),
         )
         _marcar_bloco_emitido(terminal)
 
@@ -3620,7 +3841,7 @@ async def _executar_plano(
         # Retry não passa pelo painel de conteúdo: header próprio,
         # mesmo desenho (nome/faixas/qualidade/modo/destino).
         with _TRAVA_TERMINAL:
-            _limpar_linha_transitoria()
+            branco_antes = _limpar_linha_transitoria()
             ap.terminal.header(
                 "RETRY",
                 [
@@ -3630,7 +3851,7 @@ async def _executar_plano(
                     ("Modo", _rotulo_modo(settings, len(plano.faixas))),
                     ("Destino", destino_relativo(plano.pasta, settings.directory)),
                 ],
-                lead=_lead_bloco(),
+                lead=_lead_bloco(branco_antes),
             )
             _marcar_bloco_emitido(ap.terminal)
     # Capa por álbum em paralelo, sobreposta ao download (pipeline):
@@ -3764,7 +3985,14 @@ async def _executar_plano(
             linha_viva.desenhar(indice_atual=_indice_atual_seq())
 
     def _mostrar_viva() -> None:
-        """Viva no lugar certo: abaixo da barra ou bloco no fim."""
+        """Viva única no lugar certo: barra, etapa ou demora.
+
+        Etapa devida manda no bloco; sem etapa devida, a demora
+        devida (MusicBrainz/capa/letra de outra faixa) assume o
+        mesmo bloco -- nunca as duas, nunca nenhuma com espera
+        vencida. Com barra ativa, a etapa vai abaixo dela e a
+        demora não disputa.
+        """
         if not mostrar_linha_viva:
             return
         # Só suprime áudio enquanto a barra realmente está ativa.
@@ -3774,6 +4002,8 @@ async def _executar_plano(
             barra_sequencial.definir_etapa(linha_viva.texto(indice_atual=_indice_atual_seq()))
         else:
             _desenhar_linha_viva()
+            if not linha_viva._visivel and _dono_stderr() not in ("barra", "etapa"):
+                _tick_vigia_demora()
 
     linha_viva.ao_repor = _mostrar_viva
     linha_viva.ocultar_audio = usar_barra
@@ -3799,7 +4029,7 @@ async def _executar_plano(
         nova por ramo. Índice é o de exibição do plano.
         """
         with _TRAVA_TERMINAL:
-            barra_sequencial.fechar()
+            barra_sequencial.fechar(redesenhar=False)
             _limpar_linha_transitoria()
             terminal = ap.terminal
             estado = _estado_arvore(posicao)
@@ -3808,6 +4038,10 @@ async def _executar_plano(
             if estado["vista"] is None:
                 token_vista = terminal.begin_track_view(parallel=False)
                 estado["vista"] = terminal._vista.get()
+                # Baixando já abriu/separou o bloco da faixa: ramo
+                # cola nele, sem branco interno do núcleo.
+                if estado["vista"] is not None:
+                    estado["vista"].separada_do_anterior = True
             else:
                 token_vista = terminal._vista.set(estado["vista"])
             try:
@@ -3831,6 +4065,7 @@ async def _executar_plano(
             if kind in ("finish_ok", "finish_erro"):
                 estado["vista"] = None
                 estado["aberto"] = False
+                _marcar_separador()  # bloco da faixa fechou
             else:
                 estado["aberto"] = True
 
@@ -3910,7 +4145,7 @@ async def _executar_plano(
             return
         linha_viva.encerrar_etapa(resultado.posicao_lote, "Áudio")
         with _TRAVA_TERMINAL:
-            barra_sequencial.fechar()
+            barra_sequencial.fechar(redesenhar=False)
         if not humano or not arvore_ao_vivo:
             _mostrar_viva()
             return
@@ -3961,8 +4196,8 @@ async def _executar_plano(
             return
         titulo = _titulo_faixa(resultado.faixa)
         with _TRAVA_TERMINAL:
-            barra_sequencial.fechar()
-            _limpar_linha_transitoria()
+            barra_sequencial.fechar(redesenhar=False)
+            branco_antes = _limpar_linha_transitoria()
             if not arvore_ao_vivo or resultado.pulada or dry_run:
                 _emitir_fecho_faixa(
                     ap.terminal,
@@ -3977,8 +4212,10 @@ async def _executar_plano(
                         else []
                     ),
                     indice=indices_exibicao[posicao - 1] if 1 <= posicao <= total else "",
+                    separada=branco_antes,
                 )
-                _mostrar_viva()  # pronta acima, viva da próxima embaixo
+                _marcar_separador()
+                _mostrar_viva()  # pronta acima, viva da próxima separada
                 return
             if resultado.erro:
                 terminal = ap.terminal
@@ -3991,6 +4228,8 @@ async def _executar_plano(
                     terminal.reset_track_index(token)
                 if _estado_arvore(posicao)["aberto"]:
                     _ramo_seq(posicao, "finish_erro", titulo)
+                else:
+                    _marcar_separador()
                 _mostrar_viva()
                 return
             # Estado/Qualidade do fecho vêm da mesma fonte única de
@@ -4285,7 +4524,10 @@ async def _executar_plano(
             origem, booklet = preparar_album(settings, plano)
         if not humano or not (origem or booklet):
             return
-        linha_viva.apagar()
+        # Capa salva nasce na linha da viva Capa: Apple, sem pular
+        # linha -- e sem encerrar a viva das etapas seguintes.
+        linha_viva.encerrar_etapa(1, "Capa")
+        linha_viva.sumir()
         with _TRAVA_TERMINAL:
             _respiro()
             if origem:
@@ -4293,6 +4535,7 @@ async def _executar_plano(
             if booklet:
                 ap.terminal.step("Gerando Digital Booklet...")
                 ap.terminal.ok(f"└─ Concluído: {booklet} (Credits & Review)")
+            _marcar_separador()  # próximo Baixando/viva separado
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -4319,7 +4562,7 @@ async def _executar_plano(
         )
     except BaseException:
         _parar_relogio_viva()
-        barra_sequencial.fechar()
+        barra_sequencial.fechar(redesenhar=False)
         linha_viva.apagar()
         _LINHA_ETAPAS_ATUAL = None
         _limpar_linha_transitoria()
@@ -4327,7 +4570,7 @@ async def _executar_plano(
             atalho_mod.EMISSOR.liberar_plano(plano_atalho)
         raise
     _parar_relogio_viva()
-    barra_sequencial.fechar()
+    barra_sequencial.fechar(redesenhar=False)
     linha_viva.apagar()
     _LINHA_ETAPAS_ATUAL = None
     _limpar_linha_transitoria()
@@ -5073,7 +5316,7 @@ def _emitir_painel(
 
     _marco_debug("painel", f"tipo={ref.tipo} id={ref.id}")
     with _TRAVA_TERMINAL:
-        _limpar_linha_transitoria()
+        branco_antes = _limpar_linha_transitoria()
         ap.terminal.header(
             {
                 "album": "ÁLBUM",
@@ -5082,7 +5325,7 @@ def _emitir_painel(
                 "artist": "ARTISTA",
             }.get(ref.tipo, "DEEZER"),
             _pares_painel(settings, ref, pares, plano),
-            lead=_lead_bloco(),
+            lead=_lead_bloco(branco_antes),
         )
         _marcar_bloco_emitido(ap.terminal)
 
@@ -14027,7 +14270,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 grupos_emitidos.add(chave_grupo)
                 if mostrar_viva_tags:
                     linha_viva_tags.marcar_apagada()
-                    _apagar_bloco_transitorio()
+                    _sumir_bloco_transitorio()
                 _retro.emitir(
                     _retro.painel_album_tags(ap, grupo_bloco or rotulo_grupo),
                     sem_simbolo=True,
@@ -14064,7 +14307,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             # etapa continua, ela volta embaixo do bloco.
             if mostrar_viva_tags:
                 linha_viva_tags.marcar_apagada()
-                _apagar_bloco_transitorio()
+                _sumir_bloco_transitorio()
             _retro.emitir(
                 _retro.bloco_arquivo_tags(
                     ap,
@@ -16019,49 +16262,74 @@ def _configurar_demora_da_cli(argv: list[str]) -> None:
             accent_demora = ""
 
         def _escrever_demora(texto: str) -> None:
-            # Barra/etapa donas do bloco: transitória da demora não
-            # disputa (stall/etapa já estão na viva); permanente
-            # suspende e retoma a barra, ou substitui a viva e ela
-            # repõe embaixo se a etapa continua.
-            transitoria = texto.startswith("\r") and not texto.endswith("\n")
+            # Protocolo do vigia do núcleo, traduzido p/ o bloco
+            # único daqui (sempre no mesmo lugar, sem branco próprio):
+            #   1ª aparição: "\n\r\033[K<linha>" (branco + viva)
+            #   atualização: "\r\033[K<linha>" (mesmo lugar)
+            #   apagar:      "\r\033[K\n" (espera terminou)
+            #   permanente:  "[!] ...\n" (pipe/quiet)
+            # Reconhecer só a atualização (como antes) fazia a 1ª
+            # aparição virar permanente de 5s com a viva de 7s
+            # embaixo, e o apagar cair no caminho permanente,
+            # recursando no limpar e despejando dezenas de linhas
+            # em branco -- a tela "apagava" a cada viva (foto
+            # 2027-01-01, faixa 10/14, duas Aguardando MusicBrainz).
+            bruto = str(texto or "")
             with _TRAVA_TERMINAL:
                 dono = _DONO_STDERR["nome"]
-                if transitoria and dono in ("barra", "etapa"):
-                    return
-                barra = _DONO_STDERR["barra"] if dono == "barra" else None
-                if barra is not None and not transitoria:
-                    barra.suspender()
-                try:
-                    if transitoria:
-                        corpo = texto[4:] if texto.startswith("\r\033[K") else texto[1:]
-                        if not corpo.strip():
-                            # Núcleo mandou apagar: some o bloco todo.
-                            _apagar_bloco_transitorio()
-                            _liberar_dono_stderr("demora")
-                            return
-                        # Curta e com spinner: provedor/etapa,
-                        # motivo e tempo, sem repetir título nem
-                        # ``N esperas · mais antiga`` do núcleo;
-                        # quebra pela guia sem cortar nada (antes
-                        # truncava e o redesenho virava
-                        # "Aguardando" permanente repetido).
-                        curta = _encurtar_demora(corpo)
-                        curta = re.sub(r"\[\*\]", f"[{_spinner(time.monotonic())}]", curta, count=1)
-                        _definir_dono_stderr("demora")
-                        _escrever_bloco_transitorio(curta)
-                        return
-                    if texto.strip():
-                        _limpar_linha_transitoria()
+                if bruto in ("\r\033[K\n", "\r\033[K"):
+                    # Apagar só apaga o que é da demora: bloco de
+                    # etapa/barra continua, e bloco já apagado por
+                    # permanente (_limpar/hook) não apaga de novo.
+                    if dono == "demora":
+                        _sumir_bloco_transitorio()
                         _liberar_dono_stderr("demora")
-                        permanente = _encurtar_demora(texto.rstrip("\n"))
-                        linhas = _quebrar_viva(permanente, _largura_terminal())
-                        sys.stderr.write("\n".join(linhas) + "\n")
-                        sys.stderr.flush()
-                        if barra is None:
-                            _repor_linha_viva()
+                    return
+                corpo = bruto.removeprefix("\n")
+                transitoria = corpo.startswith("\r") and not corpo.endswith("\n")
+                if transitoria:
+                    # Barra/etapa donas do bloco: a demora não
+                    # disputa (stall/etapa já estão na viva única).
+                    if dono in ("barra", "etapa"):
+                        return
+                    corpo = corpo.removeprefix("\r\033[K").removeprefix("\r")
+                    if not corpo.strip():
+                        if dono == "demora":
+                            _sumir_bloco_transitorio()
+                            _liberar_dono_stderr("demora")
+                        return
+                    # Curta e com spinner: provedor/etapa, motivo
+                    # e tempo, sem repetir título nem o agregado
+                    # do núcleo; quebra pela guia sem cortar nada.
+                    # Múltiplos vigias já chegam agregados do
+                    # núcleo (mais antiga); aqui é um bloco só.
+                    curta = _encurtar_demora(corpo)
+                    curta = re.sub(r"\[\*\]", f"[{_spinner(time.monotonic())}]", curta, count=1)
+                    _definir_dono_stderr("demora")
+                    _escrever_bloco_transitorio(curta)
+                    return
+                if not bruto.strip():
+                    return
+                # Permanente (pipe/log/quiet): nasce na linha da
+                # viva, sem pular linha, e a reposição volta
+                # separada (bloco fechado); com barra, suspende.
+                barra = _DONO_STDERR["barra"] if dono == "barra" else None
+                repor = None
+                if barra is not None:
+                    barra.suspender()
+                else:
+                    preparo = _antes_linha_permanente(False, bloco=True)
+                    repor = preparo[0] if preparo is not None else None
+                try:
+                    permanente = _encurtar_demora(bruto.strip("\n\r"))
+                    linhas = _quebrar_viva(permanente, _largura_terminal())
+                    sys.stderr.write("\n".join(linhas) + "\n")
+                    sys.stderr.flush()
                 finally:
-                    if barra is not None and not transitoria:
+                    if barra is not None:
                         barra.retomar()
+                    elif repor is not None:
+                        repor()
 
         configurar_demora(
             # Pipe/log também passa pelo escritor do programa: a

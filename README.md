@@ -90,9 +90,13 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   curta não polui; a partir de 5 s -- ou já, com motivo conhecido
   (resolvendo stream/conectando/retry) -- só a linha viva transitória
   (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
-  ASCII, flush) atualizando: sequencial com a
-  barra em linha própria e a viva logo abaixo, paralelo com
-  viva agregada única no fim (pronta acima, viva embaixo);
+  ASCII, flush) atualizando no mesmo lugar e virando a linha
+  permanente ali mesmo (``Capa salva``/``Concluído``, sem pular
+  linha nem branco dentro de Baixando/Concluído; respiro só
+  entre blocos/painel): sequencial com a barra em linha própria
+  e a viva colada abaixo dela, paralelo com viva agregada única
+  no fim (pronta acima, viva embaixo; etapa e demora dividem a
+  mesma linha, nunca duas);
   `sem resposta` aos ~18s, timeout `trocando de provedor`, tela
   estreita descendo pela guia vertical sem cortar nada e sem
   repetir índice/título da largada (só etapa/provedor/tempo).

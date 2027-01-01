@@ -161,11 +161,14 @@ def test_viva_da_capa_colada_no_painel_pula_uma_linha(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_TRANSITORIA_LINHAS", 0)
     viva = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
     viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
+    cli._marcar_separador()  # painel fechou: respiro entre blocos
     viva.desenhar(agora=101.0)
-    assert "\r\n[" in capsys.readouterr().err  # linha vazia e depois a viva
-    assert cli._TRANSITORIA_LINHAS == 2  # apagar remove as duas
+    # Um branco depois do painel e a viva; Capa salva nasce nela.
+    assert capsys.readouterr().err.startswith("\n\r\033[K[-] Capa: Apple")
+    assert cli._TRANSITORIA_LINHAS == 1  # só a viva, sem branco próprio
+    assert cli._TRANSITORIA_SEPARADA is True
     viva.apagar()
-    assert capsys.readouterr().err.count("\033[K") == 2
+    assert capsys.readouterr().err.count("\033[K") == 1
 
     outra = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
     outra.registrar(1, "Um", "Letra", agora=100.0)

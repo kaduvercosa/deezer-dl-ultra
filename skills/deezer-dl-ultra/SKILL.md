@@ -215,7 +215,7 @@ catálogo` só com prova `filesize_flac`, ordem Qualidade pedida →
 Máx. → Modo → Destino, sem `Espaço livre`; faixa sem Modo/Destino
 mantendo Qualidade pedida -- divergência imposta), resumo item só
 título sem contadores extras e qualidade real agrupada,
-sequencial com barra tqdm desde a largada e ramos ao vivo na
+sequencial com barra tqdm desde a largada (viva colada abaixo da barra) e ramos ao vivo na
 árvore (`Procurando letras`/`Letras` dentro dela, um só
 `└─ Concluído`), paralelo com bloco atômico na ordem de conclusão
 (Arquivo métricas/Origem/Letras/Qualidade, sem ramo Capa nem
@@ -236,6 +236,23 @@ guia vertical sem cortar (79/60/48/40/37, CJK/combinantes,
 nunca última coluna, substituição apaga todas as físicas), sem
 repetir índice/título da largada/bloco (paralelo só `N esperas`).
 Atalho/JSON/quiet sem viva; compatível ultra-core 0.10.6.
+Viva transitória única etapa+demora (foto 2027-01-01):
+atualização no mesmo lugar com a mesma forma, entrega
+etapa<->demora sobrescrevendo a mesma linha e permanente
+nascendo na linha da viva, sem ``\n`` extra (``Capa salva`` no
+lugar de ``Capa: Apple``, ``Concluído`` colado em ``Baixando``);
+respiro (um branco) só entre blocos/painel -- bloco fechado
+marca separador pendente e a próxima viva/permanente emite esse
+branco uma vez. Hook ``antes_permanente`` nas superfícies
+``emitir*``/retroativas). O escritor da demora reconhece o
+protocolo inteiro do vigia do núcleo -- 1ª aparição
+``\n\r\033[K<linha>``, atualização ``\r\033[K<linha>`` e
+apagar ``\r\033[K\n`` -- sem a 1ª virar permanente (duas
+``Aguardando: MusicBrainz`` 5s/7s) nem o apagar recursar no
+limpar despejando brancos (salto de tela). Ao sumir sem
+permanente, a próxima viva volta no mesmo lugar e a permanente
+seguinte nasce ali. Testes de tela:
+``test_linha_viva_unica_demora.py``.
 
 - **Laço sem bloqueio** (2026-12-28): em `baixar_plano`, disco/
   tags fora do laço via `asyncio.to_thread` (reserva de destinos,

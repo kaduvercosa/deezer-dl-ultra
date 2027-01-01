@@ -306,7 +306,7 @@ def blocos_itens_simples(
 
 
 def emitir(*blocos: Any, sem_simbolo: bool = False) -> None:
-    from deezer_dl.ui.apresentacao import quiet_ativo
+    from deezer_dl.ui.apresentacao import antes_permanente, quiet_ativo
 
     if quiet_ativo():
         return
@@ -316,12 +316,20 @@ def emitir(*blocos: Any, sem_simbolo: bool = False) -> None:
             # ``tags`` aprovado: nenhum símbolo extra, nem na
             # conclusão do resumo (``[+]`` do núcleo sai inteiro).
             texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[[+\-!i]\](\x1b\[0m)? ", r"\1", texto)
-            print("\n" + texto, flush=True)
-            return
-        # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.
-        texto = re.sub(r"(?m)^(\s*(?:\x1b\[31m))\[!\]", r"\1✖", texto)
-        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[\+\]", r"\1✓", texto)
-        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[-\]", r"\1•", texto)
-        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[!\]", r"\1⚠", texto)
-        texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[i\]", r"\1•", texto)
-        print("\n" + texto, flush=True)
+        else:
+            # Resumo/conclusão sem [+]/[-]/[!]: símbolo explícito.
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[31m))\[!\]", r"\1✖", texto)
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[\+\]", r"\1✓", texto)
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[-\]", r"\1•", texto)
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[!\]", r"\1⚠", texto)
+            texto = re.sub(r"(?m)^(\s*(?:\x1b\[[0-9;]*m)*)\[i\]", r"\1•", texto)
+        # Bloco permanente nasce na linha da viva (etapa/demora),
+        # sem pular linha: o respiro entre blocos só sai se não
+        # havia viva ocupando esse lugar; a viva volta embaixo.
+        preparo = antes_permanente(True, bloco=True)
+        repor, respiro = preparo if preparo is not None else (None, True)
+        try:
+            print(("\n" if respiro else "") + texto, flush=True)
+        finally:
+            if repor is not None:
+                repor()

@@ -37,10 +37,13 @@ def test_linha_transitoria_unica_sobrescreve_sem_quebra(monkeypatch, capsys):
     for pct in (15, 20, 38, 51, 91):
         _escrever_linha_transitoria(f"[*] [03/20] Baixando: slide · 2,6 MiB/17,6 MiB · {pct}% · 646 KiB/s")
     saida = capsys.readouterr().err
-    assert "\n" not in saida  # nenhuma atualização vira linha permanente
-    # Cada redesenho apaga o bloco anterior e escreve o novo:
-    # nenhuma atualização vira linha permanente repetida.
+    # Viva única sobrescrita no mesmo lugar: cada redesenho apaga
+    # a linha física e escreve a nova, sem branco próprio e sem
+    # nenhuma atualização virar permanente repetida.
     assert saida.count("[*] [03/20] Baixando: slide") == 5
+    from deezer_dl import cli
+
+    assert cli._TRANSITORIA_LINHAS == 1  # só a viva, sem branco próprio
 
 
 def test_arvore_na_ordem_de_conclusao_do_paralelo(capsys):
