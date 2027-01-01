@@ -339,8 +339,19 @@ def _traducao_comparavel(estruturada: Any, manter_word_sync: bool) -> list[tuple
     ]
 
 
-def _campo_exato(valor: str, estruturada: Any, manter_word_sync: bool) -> bool:
-    """Campo é exatamente a tradução da principal (tempos e textos)."""
+def _offset_lrc(texto: str) -> str:
+    _linhas, cabecalho = _linhas_lrc_local(texto)
+    return next((linha.strip().lower() for linha in cabecalho if linha.startswith("[offset:")), "")
+
+
+def _campo_exato(valor: str, estruturada: Any, manter_word_sync: bool, referencia: str = "") -> bool:
+    """Campo é exatamente a tradução da principal (tempos e textos).
+
+    ``[offset:]`` diferente é ajuste de tempo próprio: não é
+    duplicata e não sai em juntas (devin PR #100).
+    """
+    if referencia and _offset_lrc(valor) != _offset_lrc(referencia):
+        return False
     return _comparavel_lrc(valor, manter_word_sync) == _traducao_comparavel(estruturada, manter_word_sync)
 
 
@@ -427,7 +438,23 @@ def aplicar_layout_traducao(
                 # repetir --force não move verso p/ o campo.
                 for nome_campo, valores_campo in campos.items():
                     idioma_campo = nome_campo.removeprefix("LYRICS-").lower()
+                    tempos_principal = sorted(
+                        ms
+                        for ms, texto_linha in linhas_principal
+                        if ms is not None and _texto_visivel_linha(texto_linha)
+                    )
                     for valor_campo in valores_campo:
+                        linhas_campo, _cab_campo = _linhas_lrc_local(valor_campo)
+                        tempos_campo = sorted(
+                            ms
+                            for ms, texto_linha in linhas_campo
+                            if ms is not None and _texto_visivel_linha(texto_linha)
+                        )
+                        if tempos_campo != tempos_principal:
+                            # Campo alternativo ao lado de juntas
+                            # com tempos distintos não transforma a
+                            # principal em monolíngue (devin #100).
+                            continue
                         pareada = _parear_lrc_local(
                             principal,
                             valor_campo,
@@ -455,7 +482,7 @@ def aplicar_layout_traducao(
         for campo_antes, valores_antes in campos_antes.items():
             if campo_antes == campo_alvo:
                 for valor in valores_antes:
-                    if valor not in finais_alvo and not _campo_exato(valor, estruturada, manter):
+                    if valor not in finais_alvo and not _campo_exato(valor, estruturada, manter, principal):
                         finais_alvo.append(valor)
             else:
                 atuais = campos.get(campo_antes, [])
@@ -476,7 +503,7 @@ def aplicar_layout_traducao(
             return False  # sem idioma provado não se nomeia campo
         campo = f"LYRICS-{idioma.upper()}"
         atuais = campos.get(campo, [])
-        alternativas = [v for v in atuais if not _campo_exato(v, estruturada, manter)]
+        alternativas = [v for v in atuais if not _campo_exato(v, estruturada, manter, principal)]
         if layout == "juntas":
             juntas = _render_pares_lrc(estruturada, "juntas", principal)
             if _comparavel_lrc(principal, manter) != _comparavel_lrc(juntas, manter):
@@ -493,7 +520,7 @@ def aplicar_layout_traducao(
             # Campo atual fica inteiro (alternativa e tradução
             # exata já presente); só acrescenta se ainda falta.
             finais = list(atuais)
-            if not any(_campo_exato(v, estruturada, manter) for v in atuais):
+            if not any(_campo_exato(v, estruturada, manter, principal) for v in atuais):
                 finais.append(traducao)
             finais = _restaurar_antes(campo, finais)
             if finais != atuais:
@@ -536,7 +563,7 @@ def aplicar_layout_traducao(
         valores["LYRICS"] = [_render_pares_lrc(estruturada, "juntas", principal)]
         if force or entrega_nova:
             atuais = campos.get(campo, [])
-            finais = [v for v in atuais if not _campo_exato(v, estruturada, manter)]
+            finais = [v for v in atuais if not _campo_exato(v, estruturada, manter, principal)]
             finais = _restaurar_antes(campo, finais)
             if finais != atuais:
                 if finais:
@@ -3543,7 +3570,12 @@ def alvos_upgrade_bilingue(
 
         campos = _campos_traducao(_tags(caminho))
         principal = letra_embutida(caminho)
+        alvo_base = _base_idioma(idioma_alvo(settings))
         for campo, valores_campo in campos.items():
+            # Tradução em outro idioma não bloqueia a busca no
+            # alvo (devin PR #100): só o campo do alvo completa.
+            if campo.removeprefix("LYRICS-").lower().split("-")[0] != alvo_base:
+                continue
             for valor in valores_campo:
                 estruturada_campo = _parear_lrc_local(
                     principal,
@@ -4908,11 +4940,18 @@ def converter_letra_local(
                 manter_word_sync=settings.lyrics_word_sync,
             )
             atual_bilingue = bool(atual_estruturada is not None and atual_estruturada.bilingue)
+            # Campo que não casa com a tradução da fonte não faz a
+            # saída completa: a tradução válida ainda é importada
+            # (devin PR #100), preservando o campo incompatível.
+            campo_compativel = any(
+                _campo_exato(valor_campo, melhor, settings.lyrics_word_sync, atual)
+                for valor_campo in campos_separados.values()
+            )
             if (
                 layout == "separadas"
                 and local == "embutida"
                 and melhor.bilingue
-                and campos_separados
+                and campo_compativel
                 and _comparavel_lrc(atual, settings.lyrics_word_sync)
                 == _comparavel_lrc(texto_lrc_original, settings.lyrics_word_sync)
             ):
@@ -4984,7 +5023,7 @@ def converter_letra_local(
                     layout == "separadas"
                     and formato == "lrc"
                     and local == "embutida"
-                    and not campos_separados
+                    and not campo_compativel
                 ):
                     alteracoes.append((formato, local, conteudo))
             elif force and not somente_melhor and melhor.bilingue and atual_bilingue:

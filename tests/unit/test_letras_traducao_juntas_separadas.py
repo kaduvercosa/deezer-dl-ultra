@@ -363,3 +363,57 @@ def test_separadas_force_repetido_nao_move_versos(tmp_path):
     assert servico.aplicar_layout_traducao(juntas, caminho, force=True)
     assert "Two" in letra_embutida(caminho) and "Dois" in letra_embutida(caminho)
     assert "lyrics-pt" not in _tags(caminho)
+
+
+def test_juntas_offset_diferente_nao_e_duplicata(tmp_path):
+    caminho = _arquivo(tmp_path)
+    com_offset = "[offset:+500]\n" + TRADUCAO
+    gravar_valores(caminho, {"LYRICS": [BILINGUE], "LYRICS-PT": [com_offset], **DECLARADA})
+    juntas = Settings(lyrics_translation_layout="juntas")
+    servico.aplicar_layout_traducao(juntas, caminho, force=True)
+    assert _tags(caminho)["lyrics-pt"] == [com_offset]
+
+
+def test_juntas_tempos_distintos_alternativa_nao_mistura(tmp_path):
+    intercalada = (
+        "[00:01.000]Hello world\n[00:02.000]Ola mundo\n[00:05.000]Goodbye world\n[00:06.000]Adeus mundo"
+    )
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [intercalada], "LYRICS-PT": [ALTERNATIVA], **DECLARADA})
+    juntas = Settings(lyrics_translation_layout="juntas")
+    assert servico.aplicar_layout_traducao(juntas, caminho, force=True)
+    letra = letra_embutida(caminho)
+    assert "Ola mundo" in letra and "Oi mundo" not in letra
+    assert _tags(caminho)["lyrics-pt"] == [ALTERNATIVA]
+
+
+def test_campo_outro_idioma_nao_bloqueia_upgrade(tmp_path):
+    from deezer_dl.letras.servico import alvos_upgrade_bilingue
+
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {
+            "LYRICS": [MONO],
+            "LYRICS-EN": [TRADUCAO],
+            "LYRICS_SOURCE": ["LrcRed"],
+            "LYRICS_BILINGUAL": ["0"],
+            "LYRICS_LANG": ["en"],
+            "LYRICS_TRANSLATION_KIND_LRC": ["nenhuma"],
+        },
+    )
+    settings = Settings(lyrics_translation_lang="pt-BR")
+    assert alvos_upgrade_bilingue(settings, caminho) != []
+
+
+def test_separadas_campo_incompativel_importa_sidecar(tmp_path):
+    caminho = _arquivo(tmp_path)
+    incompativel = "[00:09.000]Outra coisa solta"
+    gravar_valores(caminho, {"LYRICS": [MONO], "LYRICS-PT": [incompativel]})
+    with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write(BILINGUE)
+    separadas = Settings(lyrics_translation_layout="separadas")
+    resultado = servico.converter_letra_local(separadas, caminho, somente_melhor=True)
+    assert resultado["success"] and resultado["alterada"], resultado
+    valores = _tags(caminho)["lyrics-pt"]
+    assert incompativel in valores and TRADUCAO in valores
