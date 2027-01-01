@@ -531,13 +531,19 @@ def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) ->
     destino = os.path.join(os.path.dirname(origem), nome_sem_marcador_estado(os.path.basename(origem)))
     if os.path.abspath(destino) == os.path.abspath(origem):
         return False
-    # Núcleo novo tem o mesmo contrato pronto; o publicado, não.
+    # Núcleo novo tem o mesmo contrato pronto; o publicado/fixado
+    # no CI, não -- getattr p/ o mypy do CI não reprovar o import
+    # de atributo que só existe no núcleo novo.
+    final = ""
     try:
-        from ultra_core.biblioteca.nomes import renomear_pasta_sem_marcador
+        from ultra_core.biblioteca import nomes as _nomes_nucleo
 
-        final = renomear_pasta_sem_marcador(origem)
+        _renomear_nucleo = getattr(_nomes_nucleo, "renomear_pasta_sem_marcador", None)
+        if callable(_renomear_nucleo):
+            final = str(_renomear_nucleo(origem) or "")
     except Exception:
         final = ""
+    if not final:
         if os.path.exists(destino):
             try:
                 if os.path.isdir(destino) and not os.listdir(destino):
