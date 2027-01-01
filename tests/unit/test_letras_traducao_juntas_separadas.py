@@ -335,3 +335,31 @@ def test_word_sync_fica_no_campo_certo(tmp_path):
     assert servico.aplicar_layout_traducao(juntas, caminho, force=True)
     assert "<00:01.500>mundo" in letra_embutida(caminho)
     assert "lyrics-pt" not in _tags(caminho)
+
+
+def test_separadas_campo_com_exata_e_alternativa_nao_perde_traducao(tmp_path):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(
+        caminho,
+        {"LYRICS": [BILINGUE], "LYRICS-PT": [ALTERNATIVA, TRADUCAO], **DECLARADA},
+    )
+    separadas = Settings(lyrics_translation_layout="separadas")
+    assert servico.aplicar_layout_traducao(separadas, caminho, force=True)
+    assert letra_embutida(caminho) == MONO.replace("00:01.00", "00:01.000").replace("00:05.00", "00:05.000")
+    assert _tags(caminho)["lyrics-pt"] == [ALTERNATIVA, TRADUCAO]
+
+
+def test_separadas_force_repetido_nao_move_versos(tmp_path):
+    mono4 = "[00:01.000]One\n[00:03.000]Two\n[00:05.000]Three\n[00:07.000]Four"
+    trad4 = "[00:01.000]Um\n[00:03.000]Dois\n[00:05.000]Tres\n[00:07.000]Quatro"
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [mono4], "LYRICS-PT": [trad4], **DECLARADA})
+    separadas = Settings(lyrics_translation_layout="separadas")
+    assert servico.aplicar_layout_traducao(separadas, caminho, force=True) is False
+    assert letra_embutida(caminho) == mono4
+    assert _tags(caminho)["lyrics-pt"] == [trad4]
+    # Juntas a partir do mesmo estado intercala os quatro pares.
+    juntas = Settings(lyrics_translation_layout="juntas")
+    assert servico.aplicar_layout_traducao(juntas, caminho, force=True)
+    assert "Two" in letra_embutida(caminho) and "Dois" in letra_embutida(caminho)
+    assert "lyrics-pt" not in _tags(caminho)

@@ -416,8 +416,35 @@ def aplicar_layout_traducao(
             if ms is not None and _texto_visivel_linha(texto_linha):
                 tempos[ms] = tempos.get(ms, 0) + 1
         pares = sum(1 for linha in estruturada.linhas if linha.traducao)
-        if not any(contagem >= 2 for contagem in tempos.values()) and pares < 2:
-            estruturada = None
+        if not any(contagem >= 2 for contagem in tempos.values()):
+            if pares < 2:
+                estruturada = None
+            else:
+                # Principal só original já separada (4+ versos)
+                # também pareia deslocado pela declaração antiga:
+                # se um campo casa com a principal inteira como
+                # tradução, é monolíngue + campo, não juntas --
+                # repetir --force não move verso p/ o campo.
+                for nome_campo, valores_campo in campos.items():
+                    idioma_campo = nome_campo.removeprefix("LYRICS-").lower()
+                    for valor_campo in valores_campo:
+                        pareada = _parear_lrc_local(
+                            principal,
+                            valor_campo,
+                            declarado_bilingue=True,
+                            idioma_original=idioma_original,
+                            idioma_traducao=idioma_campo,
+                            idioma_traducao_declarado=True,
+                            tipo_traducao=tipo
+                            if tipo in ("humana", "automatica", "automática")
+                            else "humana",
+                            manter_word_sync=manter,
+                        )
+                        if pareada is not None and pareada.bilingue:
+                            estruturada = None
+                            break
+                    if estruturada is None:
+                        break
     valores: dict[str, list[str]] = {}
     removidas: list[str] = []
 
@@ -463,7 +490,9 @@ def aplicar_layout_traducao(
         else:
             valores["LYRICS"] = [_render_pares_lrc(estruturada, "original", principal)]
             traducao = _render_pares_lrc(estruturada, "traducao", principal)
-            finais = list(alternativas)
+            # Campo atual fica inteiro (alternativa e tradução
+            # exata já presente); só acrescenta se ainda falta.
+            finais = list(atuais)
             if not any(_campo_exato(v, estruturada, manter) for v in atuais):
                 finais.append(traducao)
             finais = _restaurar_antes(campo, finais)
