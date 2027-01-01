@@ -522,3 +522,21 @@ def test_separadas_word_sync_mescla_por_verso(tmp_path):
     assert resultado["success"] and resultado["alterada"], resultado
     letra = letra_embutida(caminho)
     assert "<00:01.10>Hello" in letra and "<00:05.100>Goodbye" in letra
+
+
+def test_separadas_word_sync_pausa_nao_desalinha(tmp_path):
+    caminho = _arquivo(tmp_path)
+    principal = "[00:01.00]Hello world\n[00:03.00]\n[00:05.00]Goodbye world"
+    gravar_valores(caminho, {"LYRICS": [principal], "LYRICS-PT": ["[00:09.000]Outra solta"]})
+    sidecar = (
+        "[00:01.000]<00:01.100>Hello <00:01.450>world\n[00:01.000]Ola mundo\n"
+        "[00:05.000]<00:05.100>Goodbye <00:05.450>world\n[00:05.000]Adeus mundo"
+    )
+    with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write(sidecar)
+    separadas = Settings(lyrics_translation_layout="separadas", lyrics_word_sync=True)
+    resultado = servico.converter_letra_local(separadas, caminho, somente_melhor=True)
+    assert resultado["success"] and resultado["alterada"], resultado
+    letra = letra_embutida(caminho)
+    assert "[00:03.000]\n" in letra
+    assert "[00:05.000]<00:05.100>Goodbye" in letra

@@ -5049,11 +5049,22 @@ def converter_letra_local(
                             # Mescla por verso: marca nova entra
                             # só onde falta; marca existente e
                             # cabeçalho/offset atuais ficam.
+                            # Casa por timestamp+texto visível:
+                            # pausa só num lado não desalinha nem
+                            # apaga verso (devin PR #100).
+                            novas_por_verso: dict[tuple[int | None, str], list[str]] = {}
+                            for ms_novo, texto_novo in linhas_novas:
+                                if _texto_visivel_linha(texto_novo):
+                                    novas_por_verso.setdefault(
+                                        (ms_novo, _texto_visivel_linha(texto_novo)), []
+                                    ).append(texto_novo)
                             mescladas = []
-                            for (ms_atual, texto_atual), (_ms_novo, texto_novo) in zip(
-                                linhas_atuais, linhas_novas, strict=False
-                            ):
+                            for ms_atual, texto_atual in linhas_atuais:
                                 escolhido = texto_atual
+                                candidatos = novas_por_verso.get(
+                                    (ms_atual, _texto_visivel_linha(texto_atual)), []
+                                )
+                                texto_novo = candidatos.pop(0) if candidatos else ""
                                 if "<" not in texto_atual and "<" in texto_novo:
                                     escolhido = texto_novo
                                 if ms_atual is None:
