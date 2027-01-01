@@ -590,6 +590,20 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
   merge automático; 14 workflows com modelo byte a byte.
 
+- 2027-01-01: Retomada `[INCOMPLETE]` do mesmo álbum (sem
+  publicar): planejar adota a pasta marcada (nome exato, variante
+  etiquetada/legada `()` provada por DEEZER_ID/sentinela, playlist
+  só com prova), completa letras/tags/capa sem rebaixar áudio nem
+  duplicar pasta/faixa; marcador sai uma vez só ao fechar o álbum
+  (baixar_plano completo ou sentinela sem pendência no
+  retry/gravar; falha/parcial e faixa avulsa mantêm, etiqueta real
+  Hi-Res preserva `[INCOMPLETE]` enquanto incompleto, destino
+  final com conteúdo nunca mescla/sobrescreve); `--force` mira o
+  existente na pasta marcada; retag localiza na marcada. Capa após
+  o painel com exatamente um branco (núcleo novo/publicado) e
+  hooks de letra sem override legado da assinatura nova do núcleo.
+  Testes `tests/unit/test_retomada_incomplete.py`; aparelho
+  pendente.
 - 2027-01-01: Layout da tradução nas tags (2027-01-01, sem publicar):
   `lyrics_translation_layout=juntas` padrão de fato dos players
   (original e tradução intercalados no `LYRICS`, mesmo timestamp,

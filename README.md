@@ -97,7 +97,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   ordem de conclusão (Arquivo/Origem/Letras/Qualidade, sem ramo
   Capa) e resumo final do núcleo sem `[+]`; `Capa salva` e o
   booklet saem antes das faixas (também na retomada/existente;
-  existente sai só ``Pulando:``, sem ``Baixando:`` antes). Espera
+  existente sai só ``Pulando:``, sem ``Baixando:`` antes). Pasta
+  ``[INCOMPLETE]`` do mesmo álbum é retomada no lugar: completa
+  letras/tags/capa sem rebaixar o áudio nem duplicar, e o marcador
+  sai quando o álbum fecha (retry/``--force`` idem). Espera
   curta não polui; a partir de 5 s -- ou já, com motivo conhecido
   (resolvendo stream/conectando/retry) -- só a linha viva transitória
   (capa Apple/letra/áudio nomeados, provedor/tempo, spinner
