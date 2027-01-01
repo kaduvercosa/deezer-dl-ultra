@@ -464,7 +464,9 @@ def faixa_sem_rebaixar_explicito(faixa: Faixa, tags_antigas: dict[str, list[str]
         return faixa
     advisory = advisory_de_tags(tags_antigas)
     titulo = (tags_antigas.get("TITLE") or tags_antigas.get("title") or [""])[0]
-    if advisory or tem_marcador(titulo):
+    # Advisory limpo explícito (0/Clean/rtng=2) é prova de limpa:
+    # marcador legado no TITLE não ressuscita o explícito.
+    if advisory is True or (advisory is None and tem_marcador(titulo)):
         import dataclasses
 
         return dataclasses.replace(faixa, explicita=True)
@@ -628,7 +630,7 @@ def reconciliar_explicito_local(
     presentes = _presentes_tags(caminho)
     titulo = (presentes.get("TITLE") or [""])[0]
     explicita = advisory_de_tags(presentes)
-    if explicita is None and tem_marcador(titulo):
+    if explicita is None and (tem_marcador(titulo) or tem_marcador((presentes.get("TITLESORT") or [""])[0])):
         explicita = True
     if explicita is None:
         return []

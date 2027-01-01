@@ -1,8 +1,9 @@
 """Explícito 🅴 único igual ao qobuz (fatia 🅴).
 
-Filename/TITLE/TITLESORT com exatamente um 🅴 (álbum, faixa,
-playlist, multi-disco), limpa sem marcador mesmo com símbolo da
-API, busca/tracklist mantendo ``[E]``, advisory completo
+Filename/TITLE/TITLESORT com exatamente um 🅴 como último token
+(álbum, faixa, playlist, multi-disco, template customizado),
+limpa sem marcador mesmo com símbolo da API, busca/tracklist/
+booklet com 🅴 (nunca ``[E]`` novo), advisory completo
 (EXPLICIT/ITUNESADVISORY/RATING + ``rtng`` nativo no M4A), campos
 do gateway/pública lidos sem inventar, enriquecimento quando o
 gateway omite, existente/organize/retroativos idempotentes com
@@ -57,7 +58,9 @@ def test_helper_marcador_unico_e_status():
     assert titulo_com_marcador("Um [E]", True) == "Um 🅴"
     assert titulo_com_marcador("Um 🅴", False) == "Um"
     assert titulo_com_marcador("Um 🅴", None) == "Um"
-    assert variantes_nome("01. Um 🅴") == ["01. Um 🅴", "01. Um", "01. Um [E]"]
+    variantes = variantes_nome("01. Um 🅴")
+    assert variantes[:3] == ["01. Um 🅴", "01. Um", "01. Um [E]"]
+    assert "01. 🅴 Um" in variantes and "01. [E] Um" in variantes
     # Enum documentado: 1 explícito, 0/3 limpo, 2/6 desconhecido.
     assert explicito_de_status(1) is True
     assert explicito_de_status(3) is False
@@ -91,8 +94,9 @@ def test_filename_album_playlist_multidisco_e_limpa(tmp_path):
 
 
 def test_busca_tracklist_mantem_e_sem_duplicar():
-    assert nome_faixa("Um 🅴", "Artista", True) == "Um - Artista [E]"
-    assert nome_faixa("Um [E]", "Artista", None) == "Um - Artista [E]"
+    # Nome antigo do teste: a saída agora é 🅴 último token, nunca [E].
+    assert nome_faixa("Um 🅴", "Artista", True) == "Um - Artista 🅴"
+    assert nome_faixa("Um [E]", "Artista", None) == "Um - Artista 🅴"
     assert nome_faixa("Um", "Artista", False) == "Um - Artista"
 
 
@@ -489,7 +493,7 @@ def test_devin_destino_livre_ultimo_recurso_nao_sobrescreve(tmp_path):
     destino = _destino_livre(
         str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
     )
-    assert destino.endswith("01. Um 🅴 [42] 1.flac")
+    assert destino.endswith("01. Um [42] 1 🅴.flac")
 
 
 def test_devin_destino_numerado_isrc_divergente_pula(tmp_path):
@@ -504,7 +508,7 @@ def test_devin_destino_numerado_isrc_divergente_pula(tmp_path):
     destino = _destino_livre(
         str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
     )
-    assert destino.endswith("01. Um 🅴 [42] 1.flac")
+    assert destino.endswith("01. Um [42] 1 🅴.flac")
 
 
 def test_devin99_renomeio_paralelo_nao_sobrescreve(tmp_path):
@@ -750,3 +754,350 @@ def test_devin99_retomada_nao_rouba_entrada_da_versao_limpa(tmp_path):
     _novo, erro2 = renomear_so_marcador(str(explicita), True)
     assert not erro2
     assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Faixa 🅴.mp3\n"
+
+
+# ------------------------------------------------------------------
+# 🅴 sempre último token, nunca [E] novo (fatia pós-#99)
+
+
+def test_helper_marcador_qualquer_posicao():
+    from deezer_dl.nucleo.explicito import tem_marcador, titulo_com_marcador
+
+    assert limpar_marcador("Um 🅴 (Remix)") == "Um (Remix)"
+    assert limpar_marcador("Um [E] - Live") == "Um - Live"
+    assert limpar_marcador("Um 🅴-[ISRC]") == "Um-[ISRC]"
+    assert limpar_marcador("(🅴) Um") == "Um"
+    assert limpar_marcador("[Encore] Um") == "[Encore] Um"
+    assert not tem_marcador("X🅴Y")
+    assert titulo_com_marcador("Um [E] (Remix)", True) == "Um (Remix) 🅴"
+    assert titulo_com_marcador("Um 🅴 (Remix)", False) == "Um (Remix)"
+    assert titulo_com_marcador("Um 🅴 (Remix)", None) == "Um (Remix)"
+    assert titulo_com_marcador("🅴", True) == "🅴"
+
+
+def test_filename_template_customizado_sufixo_e_sem_placeholder(tmp_path):
+    faixa = _faixa(titulo="Um 🅴 (Remix)", explicita=True)
+    for formato, esperado in (
+        ("{track_number}. {track_title_base} {explicit} [FLAC]", "01. Um (Remix) [FLAC] 🅴"),
+        ("{explicit} {track_title_base} ({year})", "Um (Remix) (2026) 🅴"),
+        ("{track_title_base} [{id}]", "Um (Remix) [42] 🅴"),
+        ("{track_title_base} [E] [FLAC]", "Um (Remix) [FLAC] 🅴"),
+        ("{track_title_base} {explicit} {explicit} - {artist}", "Um (Remix) - Artista 🅴"),
+    ):
+        settings = Settings(directory=str(tmp_path), track_format=formato)
+        faixa_ano = _faixa(titulo="Um 🅴 (Remix)", explicita=True, ano=2026)
+        assert nome_arquivo(settings, faixa_ano) == esperado, formato
+    # Limpa: marcador do título/template sai de qualquer posição.
+    limpa = _faixa(titulo="Um [E] (Remix)", explicita=False)
+    settings = Settings(directory=str(tmp_path), track_format="{track_title_base} [E] [FLAC]")
+    assert nome_arquivo(settings, limpa) == "Um (Remix) [FLAC]"
+    # Multi-disco customizado idem.
+    multi = _faixa(titulo="Um", explicita=True, disco=2, total_discos=2)
+    settings_multi = Settings(
+        directory=str(tmp_path),
+        multiple_disc_track_format="{disc_number}.{track_number} {explicit} {track_title_base} [CD]",
+    )
+    assert nome_arquivo(settings_multi, multi) == "2.01 Um [CD] 🅴"
+    assert faixa.explicita is True
+
+
+def test_title_titlesort_marcador_antes_da_versao():
+    tags = escrita.montar_tags(_faixa(titulo="Um [E] (Remix)", explicita=True))
+    assert tags["TITLE"] == ["Um (Remix) 🅴"] and tags["TITLESORT"] == ["Um (Remix) 🅴"]
+    limpa = escrita.montar_tags(_faixa(titulo="Um 🅴 (Remix)", explicita=False))
+    assert limpa["TITLE"] == ["Um (Remix)"] and limpa["TITLESORT"] == ["Um (Remix)"]
+
+
+def test_busca_layouts_explicito_ultimo_token():
+    from deezer_dl.api.models import ResultadoBusca
+    from deezer_dl.cli.busca import EstadoBusca, renderizar
+
+    item = ResultadoBusca(
+        id="1", tipo="track", titulo="Um [E] (Remix)", artista="Artista", album="Álbum [E]", explicita=True
+    )
+    limpa = ResultadoBusca(id="2", tipo="track", titulo="Dois 🅴", artista="Artista", explicita=False)
+    for largura in (120, 80, 50, 37):
+        texto = "\n".join(renderizar(EstadoBusca(itens=[item, limpa], tipo="track"), largura=largura))
+        assert "[E]" not in texto, largura
+        assert "🅴" in texto, largura
+    album = ResultadoBusca(id="9", tipo="album", titulo="Álbum [E]", artista="Artista", explicita=True)
+    texto_album = "\n".join(renderizar(EstadoBusca(itens=[album], tipo="album"), largura=120))
+    assert "Álbum 🅴" in texto_album and "[E]" not in texto_album
+    assert item.rotulo() == "Artista — Um (Remix) 🅴"
+    assert limpa.rotulo() == "Artista — Dois"
+
+
+def test_colecoes_nome_chave_manifesto_sem_e():
+    from deezer_dl.cli.colecoes import chave_texto, manifesto_v1, nome_faixa
+
+    assert nome_faixa("Um [E] (Remix)", "Artista", True) == "Um (Remix) - Artista 🅴"
+    assert nome_faixa("Um 🅴 (Remix)", "Artista", False) == "Um (Remix) - Artista"
+    assert chave_texto("Um [E] (Remix)") == chave_texto("Um (Remix) 🅴")
+    payload = manifesto_v1("Mix", [{"title": "Um [E] (Remix)", "artist": "Artista", "album": "Álbum 🅴"}])
+    assert payload["tracks"] == [{"title": "Um (Remix)", "artist": "Artista", "album": "Álbum"}]
+
+
+def test_booklet_tracklist_explicito_sem_e(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, _gerar_booklet
+
+    faixa = _faixa(titulo="Um [E] (Remix)", explicita=True, album="Álbum")
+    limpa = _faixa(id="43", titulo="Dois 🅴", explicita=False, numero=2, album="Álbum")
+    plano = PlanoLote(pasta=str(tmp_path), faixas=[faixa, limpa], tipo_destino="album")
+    resultados = [
+        ResultadoItem(faixa=faixa, caminho=str(tmp_path / "01. Um (Remix) 🅴.flac"), qualidade_real="FLAC"),
+        ResultadoItem(faixa=limpa, caminho=str(tmp_path / "02. Dois.flac"), qualidade_real="FLAC"),
+    ]
+    caminho = _gerar_booklet(Settings(directory=str(tmp_path)), plano, resultados)
+    assert caminho and caminho.endswith("Álbum - Tracklist.txt")
+    texto = (tmp_path / "Álbum - Tracklist.txt").read_text(encoding="utf-8")
+    assert "ÁLBUM : Álbum 🅴" in texto
+    assert "[01] Um (Remix) 🅴" in texto
+    assert "[02] Dois" in texto and "Dois 🅴" not in texto
+    assert "[E]" not in texto
+    # Existente legado: conteúdo e nome do arquivo normalizam.
+    legado = tmp_path / "Outro [E] - Tracklist.txt"
+    legado.write_text(
+        "ÁLBUM : Outro [E]\nQUALIDADE : pedida FLAC\n\n[01] Um [E] (Remix)            [03:00]\n  Artista\n",
+        encoding="utf-8",
+    )
+    faixa2 = _faixa(titulo="Um", explicita=True, album="Outro")
+    plano2 = PlanoLote(pasta=str(tmp_path), faixas=[faixa2], tipo_destino="album")
+    _gerar_booklet(
+        Settings(directory=str(tmp_path)),
+        plano2,
+        [ResultadoItem(faixa=faixa2, caminho=str(tmp_path / "01. Um 🅴.flac"), qualidade_real="FLAC")],
+    )
+    assert not legado.exists()
+    texto2 = (tmp_path / "Outro - Tracklist.txt").read_text(encoding="utf-8")
+    assert "ÁLBUM : Outro 🅴" in texto2 and "[01] Um (Remix) 🅴" in texto2 and "[E]" not in texto2
+
+
+def test_organize_template_customizado_e_sem_placeholder(tmp_path):
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _flac(raiz / "01. Um [E] [FLAC].flac")
+    escrita.gravar(str(caminho), _faixa(titulo="Um (Remix)", explicita=True))
+    for formato, esperado in (
+        ("{track_number}. {track_title_base} {explicit} [FLAC]", "01. Um (Remix) [FLAC] 🅴.flac"),
+        ("{track_number}. {track_title_base} [FLAC]", "01. Um (Remix) [FLAC] 🅴.flac"),
+    ):
+        planejados, erros = organizar(
+            str(raiz),
+            dry_run=True,
+            folder_format="{album_artist} - {album_title}",
+            track_format=formato,
+        )
+        assert not erros
+        assert any(destino.endswith(esperado) for _o, destino in planejados), planejados
+        assert not any("[E]" in destino for _o, destino in planejados)
+
+
+def test_renomear_marcador_no_meio_e_limpa(tmp_path):
+    caminho = tmp_path / "01. Um [E] [FLAC].mp3"
+    caminho.write_bytes(b"x")
+    (tmp_path / "01. Um [E] [FLAC].lrc").write_text("[00:01] oi", encoding="utf-8")
+    (tmp_path / "playlist.m3u").write_text("01. Um [E] [FLAC].mp3\n", encoding="utf-8")
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and novo.endswith("01. Um [FLAC] 🅴.mp3")
+    assert (tmp_path / "01. Um [FLAC] 🅴.lrc").exists()
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "01. Um [FLAC] 🅴.mp3\n"
+    limpa = tmp_path / "02. Dois 🅴 (Live).mp3"
+    limpa.write_bytes(b"y")
+    novo2, erro2 = renomear_so_marcador(str(limpa), False)
+    assert not erro2 and novo2.endswith("02. Dois (Live).mp3")
+
+
+def test_existente_legado_marcador_antes_do_sufixo(tmp_path):
+    caminho = _mp3(tmp_path / "01. Um [E] [FLAC].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    achado = _existente(str(tmp_path), "01. Um [FLAC] 🅴", "42")
+    assert achado.endswith("01. Um [E] [FLAC].mp3")
+    # Sem identidade provada, variante legada não rouba homônimo.
+    outro = _mp3(tmp_path / "02. Dois [E] [FLAC].mp3")
+    escrita.gravar_valores(str(outro), {"TITLE": ["Dois"]})
+    assert _existente(str(tmp_path), "02. Dois [FLAC] 🅴", "42") == ""
+
+
+def test_retroativo_offline_titulo_marcador_no_meio(tmp_path):
+    caminho = _flac(tmp_path / "01. Um [E] (Remix).flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um [E] (Remix)"], "TITLESORT": ["Um [E] (Remix)"], "ARTIST": ["Artista"]},
+    )
+    diffs = escrita.reconciliar_explicito_local(str(caminho))
+    assert diffs
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um (Remix) 🅴"] and tags["titlesort"] == ["Um (Remix) 🅴"]
+    assert tags["explicit"] == ["1"]
+    # Limpa provada: advisory limpo vence marcador legado.
+    limpa = _flac(tmp_path / "02. Dois 🅴 (Live).flac")
+    escrita.gravar_valores(
+        str(limpa),
+        {"TITLE": ["Dois 🅴 (Live)"], "EXPLICIT": ["0"], "ITUNESADVISORY": ["2"], "RATING": ["Clean"]},
+    )
+    escrita.reconciliar_explicito_local(str(limpa))
+    tags_limpa = _tags(str(limpa))
+    assert tags_limpa["title"] == ["Dois (Live)"]
+    assert "explicit" not in tags_limpa
+
+
+def test_inspect_e_nome_retroativo_sem_e(tmp_path):
+    from deezer_dl.biblioteca.inspect_detalhe import detalhe_arquivo
+    from deezer_dl.biblioteca.local import inspecionar
+
+    caminho = _flac(tmp_path / "01. Um [E] (Remix).flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um [E] (Remix)"], "ARTIST": ["Artista"], "ALBUM": ["Álbum [E]"]},
+    )
+    dados = inspecionar(str(caminho))
+    assert dados["titulo"] == "Um (Remix) 🅴" and dados["album"] == "Álbum"
+    assert dados["explicita"] is True
+    detalhe = detalhe_arquivo(str(caminho), dados)
+    texto = str(detalhe)
+    assert "[E]" not in texto and "Um (Remix) 🅴" in texto
+    assert cli._nome_musica_artista(str(caminho)) == "Artista - Um (Remix) 🅴"
+    # Limpa afirmada com marcador legado: nome sem marcador.
+    limpa = _flac(tmp_path / "02. Dois 🅴.flac")
+    escrita.gravar_valores(
+        str(limpa),
+        {"TITLE": ["Dois 🅴"], "ARTIST": ["Artista"], "EXPLICIT": ["0"]},
+    )
+    assert cli._nome_musica_artista(str(limpa)) == "Artista - Dois"
+    assert inspecionar(str(limpa))["explicita"] is False
+
+
+def test_devin101_slot_legado_sem_prova_nao_reutiliza(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    principal = _flac(tmp_path / "Um 🅴.flac")
+    escrita.gravar_valores(str(principal), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    legado = _flac(tmp_path / "Um [E] [42].flac")
+    escrita.gravar_valores(str(legado), {"TITLE": ["Um"]})
+    destino = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac")
+    assert destino.endswith("Um [42] (2) 🅴.flac"), destino
+    # Com ISRC provado (sem ID), o legado é o próprio arquivo.
+    escrita.gravar_valores(str(legado), {"ISRC": ["BRXYZ2600042"]})
+    destino2 = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac", faixa_isrc="BRXYZ2600042")
+    assert destino2.endswith("Um [E] [42].flac"), destino2
+
+
+def test_devin101_booklet_do_usuario_intacto(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, _gerar_booklet
+
+    manual = tmp_path / "Álbum - Tracklist.txt"
+    conteudo = "ÁLBUM : Álbum [E]\nminha edição manual\n"
+    manual.write_text(conteudo, encoding="utf-8")
+    faixa = _faixa(titulo="Um", explicita=True, album="Álbum")
+    plano = PlanoLote(pasta=str(tmp_path), faixas=[faixa], tipo_destino="album")
+    _gerar_booklet(
+        Settings(directory=str(tmp_path)),
+        plano,
+        [ResultadoItem(faixa=faixa, caminho=str(tmp_path / "01. Um 🅴.flac"), qualidade_real="FLAC")],
+    )
+    assert manual.read_text(encoding="utf-8") == conteudo
+
+
+def test_devin101_retag_offline_marcador_so_no_titlesort(tmp_path):
+    from deezer_dl.biblioteca.local import executar_retag_tarefa
+
+    caminho = _flac(tmp_path / "01. Um.flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um"], "TITLESORT": ["Um [E]"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]},
+    )
+    _grupo, _c, mudou, erro, _diffs = executar_retag_tarefa(("Artista — Álbum", str(caminho), [], None, None))
+    assert mudou and not erro
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["titlesort"] == ["Um 🅴"]
+    assert tags["explicit"] == ["1"]
+
+
+def test_devin101_inspect_comparar_marcador_gravado(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    outro = tmp_path / "outra"
+    raiz.mkdir()
+    outro.mkdir()
+    um = _flac(raiz / "01. Um.flac")
+    escrita.gravar_valores(str(um), {"TITLE": ["Um [E] (Live)"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]})
+    dois = _flac(outro / "01. Um.flac")
+    escrita.gravar_valores(str(dois), {"TITLE": ["Um (Live) 🅴"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]})
+    assert cli.main(["inspect", str(raiz), str(outro), "--comparar", "--sem-espectro", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    diffs = dados["comparacao"][0]["diff"]
+    assert any("marcador gravado difere" in d for d in diffs), diffs
+    assert "[E]" not in json.dumps(dados, ensure_ascii=False)
+
+
+def test_cobertura_variantes_e_fallbacks(tmp_path):
+    assert variantes_nome("") == []
+    assert variantes_nome("🅴") == ["🅴"]
+    variantes = variantes_nome("Um-[ISRC] 🅴")
+    assert "Um 🅴-[ISRC]" in variantes and "Um🅴-[ISRC]" in variantes
+    # Template inválido cai p/ nome padrão com 🅴 último token.
+    settings = Settings(directory=str(tmp_path), track_format="{inexistente}")
+    assert nome_arquivo(settings, _faixa(titulo="Um [E]", explicita=True)) == "01. Um 🅴"
+    # Nome retroativo: fallback pelo arquivo, truncamento com 🅴 final.
+    longo = tmp_path / ("01. " + "Título Muito Longo " * 4 + "[E].flac")
+    nome = cli._nome_musica_artista(str(longo))
+    assert nome.endswith("🅴") and "[E]" not in nome
+    ilegivel = tmp_path / "02. Outra [E].flac"
+    ilegivel.write_bytes(b"lixo")
+    assert cli._nome_musica_artista(str(ilegivel)).endswith("🅴")
+
+
+def test_cobertura_colecoes_e_busca_compacta(tmp_path):
+    from deezer_dl.api.models import ResultadoBusca
+    from deezer_dl.cli.busca import EstadoBusca, renderizar
+    from deezer_dl.cli.colecoes import ArquivoLocal, _info_local
+
+    assert ArquivoLocal(caminho="/x/01. Um [E] (Live).flac").nome() == "01. Um (Live) 🅴"
+    caminho = _flac(tmp_path / "01. Um.flac")
+    escrita.gravar_valores(str(caminho), {"TITLE": ["Um [E]"], "ARTIST": ["Artista"]})
+    info = _info_local(str(caminho))
+    assert info.explicita is True and info.nome() == "Um - Artista 🅴"
+    playlist = ResultadoBusca(id="9", tipo="playlist", titulo="Mix [E]", artista="Artista")
+    for largura in (80, 50, 37):
+        texto = "\n".join(renderizar(EstadoBusca(itens=[playlist], tipo="playlist"), largura=largura))
+        assert "[E]" not in texto
+
+
+def test_cobertura_slot_legado_prova_e_recusa(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    principal = _flac(tmp_path / "Um 🅴.flac")
+    escrita.gravar_valores(str(principal), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    legado = _flac(tmp_path / "Um [E] [42].flac")
+    escrita.gravar_valores(str(legado), {"TITLE": ["Um"], "DEEZER_ID": ["42"]})
+    destino = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac")
+    assert destino.endswith("Um [E] [42].flac")
+    # Provado mas não reutilizável: slot bloqueia, próximo sufixo.
+    destino2 = _destino_livre(
+        str(tmp_path), "Um 🅴", "42", set(), extensao=".flac", reutilizavel=lambda _p: False
+    )
+    assert destino2.endswith("Um [42] (2) 🅴.flac"), destino2
+
+
+def test_devin101_inspect_comparar_advisory_difere(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    outro = tmp_path / "outra"
+    raiz.mkdir()
+    outro.mkdir()
+    um = _flac(raiz / "01. Um.flac")
+    escrita.gravar_valores(
+        str(um), {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "EXPLICIT": ["1"]}
+    )
+    dois = _flac(outro / "01. Um.flac")
+    escrita.gravar_valores(
+        str(dois), {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "EXPLICIT": ["0"]}
+    )
+    assert cli.main(["inspect", str(raiz), str(outro), "--comparar", "--sem-espectro", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    diffs = dados["comparacao"][0]["diff"]
+    assert any("titulo" in d and "🅴" in d for d in diffs), diffs

@@ -74,7 +74,14 @@ from deezer_dl.downloads.transferencia import (
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.nucleo.executores import rodar, rodar_isolado, thread_isolada
-from deezer_dl.nucleo.explicito import MARCADOR, avaliacoes_rating, limpar_marcador, variantes_nome
+from deezer_dl.nucleo.explicito import (
+    MARCADOR,
+    avaliacoes_rating,
+    limpar_marcador,
+    tem_marcador,
+    titulo_com_marcador,
+    variantes_nome,
+)
 from deezer_dl.tags import escrita as tags_escrita
 
 _EXTENSOES_CONHECIDAS = (".flac", ".mp3", ".opus", ".ogg", ".m4a", ".mp4")
@@ -253,6 +260,15 @@ def _segmentos_pasta(pasta: str) -> str:
 
 
 def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
+    """Nome da faixa: 🅴 sempre último token, independente do template.
+
+    ``{explicit}`` renderiza vazio onde quer que esteja (meio,
+    começo, repetido) e template sem placeholder também ganha o
+    marcador no fim se explícita; sufixo depois dele no template
+    (``[FLAC]``, ``({year})``, ``[{id}]``...) fica antes do 🅴.
+    Limpa/desconhecida não leva marcador em posição nenhuma,
+    inclusive ``[E]`` literal digitado no template.
+    """
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
         "disc_number": faixa.disco or 1,
@@ -266,7 +282,9 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         "album": limpar_marcador(faixa.album),
         "album_title": limpar_marcador(faixa.album),
         "release_type": _rotulo_tipo(faixa),
-        "explicit": MARCADOR if faixa.explicita else "",
+        # Placeholder não posiciona o símbolo: quem recoloca é o
+        # fim do nome renderizado, depois de qualquer sufixo.
+        "explicit": "",
         "year": _ano_faixa(faixa),
         "id": faixa.id,
     }
@@ -276,10 +294,9 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     try:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
-        nome = f"{valores['track_number']}. {limpar_marcador(faixa.titulo)}" + (
-            f" {MARCADOR}" if faixa.explicita else ""
-        )
-    return _limpar_nome(_colapsar_vazios(nome)) or faixa.id
+        nome = f"{valores['track_number']}. {limpar_marcador(faixa.titulo)}"
+    nome = _limpar_nome(_colapsar_vazios(nome))
+    return titulo_com_marcador(nome, faixa.explicita) if nome else faixa.id
 
 
 def nomes_protegidos(valor: object) -> tuple[str, ...]:
@@ -893,8 +910,48 @@ def _destino_livre(
             return candidato
         if id_da_tag(candidato) == faixa_id and _aceita(candidato):
             return candidato
+    # Sufixo de homônimo entra antes do marcador: ``Um [42] 🅴``,
+    # nunca ``Um 🅴 [42]``/``Um 🅴 (2)`` -- 🅴 é o último token.
+    base_sem_marcador = limpar_marcador(nome)
+    explicita_nome = tem_marcador(nome)
+
+    def _slot_legado(nome_slot: str) -> tuple[str, bool]:
+        """``(existente reservável, slot ocupado por outra gravação)``.
+
+        Legado com marcador antes do sufixo (``Um 🅴 [42]``) é o
+        mesmo slot do nome novo (``Um [42] 🅴``): só reserva com
+        identidade provada (DEEZER_ID igual, ou sem ID com ISRC
+        igual); sem prova ou outra gravação bloqueia o slot e o
+        próximo sufixo é tentado -- ``--force`` nunca substitui
+        homônimo não confirmado (devin PR #101).
+        """
+        if not explicita_nome:
+            return "", False
+        isrc_pedido = (faixa_isrc or "").strip().upper().replace("-", "")
+        for variante in variantes_nome(nome_slot):
+            if variante == nome_slot or not tem_marcador(variante):
+                continue
+            caminho = os.path.join(pasta, variante + extensao)
+            if not os.path.isfile(caminho) or _chave_caminho(caminho) in usados:
+                continue
+            id_tag = id_da_tag(caminho)
+            isrc_tag = isrc_da_tag(caminho) if isrc_pedido else ""
+            provado = id_tag == faixa_id or (not id_tag and bool(isrc_pedido) and isrc_tag == isrc_pedido)
+            if not provado:
+                return "", True
+            if _aceita(caminho):
+                return caminho, False
+            return "", True
+        return "", False
+
     for sufixo in (f" [{faixa_id}]", f" [{faixa_id}] (2)", f" [{faixa_id}] (3)"):
-        candidato = os.path.join(pasta, nome + sufixo + extensao)
+        nome_sufixo = titulo_com_marcador(f"{base_sem_marcador}{sufixo}", explicita_nome)
+        legado, ocupado_outro = _slot_legado(nome_sufixo)
+        if legado:
+            return legado
+        if ocupado_outro:
+            continue
+        candidato = os.path.join(pasta, nome_sufixo + extensao)
         if _chave_caminho(candidato) in usados:
             continue
         if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
@@ -914,7 +971,14 @@ def _destino_livre(
     # nome livre (ou da própria faixa).
     contador = len(usados)
     while True:
-        candidato = os.path.join(pasta, f"{nome} [{faixa_id}] {contador}{extensao}")
+        nome_contador = titulo_com_marcador(f"{base_sem_marcador} [{faixa_id}] {contador}", explicita_nome)
+        legado, ocupado_outro = _slot_legado(nome_contador)
+        if legado:
+            return legado
+        if ocupado_outro:
+            contador += 1
+            continue
+        candidato = os.path.join(pasta, nome_contador + extensao)
         isrc_candidato = isrc_da_tag(candidato) if os.path.isfile(candidato) else ""
         if _chave_caminho(candidato) not in usados and (
             not os.path.isfile(candidato)
@@ -3738,6 +3802,29 @@ def _qualidade_provisoria(settings: Settings) -> str:
     return f"pedida {QUALITY_NAMES[settings.quality]}"
 
 
+def _caminho_booklet(pasta: str, titulo: str) -> str:
+    """Caminho do Tracklist: nome estável limpo, legado reconhecido.
+
+    Booklet antigo pode morar em ``Álbum [E] - Tracklist.txt`` (ou
+    com 🅴 antes do sufixo): é o mesmo arquivo, achado p/ adoção e
+    normalização -- saída nova nunca cria nome com ``[E]``.
+    """
+    from ultra_core.auxiliares.tracklist import caminho_tracklist
+
+    caminho = caminho_tracklist(pasta, limpar_marcador(titulo))
+    if os.path.isfile(caminho):
+        return caminho
+    tronco, extensao = os.path.splitext(caminho)
+    sufixo = " - Tracklist"
+    if tronco.endswith(sufixo):
+        base = tronco[: -len(sufixo)]
+        for marcador in ("[E]", MARCADOR):
+            legado = f"{base} {marcador}{sufixo}{extensao}"
+            if os.path.isfile(legado):
+                return legado
+    return caminho
+
+
 def _booklet_provisorio(plano: PlanoLote) -> str:
     """Tracklist antecipado de execução anterior, ou ``""``.
 
@@ -3750,10 +3837,8 @@ def _booklet_provisorio(plano: PlanoLote) -> str:
     if not plano.faixas or not plano.pasta:
         return ""
     try:
-        from ultra_core.auxiliares.tracklist import caminho_tracklist
-
         titulo = plano.faixas[0].album or plano.faixas[0].titulo
-        caminho = caminho_tracklist(plano.pasta, titulo)
+        caminho = _caminho_booklet(plano.pasta, titulo)
         with open(caminho, encoding="utf-8") as fh:
             texto = fh.read()
     except Exception:
@@ -3818,6 +3903,51 @@ def _remover_provisorio_de_escopo_menor(settings: Settings, plano: PlanoLote) ->
         plano.booklet = ""
 
 
+def _normalizar_marcador_booklet(texto: str) -> str:
+    """Tracklist/booklet sempre com 🅴 último token, nunca ``[E]``.
+
+    O gerador do núcleo publicado ainda formata ``[E]`` a partir do
+    bool; a saída do deezer troca o marcador legado por 🅴 no fim do
+    título do álbum (cabeçalho) e de cada faixa (antes da duração),
+    sem tocar créditos, descrição ou letras anexadas.
+    """
+
+    def _album(encontrado: re.Match[str]) -> str:
+        titulo = encontrado.group(1)
+        if not tem_marcador(titulo):
+            return encontrado.group(0)
+        return f"ÁLBUM : {titulo_com_marcador(titulo, True)}"
+
+    texto = re.sub(r"(?m)^ÁLBUM : (.+?)\s*$", _album, texto, count=1)
+
+    def _faixa(encontrado: re.Match[str]) -> str:
+        numero, titulo, duracao = encontrado.groups()
+        if not tem_marcador(titulo):
+            return encontrado.group(0)
+        prefixo = f"[{numero}] {titulo_com_marcador(titulo, True)}"
+        return f"{prefixo:<60} {duracao}"
+
+    return re.sub(r"(?m)^\[(\d+(?:\.\d+)?)\] (.+?)\s+(\[\d+:\d+\])\s*$", _faixa, texto)
+
+
+def _normalizar_booklet(caminho: str) -> None:
+    """Reescreve o booklet só se o marcador legado mudar algo."""
+    if not caminho or not os.path.isfile(caminho):
+        return
+    try:
+        with open(caminho, encoding="utf-8") as fh:
+            texto = fh.read()
+        novo = _normalizar_marcador_booklet(texto)
+        if novo == texto:
+            return
+        from ultra_core.auxiliares.arquivos import atomic_writer
+
+        with atomic_writer(caminho, "w", encoding="utf-8") as fh:
+            fh.write(novo)
+    except Exception:
+        pass
+
+
 def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
     """Troca a qualidade pedida do booklet antecipado pela real."""
     real = next((r.qualidade_real for r in resultados if not r.erro and r.qualidade_real), "")
@@ -3831,13 +3961,16 @@ def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem
         return
     try:
         with open(plano.booklet, encoding="utf-8") as fh:
-            texto = fh.read()
+            texto_original = fh.read()
         texto, trocas = re.subn(
-            r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto, count=1
+            r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto_original, count=1
         )
         if not trocas:
+            return  # sem marca provisória: arquivo do usuário fica
+        texto = _normalizar_marcador_booklet(texto)
+        if texto == texto_original:
             return  # já corrigido/sem marca: não regrava à toa
-        if not _booklet_cobre_plano(plano, texto):
+        if trocas and not _booklet_cobre_plano(plano, texto):
             # Provisório parcial preservado (ex.: --no-credits sem
             # substituto): manter a marca p/ execução com créditos
             # regenerar o completo depois (devin PR #51).
@@ -3896,7 +4029,33 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
             ],
         }
         os.makedirs(plano.pasta, exist_ok=True)
-        return _tracklist.gerar_tracklist(plano.pasta, album) or ""
+        # Existente (legado incluso) é o booklet deste álbum: o
+        # gerador não cria outro ao lado. Só o gerado agora e o
+        # provisório do programa (marca ``QUALIDADE : pedida``)
+        # normalizam p/ 🅴 e nome limpo; tracklist do usuário sem
+        # essa prova fica intacto, nome e conteúdo (devin PR #101).
+        legado = _caminho_booklet(plano.pasta, str(album["titulo"]))
+        if os.path.isfile(legado):
+            gerado = ""
+            try:
+                with open(legado, encoding="utf-8") as fh:
+                    do_programa = bool(re.search(r"(?m)^QUALIDADE : pedida ", fh.read()))
+            except OSError:
+                do_programa = False
+            if not do_programa:
+                return gerado
+        else:
+            gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
+            legado = gerado
+        limpo = _tracklist.caminho_tracklist(plano.pasta, str(album["titulo"]))
+        if legado and legado != limpo and os.path.isfile(legado) and not os.path.exists(limpo):
+            try:
+                os.replace(legado, limpo)
+                legado = limpo
+            except OSError:
+                pass
+        _normalizar_booklet(legado)
+        return gerado
     except Exception:
         return ""
 

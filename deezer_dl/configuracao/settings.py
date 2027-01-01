@@ -350,7 +350,7 @@ DESCRICOES_LOCAIS: dict[str, str] = {
     "smart_discography": "discografia sem duplicatas/edições repetidas do mesmo lançamento",
     "synced_lyrics": "letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
     "only_synced_lyrics": "só letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
-    "track_format": "template do nome da faixa ({track_number}, {track_title_base}, {explicit}...)",
+    "track_format": "template do nome da faixa ({track_number}, {track_title_base}...; 🅴 sempre último token, {explicit} não posiciona)",
     "verify_after_download": "decodificar com ffmpeg após baixar p/ detectar corrupção",
     "write_sentinel": "gravar sentinela .missing.txt p/ retry do que faltou",
 }

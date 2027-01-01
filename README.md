@@ -121,8 +121,11 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
 - **Modos locais completos**: `tags` (agrupado por álbum em
   FLAC/MP3/M4A/Opus/Ogg, gênero unificado, capas retroativas,
   TITLESORT/ALBUMSORT exatos iguais a TITLE/ALBUM também no
-  download; explícita com exatamente um 🅴 no nome/TITLE/
-  TITLESORT e advisory completo, limpa sem marcador),
+  download; explícita com exatamente um 🅴 como último token
+  no nome/TITLE/TITLESORT, busca, tracklist/booklet, organize,
+  retroativos, inspect, terminal e playlists -- nunca `[E]`
+  novo, mesmo com template customizado ou sem `{explicit}` --
+  e advisory completo, limpa sem marcador),
   `lyrics`, `duplicates` (conteúdo ou `--por-isrc`), `cleanup`,
   `organize` (preserva `Playlist/`; `--include-playlists` inclui) (relacionados + diário/`--undo`), `library`
   (listar/resumo/missing/history/review/reconcile/artistas/albuns/

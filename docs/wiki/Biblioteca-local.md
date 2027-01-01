@@ -10,8 +10,12 @@ download:
   (notas do usuário na 08), mesmo quando só reordena.
   TITLESORT/ALBUMSORT são cópia exata de TITLE/ALBUM (download e
   retroativo), corrigindo código de ordenação antigo errado.
-  Explícita leva exatamente um 🅴 no nome do arquivo, no TITLE e
-  no TITLESORT (limpa, nenhum), com advisory completo
+  Explícita leva exatamente um 🅴 como último token no nome do
+  arquivo, no TITLE e no TITLESORT -- e também na busca, no
+  tracklist/booklet, no organize, nos retroativos, no inspect,
+  no terminal e nas playlists, nunca `[E]` novo mesmo com
+  template customizado ou sem `{explicit}` (limpa, nenhum), com
+  advisory completo
   (`EXPLICIT`/`ITUNESADVISORY`/`RATING`, `rtng` nativo no M4A);
   `tags` online renomeia só o marcador sem sobrescrever destino
   existente, offline reconcilia do próprio arquivo e o

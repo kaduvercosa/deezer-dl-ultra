@@ -49,8 +49,13 @@ def chave_texto(texto: str) -> str:
     Letras/dígitos Unicode são preservados (cirílico, japonês etc.):
     apagar alfabetos não latinos confundia artistas diferentes com o
     mesmo título em inglês no matching (review devin PR #21).
+    Marcador 🅴/[E] em qualquer posição sai antes: com marcador no
+    meio, no fim ou sem marcador é a mesma chave (sync/import não
+    tratam como outra faixa).
     """
-    decomposto = unicodedata.normalize("NFKD", texto or "")
+    from deezer_dl.nucleo.explicito import limpar_marcador
+
+    decomposto = unicodedata.normalize("NFKD", limpar_marcador(texto or ""))
     partes: list[str] = []
     base_latina = False
     for caractere in decomposto:
@@ -68,18 +73,19 @@ def chave_texto(texto: str) -> str:
 
 
 def nome_faixa(titulo: str, artista: str = "", explicita: bool | None = None) -> str:
-    """``Título - Artista [E]``: música-artista, sem caminho, conciso.
+    """``Título - Artista 🅴``: música-artista, sem caminho, conciso.
 
-    Superfície de texto mantém ``[E]`` (irmãos); marcador que já
-    veio no título (🅴/[E]) não duplica.
+    🅴 é sempre o último token e a saída nunca é ``[E]``: marcador
+    legado no título (qualquer posição) dedup/move para o fim.
+    Limpa afirmada (``False``) perde o marcador; sem prova
+    (``None``), o marcador do próprio título é a prova.
     """
-    from deezer_dl.nucleo.explicito import limpar_marcador, tem_marcador
+    from deezer_dl.nucleo.explicito import limpar_marcador, tem_marcador, titulo_com_marcador
 
     limpo = limpar_marcador(titulo)
     nome = f"{limpo} - {artista}" if artista else limpo
-    if explicita or tem_marcador(titulo):
-        nome += " [E]"
-    return nome
+    prova = explicita if explicita is not None else tem_marcador(titulo)
+    return titulo_com_marcador(nome, prova)
 
 
 def indice_texto(posicao: int, total: int) -> str:
@@ -110,7 +116,10 @@ class ArquivoLocal:
     def nome(self) -> str:
         if self.titulo:
             return nome_faixa(self.titulo, self.artista, self.explicita)
-        return os.path.splitext(os.path.basename(self.caminho))[0]
+        # Fallback pelo nome do arquivo: marcador legado move p/ o
+        # fim como 🅴 (nunca [E] na saída), limpa afirmada remove.
+        tronco = os.path.splitext(os.path.basename(self.caminho))[0]
+        return nome_faixa(tronco, "", self.explicita)
 
 
 @dataclass
@@ -132,13 +141,16 @@ def _info_local(caminho: str) -> ArquivoLocal:
         tags = _tags(caminho)
     except Exception:
         tags = {}
-    from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador
+    from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador, tem_marcador
 
-    explicita = True if advisory_de_tags(tags) else None
+    titulo_bruto = _primeira(tags, "title")
+    explicita = advisory_de_tags(tags)
+    if explicita is None and tem_marcador(titulo_bruto):
+        explicita = True
     return ArquivoLocal(
         caminho=caminho,
         deezer_id=id_da_tag(caminho) or _primeira(tags, "deezer_id"),
-        titulo=limpar_marcador(_primeira(tags, "title")),
+        titulo=limpar_marcador(titulo_bruto),
         artista=_primeira(tags, "artist", "albumartist"),
         isrc=_primeira(tags, "isrc").strip().upper(),
         explicita=explicita,
@@ -742,9 +754,11 @@ def casar_entrada(cliente: Any, entrada: EntradaImport, posicao: int) -> MatchIm
 
 def manifesto_v1(nome: str, faixas: list[dict[str, str]]) -> dict[str, Any]:
     """Payload Ultra Playlist v1, igual qobuz/tidal (só metadados)."""
+    from deezer_dl.nucleo.explicito import limpar_marcador
+
     tracks: list[dict[str, str]] = []
     for faixa in faixas:
-        titulo = _texto(faixa.get("title") or faixa.get("titulo"))
+        titulo = limpar_marcador(_texto(faixa.get("title") or faixa.get("titulo")))
         if not titulo:
             continue
         track: dict[str, str] = {
@@ -754,7 +768,7 @@ def manifesto_v1(nome: str, faixas: list[dict[str, str]]) -> dict[str, Any]:
         isrc = _texto(faixa.get("isrc")).upper()
         if isrc:
             track["isrc"] = isrc
-        album = _texto(faixa.get("album"))
+        album = limpar_marcador(_texto(faixa.get("album")))
         if album:
             track["album"] = album
         tracks.append(track)

@@ -1,11 +1,16 @@
 """Marcador de explícito único (🅴), igual ao qobuz.
 
 O símbolo vem do ultra-core (``marcador_explicito``); aqui só a
-regra local fina: título/nome limpo sem marcador final repetido
-(``🅴``/``[E]`` vindos da API ou de gravação antiga), exatamente um
-🅴 quando a faixa é explícita e nenhum quando é limpa. Busca e
-tracklist continuam mostrando ``[E]`` (superfície de texto dos
-irmãos); filename, TITLE e TITLESORT usam o 🅴.
+regra local fina: o 🅴 é **sempre o último token** de toda saída
+(filename, TITLE/TITLESORT, busca, tracklist/booklet, organize,
+retroativos, inspect, terminal e playlists), independente de
+template customizado, de onde ``{explicit}`` esteja nele ou de
+sufixo depois do título (versão/ISRC/ID/qualidade). Marcador
+legado em qualquer posição (``🅴``/``[E]`` vindos da API ou de
+gravação antiga) é dedup e move para o fim; faixa limpa não leva
+marcador em posição nenhuma. A saída é sempre ``🅴``, nunca
+``[E]``: ``[E]`` só é reconhecido como legado de entrada, para
+dedup/mover/remover e para achar o arquivo antigo.
 
 Advisory completo igual aos irmãos: ``EXPLICIT=1``,
 ``ITUNESADVISORY=1`` (átomo nativo ``rtng`` no M4A) e
@@ -39,36 +44,111 @@ ADVISORY_EXPLICITO: dict[str, str] = {
 }
 CHAVES_ADVISORY = tuple(ADVISORY_EXPLICITO)
 
-_MARCADOR_FINAL = re.compile(r"(?:\s*(?:\U0001f174|\[E\]))+\s*$", re.IGNORECASE)
+_SIMBOLO = r"(?:\U0001f174|\[\s*e\s*\]|［\s*ｅ\s*］)"
+# Marcador conhecido em qualquer posição: no fim ou antes de um
+# sufixo (``X 🅴 (Remix)``, ``X [E] [FLAC]``, ``X 🅴 [123]``) ou de
+# separador de template colado (``{track_title}-[{isrc}]`` renderiza
+# ``X 🅴-[ISRC]``, ``{track_title}_{isrc}`` pode renderizar
+# ``X🅴_US...``). Só token solto: seguido de espaço/fim/fecho,
+# precedido de espaço e seguido de pontuação separadora, ou colado
+# a separador seguido de sufixo. Símbolo colado numa palavra
+# (``X🅴Y``) é conteúdo do título, não marcador; ``[Encore]`` e
+# ``(Explicit)`` são texto e ficam.
+_MARCADOR_TOKEN = re.compile(
+    r"(?:\s*" + _SIMBOLO + r")+(?=\s|$|[)\]）］])"
+    r"|(?:\s+" + _SIMBOLO + r")+(?=[\-–—_.,;:!?~])"
+    r"|(?:" + _SIMBOLO + r")+(?=[\-_–—][A-Za-z0-9\[(（［])",
+    re.IGNORECASE,
+)
+# Delimitador que só continha o marcador: ``(🅴)``/``[ 🅴 ]`` some junto.
+_DELIMITADOR_SO_MARCADOR = re.compile(
+    r"\s*(?:\(\s*" + _SIMBOLO + r"\s*\)|\[\s*" + _SIMBOLO + r"\s*\]"
+    r"|\{\s*" + _SIMBOLO + r"\s*\}|（\s*" + _SIMBOLO + r"\s*）"
+    r"|［\s*" + _SIMBOLO + r"\s*］)\s*",
+    re.IGNORECASE,
+)
 _POSITIVOS = {"1", "true", "yes", "sim", "explicit", "explícita", "explicita"}
 _NEGATIVOS = {"0", "false", "no", "não", "nao", "clean", "edited", "not explicit"}
 
 
+def _base_sem_marcador(titulo: object) -> str:
+    """Texto sem marcador em posição nenhuma (pode virar vazio)."""
+    texto = str(titulo or "")
+    while True:
+        limpo = _DELIMITADOR_SO_MARCADOR.sub(" ", texto)
+        if limpo == texto:
+            break
+        texto = limpo
+    # Só o espaço adjacente ao marcador sai junto: espaçamento
+    # personalizado do resto do nome é preservado.
+    return _MARCADOR_TOKEN.sub("", texto).strip()
+
+
 def limpar_marcador(titulo: object) -> str:
-    """Título sem marcador final (🅴/[E], repetido ou não)."""
+    """Título sem marcador (🅴/[E]) em qualquer posição.
+
+    ``X 🅴 (Remix)``/``X [E] - Live``/repetidos viram ``X (Remix)``/
+    ``X - Live``. Título que é só o marcador não vira vazio aqui
+    (vazio nunca apaga valor existente); quem recoloca o marcador
+    trata esse caso em :func:`titulo_com_marcador`.
+    """
     texto = str(titulo or "").strip()
-    limpo = _MARCADOR_FINAL.sub("", texto).strip()
-    # Título que é só o marcador não vira vazio (vazio nunca apaga).
-    return limpo or texto
+    return _base_sem_marcador(texto) or texto
 
 
 def tem_marcador(titulo: object) -> bool:
-    texto = str(titulo or "").strip()
-    return bool(texto) and limpar_marcador(texto) != texto
+    """True se há marcador conhecido em qualquer posição (token solto)."""
+    return bool(_MARCADOR_TOKEN.search(str(titulo or "")))
 
 
 def titulo_com_marcador(titulo: object, explicita: bool | None) -> str:
-    """Exatamente um 🅴 se explícita; limpo sem marcador se não."""
-    limpo = limpar_marcador(titulo)
-    if explicita and limpo:
-        return f"{limpo} {MARCADOR}"
-    return limpo
+    """Exatamente um 🅴 como último token se explícita; nenhum se não.
+
+    Marcador existente em qualquer posição sai e volta uma vez só,
+    no fim, depois de qualquer sufixo. Limpa (``False``) perde o
+    marcador de qualquer posição. Desconhecida (``None``, catálogo
+    sem prova) também não marca -- símbolo da API sozinho não
+    inventa explícito; superfície cuja única prova é o marcador do
+    próprio arquivo passa ``True`` explicitamente.
+    """
+    base = _base_sem_marcador(titulo)
+    if explicita:
+        return f"{base} {MARCADOR}" if base else MARCADOR
+    # Só-marcador sem prova/limpo: o texto original fica (vazio
+    # nunca apaga); com base de verdade, ela sai limpa.
+    return base or str(titulo or "").strip()
+
+
+# Nome de arquivo (stem, sem extensão) segue a mesma forma: o 🅴 é
+# o último token do nome, antes da extensão que quem chama põe.
+nome_com_marcador = titulo_com_marcador
 
 
 def variantes_nome(nome: str) -> list[str]:
-    """Nome esperado e variantes só-marcador (🅴/[E]/sem), sem repetir."""
-    base = limpar_marcador(nome)
+    """Nome esperado e variantes só-marcador legadas, sem repetir.
+
+    Além de sem/🅴 final/``[E]`` final, o marcador inserido em cada
+    fronteira de token do nome base: template antigo com sufixo
+    depois do ``{explicit}`` (``01. Um 🅴 [FLAC]``/``01. Um [E]
+    [123]``) continua achável como existente. Variante alternativa
+    só vale com identidade provada (quem chama garante), então
+    fronteira a mais não rouba homônimo.
+    """
+    base = _base_sem_marcador(nome)
+    if not base:
+        return [nome] if nome else []
     variantes = [nome, base, f"{base} {MARCADOR}", f"{base} [E]"]
+    for fronteira in re.finditer(r"\s+", base):
+        antes, depois = base[: fronteira.start()], base[fronteira.end() :]
+        if antes and depois:
+            variantes.append(f"{antes} {MARCADOR} {depois}")
+            variantes.append(f"{antes} [E] {depois}")
+    for fronteira in re.finditer(r"(?=[\-_–—][A-Za-z0-9\[(（［])", base):
+        antes, depois = base[: fronteira.start()], base[fronteira.start() :]
+        if antes.strip() and depois:
+            variantes.append(f"{antes} {MARCADOR}{depois}")
+            variantes.append(f"{antes} [E]{depois}")
+            variantes.append(f"{antes}{MARCADOR}{depois}")
     return list(dict.fromkeys(v for v in variantes if v))
 
 
@@ -159,7 +239,11 @@ _TRAVA_RENOMEIO = threading.Lock()
 
 
 def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool = False) -> tuple[str, str]:
-    """Renomeia só o marcador final do nome; ``(novo_caminho, erro)``.
+    """Renomeia só o marcador do nome; ``(novo_caminho, erro)``.
+
+    Explícita: marcador legado em qualquer posição (``Um [E]
+    [FLAC]``) move para o fim como um 🅴 só; limpa: marcador sai
+    de qualquer posição. Sufixo depois do marcador fica antes dele.
 
     Proteções: desconhecido (``None``) não mexe; destino existente
     (inclusive variante só de caixa/Unicode) nunca é sobrescrito;
@@ -181,8 +265,7 @@ def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool 
 def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tuple[str, str]:
     pasta = os.path.dirname(caminho)
     nome, extensao = os.path.splitext(os.path.basename(caminho))
-    base = limpar_marcador(nome)
-    novo_nome = f"{base} {MARCADOR}" if explicita else base
+    novo_nome = titulo_com_marcador(nome, explicita)
     if novo_nome == nome:
         if not dry_run:
             # Retomada: nome já certo, mas a playlist pode ter ficado

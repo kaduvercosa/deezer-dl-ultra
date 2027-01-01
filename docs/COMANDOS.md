@@ -116,7 +116,7 @@ o fallback compatível, sem depender de API nova.
   (padrão 1, teto 100), em ordem; falha de um não aborta os demais.
   `--atalho` sem lista, com banner/resumo total.
 - `sync-playlist <url>` / `sync-favorites` — diff nominal conta x pasta da
-  coleção (`[03/16] Música - Artista [E]`, sem caminho): a baixar, já
+  coleção (`[03/16] Música - Artista 🅴`, sem caminho): a baixar, já
   sincronizadas e órfãs. Confirma no terminal; `-y/--yes`, `--force`,
   `--every MIN` e `--atalho` não perguntam. `--download-new` (novos desde a
   última sync), `--download-missing` (faltantes na pasta), `--dry-run` prévia.
