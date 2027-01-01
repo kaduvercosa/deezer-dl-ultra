@@ -1483,6 +1483,28 @@ def _motor_todos(real, settings, lrcred):
     return motor
 
 
+@pytest.mark.parametrize(("nome", "fonte"), [("kugou", "KuGou"), ("megalobiz", "Megalobiz")])
+def test_provedor_sincronizado_kugou_e_megalobiz_nao_e_descartado(tmp_path, nome, fonte):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers=nome)
+    candidata = _candidata(SYNC_SEM, fonte)
+    motor = _motor_todos(real, settings, None)
+    setattr(motor, f"_provider_{nome}", lambda _query: candidata)
+    caminho = _arquivo(tmp_path, letra="", letra_origem="")
+
+    resultado = real.completar_letra(
+        settings,
+        _faixa(),
+        caminho,
+        cliente=_ClienteNativo("", False),
+        engine=motor,
+    )
+
+    assert resultado["success"] and resultado["alterada"]
+    assert resultado["source"] == fonte
+    assert letra_embutida(caminho) == SYNC_SEM
+
+
 def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
     real = importlib.reload(servico)
     settings = Settings()  # padrão: provedores vazios = todos
