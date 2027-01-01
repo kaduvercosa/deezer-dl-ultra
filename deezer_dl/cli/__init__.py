@@ -1748,12 +1748,12 @@ def _flags_download(p: argparse.ArgumentParser, *, ajuda_force: str = "") -> Non
     p.add_argument(
         "--only-synced-lyrics",
         action="store_true",
-        help="só letra sincronizada (já é o padrão)",
+        help="só letra sincronizada (regra absoluta)",
     )
     p.add_argument(
         "--no-only-synced-lyrics",
         action="store_true",
-        help="aceita letra sem sincronia só nesta rodada",
+        help="legado sem efeito: só letra sincronizada (regra absoluta)",
     )
     p.add_argument(
         "--no-embed-lyrics",
@@ -2219,11 +2219,15 @@ def _parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="desliga a tradução automática só nesta rodada",
             )
-            sp.add_argument("--only-synced-lyrics", action="store_true", help="só letra sincronizada")
+            sp.add_argument(
+                "--only-synced-lyrics",
+                action="store_true",
+                help="só letra sincronizada (regra absoluta)",
+            )
             sp.add_argument(
                 "--no-only-synced-lyrics",
                 action="store_true",
-                help="aceita letra sem sincronia só nesta rodada",
+                help="legado sem efeito: só letra sincronizada (regra absoluta)",
             )
         if nome in ("tags", "lyrics"):
             sp.add_argument("--undo", action="store_true", help="desfaz o último lote gravado (diário)")
@@ -2919,11 +2923,10 @@ def _aplicar_flags(
         settings.multiple_disc_one_dir = True
     if getattr(args, "multiple_disc_track_format", ""):
         settings.multiple_disc_track_format = args.multiple_disc_track_format
-    if getattr(args, "only_synced_lyrics", False):
-        settings.only_synced_lyrics = True
-    if getattr(args, "no_only_synced_lyrics", False):
-        settings.only_synced_lyrics = False
-        settings.synced_lyrics = True
+    # Flag legada --no-only-synced-lyrics é aceita p/ fila/comando
+    # antigo, mas sem efeito: só sincronizada é regra absoluta.
+    settings.only_synced_lyrics = True
+    settings.synced_lyrics = True
     if getattr(args, "no_embed_lyrics", False):
         settings.lyrics_location = "arquivo"
         settings.save_lrc = True
@@ -3252,7 +3255,7 @@ def _ramos_resultado(
         if metricas:
             ramos.append(("Arquivo", metricas))
     if settings.lyrics and not dry_run and not resultado.erro:
-        if settings.only_synced_lyrics and _origem_sem_sincronia(resultado.letra_origem):
+        if _origem_sem_sincronia(resultado.letra_origem):
             # Sem sincronia não é entrega: sem Origem/provedor.
             ramos.append(("Letras", "sem sincronizada"))
         elif resultado.letra_origem:
@@ -3267,7 +3270,7 @@ def _ramos_resultado(
             ramos.append(
                 (
                     "Letras",
-                    "sem sincronizada" if settings.only_synced_lyrics else "nenhuma encontrada",
+                    "sem sincronizada",
                 )
             )
     if resultado.estado:
@@ -4110,11 +4113,7 @@ async def _executar_plano(
             if texto in ("letra:sem", "letra:sem-sync"):
                 linha_viva.encerrar_etapa(indice, "Letra")
                 if humano and arvore_ao_vivo and not dry_run:
-                    mensagem = (
-                        "└─ Letras: sem sincronizada"
-                        if texto == "letra:sem-sync" or settings.only_synced_lyrics
-                        else "└─ Nenhuma letra encontrada"
-                    )
+                    mensagem = "└─ Letras: sem sincronizada"
                     estado = _estado_arvore(indice)
                     if estado["audio"]:
                         _ramo_seq(indice, "warn", mensagem)
@@ -7108,12 +7107,7 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
         (
             "ok",
             "Letras",
-            (
-                f"só sincronizada (only_synced_lyrics=true) · {settings.lyrics_format}/{settings.lyrics_location}"
-                if settings.only_synced_lyrics
-                else "aceita sem sincronia (only_synced_lyrics=false explícito) · "
-                f"{settings.lyrics_format}/{settings.lyrics_location}"
-            )
+            (f"só sincronizada (regra absoluta) · {settings.lyrics_format}/{settings.lyrics_location}")
             if settings.lyrics
             else "desligadas (lyrics=false)",
         ),
@@ -10369,9 +10363,7 @@ def _processar_letra_arquivo(
                     return "dry-run", "letra sincronizada sem tradução seria buscada bilíngue"
                 return "existente", auditoria.origem or "já sincronizada"
             if not faltantes and auditoria.estado == "sem_sincronia":
-                if settings.only_synced_lyrics or settings.synced_lyrics:
-                    return "dry-run", "letra sem sincronia seria buscada sincronizada"
-                return "existente", auditoria.origem or "sem sincronização (config atual aceita)"
+                return "dry-run", "letra sem sincronia seria buscada sincronizada"
             if faltantes:
                 rotulos = ", ".join(f"{local}/{formato}" for local, formato in faltantes)
                 return "dry-run", f"faltam saídas: {rotulos}"
@@ -10446,12 +10438,6 @@ def _processar_letra_arquivo(
             return "existente", origem_registrada or "já sincronizada"
         if resultado_letra.get("ja_completa") and estado_letra != "sem_sincronia":
             return "existente", origem_registrada or "já completa"
-        if (
-            estado_letra == "sem_sincronia"
-            and not force
-            and not (settings.only_synced_lyrics or settings.synced_lyrics)
-        ):
-            return "existente", origem_registrada or "sem sincronização (config atual aceita)"
         if estado_letra == "sem_sincronia":
             return (
                 "sem-sincronia",
@@ -14609,10 +14595,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             settings.lyrics_auto_translation = True
         if getattr(args, "sem_traducao_automatica", False):
             settings.lyrics_auto_translation = False
-        if getattr(args, "only_synced_lyrics", False):
-            settings.only_synced_lyrics = True
-        if getattr(args, "no_only_synced_lyrics", False):
-            settings.only_synced_lyrics = False
+        # --no-only-synced-lyrics legado: aceito, sem efeito.
+        settings.only_synced_lyrics = True
+        settings.synced_lyrics = True
         if getattr(args, "no_lyrics", False):
             settings.lyrics = False
         if getattr(args, "provedor", None):
@@ -14634,8 +14619,8 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 "trad:" + settings.lyrics_translation_lang
                 if settings.lyrics_auto_translation
                 else "sem-trad",
-                "sync" if settings.synced_lyrics else "livre",
-                "so-sync" if settings.only_synced_lyrics else "qualquer",
+                "sync",
+                "so-sync",
                 "ttml-legado" if settings.lyrics_ttml else "sem-ttml-legado",
                 ",".join(provedores_letra) or "padrao",
             ]
@@ -14727,9 +14712,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             _pares_letra.append(
                 (
                     "Sincronia",
-                    "só letra sincronizada"
-                    if settings.only_synced_lyrics
-                    else "sem sincronia aceita (--no-only-synced-lyrics)",
+                    "só letra sincronizada (regra absoluta)",
                 )
             )
             if settings.lyrics_auto_translation:
@@ -14978,9 +14961,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     (
                         "Sem letra / com falha",
                         len(sem_letra) - _erros_letra,
-                        "nenhuma fonte tinha letra sincronizada"
-                        if settings.only_synced_lyrics
-                        else "nenhuma fonte tinha letra",
+                        "nenhuma fonte tinha letra sincronizada",
                     ),
                     ("Erros", _erros_letra, "falhas ao processar a faixa"),
                     *(
@@ -15552,7 +15533,6 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
             "--lyrics-auto-translation",
             "--no-lyrics-auto-translation",
         ),
-        ("only_synced_lyrics", "no_only_synced_lyrics", "--only-synced-lyrics", "--no-only-synced-lyrics"),
         (
             "traducao_automatica",
             "sem_traducao_automatica",

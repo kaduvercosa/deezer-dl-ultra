@@ -335,14 +335,14 @@ def test_google_nao_chamado_com_humana_nem_sem_sincronia(monkeypatch):
     monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", google_fake)
     motor = object.__new__(servico.MotorLetras)
     motor.settings = SimpleNamespace(lyrics_auto_translation=True, only_synced_lyrics=True)
-    humana = SimpleNamespace(bilingual=True, synchronized=True)
+    humana = SimpleNamespace(bilingual=True, synchronized=True, text="[00:01.00]Hello")
     assert motor._com_traducao_automatica(humana, 1) is humana
-    plana = SimpleNamespace(bilingual=False, synchronized=False)
+    plana = SimpleNamespace(bilingual=False, synchronized=False, text="Hello")
     assert motor._com_traducao_automatica(plana, 1) is plana
     assert chamadas == []
     # Sincronizada sem tradução: Google entra por último (1 chamada).
     motor.definir_etapa(lambda _t: None)
-    sincronizada = SimpleNamespace(bilingual=False, synchronized=True)
+    sincronizada = SimpleNamespace(bilingual=False, synchronized=True, text="[00:01.00]Hello")
     motor._com_traducao_automatica(sincronizada, 1)
     assert chamadas == [sincronizada]
 
