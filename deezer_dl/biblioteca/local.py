@@ -2217,6 +2217,14 @@ def executar_retag_tarefa(
     grupo, caminho, genero_lista, numero, total = tarefa
     diffs: list[str] = []
     try:
+        # Explícito ANTES de normalizar: marcador só no TITLESORT é
+        # evidência e a normalização o sobrescreveria copiando o
+        # TITLE (dry-run previa, gravação apagava -- devin PR #101).
+        from deezer_dl.tags import escrita as _escrita_reconcilia
+
+        diffs_explicito = _escrita_reconcilia.reconciliar_explicito_local(
+            caminho, dry_run=dry_run, omitir=omitir
+        )
         mudou = _normalizar_arquivo(
             caminho,
             dry_run=dry_run,
@@ -2226,14 +2234,6 @@ def executar_retag_tarefa(
             total_continuo=total,
             diffs=diffs,
             omitir=omitir,
-        )
-        # Offline reconcilia explícito do arquivo (advisory nativo
-        # rtng/ITUNESADVISORY/RATING ou marcador no TITLE): trio
-        # completo + exatamente um 🅴, sem prova nada muda.
-        from deezer_dl.tags import escrita as _escrita_reconcilia
-
-        diffs_explicito = _escrita_reconcilia.reconciliar_explicito_local(
-            caminho, dry_run=dry_run, omitir=omitir
         )
         if diffs_explicito:
             mudou = True

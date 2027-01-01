@@ -13028,8 +13028,6 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         for campo in (
                             "formato",
                             "artista",
-                            "titulo",
-                            "album",
                             "sample_rate",
                             "bit_depth",
                             "bitrate",
@@ -13041,6 +13039,22 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         )
                         if dados.get(campo) != par.get(campo)
                     ]
+                    # Título/álbum comparam a tag GRAVADA: a exibição
+                    # normalizada (🅴 último token, nunca [E]) não
+                    # pode esconder diferença real de marcador
+                    # (devin PR #101); o diff não reproduz [E].
+                    tags_local = _tags(caminho)
+                    tags_outro = _tags(str(par.get("caminho") or ""))
+                    for campo, chave in (("titulo", "title"), ("album", "album")):
+                        if _primeira(tags_local, chave) == _primeira(tags_outro, chave):
+                            continue
+                        if dados.get(campo) != par.get(campo):
+                            diffs.append(f"{campo}: {dados.get(campo)!r} != {par.get(campo)!r}")
+                        else:
+                            diffs.append(
+                                f"{campo}: marcador gravado difere "
+                                f"(exibição normalizada igual: {dados.get(campo)!r})"
+                            )
                     comparacao_inspect.append({"arquivo": caminho, "diff": diffs})
             else:
                 detalhes_sim: dict[str, list[tuple[str, list[str]]]] = {}

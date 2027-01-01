@@ -919,9 +919,11 @@ def _destino_livre(
         """``(existente reservável, slot ocupado por outra gravação)``.
 
         Legado com marcador antes do sufixo (``Um 🅴 [42]``) é o
-        mesmo slot do nome novo (``Um [42] 🅴``): próprio/sem ID
-        reserva o legado sem duplicar; outra gravação (ID/ISRC
-        divergente) bloqueia o slot e o próximo sufixo é tentado.
+        mesmo slot do nome novo (``Um [42] 🅴``): só reserva com
+        identidade provada (DEEZER_ID igual, ou sem ID com ISRC
+        igual); sem prova ou outra gravação bloqueia o slot e o
+        próximo sufixo é tentado -- ``--force`` nunca substitui
+        homônimo não confirmado (devin PR #101).
         """
         if not explicita_nome:
             return "", False
@@ -934,9 +936,8 @@ def _destino_livre(
                 continue
             id_tag = id_da_tag(caminho)
             isrc_tag = isrc_da_tag(caminho) if isrc_pedido else ""
-            if id_tag not in ("", faixa_id) or (
-                isrc_pedido and isrc_tag and isrc_tag != isrc_pedido and id_tag != faixa_id
-            ):
+            provado = id_tag == faixa_id or (not id_tag and bool(isrc_pedido) and isrc_tag == isrc_pedido)
+            if not provado:
                 return "", True
             if _aceita(caminho):
                 return caminho, False
@@ -3964,6 +3965,8 @@ def _corrigir_qualidade_booklet(plano: PlanoLote, resultados: list[ResultadoItem
         texto, trocas = re.subn(
             r"(?m)^QUALIDADE : pedida .*$", lambda _: f"QUALIDADE : {real}", texto_original, count=1
         )
+        if not trocas:
+            return  # sem marca provisória: arquivo do usuário fica
         texto = _normalizar_marcador_booklet(texto)
         if texto == texto_original:
             return  # já corrigido/sem marca: não regrava à toa
@@ -4026,17 +4029,24 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
             ],
         }
         os.makedirs(plano.pasta, exist_ok=True)
-        # Existente legado (``Álbum [E] - Tracklist.txt``) é o
-        # booklet deste álbum: o gerador não cria outro ao lado.
+        # Existente (legado incluso) é o booklet deste álbum: o
+        # gerador não cria outro ao lado. Só o gerado agora e o
+        # provisório do programa (marca ``QUALIDADE : pedida``)
+        # normalizam p/ 🅴 e nome limpo; tracklist do usuário sem
+        # essa prova fica intacto, nome e conteúdo (devin PR #101).
         legado = _caminho_booklet(plano.pasta, str(album["titulo"]))
         if os.path.isfile(legado):
             gerado = ""
+            try:
+                with open(legado, encoding="utf-8") as fh:
+                    do_programa = bool(re.search(r"(?m)^QUALIDADE : pedida ", fh.read()))
+            except OSError:
+                do_programa = False
+            if not do_programa:
+                return gerado
         else:
             gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
             legado = gerado
-        # Gerado agora ou existente de execução antiga: a saída é
-        # sempre 🅴 (núcleo publicado ainda escreve [E]) e o nome
-        # do arquivo nunca fica com [E] legado se o limpo está livre.
         limpo = _tracklist.caminho_tracklist(plano.pasta, str(album["titulo"]))
         if legado and legado != limpo and os.path.isfile(legado) and not os.path.exists(limpo):
             try:

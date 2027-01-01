@@ -857,7 +857,7 @@ def test_booklet_tracklist_explicito_sem_e(tmp_path):
     # Existente legado: conteúdo e nome do arquivo normalizam.
     legado = tmp_path / "Outro [E] - Tracklist.txt"
     legado.write_text(
-        "ÁLBUM : Outro [E]\nQUALIDADE : FLAC\n\n[01] Um [E] (Remix)            [03:00]\n  Artista\n",
+        "ÁLBUM : Outro [E]\nQUALIDADE : pedida FLAC\n\n[01] Um [E] (Remix)            [03:00]\n  Artista\n",
         encoding="utf-8",
     )
     faixa2 = _faixa(titulo="Um", explicita=True, album="Outro")
@@ -965,3 +965,68 @@ def test_inspect_e_nome_retroativo_sem_e(tmp_path):
     )
     assert cli._nome_musica_artista(str(limpa)) == "Artista - Dois"
     assert inspecionar(str(limpa))["explicita"] is False
+
+
+def test_devin101_slot_legado_sem_prova_nao_reutiliza(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    principal = _flac(tmp_path / "Um 🅴.flac")
+    escrita.gravar_valores(str(principal), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    legado = _flac(tmp_path / "Um [E] [42].flac")
+    escrita.gravar_valores(str(legado), {"TITLE": ["Um"]})
+    destino = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac")
+    assert destino.endswith("Um [42] (2) 🅴.flac"), destino
+    # Com ISRC provado (sem ID), o legado é o próprio arquivo.
+    escrita.gravar_valores(str(legado), {"ISRC": ["BRXYZ2600042"]})
+    destino2 = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac", faixa_isrc="BRXYZ2600042")
+    assert destino2.endswith("Um [E] [42].flac"), destino2
+
+
+def test_devin101_booklet_do_usuario_intacto(tmp_path):
+    from deezer_dl.downloads.downloader import PlanoLote, ResultadoItem, _gerar_booklet
+
+    manual = tmp_path / "Álbum - Tracklist.txt"
+    conteudo = "ÁLBUM : Álbum [E]\nminha edição manual\n"
+    manual.write_text(conteudo, encoding="utf-8")
+    faixa = _faixa(titulo="Um", explicita=True, album="Álbum")
+    plano = PlanoLote(pasta=str(tmp_path), faixas=[faixa], tipo_destino="album")
+    _gerar_booklet(
+        Settings(directory=str(tmp_path)),
+        plano,
+        [ResultadoItem(faixa=faixa, caminho=str(tmp_path / "01. Um 🅴.flac"), qualidade_real="FLAC")],
+    )
+    assert manual.read_text(encoding="utf-8") == conteudo
+
+
+def test_devin101_retag_offline_marcador_so_no_titlesort(tmp_path):
+    from deezer_dl.biblioteca.local import executar_retag_tarefa
+
+    caminho = _flac(tmp_path / "01. Um.flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um"], "TITLESORT": ["Um [E]"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]},
+    )
+    _grupo, _c, mudou, erro, _diffs = executar_retag_tarefa(("Artista — Álbum", str(caminho), [], None, None))
+    assert mudou and not erro
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um 🅴"] and tags["titlesort"] == ["Um 🅴"]
+    assert tags["explicit"] == ["1"]
+
+
+def test_devin101_inspect_comparar_marcador_gravado(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    outro = tmp_path / "outra"
+    raiz.mkdir()
+    outro.mkdir()
+    um = _flac(raiz / "01. Um.flac")
+    escrita.gravar_valores(str(um), {"TITLE": ["Um [E] (Live)"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]})
+    dois = _flac(outro / "01. Um.flac")
+    escrita.gravar_valores(str(dois), {"TITLE": ["Um (Live) 🅴"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"]})
+    assert cli.main(["inspect", str(raiz), str(outro), "--comparar", "--sem-espectro", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    diffs = dados["comparacao"][0]["diff"]
+    assert any("marcador gravado difere" in d for d in diffs), diffs
+    assert "[E]" not in json.dumps(dados, ensure_ascii=False)
