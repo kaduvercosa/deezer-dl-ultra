@@ -284,7 +284,10 @@ def test_delay_longo_nao_avisa_antes_de_5s(monkeypatch):
     assert escritos == []
     agora[0] += 2.0
     vigia.tick()
-    assert escritos and escritos[-1].startswith("\n\r")
+    # 1ª aparição do vigia: núcleo novo prefixa o branco, o
+    # publicado (0.10.8/0.10.9) não -- o escritor aceita os dois.
+    assert escritos and escritos[-1].startswith(("\n\r", "\r"))
+    assert "Aguardando: Deezer" in escritos[-1]
 
 
 def test_provisorio_de_faixa_avulsa_nao_encolhe_album_inteiro(tmp_path):
