@@ -477,3 +477,16 @@ def test_devin_upgrade_flac_nao_sobrescreve_outro_isrc(tmp_path):
     # Nem o FLAC de outra gravação nem o MP3 de origem como alvo.
     assert destino != str(flac_outro) and destino != str(mp3)
     assert destino.endswith(".flac")
+
+
+def test_devin_destino_livre_ultimo_recurso_nao_sobrescreve(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    faixa = _faixa(explicita=True)
+    for nome in ("01. Um 🅴", "01. Um 🅴 [42]", "01. Um 🅴 [42] (2)", "01. Um 🅴 [42] (3)", "01. Um 🅴 [42] 0"):
+        arquivo = _flac(tmp_path / f"{nome}.flac")
+        escrita.gravar_valores(str(arquivo), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    destino = _destino_livre(
+        str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
+    )
+    assert destino.endswith("01. Um 🅴 [42] 1.flac")

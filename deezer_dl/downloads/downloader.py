@@ -910,7 +910,16 @@ def _destino_livre(
         if os.path.isfile(candidato) and not _aceita(candidato):
             continue
         return candidato
-    return os.path.join(pasta, f"{nome} [{faixa_id}] {len(usados)}{extensao}")
+    # Último recurso também não sobrescreve: contador sobe até
+    # nome livre (ou da própria faixa).
+    contador = len(usados)
+    while True:
+        candidato = os.path.join(pasta, f"{nome} [{faixa_id}] {contador}{extensao}")
+        if _chave_caminho(candidato) not in usados and (
+            not os.path.isfile(candidato) or (id_da_tag(candidato) in ("", faixa_id) and _aceita(candidato))
+        ):
+            return candidato
+        contador += 1
 
 
 def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
