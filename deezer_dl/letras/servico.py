@@ -225,14 +225,13 @@ def opcoes(settings: Settings) -> OpcoesLetra:
         "lyrics_location": settings.lyrics_location,
         "lyrics_ttml": settings.lyrics_ttml,
     }
-    # O ultra-core novo pode ganhar ``only_synced_lyrics`` em
-    # ``OpcoesLetra``; com o pin/editável antigo o kwarg quebraria
-    # a construção, então só entra se a assinatura instalada aceita.
-    # Sem o campo no núcleo, quem descarta é este serviço (abaixo).
+    # Regra absoluta: só sincronizada. ``only_synced_lyrics=false``
+    # legado/mutado nunca chega ao núcleo; com núcleo antigo sem o
+    # campo, quem descarta é este serviço (abaixo).
     import inspect
 
     if "only_synced_lyrics" in inspect.signature(OpcoesLetra).parameters:
-        campos["only_synced_lyrics"] = settings.only_synced_lyrics
+        campos["only_synced_lyrics"] = True
     # Diário de erros (#100) na letra, só se o núcleo instalado aceita;
     # mantém compatibilidade com instalações antigas.
     _params_opcoes = inspect.signature(OpcoesLetra).parameters
@@ -241,6 +240,288 @@ def opcoes(settings: Settings) -> OpcoesLetra:
 
         campos["diario_erros"] = _diario()
     return OpcoesLetra(**campos)
+
+
+def _normalizar_identidade_texto(valor: Any) -> str:
+    """Nome p/ identidade forte: caixa/acento/pontuação não distinguem."""
+    import re
+    import unicodedata
+
+    texto = unicodedata.normalize("NFKD", str(valor or ""))
+    texto = "".join(ch for ch in texto if not unicodedata.combining(ch))
+    texto = texto.casefold().replace("&", " e ")
+    return " ".join(re.findall(r"[a-z0-9]+", texto))
+
+
+def _identidade_forte_lrcred(candidata: Any, consulta: Any) -> bool:
+    """Identidade forte LrcRed: ISRC exato ou nome completo exato.
+
+    Forte é ISRC válido idêntico, ou UPC idêntico + título/artista
+    exatos, ou artista + título + álbum exatos (normalizados só em
+    caixa/acento/pontuação). Duração declarada não entra: é justamente
+    ela que a identidade forte pode vencer (PRISCILLA — HIGH, faixa
+    2:12 e letra até 2:28). Sem isso, vale a tolerância de duração.
+    """
+    import re
+
+    if not candidata or not getattr(candidata, "synchronized", False):
+        return False
+    fonte = str(getattr(candidata, "source", "") or "").casefold()
+    if "lrcred" not in fonte and "lrc.red" not in fonte:
+        return False
+
+    def isrc(valor: Any) -> str:
+        codigo = re.sub(r"[\s-]", "", str(valor or "")).upper()
+        return codigo if re.fullmatch(r"[A-Z]{2}[A-Z0-9]{3}\d{7}", codigo) else ""
+
+    def upc(valor: Any) -> str:
+        return re.sub(r"\D", "", str(valor or "")).lstrip("0")
+
+    isrc_cand = isrc(getattr(candidata, "isrc", ""))
+    isrc_consulta = isrc(getattr(consulta, "isrc", ""))
+    if isrc_cand and isrc_cand == isrc_consulta:
+        return True
+    titulo_cand = _normalizar_identidade_texto(getattr(candidata, "track", ""))
+    titulo_consulta = _normalizar_identidade_texto(
+        getattr(consulta, "track", "") or getattr(consulta, "titulo", "")
+    )
+    artista_cand = _normalizar_identidade_texto(getattr(candidata, "artist", ""))
+    artista_consulta = _normalizar_identidade_texto(
+        getattr(consulta, "artist", "") or getattr(consulta, "artista", "")
+    )
+    if not titulo_cand or titulo_cand != titulo_consulta:
+        return False
+    if not artista_cand or artista_cand != artista_consulta:
+        return False
+    upc_cand = upc(getattr(candidata, "upc", ""))
+    upc_consulta = upc(getattr(consulta, "upc", ""))
+    if upc_cand and upc_cand == upc_consulta:
+        return True
+    album_cand = _normalizar_identidade_texto(getattr(candidata, "album", ""))
+    album_consulta = _normalizar_identidade_texto(getattr(consulta, "album", ""))
+    return bool(album_cand and album_cand == album_consulta)
+
+
+def _candidata_cabe_na_duracao(candidata: Any, duracao: Any) -> bool:
+    """Texto e tempos estruturados dentro da tolerância da faixa."""
+    try:
+        segundos = float(duracao or 0)
+    except (TypeError, ValueError):
+        return True
+    if segundos <= 0:
+        return True
+    declarada = getattr(candidata, "duration", None)
+    try:
+        # Sem identidade forte, a duração declarada do resultado
+        # também vale (filtro de busca do núcleo: divergência > 3 s
+        # fora), mesmo se o último verso couber na faixa.
+        if declarada and abs(float(declarada) - segundos) > 3:
+            return False
+    except (TypeError, ValueError):
+        pass
+    if not _letra_cabe_na_duracao(str(getattr(candidata, "text", "") or ""), segundos):
+        return False
+    estruturada = getattr(candidata, "estruturada", None)
+    limite_ms = (segundos + 5) * 1000
+    return not any(
+        tempo > limite_ms
+        for linha in (getattr(estruturada, "linhas", ()) or ())
+        for tempo in (
+            getattr(linha, "inicio_ms", None) or 0,
+            getattr(linha, "fim_ms", None) or 0,
+            *(
+                tempo_palavra
+                for palavra in (getattr(linha, "palavras", ()) or ())
+                for tempo_palavra in (
+                    getattr(palavra, "inicio_ms", None) or 0,
+                    getattr(palavra, "fim_ms", None) or 0,
+                )
+            ),
+        )
+    )
+
+
+def _candidata_sincronizada_valida(candidata: Any) -> bool:
+    """Sincronia provada no conteúdo, não só no rótulo do provedor."""
+    return bool(
+        candidata
+        and getattr(candidata, "synchronized", False)
+        and texto_sincronizado(str(getattr(candidata, "text", "") or ""), "lrc")
+    )
+
+
+def _estruturada_sem_palavras(estruturada: Any) -> Any:
+    """Cópia linha por linha: tempos/tradução ficam, palavras saem."""
+    if estruturada is None:
+        return None
+    import dataclasses
+
+    linhas = tuple(
+        dataclasses.replace(linha, palavras=()) if getattr(linha, "palavras", ()) else linha
+        for linha in (getattr(estruturada, "linhas", ()) or ())
+    )
+    return dataclasses.replace(estruturada, linhas=linhas)
+
+
+def _candidata_para_entrega(candidata: Any, *, manter_word_sync: bool) -> Any:
+    """Candidata entregue na granularidade configurada.
+
+    ``lyrics_word_sync=false`` é linha por linha no LRC e no TTML;
+    ``true`` preserva palavra por palavra. Tradução continua presa
+    à linha original (mesmo timestamp/`begin`).
+    """
+    if manter_word_sync:
+        return candidata
+    import copy
+
+    copia = copy.copy(candidata)
+    copia.text = _sem_sincronia_palavra(str(getattr(candidata, "text", "") or ""))
+    copia.estruturada = _estruturada_sem_palavras(getattr(candidata, "estruturada", None))
+    return copia
+
+
+def _ttml_declaracao_utf8(texto: str) -> str:
+    """Declaração XML combinando com os bytes UTF-8 gravados."""
+    import re
+
+    return re.sub(
+        r'^(\ufeff?<\?xml[^>]*?\bencoding\s*=\s*["\'])[^"\']+(["\'])',
+        r"\g<1>UTF-8\g<2>",
+        texto,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+
+def _ler_ttml_arquivo(caminho: str) -> str:
+    """Bytes do .ttml decodificados pela codificação declarada.
+
+    Forçar UTF-8 com substituição trocava acento de ISO-8859-1 por
+    ``�`` e a regravação perdia o caractere. Declaração/BOM mandam;
+    sem eles, UTF-8 estrito e, por último, latin-1 (sem perda).
+    """
+    import codecs
+    import re
+
+    try:
+        with open(caminho, "rb") as fh:
+            bruto = fh.read()
+    except OSError:
+        return ""
+    for bom, codificacao in (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF8, "utf-8-sig"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    ):
+        if bruto.startswith(bom):
+            try:
+                return bruto.decode(codificacao)
+            except UnicodeDecodeError:
+                break
+    declaracao = re.search(
+        rb'^(?:\xef\xbb\xbf)?<\?xml[^>]*?\bencoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',
+        bruto[:256],
+        flags=re.IGNORECASE,
+    )
+    candidatas = [declaracao.group(1).decode("ascii")] if declaracao else []
+    candidatas.append("utf-8")
+    for codificacao in candidatas:
+        try:
+            return bruto.decode(codificacao)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return bruto.decode("latin-1")
+
+
+def _ttml_sem_palavras(texto: str, idioma_traducao: str = "") -> str:
+    """TTML word-by-word -> linha por linha, tradução no mesmo `begin`.
+
+    Achata só spans de palavra temporizados no XML existente:
+    blocos de tradução (inclusive fora do idioma alvo), metadados,
+    ids das linhas e anotações inline sem tempo (ruby/estilo/idioma)
+    ficam intactos — mudar a granularidade nunca apaga conteúdo.
+    Sem span temporizado, devolve o original (só a declaração de
+    codificação é normalizada p/ UTF-8).
+    """
+    import re
+    import xml.etree.ElementTree as ET
+
+    try:
+        for prefixo, uri in re.findall(r'xmlns(?::([\w.-]+))?="([^"]+)"', texto):
+            # ns0/ns1... são reservados do ElementTree: o serializador
+            # escolhe prefixo válido sozinho p/ esses namespaces.
+            if prefixo != "xml" and not re.fullmatch(r"ns\d+", prefixo or ""):
+                try:
+                    ET.register_namespace(prefixo or "", uri)
+                except ValueError:
+                    pass
+        raiz = ET.fromstring(texto)
+    except Exception:
+        return texto
+
+    def local(tag: Any) -> str:
+        return str(tag).rsplit("}", 1)[-1]
+
+    pais = {filho: pai for pai in raiz.iter() for filho in pai}
+    spans = [
+        elemento
+        for elemento in raiz.iter()
+        if local(elemento.tag) == "span"
+        and any(local(pai.tag) == "p" for pai in _ancestrais(elemento, pais))
+        and any(local(chave) in ("begin", "end", "dur") for chave in elemento.attrib)
+    ]
+    if not spans:
+        return _ttml_declaracao_utf8(texto)
+    # De dentro p/ fora: span de palavra vira texto/filhos no pai,
+    # cauda inclusa. Span com semântica (estilo/idioma/papel/ruby)
+    # fica no lugar, só perdendo os atributos de tempo.
+    for span in reversed(spans):
+        semanticos = [
+            chave for chave in span.attrib if local(chave) not in ("begin", "end", "dur", "id", "key")
+        ]
+        if semanticos:
+            for chave in list(span.attrib):
+                if local(chave) in ("begin", "end", "dur"):
+                    del span.attrib[chave]
+            continue
+        pai = pais.get(span)
+        if pai is None:
+            continue
+        indice = list(pai).index(span)
+        if span.text:
+            if indice == 0:
+                pai.text = (pai.text or "") + span.text
+            else:
+                anterior = pai[indice - 1]
+                anterior.tail = (anterior.tail or "") + span.text
+        filhos = list(span)
+        for deslocamento, filho in enumerate(filhos):
+            pai.insert(indice + deslocamento, filho)
+        if span.tail:
+            if filhos:
+                ultimo = filhos[-1]
+                ultimo.tail = (ultimo.tail or "") + span.tail
+            elif indice == 0:
+                pai.text = (pai.text or "") + span.tail
+            else:
+                anterior = pai[indice - 1]
+                anterior.tail = (anterior.tail or "") + span.tail
+        pai.remove(span)
+    for chave in list(raiz.attrib):
+        if local(chave) == "timing":
+            raiz.attrib[chave] = "Line"
+    return ET.tostring(raiz, encoding="unicode", xml_declaration=True)
+
+
+def _ancestrais(elemento: Any, pais: dict[Any, Any]) -> list[Any]:
+    cadeia = []
+    atual = pais.get(elemento)
+    while atual is not None:
+        cadeia.append(atual)
+        atual = pais.get(atual)
+    return cadeia
 
 
 def _sem_traducao_indevida(resultado: Any, idioma: str) -> Any:
@@ -1067,6 +1348,43 @@ class MotorLetras(LyricsEngine):
             raise
         if candidata is None and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
+        if candidata is None and provider_name == "_provider_lrcred":
+            # Identidade forte vence duração divergente: a primeira
+            # consulta já aplicou a tolerância do núcleo. Sem ela,
+            # repete sem duração só p/ provar identidade forte (ou
+            # letra que caiba); fraca divergente continua fora.
+            duracao = getattr(query, "duration", None)
+            if duracao:
+                try:
+                    import copy
+                    import dataclasses
+
+                    consulta_sem_duracao: Any = (
+                        dataclasses.replace(query, duration=None)
+                        if dataclasses.is_dataclass(query) and not isinstance(query, type)
+                        else copy.copy(query)
+                    )
+                    if not dataclasses.is_dataclass(query):
+                        consulta_sem_duracao.duration = None
+                    alternativa = super()._consultar_fonte(
+                        provider_name, consulta_sem_duracao, network_budget
+                    )
+                except Exception:
+                    alternativa = None
+                if (
+                    alternativa is not None
+                    and _candidata_sincronizada_valida(alternativa)
+                    and (
+                        _candidata_cabe_na_duracao(alternativa, duracao)
+                        or _identidade_forte_lrcred(alternativa, query)
+                    )
+                ):
+                    candidata = alternativa
+        if candidata is not None and provider_name == "_provider_lrcred":
+            try:
+                candidata._identidade_forte_lrcred = _identidade_forte_lrcred(candidata, query)
+            except Exception:
+                pass
         if candidata is not None and provider_name != "_provider_deezer":
             # Tradução intercalada sem marca só vira humana com
             # prova de idioma + pares estruturados p/ TTML; dueto
@@ -1131,8 +1449,8 @@ class MotorLetras(LyricsEngine):
         alvo (reserva EN) com automática opt-in ligada é despida
         p/ o original e traduzida p/ o alvo -- se o Google falhar,
         a reserva EN volta intacta (nunca rebaixa p/ monolíngue).
-        Sem sincronia sob ``only_synced_lyrics`` também não (nem
-        grava). A cascata já buscou a humana no alvo antes.
+        Sem sincronia nunca traduz nem grava (regra absoluta).
+        A cascata já buscou a humana no alvo antes.
         """
         if getattr(candidate, "bilingual", False):
             alvo = _base_idioma(getattr(getattr(self, "settings", None), "lyrics_translation_lang", ""))
@@ -1145,11 +1463,14 @@ class MotorLetras(LyricsEngine):
             original = _candidata_original_sem_traducao(candidate)
             if original is None:
                 return candidate
+            if getattr(candidate, "_identidade_forte_lrcred", False):
+                try:
+                    original._identidade_forte_lrcred = True
+                except Exception:
+                    pass
             traduzida = self._com_traducao_automatica(original, network_budget, on_provider=on_provider)
             return traduzida if getattr(traduzida, "bilingual", False) else candidate
-        if getattr(self.settings, "only_synced_lyrics", False) and not getattr(
-            candidate, "synchronized", False
-        ):
+        if not _candidata_sincronizada_valida(candidate):
             return candidate
         traduz = bool(getattr(self.settings, "lyrics_auto_translation", False))
         kwargs = {"on_provider": on_provider} if on_provider is not None else {}
@@ -1163,6 +1484,13 @@ class MotorLetras(LyricsEngine):
         self._notificar_etapa(f"letra:buscando:{rotulo}:{teto:g}")
         inicio = time.monotonic()
         resultado = super()._com_traducao_automatica(candidate, network_budget, **kwargs)
+        if getattr(candidate, "_identidade_forte_lrcred", False) and resultado is not candidate:
+            # O núcleo cria outra candidata ao traduzir: a prova de
+            # identidade forte (exceção de duração) vai junto.
+            try:
+                resultado._identidade_forte_lrcred = True
+            except Exception:
+                pass
         if not getattr(resultado, "bilingual", False) and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
         return resultado
@@ -1195,8 +1523,8 @@ class MotorLetras(LyricsEngine):
         texto, sincronizada, *resto = cache[faixa_id]
         bilingue = bool(resto and resto[0])
         pares = resto[1] if len(resto) > 1 else ()
-        # Cascata é de sincronizada (igual irmãos); plana do Deezer
-        # só entra na reserva pós-cascata com only_synced=false.
+        # Cascata é só de sincronizada (regra absoluta); plana do
+        # Deezer nunca entra, nem na reserva pós-cascata.
         if not texto or not sincronizada or not texto_sincronizado(texto, "lrc"):
             return None
         # Estruturada com pares original/tradução: TTML marca a
@@ -1320,6 +1648,35 @@ class MotorLetras(LyricsEngine):
             pass  # preservação é extra: entrega principal já gravou
 
     def _entregar_letra(self, candidate: Any, result: Any, _tw: Any, _ident: Any, track: Any, limitadas: Any, destino: Any) -> Any:  # fmt: skip
+        if not _candidata_sincronizada_valida(candidate):
+            # Regra absoluta também na entrega direta/pré-busca:
+            # plain/TTML sem tempos não grava em nenhuma saída, nem
+            # vira sucesso/captura de entrega por rótulo do núcleo.
+            if isinstance(result, dict):
+                result.update(
+                    success=False,
+                    source=getattr(candidate, "source", None),
+                    synchronized=False,
+                    descartada_sem_sincronia=True,
+                    error="provedor só entregou letra sem sincronia",
+                )
+            captura = getattr(self._captura_local(), "atual", None)
+            if captura is not None:
+                captura.update(
+                    tipo="sem_letra",
+                    result=result,
+                    ident=_ident,
+                    track=track,
+                    last_error="provedor só entregou letra sem sincronia",
+                    limitadas=list(limitadas or []),
+                )
+            return result
+        candidate = _candidata_para_entrega(
+            candidate,
+            manter_word_sync=bool(getattr(getattr(self, "settings", None), "lyrics_word_sync", False)),
+        )
+        if isinstance(result, dict) and getattr(candidate, "_identidade_forte_lrcred", False):
+            result["identidade_forte_lrcred"] = True
         captura = getattr(self._captura_local(), "atual", None)
         if captura is not None:
             captura.update(
@@ -1395,6 +1752,24 @@ class MotorLetras(LyricsEngine):
             if captura.get("last_error") is not None:
                 resultado.setdefault("error", str(captura["last_error"]))
             return resultado
+        if not _candidata_sincronizada_valida(captura.get("candidate")):
+            resultado.update(
+                success=False,
+                source=getattr(captura.get("candidate"), "source", None),
+                synchronized=False,
+                descartada_sem_sincronia=True,
+                error="provedor só entregou letra sem sincronia",
+            )
+            return resultado
+        captura = {
+            **captura,
+            "candidate": _candidata_para_entrega(
+                captura["candidate"],
+                manter_word_sync=bool(getattr(getattr(self, "settings", None), "lyrics_word_sync", False)),
+            ),
+        }
+        if getattr(captura["candidate"], "_identidade_forte_lrcred", False):
+            resultado["identidade_forte_lrcred"] = True
         _fp, embed, save_lrc, _dry, save_ttml, destinos = captura["destino"]
         if formato is not None or local is not None:
             try:
@@ -1753,19 +2128,17 @@ def _buscar_e_gravar_uma_vez(
     nativo entrar sem travar o download. O motor grava numa cópia
     temporária isolada: só publica no caminho real se chegar no
     prazo, então letra tardia nunca sobrescreve o fallback.
-    ``exigir_sincronizada`` (upgrade de letra sem sincronia ou
-    ``only_synced_lyrics``): resultado sem sincronia é descartado
-    sem publicar -- sincronizada nunca regride p/ sem sincronia e
-    sem-sincronia de provedor não troca por outra sem-sincronia.
-    ``only_synced_lyrics`` ligado (padrão) exige por si só, mesmo
-    se um chamador esquecer ``exigir_sincronizada``: nenhum caminho
+    Resultado sem sincronia é sempre descartado sem publicar --
+    sincronizada nunca regride p/ sem sincronia e sem-sincronia de
+    provedor não troca por outra sem-sincronia. Nenhum caminho
     (direto/fila/retry/delegado/Atalho/retroativo/force) grava sem
-    sincronia sob o padrão. A prova é no conteúdo da cópia
-    temporária (TTML sem ``begin=`` não publica), não só no rótulo.
+    sincronia, mesmo com ``only_synced_lyrics=false`` legado/mutado.
+    A prova é no conteúdo da cópia temporária (TTML sem ``begin=``
+    não publica), não só no rótulo.
     """
     if not settings.lyrics:
         return {"success": False, "source": None, "error": "letras desligadas"}
-    exigir_sincronizada = bool(exigir_sincronizada or settings.only_synced_lyrics)
+    exigir_sincronizada = True  # regra absoluta; parâmetro legado não reabre plain
     fechar = engine is None
     motor: Any = engine
     sessao: Any = None
@@ -2002,7 +2375,16 @@ def _buscar_e_gravar_uma_vez(
                         or (isinstance(resultado, dict) and resultado.get(flags.get(chave, "")))
                     )
                 ]
-                if mudados and any(not _letra_cabe_na_duracao(texto, duracao) for texto in mudados):
+                identidade_forte = bool(
+                    isinstance(resultado, dict)
+                    and resultado.get("identidade_forte_lrcred")
+                    and "lrcred" in str(resultado.get("source") or "").casefold()
+                )
+                if (
+                    mudados
+                    and not identidade_forte
+                    and any(not _letra_cabe_na_duracao(texto, duracao) for texto in mudados)
+                ):
                     fonte = resultado.get("source") if isinstance(resultado, dict) else None
                     return {
                         "success": False,
@@ -2225,7 +2607,7 @@ def _buscar_e_gravar_uma_vez(
         fonte = resultado.get("source") or "provedor"
         sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
         traducao = "|traducao" if resultado.get("bilingual") else ""
-        if settings.only_synced_lyrics and sincronia == "sem-sync":
+        if sincronia == "sem-sync":
             etapa("letra:sem-sync")
         else:
             etapa(f"letra: {fonte}|{sincronia}{traducao}")
@@ -2305,26 +2687,45 @@ def buscar_e_gravar(
 
 
 def _remover_sincronia_palavra_entregue(settings: Settings, caminho: str) -> None:
-    """Tira marcas por palavra/letra das saídas LRC da matriz."""
-    if settings.lyrics_format not in ("lrc", "ambos"):
-        return
-    if settings.lyrics_location in ("arquivo", "ambos"):
-        lado = os.path.splitext(caminho)[0] + ".lrc"
-        if os.path.isfile(lado):
-            with open(lado, encoding="utf-8", errors="replace") as fh:
-                atual = fh.read()
-            limpo = _sem_sincronia_palavra(atual)
-            if limpo != atual:
-                with open(lado, "w", encoding="utf-8") as fh:
-                    fh.write(limpo)
-    if settings.lyrics_location in ("embutida", "ambos"):
-        from deezer_dl.biblioteca.local import letra_embutida
-        from deezer_dl.tags.escrita import gravar_valores
+    """Linha por linha nas saídas LRC/TTML da matriz (word_sync=false).
 
-        atual = letra_embutida(caminho)
-        limpo = _sem_sincronia_palavra(atual)
-        if atual.strip() and limpo != atual:
-            gravar_valores(caminho, {"LYRICS": [limpo]})
+    LRC perde marcas ``<mm:ss.xx>``; TTML perde spans de palavra e
+    volta ``timing=Line``, com tradução presa ao mesmo ``begin`` da
+    linha original. ``lyrics_word_sync=true`` nem chama esta limpeza.
+    """
+    formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
+    for formato in formatos:
+        if settings.lyrics_location in ("arquivo", "ambos"):
+            lado = os.path.splitext(caminho)[0] + f".{formato}"
+            if os.path.isfile(lado):
+                if formato == "ttml":
+                    atual = _ler_ttml_arquivo(lado)
+                else:
+                    with open(lado, encoding="utf-8", errors="replace") as fh:
+                        atual = fh.read()
+                limpo = (
+                    _sem_sincronia_palavra(atual)
+                    if formato == "lrc"
+                    else _ttml_sem_palavras(atual, idioma_alvo(settings))
+                )
+                if limpo != atual:
+                    with open(lado, "w", encoding="utf-8") as fh:
+                        fh.write(limpo)
+        if settings.lyrics_location in ("embutida", "ambos"):
+            from deezer_dl.biblioteca.local import _tags, letra_embutida
+            from deezer_dl.tags.escrita import gravar_valores
+
+            if formato == "lrc":
+                atual = letra_embutida(caminho)
+                limpo = _sem_sincronia_palavra(atual)
+                if atual.strip() and limpo != atual:
+                    gravar_valores(caminho, {"LYRICS": [limpo]})
+            else:
+                valores = _tags(caminho).get("lyrics_ttml") or []
+                atual = valores[0] if valores else ""
+                limpo = _ttml_sem_palavras(atual, idioma_alvo(settings)) if atual.strip() else atual
+                if atual.strip() and limpo != atual:
+                    gravar_valores(caminho, {"LYRICS_TTML": [limpo]})
 
 
 def intercalar_traducao_no_campo_principal(caminho: str, *, manter_word_sync: bool = False) -> bool:
@@ -3187,23 +3588,24 @@ def gravar_letra_nativa(
     """Letra do próprio Deezer gravada na matriz formato x local.
 
     Fallback quando os provedores do núcleo não acham: nunca embute
-    à força fora do local escolhido nem pula o TTML pedido. Sob
-    ``only_synced_lyrics`` (padrão), nativa sem sincronia é
-    descartada aqui dentro -- nenhum chamador escapa -- e TTML sem
-    tempos não entra mesmo se o texto vier rotulado sincronizado.
-    Sincronizada existente nunca regride, nem com ``force``.
+    à força fora do local escolhido nem pula o TTML pedido. Nativa
+    sem sincronia é sempre descartada aqui dentro -- nenhum
+    chamador/config/flag escapa -- e TTML sem tempos não entra mesmo
+    se o texto vier rotulado sincronizado. Sincronizada existente
+    nunca regride, nem com ``force``; plain existente só sobe com
+    sincronizada válida e fica intacta sem ela.
     """
     import os
 
     if not texto.strip():
         return {"success": False, "source": None}
-    if settings.only_synced_lyrics and not sincronizada:
+    if not sincronizada or not texto_sincronizado(texto, "lrc"):
         return {
             "success": False,
             "source": "Deezer",
             "synchronized": False,
             "descartada_sem_sincronia": True,
-            "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
+            "error": "letra nativa sem sincronia descartada (só sincronizada)",
         }
     if not settings.lyrics_word_sync:
         # Neutron só linha por linha (ver _sem_sincronia_palavra).
@@ -3270,8 +3672,8 @@ def gravar_letra_nativa(
         if not conteudo:
             continue
         # Prova no conteúdo: TTML sem ``begin=`` (ou LRC sem
-        # timestamp) não entra sob only_synced, rótulo não basta.
-        if settings.only_synced_lyrics and not texto_sincronizado(conteudo, formato):
+        # timestamp) nunca entra, rótulo não basta.
+        if not texto_sincronizado(conteudo, formato):
             descartada = True
             continue
         for local in locais:
@@ -3281,15 +3683,9 @@ def gravar_letra_nativa(
                 if os.path.isfile(destino):
                     with open(destino, encoding="utf-8", errors="replace") as fh:
                         existente = fh.read()
-                # Sidecar sem sincronia só é trocado por sincronizada
-                # (ou --force); sincronizado nunca regride, nem com
-                # --force p/ uma nativa sem sincronia.
-                regride = texto_sincronizado(existente, formato) and not sincronizada
-                if not regride and (
-                    not existente.strip()
-                    or force
-                    or (sincronizada and not texto_sincronizado(existente, formato))
-                ):
+                # Sidecar plain sobe só p/ sincronizada válida;
+                # sincronizado nunca regride p/ outra sem prova.
+                if not existente.strip() or force or not texto_sincronizado(existente, formato):
                     with open(destino, "w", encoding="utf-8") as fh:
                         fh.write(conteudo.rstrip("\n") + "\n")
                     gravou = True
@@ -3304,13 +3700,10 @@ def gravar_letra_nativa(
                     existente = valores[0] if valores else ""
                 else:
                     existente = letra_embutida(caminho)
-                # Embutida sincronizada nunca regride p/ sem
-                # sincronia; sem sincronia existente só troca por
-                # sincronizada ou com --force (manual preservada).
+                # Embutida plain sobe só p/ sincronizada válida;
+                # sincronizada existente só troca com --force.
                 if existente.strip() and existente.strip() != conteudo.strip():
-                    if texto_sincronizado(existente, formato) and not sincronizada:
-                        continue
-                    if not force and not (sincronizada and not texto_sincronizado(existente, formato)):
+                    if not force and texto_sincronizado(existente, formato):
                         continue
                 # Só o campo da letra (+ tipo do formato entregue:
                 # humana ou marcador monolíngue ``nenhuma``, p/ a
@@ -3330,7 +3723,7 @@ def gravar_letra_nativa(
                 "source": "Deezer",
                 "synchronized": False,
                 "descartada_sem_sincronia": True,
-                "error": "letra nativa sem sincronia descartada (only_synced_lyrics)",
+                "error": "letra nativa sem sincronia descartada (só sincronizada)",
             }
         return {"success": False, "source": None}
     idioma = idioma_real(texto) or "unknown"
@@ -3701,6 +4094,7 @@ def converter_letra_local(
     force: bool = False,
     somente_melhor: bool = False,
     simular: bool = False,
+    upgrade_plain_local: bool = True,
 ) -> dict[str, Any]:
     """Converte/completa a letra já gravada, sem rede, na matriz atual.
 
@@ -3715,8 +4109,9 @@ def converter_letra_local(
     original. ``somente_melhor`` limita a completar/subir (sem
     realinhar o que já está bilíngue). Fora da matriz nada é
     apagado nem tocado (campo separado, TTML e sidecar ficam);
-    vazio nunca apaga; sob ``only_synced_lyrics`` fonte sem
-    sincronia não gera saída nova. Devolve ``alterada`` e o estado
+    vazio nunca apaga; fonte sem sincronia nunca gera saída nova
+    (plain existente fica intacta sem sincronizada). Devolve
+    ``alterada`` e o estado
     bilíngue/sincronizado da fonte usada.
     """
     import re
@@ -3788,6 +4183,8 @@ def converter_letra_local(
     def _ler_sidecar(formato: str) -> str:
         destino = os.path.splitext(caminho)[0] + f".{formato}"
         if os.path.isfile(destino):
+            if formato == "ttml":
+                return _ler_ttml_arquivo(destino)
             try:
                 with open(destino, encoding="utf-8", errors="replace") as fh:
                     return fh.read()
@@ -3847,7 +4244,7 @@ def converter_letra_local(
     def _registrar(preferencia: int, estruturada: Any, descricao: str) -> None:
         if estruturada is None or not any(linha.texto for linha in estruturada.linhas):
             return
-        if settings.only_synced_lyrics and not estruturada.sincronizada:
+        if not estruturada.sincronizada:
             return
         fontes.append((preferencia, estruturada, descricao))
 
@@ -3954,6 +4351,10 @@ def converter_letra_local(
             )
         )
     _pref, melhor, descricao_fonte = fontes[0]
+    if not settings.lyrics_word_sync:
+        # TTML/LRC de origem word-by-word entrega linha por linha;
+        # tradução segue na linha original (mesmo timestamp/begin).
+        melhor = _estruturada_sem_palavras(melhor)
 
     from ultra_core.letras.ttml import renderizar_ttml
 
@@ -4006,10 +4407,22 @@ def converter_letra_local(
         texto_lrc = "\n".join([*cabecalho, texto_lrc])
     texto_ttml = ""
     if settings.lyrics_format in ("ttml", "ambos"):
-        try:
-            texto_ttml = renderizar_ttml(melhor)
-        except Exception:
-            texto_ttml = ""
+        fonte_ttml = {"TTML embutido": ttml_embutido, "sidecar .ttml": sidecar_ttml}.get(descricao_fonte, "")
+        traducoes = [linha.traducao for linha in melhor.linhas if linha.traducao]
+        if fonte_ttml and all(traducao in fonte_ttml for traducao in traducoes):
+            # TTML -> TTML copia o XML da fonte (só achata spans se
+            # linha por linha): traduções fora do alvo e metadados
+            # não somem ao completar a outra saída.
+            texto_ttml = (
+                _ttml_declaracao_utf8(fonte_ttml)
+                if settings.lyrics_word_sync
+                else _ttml_sem_palavras(fonte_ttml, alvo)
+            )
+        else:
+            try:
+                texto_ttml = renderizar_ttml(melhor)
+            except Exception:
+                texto_ttml = ""
 
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
@@ -4024,7 +4437,7 @@ def converter_letra_local(
         conteudo = texto_lrc if formato == "lrc" else texto_ttml
         if not conteudo.strip():
             continue
-        if settings.only_synced_lyrics and not texto_sincronizado(conteudo, formato):
+        if not texto_sincronizado(conteudo, formato):
             continue
         for local in locais:
             atual = atuais[(formato, local)]
@@ -4045,8 +4458,23 @@ def converter_letra_local(
                     continue
                 alteracoes.append((formato, local, conteudo))
                 continue
+            if not texto_sincronizado(atual, formato):
+                # Plain existente (embutida/sidecar/TTML sem tempos)
+                # sobe com segurança p/ a sincronizada local válida;
+                # sem fonte sincronizada, nem chega aqui e fica intacta.
+                # Antes da rede, monolíngue local não preempta candidata
+                # bilíngue: completar_letra desliga aqui e religa depois.
+                if somente_melhor and not melhor.bilingue and not upgrade_plain_local:
+                    continue
+                if atual.strip() != conteudo.strip():
+                    alteracoes.append((formato, local, conteudo))
+                continue
             if formato == "ttml":
-                continue  # TTML presente nunca é reescrito pela conversão
+                if not settings.lyrics_word_sync:
+                    limpo_ttml = _ttml_sem_palavras(atual, alvo)
+                    if limpo_ttml != atual:
+                        alteracoes.append((formato, local, limpo_ttml))
+                continue  # TTML sincronizado presente não é reescrito
             # Bilíngue atual é a intercalada no próprio texto:
             # campo separado ao lado de principal monolíngue é
             # justamente o que falta intercalar, não prova de
@@ -4215,14 +4643,14 @@ def completar_letra(
     Alvos: saída ausente sempre; sincronizada monolíngue de provedor
     registrado busca bilíngue estritamente melhor sem ``--force``
     (sem bilíngue melhor, preservada sem loop); saída sem sincronia
-    (plana/metadata, de provedor ou manual) busca upgrade quando a
-    config quer sincronizada -- só substitui se achar sincronizada
-    válida no mesmo formato/local; sem ela, a existente fica
-    intacta (nunca apaga nem rebaixa). Sincronizada boa nunca
-    regride. Sincronizada vence sem sincronia: busca de upgrade exige
-    resultado sincronizado (descarta sem publicar o resto) e
-    ``only_synced_lyrics`` não grava sem sincronia nem em saída
-    ausente. ``force`` rebusca tudo com a config atual e sobrescreve
+    (plana/metadata, de provedor ou manual) sempre busca upgrade --
+    só substitui se achar sincronizada válida no mesmo
+    formato/local; sem ela, a existente fica intacta (nunca apaga
+    nem rebaixa). Sincronizada boa nunca regride. Busca exige
+    resultado sincronizado (descarta sem publicar o resto) e nada
+    sem sincronia grava, nem em saída ausente, mesmo com
+    ``only_synced_lyrics=false`` legado. ``force`` rebusca tudo com
+    a config atual e sobrescreve
     com nível igual ou melhor (Deezer traduzido troca a externa
     traduzida), mas nunca rebaixa: sem candidata válida melhor
     ou igual, a existente traduzida fica intacta. Prioridade:
@@ -4237,7 +4665,7 @@ def completar_letra(
         return {"success": False, "source": None, "error": "letras desligadas"}
     import dataclasses
 
-    quer_sync = bool(settings.only_synced_lyrics)
+    quer_sync = True  # regra absoluta
     origem_registrada = origem_letra_registrada(caminho)
 
     def alvos_de(
@@ -4265,11 +4693,9 @@ def completar_letra(
         alvos: list[tuple[str, str, bool, int | None]] = []
         for saida in saidas:
             if force:
-                alvos.append(
-                    (saida["formato"], saida["local"], bool(saida["sincronizada"] or quer_sync), None)
-                )
+                alvos.append((saida["formato"], saida["local"], True, None))
             elif not saida["existe"]:
-                alvos.append((saida["formato"], saida["local"], bool(settings.only_synced_lyrics), None))
+                alvos.append((saida["formato"], saida["local"], True, None))
             elif (saida["formato"], saida["local"]) in upgrades:
                 alvos.append(
                     (
@@ -4297,7 +4723,9 @@ def completar_letra(
     conversao_previa: dict[str, Any] = {"alterada": False}
     if not force:
         try:
-            conversao_previa = converter_letra_local(settings, caminho, somente_melhor=True)
+            conversao_previa = converter_letra_local(
+                settings, caminho, somente_melhor=True, upgrade_plain_local=False
+            )
         except Exception:
             conversao_previa = {"alterada": False}
         if conversao_previa.get("alterada"):
@@ -4476,8 +4904,8 @@ def completar_letra(
                     or parcial_resultado.get("preservada_sem_rebaixar")
                 ) and not resultado.get("success"):
                     resultado = parcial_resultado
-        # Fallback nativo nas mesmas regras: só alvo ainda pendente, e
-        # sem sincronia só entra em saída ausente sem only_synced.
+        # Fallback nativo nas mesmas regras: só alvo ainda pendente;
+        # sem sincronia nunca entra, nem em saída ausente.
         pendentes = alvos_de(saidas_letra(settings, caminho), origem=origem_acumulada) if not force else []
         if force and not resultado.get("success"):
             # Sem pré-filtrar saída sincronizada: a nativa pode
@@ -4802,7 +5230,7 @@ def completar_letra(
             fonte = resultado.get("source") or "provedor"
             sincronia = "sincronizada" if resultado.get("synchronized") else "sem-sync"
             traducao = "|traducao" if resultado.get("bilingual") else ""
-            if settings.only_synced_lyrics and sincronia == "sem-sync":
+            if sincronia == "sem-sync":
                 etapa("letra:sem-sync")
             else:
                 etapa(f"letra: {fonte}|{sincronia}{traducao}")

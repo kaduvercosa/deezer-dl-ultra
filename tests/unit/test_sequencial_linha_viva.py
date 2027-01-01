@@ -298,7 +298,7 @@ def test_motor_traducao_google_nomeada_e_excecao_timeout(monkeypatch):
     motor.settings = SimpleNamespace(lyrics_auto_translation=True)
     etapas: list[str] = []
     motor.definir_etapa(etapas.append)
-    candidata = SimpleNamespace(bilingual=False)
+    candidata = SimpleNamespace(text="[00:01.00]verso", source="LRCLIB", synchronized=True, bilingual=False)
     monkeypatch.setattr(
         LyricsEngine, "_com_traducao_automatica", lambda self, c, b=None: SimpleNamespace(bilingual=False)
     )

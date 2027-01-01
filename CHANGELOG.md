@@ -16,6 +16,20 @@
   abaixo da barra. Múltiplos vigias seguem agregados numa
   linha só (a mais antiga), a-Shell/iPad igual ao terminal.
 
+- Letra só sincronizada, sem exceção (sem publicar): plain nunca
+  é gravada como entrega nova em download, fila, retry, Atalho,
+  `lyrics`, `tags`, `--force`, sidecar, `UNSYNCEDLYRICS` ou nativa
+  Deezer sem sincronia; `only_synced_lyrics=false` legado e
+  `--no-only-synced-lyrics` são aceitos sem efeito. Sem
+  sincronizada, nada grava; plain existente só sobe p/
+  sincronizada válida e, sem ela, fica intacta. LrcRed com
+  identidade forte (ISRC exato, UPC+título+artista ou
+  artista+título+álbum exatos) vence duração divergente
+  (PRISCILLA — HIGH 2:12 × letra até 2:28); sem identidade forte,
+  a tolerância continua. `lyrics_word_sync=false` entrega LRC/TTML
+  linha por linha, `true` preserva palavra por palavra, com a
+  tradução no mesmo timestamp/`begin`.
+
 - Letra: idioma alvo padrão `pt-BR` quando ausente no config
   (nativa pede `Accept-Language: pt-BR`); explícito e vazio
   preservados. Hierarquia nova: PT humana > PT automática

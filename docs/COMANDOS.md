@@ -142,8 +142,8 @@ o fallback compatível, sem depender de API nova.
   `-s/--smart-discography` (tributo/feature/duplicado fora), cada corte avisado
 - Flags de download dos irmãos: `-e/--embed-art`, `--embedded-art-size`/
   `--saved-art-size` (50..600/max/org, variante da URL da capa Apple/Deezer),
-  `--only-synced-lyrics` (já é o padrão; liga na sessão mesmo com
-  `only_synced_lyrics = false` no config), `--no-embed-lyrics`, `--ffmpeg-location`,
+  `--only-synced-lyrics` (regra absoluta; `--no-only-synced-lyrics`
+  legado é aceito sem efeito e nunca reabre plain), `--no-embed-lyrics`, `--ffmpeg-location`,
   `-fbff/--fallback-folder-format`, `--playlist-folder-format`,
   `--multiple-disc-*`, `--no-progress`, `--progress-json`, `--abrir-pasta`,
   `--notificar` (ou `notificar=true`), `--no-credits`/`--with-credits`
@@ -211,8 +211,9 @@ o fallback compatível, sem depender de API nova.
   **opt-in** (`lyrics_auto_translation = false` por padrão; ao
   ativar, sem tradução humana, linhas são enviadas ao Google
   Tradutor web); só sincronizada por
-  padrão (`only_synced_lyrics = true`; sem sincronia é descartada
-  mesmo em saída ausente, `false` explícito aceita); sem `--force`
+  sem exceção (`only_synced_lyrics = true`; sem sincronia é
+  descartada mesmo em saída ausente, `false` legado/
+  `--no-only-synced-lyrics` sem efeito); sem `--force`
   completa faltante e sobe letra sem sincronia (plana/metadata/
   manual) p/ sincronizada válida no mesmo campo, COMMENT trocando
   provedor/sincronia; sem sincronizada, existente fica intacta.

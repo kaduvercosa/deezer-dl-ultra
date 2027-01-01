@@ -50,9 +50,12 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   nas 8 categorias do núcleo), capa por álbum (Apple HQ primeiro,
   capa do Deezer só como última opção se a Apple não encontrar;
   prioridade em `cover_priority`/`--cover-priority`, reuso avisado
-  uma vez), letras só sincronizadas por padrão
-  (`only_synced_lyrics = true`; sem sincronia é descartada, mesmo em
-  saída ausente — `false` explícito no config aceita sem sincronia)
+  uma vez), letras só sincronizadas, sem exceção
+  (`only_synced_lyrics = true`; sem sincronia é descartada em
+  download/fila/retry/Atalho/`lyrics`/`tags`/`--force`, mesmo em
+  saída ausente — `false` legado e `--no-only-synced-lyrics` são
+  aceitos sem efeito e nunca reabrem plain; plain existente só
+  sobe p/ sincronizada válida e, sem ela, fica intacta)
   dos provedores do
   núcleo (padrão `lyrics_format = lrc` + `lyrics_location =
   embutida`, `lyrics_word_sync = false` (Neutron só linha por

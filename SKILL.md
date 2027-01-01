@@ -27,7 +27,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Tradução automática de letra é **opt-in**
   como nos irmãos (`lyrics_auto_translation=false` por padrão;
   quando ativada, linhas sem tradução humana vão ao Google
-  Tradutor web), `only_synced_lyrics=true` e padrão
+  Tradutor web), `only_synced_lyrics=true` como regra absoluta (false legado/flag sem efeito) e padrão
   `lyrics_format=lrc`/`lyrics_location=embutida`/
   `lyrics_word_sync=false`/`save_lrc=false` (Settings, tabela do
   completar e exemplo; legado `save_lrc=true` sem local = ambos,
@@ -131,7 +131,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   on-finish/webhook/ntfy/rescan uma vez na sessão; segredos fora da
   tabela, nunca exibidos) e `--resume/--incremental` em tags/lyrics
   (`biblioteca/progresso.py`). Flags `--on-*` antes mortas agora valem.
-- Letras só sincronizadas por padrão (2026-12-26, sem publicar):
+- Letras só sincronizadas sem exceção (2027-01-01, sem publicar):
   `only_synced_lyrics=true` em Settings/tabela/exemplo/assistente/
   doctor; cascata e nativa sem sincronia (e TTML sem tempos)
   descartadas mesmo em saída ausente em todo caminho
@@ -139,8 +139,15 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   preservada, resumo/Atalho/COMMENT verdadeiros; existente sem
   sincronia (plana/metadata/manual) sobe p/ sincronizada válida no
   mesmo campo/config (incompleto/`lyrics`/`--force`), sem ela fica
-  intacta; `false` explícito
-  é opt-out respeitado e completar nunca sobrescreve. Compatível
+  intacta; `false` legado e `--no-only-synced-lyrics` são aceitos
+  sem efeito (fila/comando antigos não quebram), nunca reabrem
+  plain, e completar nunca sobrescreve. LrcRed com identidade
+  forte (ISRC exato, ou UPC+título+artista, ou artista+título+
+  álbum exatos) vence duração divergente (PRISCILLA — HIGH 2:12
+  × letra até 2:28); sem identidade forte, tolerância de duração
+  continua. `lyrics_word_sync=false` entrega LRC/TTML linha por
+  linha, `true` preserva palavra por palavra, tradução no mesmo
+  timestamp/`begin`. Compatível
   com ultra-core antigo (sem chave comum/`OpcoesLetra` novo) e novo
   (sem duplicar local/comum). Índice exibido é posição/total do
   lote/fila, faixa do álbum separada (`[01/01]` + `faixa 08 do

@@ -823,7 +823,8 @@ def test_devin_manual_nao_vira_provedor_sem_sincronia(tmp_path, monkeypatch):
     assert "sem sincronização" not in comentario
     from deezer_dl.biblioteca.local import letra_embutida
 
-    assert LETRA_SEM_SYNC in letra_embutida(caminho)
+    # Plain manual sobe com segurança p/ a sincronizada válida.
+    assert "verso sincronizado" in letra_embutida(caminho)
 
 
 def test_devin_origem_por_local_nao_bloqueia_upgrade(tmp_path, monkeypatch):
@@ -835,19 +836,14 @@ def test_devin_origem_por_local_nao_bloqueia_upgrade(tmp_path, monkeypatch):
         letra=LETRA_SEM_SYNC,
         letra_origem="Deezer · sem sincronização · lrc/embutida",
     )
-    # synced + only_synced desligados (opt-out explícito) + ambos:
-    # grava LRC sincronizado, origem da embutida (provedor sem
-    # sincronia) é preservada na mescla.
+    # false legado não reabre plain: embutida plain sobe p/
+    # sincronizada nos dois locais e a origem sem sincronia sai.
     settings = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=False, only_synced_lyrics=False)
     estado, _f = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
     assert estado == "gravada"
     comentario = escrita.ler_comentario(caminho)
-    assert "Deezer · sem sincronização · lrc/embutida" in comentario
+    assert "Deezer · sem sincronização" not in comentario
     assert "LRCLIB · sincronizada" in comentario
-    # Religando synced: embutida de provedor sobe p/ sincronizada.
-    settings2 = _settings(tmp_path, lyrics_location="ambos", synced_lyrics=True)
-    estado2, _f2 = cli._processar_letra_arquivo(argparse.Namespace(), settings2, caminho, force=False)
-    assert estado2 == "gravada"
     from deezer_dl.biblioteca.local import letra_embutida
 
     assert LETRA_SYNC in letra_embutida(caminho)
@@ -891,7 +887,7 @@ def test_devin_ttml_manual_sem_tempos_sobe_por_sincronizada(tmp_path, monkeypatc
     assert "manual sem tempos" not in open(ttml, encoding="utf-8").read()
 
 
-def test_devin_lyrics_sem_exigir_sincronia_nao_falha(tmp_path, monkeypatch):
+def test_devin_lyrics_false_legado_exige_sincronia(tmp_path, monkeypatch):
     _letra_fake(monkeypatch, sincronizada=False, fonte="Genius")
     faixa = _faixa()
     caminho = _existente(
@@ -901,8 +897,9 @@ def test_devin_lyrics_sem_exigir_sincronia_nao_falha(tmp_path, monkeypatch):
         letra_origem="Genius · sem sincronização · lrc/embutida",
     )
     settings = _settings(tmp_path, synced_lyrics=False, only_synced_lyrics=False)
-    estado, _motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
-    assert estado == "existente"
+    estado, motivo = cli._processar_letra_arquivo(argparse.Namespace(), settings, caminho, force=False)
+    assert estado == "sem-sincronia"
+    assert "mantida" in motivo
 
 
 def test_devin_lyrics_force_sem_resultado_nao_conclui(tmp_path, monkeypatch):

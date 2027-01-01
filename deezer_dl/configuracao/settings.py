@@ -77,15 +77,20 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig("app_id", "texto", "", descricao="app_id do seu aplicativo Deezer (OAuth)"),
     ChaveConfig("check_storage", "bool", "true", descricao="verificar espaço antes de baixar"),
     ChaveConfig("multi_value_tags", "bool", "false", descricao="tags com vários valores"),
-    ChaveConfig("synced_lyrics", "bool", "true", descricao="preferir letra sincronizada"),
-    # Padrão dos programas ultra (2026-12-26): só sincronizada.
-    # ``false`` explícito no config.ini continua respeitado (aceita
-    # sem sincronia); completar só acrescenta a chave faltante.
+    ChaveConfig(
+        "synced_lyrics",
+        "bool",
+        "true",
+        descricao="letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
+    ),
+    # Regra absoluta dos programas ultra: só sincronizada.
+    # ``false`` legado no config.ini/flag não reabre letra plana;
+    # a chave fica p/ compatibilidade e o valor efetivo é true.
     ChaveConfig(
         "only_synced_lyrics",
         "bool",
         "true",
-        descricao="só letra sincronizada (padrão; false aceita sem sincronia)",
+        descricao="só letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
     ),
     # Paridade com qobuz/tidal: tradução automática é opt-in. Quando
     # ativada, as linhas podem ser enviadas ao Google Tradutor web.
@@ -310,7 +315,8 @@ DESCRICOES_LOCAIS: dict[str, str] = {
     "retries": "tentativas por faixa/requisição antes de falhar",
     "saved_art_size": "tamanho do cover.jpg solto: org (original) ou pixels (ex.: 1000)",
     "smart_discography": "discografia sem duplicatas/edições repetidas do mesmo lançamento",
-    "synced_lyrics": "preferir letra sincronizada quando houver",
+    "synced_lyrics": "letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
+    "only_synced_lyrics": "só letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
     "track_format": "template do nome da faixa ({track_number}, {track_title_base}, {explicit}...)",
     "verify_after_download": "decodificar com ffmpeg após baixar p/ detectar corrupção",
     "write_sentinel": "gravar sentinela .missing.txt p/ retry do que faltou",
@@ -475,8 +481,8 @@ class Settings:
     saved_art_size: str = "org"
     lyrics: bool = True
     synced_lyrics: bool = True
-    # Só sincronizada por padrão; ``only_synced_lyrics = false``
-    # explícito no config.ini é o opt-out e continua respeitado.
+    # Só sincronizada, sem exceção: ``false`` legado/importado é
+    # normalizado p/ true em validate() e ignorado no serviço.
     only_synced_lyrics: bool = True
     # Padrão lrc/embutida: sem .lrc solto (validate deriva do local).
     save_lrc: bool = False
@@ -625,11 +631,11 @@ class Settings:
                 f"lyrics_location inválido: {self.lyrics_location!r} (use embutida, arquivo ou ambos)"
             )
         # Coerência interna: local manda no save_lrc (padrão
-        # embutida não grava .lrc solto) e only_synced implica
-        # synced. Sem isto, sem/com arquivo divergiam no efeito.
+        # embutida não grava .lrc solto). Letra é só sincronizada,
+        # sem exceção: false legado/importado/flag não reabre plana.
         self.save_lrc = self.lyrics_location in ("arquivo", "ambos")
-        if self.only_synced_lyrics:
-            self.synced_lyrics = True
+        self.only_synced_lyrics = True
+        self.synced_lyrics = True
         # Mínimos/máximos da tabela valem também p/ Settings montado
         # à mão (importar/assistente/flags), não só na leitura do INI.
         for campo, minimo, maximo in (
@@ -989,6 +995,10 @@ def validar_definicao(
         except cfg_core.ErroConfig as exc:
             raise ConfigError(str(exc)) from exc
         valor = _texto_valor(tipado)
+    if chave in ("only_synced_lyrics", "synced_lyrics"):
+        # Regra absoluta: config set false não grava opt-out; o
+        # valor normalizado/devolvido é o efetivo (true).
+        valor = "true"
     return chave, valor
 
 

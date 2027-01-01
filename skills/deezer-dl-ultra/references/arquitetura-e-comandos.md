@@ -12,7 +12,7 @@ antes de confiar; comandos detalhados em
 | API e catálogo | `api/` | gateway com ARL, API pública como fallback, login browser/ARL/OAuth (mecanismo do dono, não tocar sem pedido) |
 | Download | `downloads/` | stream completo e prévia, pipeline de capa/letra, qualidade sondada, sentinela |
 | Tags e capa | `tags/` | COMMENT 8 categorias, `multi_tags`, capa Apple primeiro e Deezer por último |
-| Letras | `letras/` | ponte para a cascata do núcleo, só sincronizada por padrão (`only_synced_lyrics=true`, `false` explícito aceita), teto total por faixa, formato x local |
+| Letras | `letras/` | ponte para a cascata do núcleo, só sincronizada sem exceção (`only_synced_lyrics=true`, `false` legado sem efeito), teto total por faixa, formato x local |
 | Biblioteca | `biblioteca/`, `fila.py` | catálogo local, progresso retroativo, fila única com fallback local |
 | Configuração | `configuracao/` | settings, perfis, caminhos por plataforma (a-Shell incluso) |
 | Terminal e automação | `ui/`, `automacao.py`, `nucleo/` | painéis iguais ao qobuz, hooks/webhook/ntfy sem expor segredo, pontes para o ultra-core |
