@@ -227,11 +227,30 @@ def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tu
             os.replace(origem, alvo)
             feitos.append((origem, alvo))
     except OSError as exc:
+        reversao_incompleta: list[str] = []
         for origem, alvo in reversed(feitos):
+            # Reversão sem sobrescrever: reserva exclusiva do nome
+            # antigo; se outro processo recriou a origem, os dois
+            # arquivos ficam e a falha é informada (nunca perda).
+            try:
+                fd = os.open(origem, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.close(fd)
+            except OSError:
+                reversao_incompleta.append(f"{origem} (mantido em {alvo})")
+                continue
             try:
                 os.replace(alvo, origem)
             except OSError:
-                pass
+                reversao_incompleta.append(f"{origem} (mantido em {alvo})")
+                try:
+                    os.remove(origem)
+                except OSError:
+                    pass
+        if reversao_incompleta:
+            return caminho, (
+                f"renomear marcador: {exc}; reversão incompleta, "
+                f"origem recriada preservada: {'; '.join(reversao_incompleta)}"
+            )
         for alvo in reservas:
             if alvo not in {a for _o, a in feitos}:
                 try:
@@ -271,10 +290,18 @@ def atualizar_m3u_colecao(antigo: str, novo: str) -> None:
 def _atualizar_m3u_pasta(pasta: str, antigo: str, novo: str) -> None:
     caminho_m3u = os.path.join(pasta, "playlist.m3u")
     try:
-        with open(caminho_m3u, encoding="utf-8") as fh:
-            linhas = fh.read().splitlines()
+        with open(caminho_m3u, "rb") as fh:
+            bruto = fh.read()
     except OSError:
         return
+    # Playlist antiga pode ser CP1252 (organizador já reconhece):
+    # fallback sem deixar UnicodeDecodeError escapar depois que o
+    # áudio já moveu; a gravação sai em UTF-8 (🅴 não cabe em CP1252).
+    try:
+        texto_m3u = bruto.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        texto_m3u = bruto.decode("cp1252", errors="replace")
+    linhas = texto_m3u.splitlines()
     rel_antigo = os.path.relpath(os.path.abspath(antigo), pasta)
     rel_novo = os.path.relpath(os.path.abspath(novo), pasta)
     if rel_antigo.startswith(".." + os.sep):

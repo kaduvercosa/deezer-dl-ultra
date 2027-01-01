@@ -646,3 +646,47 @@ def test_devin99_chave_incremental_invalida_pre_explicito():
     fonte = inspect.getsource(cli)
     assert '"tags-explicito-unico"' in fonte
     assert '"tags-sort-exato"' not in fonte
+
+
+def test_devin99_m3u_cp1252_renomeio_e_undo(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "album"
+    disco = raiz / "Disc 1"
+    disco.mkdir(parents=True)
+    caminho = _mp3(disco / "Canção.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    (raiz / "playlist.m3u").write_bytes("Disc 1/Canção.mp3\n".encode("cp1252"))
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and fechar(renomeados={str(caminho): novo}) == 1
+    assert (raiz / "playlist.m3u").read_text(encoding="utf-8") == "Disc 1/Canção 🅴.mp3\n"
+    _r, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert not erros
+    assert (raiz / "playlist.m3u").read_text(encoding="utf-8") == "Disc 1/Canção.mp3\n"
+
+
+def test_devin99_reversao_nao_sobrescreve_origem_recriada(tmp_path, monkeypatch):
+    import os as _os
+
+    caminho = tmp_path / "Faixa.mp3"
+    caminho.write_bytes(b"audio")
+    (tmp_path / "Faixa.lrc").write_text("[00:01] oi", encoding="utf-8")
+    replace_real = _os.replace
+
+    def replace_falha_sidecar(origem, alvo):
+        if str(alvo).endswith(".lrc"):
+            # Sincronizador recria a origem antes da falha da letra.
+            caminho.write_bytes(b"recriado")
+            raise PermissionError("letra aberta no editor")
+        return replace_real(origem, alvo)
+
+    monkeypatch.setattr(_os, "replace", replace_falha_sidecar)
+    _novo, erro = renomear_so_marcador(str(caminho), True)
+    assert "reversão incompleta" in erro
+    assert caminho.read_bytes() == b"recriado"
+    assert (tmp_path / "Faixa 🅴.mp3").read_bytes() == b"audio"
