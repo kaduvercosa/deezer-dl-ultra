@@ -490,3 +490,18 @@ def test_devin_destino_livre_ultimo_recurso_nao_sobrescreve(tmp_path):
         str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
     )
     assert destino.endswith("01. Um 🅴 [42] 1.flac")
+
+
+def test_devin_destino_numerado_isrc_divergente_pula(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    faixa = _faixa(explicita=True)
+    for nome in ("01. Um 🅴", "01. Um 🅴 [42]", "01. Um 🅴 [42] (2)", "01. Um 🅴 [42] (3)"):
+        arquivo = _flac(tmp_path / f"{nome}.flac")
+        escrita.gravar_valores(str(arquivo), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    numerado = _flac(tmp_path / "01. Um 🅴 [42] 0.flac")
+    escrita.gravar_valores(str(numerado), {"TITLE": ["Um"], "ISRC": ["OUTRO0000001"]})
+    destino = _destino_livre(
+        str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
+    )
+    assert destino.endswith("01. Um 🅴 [42] 1.flac")

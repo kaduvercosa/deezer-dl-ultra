@@ -915,8 +915,19 @@ def _destino_livre(
     contador = len(usados)
     while True:
         candidato = os.path.join(pasta, f"{nome} [{faixa_id}] {contador}{extensao}")
+        isrc_candidato = isrc_da_tag(candidato) if os.path.isfile(candidato) else ""
         if _chave_caminho(candidato) not in usados and (
-            not os.path.isfile(candidato) or (id_da_tag(candidato) in ("", faixa_id) and _aceita(candidato))
+            not os.path.isfile(candidato)
+            or (
+                id_da_tag(candidato) in ("", faixa_id)
+                and _aceita(candidato)
+                and not (
+                    faixa_isrc
+                    and isrc_candidato
+                    and isrc_candidato != faixa_isrc.strip().upper().replace("-", "")
+                    and id_da_tag(candidato) != faixa_id
+                )
+            )
         ):
             return candidato
         contador += 1
