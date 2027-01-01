@@ -2894,7 +2894,7 @@ def _nome_musica_artista(caminho: str, *, marcar_explicito: bool = True) -> str:
         # Advisory nativo (rtng incluso) manda; sem ele, marcador
         # no TITLE é a prova. Limpa afirmada não ressuscita marcador.
         advisory = advisory_de_tags(tags_arquivo)
-        explicito = advisory if advisory is not None else tem_marcador(titulo_bruto)
+        explicito = advisory if advisory is not None else (tem_marcador(titulo_bruto) or None)
     except Exception:
         artista = titulo = ""
         explicito = None

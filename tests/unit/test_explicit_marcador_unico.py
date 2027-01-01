@@ -1030,3 +1030,52 @@ def test_devin101_inspect_comparar_marcador_gravado(tmp_path, monkeypatch, capsy
     diffs = dados["comparacao"][0]["diff"]
     assert any("marcador gravado difere" in d for d in diffs), diffs
     assert "[E]" not in json.dumps(dados, ensure_ascii=False)
+
+
+def test_cobertura_variantes_e_fallbacks(tmp_path):
+    assert variantes_nome("") == []
+    assert variantes_nome("🅴") == ["🅴"]
+    variantes = variantes_nome("Um-[ISRC] 🅴")
+    assert "Um 🅴-[ISRC]" in variantes and "Um🅴-[ISRC]" in variantes
+    # Template inválido cai p/ nome padrão com 🅴 último token.
+    settings = Settings(directory=str(tmp_path), track_format="{inexistente}")
+    assert nome_arquivo(settings, _faixa(titulo="Um [E]", explicita=True)) == "01. Um 🅴"
+    # Nome retroativo: fallback pelo arquivo, truncamento com 🅴 final.
+    longo = tmp_path / ("01. " + "Título Muito Longo " * 4 + "[E].flac")
+    nome = cli._nome_musica_artista(str(longo))
+    assert nome.endswith("🅴") and "[E]" not in nome
+    ilegivel = tmp_path / "02. Outra [E].flac"
+    ilegivel.write_bytes(b"lixo")
+    assert cli._nome_musica_artista(str(ilegivel)).endswith("🅴")
+
+
+def test_cobertura_colecoes_e_busca_compacta(tmp_path):
+    from deezer_dl.api.models import ResultadoBusca
+    from deezer_dl.cli.busca import EstadoBusca, renderizar
+    from deezer_dl.cli.colecoes import ArquivoLocal, _info_local
+
+    assert ArquivoLocal(caminho="/x/01. Um [E] (Live).flac").nome() == "01. Um (Live) 🅴"
+    caminho = _flac(tmp_path / "01. Um.flac")
+    escrita.gravar_valores(str(caminho), {"TITLE": ["Um [E]"], "ARTIST": ["Artista"]})
+    info = _info_local(str(caminho))
+    assert info.explicita is True and info.nome() == "Um - Artista 🅴"
+    playlist = ResultadoBusca(id="9", tipo="playlist", titulo="Mix [E]", artista="Artista")
+    for largura in (80, 50, 37):
+        texto = "\n".join(renderizar(EstadoBusca(itens=[playlist], tipo="playlist"), largura=largura))
+        assert "[E]" not in texto
+
+
+def test_cobertura_slot_legado_prova_e_recusa(tmp_path):
+    from deezer_dl.downloads.downloader import _destino_livre
+
+    principal = _flac(tmp_path / "Um 🅴.flac")
+    escrita.gravar_valores(str(principal), {"TITLE": ["Um"], "DEEZER_ID": ["99"]})
+    legado = _flac(tmp_path / "Um [E] [42].flac")
+    escrita.gravar_valores(str(legado), {"TITLE": ["Um"], "DEEZER_ID": ["42"]})
+    destino = _destino_livre(str(tmp_path), "Um 🅴", "42", set(), extensao=".flac")
+    assert destino.endswith("Um [E] [42].flac")
+    # Provado mas não reutilizável: slot bloqueia, próximo sufixo.
+    destino2 = _destino_livre(
+        str(tmp_path), "Um 🅴", "42", set(), extensao=".flac", reutilizavel=lambda _p: False
+    )
+    assert destino2.endswith("Um [42] (2) 🅴.flac"), destino2
