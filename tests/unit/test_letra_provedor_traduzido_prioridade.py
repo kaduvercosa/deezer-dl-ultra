@@ -248,7 +248,8 @@ def test_matriz_acao_da_candidata():
     assert motor._acao_da_candidata(lrcred_humana, "_provider_lrcred", True, False) == "entregar"
     # Sem tradução/automática não derruba reserva traduzida.
     assert motor._acao_da_candidata(sem, "_provider_lrcred", True, True) == "seguir"
-    assert motor._acao_da_candidata(automatica, "_provider_lrcred", True, True) == "seguir"
+    # Automática PT é reserva: humana PT seguinte ainda vence.
+    assert motor._acao_da_candidata(automatica, "_provider_lrcred", True, True) == "reserva"
     # Sincronizada sem tradução de quem traduz: reserva p/ humana.
     assert motor._acao_da_candidata(sem, "_provider_lrcred", True, False) == "reserva"
     # Sem tradução querida nem automática: config manda, nativa entrega.
@@ -261,12 +262,14 @@ def test_matriz_acao_da_candidata():
 
 def test_niveis_e_origem_registrada():
     real = importlib.reload(servico)
-    assert real.nivel_letra("Deezer", True, "humana") == 1
-    assert real.nivel_letra("LrcRed", True, "humana") == 2
-    assert real.nivel_letra("Deezer", True, "automatica") == 3
-    assert real.nivel_letra("LrcRed", True, "automatica") == 4
-    assert real.nivel_letra("Deezer", False, "") == 5
-    assert real.nivel_letra("LrcRed", False, "") == 6
+    assert real.nivel_letra("Deezer", True, "humana", "pt") == 1
+    assert real.nivel_letra("LrcRed", True, "humana", "pt-BR") == 2
+    assert real.nivel_letra("Deezer", True, "automatica", "pt") == 3
+    assert real.nivel_letra("LrcRed", True, "automatica") == 4  # automática é a do alvo
+    assert real.nivel_letra("LrcRed", True, "humana", "en") == 5  # fora do alvo
+    assert real.nivel_letra("LrcRed", True, "humana") == 5  # não provada não bloqueia PT
+    assert real.nivel_letra("Deezer", False, "") == 6
+    assert real.nivel_letra("LrcRed", False, "") == 7
     origem = (
         "LrcRed · sincronizada · EN+PT · tradução humana no mesmo campo "
         "LYRICS, timestamps iguais · lrc/embutida"
@@ -495,8 +498,8 @@ def test_force_preserva_traducao_com_origem_apenas_nas_tags(tmp_path):
     )
     assert escrita.origem_do_comentario(caminho, "letra") == ""
     origem_tags = real.origem_letra_registrada(caminho)
-    assert "LrcRed · sincronizada · tradução humana · lrc/embutida" in origem_tags
-    assert "LrcRed · sincronizada · tradução humana · ttml/embutida" in origem_tags
+    assert "LrcRed · sincronizada · EN+PT · tradução humana · lrc/embutida" in origem_tags
+    assert "LrcRed · sincronizada · EN+PT · tradução humana · ttml/embutida" in origem_tags
 
     motor = _motor(real, settings, {"lrcred": _candidata(SYNC_SEM, "LrcRed")})
     resultado = real.completar_letra(
@@ -680,7 +683,7 @@ def test_m4a_lrc_automatico_nao_eleva_ttml_monolingue(tmp_path):
     assert escrita.origem_do_comentario(caminho, "letra") == ""
     origem = real.origem_letra_registrada(caminho)
     assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (3, "Deezer", True)
-    assert real.nivel_origem_registrada(origem, "ttml", "embutida") == (5, "Deezer", False)
+    assert real.nivel_origem_registrada(origem, "ttml", "embutida") == (6, "Deezer", False)
 
     class EngineTtmlAutomatica:
         def fetch_and_inject(self, file_path, *_args, **_kwargs):
@@ -739,7 +742,7 @@ def test_m4a_lrc_automatico_nao_eleva_ttml_monolingue(tmp_path):
     assert "tradução automática" in escrita.origem_do_comentario(caminho_comentario, "letra")
     origem_comentario = real.origem_letra_registrada(caminho_comentario)
     assert real.nivel_origem_registrada(origem_comentario, "ttml", "embutida") == (
-        5,
+        6,
         "Deezer",
         False,
     )
@@ -777,9 +780,9 @@ def test_dueto_monolingue_nao_vira_traducao_humana(tmp_path):
     )
     origem = real.origem_letra_registrada(caminho)
     assert "tradução" not in origem
-    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (5, "Deezer", False)
+    assert real.nivel_origem_registrada(origem, "lrc", "embutida") == (6, "Deezer", False)
     settings = Settings(lyrics_providers="deezer,lrcred")
-    assert real.alvos_upgrade_bilingue(settings, caminho) == [("lrc", "embutida", 5)]
+    assert real.alvos_upgrade_bilingue(settings, caminho) == [("lrc", "embutida", 6)]
 
 
 def test_regravacao_identica_recoloca_tipo_e_restaurado_nao_relabela(tmp_path):
@@ -948,7 +951,7 @@ def test_tipo_de_traducao_automatica_persistido_e_reconhecido(tmp_path):
     assert resultado["success"]
     assert _tags(caminho)["lyrics_translation_kind_lrc"] == ["automatica"]
     origem = real.origem_letra_registrada(caminho)
-    assert "Deezer · sincronizada · tradução automática" in origem
+    assert "Deezer · sincronizada · EN+PT · tradução automática" in origem
     assert real.nivel_origem_registrada(origem, "lrc", "embutida")[0] == 3
 
     pasta_ttml = tmp_path / "atualizacao-ttml"
@@ -1534,33 +1537,23 @@ def test_integracao_padrao_todos_lrcred_vence_nativa_sem_traducao(tmp_path):
     assert letra_embutida(caminho) == LRCRED_BILINGUE
 
 
-def test_integracao_lang_vazio_auto_ligada_google_por_ultimo(tmp_path, monkeypatch):
-    """Config antiga (lang vazio, automática ligada): Google entra.
+def test_integracao_lang_vazio_explicito_preservado_sem_google(tmp_path, monkeypatch):
+    """Vazio explícito preservado: automática ligada não vira pt.
 
-    Sem o idioma alvo efetivo ``pt`` o núcleo nem chamava o Google
-    (destino vazio) e a nativa sem tradução entregava em silêncio.
+    Ausente no INI o padrão é pt-BR (Settings); vazio escrito é
+    escolha do usuário (sem tradução) e o Google não entra.
     """
     real = importlib.reload(servico)
-    chamadas = []
-
-    def google_fake(self, candidata, budget=None):
-        chamadas.append((candidata.source, self.settings.lyrics_translation_lang))
-        if not self.settings.lyrics_auto_translation or not self.settings.lyrics_translation_lang:
-            return candidata  # mesmo portão do núcleo real
-        return _candidata(
-            "[00:01.00]Hello sem traducao\n[00:01.00]Olá google",
-            candidata.source,
-            bilingue=True,
-            tipo="automatica",
-        )
-
-    monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", google_fake)
+    assert Settings().lyrics_translation_lang == "pt-BR"
     settings = Settings(lyrics_translation_lang="", lyrics_auto_translation=True)
-    assert real.idioma_alvo(settings) == "pt"
-    assert real.opcoes(settings).lyrics_translation_lang == "pt"
-    # Automática desligada + vazio segue vazio (config manda).
-    desligada = Settings(lyrics_translation_lang="", lyrics_auto_translation=False)
-    assert real.idioma_alvo(desligada) == ""
+    assert real.idioma_alvo(settings) == ""
+    assert real.opcoes(settings).lyrics_translation_lang == ""
+    chamadas = []
+    monkeypatch.setattr(
+        LyricsEngine,
+        "_com_traducao_automatica",
+        lambda self, c, b=None: chamadas.append(c.source) or c,
+    )
     caminho = _arquivo(tmp_path, letra=SYNC_SEM, letra_origem="Deezer · sincronizada · EN · lrc/embutida")
     motor = _motor_todos(real, settings, _candidata(SYNC_SEM, "LrcRed"))
     resultado = real.completar_letra(
@@ -1571,10 +1564,8 @@ def test_integracao_lang_vazio_auto_ligada_google_por_ultimo(tmp_path, monkeypat
         engine=motor,
         force=True,
     )
-    assert chamadas and chamadas[0][1] == "pt"  # Google chamado c/ destino
-    assert resultado["success"] and resultado["bilingual"]
-    assert resultado["translation_kind"] == "automatica"
-    assert "Olá google" in letra_embutida(caminho)
+    assert resultado["success"] and not resultado["bilingual"]
+    assert letra_embutida(caminho) == SYNC_SEM
 
 
 def test_integracao_lrcred_bilingue_sem_marca_vence_reserva(tmp_path, monkeypatch):
@@ -1650,7 +1641,7 @@ def test_nativa_recebe_idioma_alvo_e_teto_da_fonte(tmp_path):
     real.completar_letra(settings, _faixa(), caminho, cliente=Cliente(), engine=motor, force=True)
     assert chamadas, "nativa não consultada"
     _fid, idioma, prazo = chamadas[0]
-    assert idioma == "pt"  # lyrics_translation_lang padrão
+    assert idioma == "pt-BR"  # lyrics_translation_lang padrão (ausente no INI)
     assert prazo is not None and 0 < prazo <= 15.0  # teto da fonte
 
 
