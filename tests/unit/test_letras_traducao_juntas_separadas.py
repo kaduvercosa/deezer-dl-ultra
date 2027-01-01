@@ -173,7 +173,7 @@ def test_converter_sidecar_nos_dois_layouts(tmp_path, monkeypatch):
     _sem_rede(monkeypatch)
     for layout, principal_esperada, tem_campo in (
         ("juntas", BILINGUE, False),
-        ("separadas", "[00:01.000]Hello world\n[00:05.000]Goodbye world", True),
+        ("separadas", MONO, True),  # principal preservada byte a byte
     ):
         pasta = tmp_path / layout
         pasta.mkdir()
@@ -417,3 +417,34 @@ def test_separadas_campo_incompativel_importa_sidecar(tmp_path):
     assert resultado["success"] and resultado["alterada"], resultado
     valores = _tags(caminho)["lyrics-pt"]
     assert incompativel in valores and TRADUCAO in valores
+
+
+def test_juntas_offset_zero_e_duplicata(tmp_path):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [BILINGUE], "LYRICS-PT": ["[offset:0]\n" + TRADUCAO], **DECLARADA})
+    juntas = Settings(lyrics_translation_layout="juntas")
+    assert servico.aplicar_layout_traducao(juntas, caminho, force=True)
+    assert "lyrics-pt" not in _tags(caminho)
+
+
+def test_separadas_tempos_proprios_force_nao_move_versos(tmp_path):
+    mono4 = "[00:01.000]One\n[00:03.000]Two\n[00:05.000]Three\n[00:07.000]Four"
+    trad4 = "[00:01.500]Um\n[00:03.500]Dois\n[00:05.500]Tres\n[00:07.500]Quatro"
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [mono4], "LYRICS-PT": [trad4], **DECLARADA})
+    separadas = Settings(lyrics_translation_layout="separadas")
+    assert servico.aplicar_layout_traducao(separadas, caminho, force=True) is False
+    assert letra_embutida(caminho) == mono4
+
+
+def test_separadas_importa_sem_apagar_offset_original(tmp_path):
+    caminho = _arquivo(tmp_path)
+    original = "[offset:+250]\n" + MONO
+    gravar_valores(caminho, {"LYRICS": [original], "LYRICS-PT": ["[00:09.000]Outra coisa solta"]})
+    with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write(BILINGUE)
+    separadas = Settings(lyrics_translation_layout="separadas")
+    resultado = servico.converter_letra_local(separadas, caminho, somente_melhor=True)
+    assert resultado["success"] and resultado["alterada"], resultado
+    assert "[offset:+250]" in letra_embutida(caminho)
+    assert TRADUCAO in _tags(caminho)["lyrics-pt"]

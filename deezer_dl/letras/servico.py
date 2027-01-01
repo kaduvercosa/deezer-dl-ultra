@@ -339,9 +339,16 @@ def _traducao_comparavel(estruturada: Any, manter_word_sync: bool) -> list[tuple
     ]
 
 
-def _offset_lrc(texto: str) -> str:
+def _offset_lrc(texto: str) -> int:
+    """Offset numérico (ms); ausente/zero são o mesmo ajuste."""
     _linhas, cabecalho = _linhas_lrc_local(texto)
-    return next((linha.strip().lower() for linha in cabecalho if linha.startswith("[offset:")), "")
+    for linha in cabecalho:
+        if linha.startswith("[offset:"):
+            try:
+                return int(linha.removeprefix("[offset:").removesuffix("]").strip())
+            except ValueError:
+                return 0
+    return 0
 
 
 def _campo_exato(valor: str, estruturada: Any, manter_word_sync: bool, referencia: str = "") -> bool:
@@ -450,10 +457,13 @@ def aplicar_layout_traducao(
                             for ms, texto_linha in linhas_campo
                             if ms is not None and _texto_visivel_linha(texto_linha)
                         )
-                        if tempos_campo != tempos_principal:
+                        if len(tempos_campo) != len(tempos_principal):
                             # Campo alternativo ao lado de juntas
                             # com tempos distintos não transforma a
-                            # principal em monolíngue (devin #100).
+                            # principal em monolíngue (devin #100);
+                            # já separada tem um verso de tradução
+                            # p/ cada original, mesmo com tempos
+                            # próprios da tradução.
                             continue
                         pareada = _parear_lrc_local(
                             principal,
@@ -5015,9 +5025,10 @@ def converter_letra_local(
                 # tempos (só sem declaração) não regrava.
                 linhas_atuais, _cab = _linhas_lrc_local(atual)
                 linhas_novas, _cab2 = _linhas_lrc_local(conteudo)
-                if [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] != [
+                mesmos_versos = [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] == [
                     (ms, _texto_visivel_linha(t)) for ms, t in linhas_novas if t
-                ] or (
+                ]
+                if not mesmos_versos or (
                     # Separadas: principal já só original, mas o
                     # campo da tradução ainda falta -- completa.
                     layout == "separadas"
@@ -5025,7 +5036,11 @@ def converter_letra_local(
                     and local == "embutida"
                     and not campo_compativel
                 ):
-                    alteracoes.append((formato, local, conteudo))
+                    # Só falta o campo: principal fica byte a byte
+                    # (cabeçalho/offset dela não somem, devin #100).
+                    alteracoes.append(
+                        (formato, local, atual if mesmos_versos and layout == "separadas" else conteudo)
+                    )
             elif force and not somente_melhor and melhor.bilingue and atual_bilingue:
                 # Tempos diferentes do par: realinha no tempo do
                 # original só se o conteúdo é o mesmo par.
