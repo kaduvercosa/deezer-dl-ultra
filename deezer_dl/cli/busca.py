@@ -38,6 +38,7 @@ from ultra_core.ui.seletor import (
 from ultra_core.ui.texto import alinhar, truncar
 
 from deezer_dl.api.models import ResultadoBusca
+from deezer_dl.nucleo.explicito import limpar_marcador, titulo_com_marcador
 from deezer_dl.nucleo.orquestracao import em_fio, ler_terminal
 from deezer_dl.ui.apresentacao import aviso as _aviso_texto
 from deezer_dl.ui.apresentacao import comando as _comando_texto
@@ -179,7 +180,7 @@ def _celulas_tabela(item: ResultadoBusca, tipo: str) -> list[str]:
     meta = item.meta()
     if tipo == "album":
         return [
-            item.titulo,
+            titulo_com_marcador(item.titulo, item.explicita),
             item.artista,
             "álbum",
             str(item.ano or ""),
@@ -187,13 +188,13 @@ def _celulas_tabela(item: ResultadoBusca, tipo: str) -> list[str]:
             item.duracao_texto,
         ]
     if tipo == "playlist":
-        return [item.titulo, item.artista, str(item.total_faixas or ""), item.duracao_texto]
+        return [limpar_marcador(item.titulo), item.artista, str(item.total_faixas or ""), item.duracao_texto]
     if tipo == "artist":
-        return [item.titulo, f"{item.total_faixas} lanç." if item.total_faixas else ""]
+        return [limpar_marcador(item.titulo), f"{item.total_faixas} lanç." if item.total_faixas else ""]
     return [
-        item.titulo + (" [E]" if item.explicita else ""),
+        titulo_com_marcador(item.titulo, item.explicita),
         item.artista,
-        item.album,
+        limpar_marcador(item.album),
         str(meta["type"]),
         str(item.ano or ""),
         item.duracao_texto,
@@ -250,8 +251,10 @@ def renderizar(
         for indice in visiveis:
             item = estado.itens[indice]
             principal, secundario, ano, qualidade = textos_linha_compacta(item.meta(), estado.tipo, largura)
-            if item.explicita:
-                principal += " [E]"
+            if item.tipo in ("track", "album"):
+                principal = titulo_com_marcador(principal, item.explicita)
+            else:
+                principal = limpar_marcador(principal)
             fragmentos = fragmentos_compactos(
                 _prefixo(estado, indice), principal, secundario, ano, qualidade or item.duracao_texto, largura
             )
@@ -265,13 +268,18 @@ def renderizar(
         for indice in visiveis:
             item = estado.itens[indice]
             # [03/16] posição real, zero à esquerda; nome
-            # música-artista e explícita [E], sem caminho/[+].
+            # música-artista e explícita 🅴 no fim, sem caminho/[+].
             largura_indice = max(2, len(str(len(estado.itens))))
-            rotulo = (
-                f"{item.titulo} - {item.artista}"
+            rotulo_base = (
+                f"{limpar_marcador(item.titulo)} - {item.artista}"
                 if item.artista and item.tipo in ("track", "album")
-                else item.titulo
-            ) + (" [E]" if item.explicita else "")
+                else limpar_marcador(item.titulo)
+            )
+            rotulo = (
+                titulo_com_marcador(rotulo_base, item.explicita)
+                if item.tipo in ("track", "album")
+                else rotulo_base
+            )
             linhas.append(
                 truncar(
                     f"{_prefixo(estado, indice)}"

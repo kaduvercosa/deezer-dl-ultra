@@ -499,12 +499,25 @@ def inspecionar(caminho: str) -> dict[str, object]:
         raise ValueError(f"formato de áudio não reconhecido: {caminho}")
     tags = _tags(caminho, estrito=True)
     info = audio.info
+    from deezer_dl.nucleo.explicito import (
+        advisory_de_tags,
+        limpar_marcador,
+        tem_marcador,
+        titulo_com_marcador,
+    )
+
+    titulo_bruto = _primeira(tags, "title")
+    explicita = advisory_de_tags(tags)
+    if explicita is None and tem_marcador(titulo_bruto):
+        explicita = True
     return {
         "caminho": caminho,
         "formato": os.path.splitext(caminho)[1].lower().lstrip("."),
         "artista": _primeira(tags, "artist", "albumartist"),
-        "titulo": _primeira(tags, "title"),
-        "album": _primeira(tags, "album"),
+        # Saída nunca é [E]: 🅴 último token se explícita, limpa sem.
+        "titulo": titulo_com_marcador(titulo_bruto, explicita),
+        "album": limpar_marcador(_primeira(tags, "album")),
+        "explicita": explicita,
         "codec": str(getattr(info, "codec", "") or ""),
         "sample_rate": getattr(info, "sample_rate", None),
         "bit_depth": getattr(info, "bits_per_sample", None),
@@ -846,7 +859,12 @@ def organizar(
 
     for caminho in arquivos_organizar:
         tags = _tags_cache.get(caminho, {})
-        from deezer_dl.nucleo.explicito import advisory_de_tags, limpar_marcador, tem_marcador
+        from deezer_dl.nucleo.explicito import (
+            advisory_de_tags,
+            limpar_marcador,
+            tem_marcador,
+            titulo_com_marcador,
+        )
 
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
         album = _nome_seguro(limpar_marcador(_primeira(tags, "album")))
@@ -894,16 +912,22 @@ def organizar(
                 if folder_format
                 else artista + "\x00" + album
             )
+            # Na faixa, {explicit} não posiciona o símbolo: renderiza
+            # vazio e o 🅴 entra como último token do nome pronto,
+            # depois de qualquer sufixo do template (e mesmo sem
+            # placeholder). Na pasta, o placeholder fica onde está.
+            valores_faixa = {**valores, "explicit": ""}
             nome = (
-                track_format.format(**valores)
+                track_format.format(**valores_faixa)
                 if track_format
-                else (f"{numero_fmt}. " if numero_fmt else "") + titulo + (" 🅴" if explicita_org else "")
+                else (f"{numero_fmt}. " if numero_fmt else "") + titulo
             )
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue
         pasta_rel = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", pasta_rel).split()).strip(" -")
         nome = " ".join(re.sub(r"\(\s*\)|\[\s*\]", "", nome).split()).strip(" -")
+        nome = titulo_com_marcador(nome, explicita_org)
         partes = [limpa for parte in pasta_rel.split("\x00") if (limpa := _nome_seguro(parte))]
         if not partes and folder_format.strip() not in (".", "./", ".\\"):
             partes = [artista]

@@ -405,12 +405,37 @@ def detalhe_arquivo(caminho: str, dados: dict[str, object] | None = None) -> dic
     """Relatório detalhado serializável de um arquivo (inspect)."""
     dados = dados or inspecionar(caminho)
     tags = _tags(caminho)
+    # Saída do inspect nunca é [E]: título/TITLESORT legados saem
+    # com 🅴 como último token (limpa afirmada sem marcador), sem
+    # reescrever o arquivo -- é só a forma exibida.
+    from deezer_dl.nucleo.explicito import (
+        advisory_de_tags,
+        limpar_marcador,
+        tem_marcador,
+        titulo_com_marcador,
+    )
+
+    _advisory_inspect = advisory_de_tags(tags)
+    _titulo_inspect = _primeira(tags, "title")
+    _explicita_inspect = (
+        _advisory_inspect
+        if _advisory_inspect is not None
+        else tem_marcador(_titulo_inspect) or tem_marcador(_primeira(tags, "titlesort"))
+    )
+
+    def _valor_exibido(chave: str, valor: str) -> str:
+        if chave in ("title", "titlesort"):
+            return titulo_com_marcador(valor, _explicita_inspect)
+        if chave in ("album", "albumsort"):
+            return limpar_marcador(valor)
+        return valor
+
     usadas: set[str] = set()
     grupos: dict[str, list[tuple[str, str]]] = {}
     for nome_grupo, chaves in _GRUPOS:
         pares = []
         for chave in chaves:
-            valores = [v.strip() for v in tags.get(chave, []) if v.strip()]
+            valores = [_valor_exibido(chave, v.strip()) for v in tags.get(chave, []) if v.strip()]
             if valores:
                 usadas.add(chave)
                 pares.append((_ROTULOS.get(chave, chave.upper()), "; ".join(valores)))
@@ -423,7 +448,7 @@ def detalhe_arquivo(caminho: str, dados: dict[str, object] | None = None) -> dic
     ]
     usadas.update(chave for chave in tags if chave.endswith("_url"))
     outras = [
-        (chave.upper(), "; ".join(v.strip() for v in valores if v.strip()))
+        (chave.upper(), "; ".join(_valor_exibido(chave, v.strip()) for v in valores if v.strip()))
         for chave, valores in sorted(tags.items())
         if chave not in usadas
         and chave not in ("comment", "lyrics", "unsyncedlyrics", "lyrics_ttml")
@@ -441,7 +466,14 @@ def detalhe_arquivo(caminho: str, dados: dict[str, object] | None = None) -> dic
     problemas = auditar_arquivo(caminho, dados)
     return {
         "tecnico": [
-            ("Arquivo", os.path.basename(caminho)),
+            (
+                "Arquivo",
+                titulo_com_marcador(
+                    os.path.splitext(os.path.basename(caminho))[0],
+                    tem_marcador(os.path.basename(caminho)) and _advisory_inspect is not False,
+                )
+                + os.path.splitext(caminho)[1],
+            ),
             ("Tamanho", _fmt_tamanho(tamanho)),
             ("Formato", str(dados.get("formato") or "-").upper()),
             ("Codec", str(dados.get("codec") or "-")),

@@ -2,7 +2,7 @@
 
 Tudo offline: cliente falso, download/plano capturados e arquivos
 MP3 sintéticos com tags reais. O desenho conferido é o dos irmãos:
-``[03/16] Título - Artista [E]``, sem caminho e sem ``[+]``.
+``[03/16] Título - Artista 🅴``, sem caminho e sem ``[+]``.
 """
 
 from __future__ import annotations
@@ -230,7 +230,7 @@ def ambiente(tmp_path, monkeypatch):
 def test_indice_nome_e_chave():
     assert col.indice_texto(3, 16) == "[03/16]"
     assert col.indice_texto(3, 100) == "[003/100]"
-    assert col.nome_faixa("Um", "Artista", True) == "Um - Artista [E]"
+    assert col.nome_faixa("Um", "Artista", True) == "Um - Artista 🅴"
     assert col.chave_texto("  Canção—Azul! ") == "cancao azul"
 
 
@@ -512,7 +512,7 @@ def test_lucky_baixa_n_primeiros_com_indice_e_explicito(ambiente, capsys):
     assert cli.main(["lucky", "amor", "-n", "3"]) == 0
     assert ambiente["baixar_chamadas"] == [("track", "1"), ("track", "2"), ("track", "3")]
     saida = capsys.readouterr().out
-    assert "[01/03] Um - Artista [E]" in saida
+    assert "[01/03] Um - Artista 🅴" in saida
     assert "[03/03] Três - Artista" in saida
     assert "[+]" not in saida
 
@@ -544,7 +544,7 @@ def test_search_termo_sem_tipo_e_cartao():
     )
     linhas = busca_mod.renderizar(estado, largura=80, preferencia="cartao")
     texto = "\n".join(linhas)
-    assert "[01/02] Um - Artista [E]" in texto
+    assert "[01/02] Um - Artista 🅴" in texto
     assert "[02/02] Dois - Artista" in texto
     assert "[+]" not in texto
 
@@ -556,7 +556,7 @@ def test_search_termo_sem_tipo_busca_track(ambiente, capsys):
     assert cli.main(["search", "amor", "--listar"]) == 0
     assert ambiente["cliente"].buscar_chamadas[-1][:2] == ("amor", "track")
     saida = capsys.readouterr().out
-    assert "Um" in saida and "[E]" in saida and "[+]" not in saida
+    assert "Um" in saida and "🅴" in saida and "[E]" not in saida and "[+]" not in saida
 
 
 def test_search_menu_favoritos_submenu(ambiente, capsys):
@@ -625,7 +625,7 @@ def test_search_atalho_enfileirar_com_nome(ambiente, capsys):
     assert cli.main(["search", "amor", "--atalho", "--enfileirar"]) == 0
     assert ambiente["baixar_chamadas"] == []
     saida = capsys.readouterr().out
-    assert "Aviso: Um - Artista [E] — na fila" in saida
+    assert "Aviso: Um - Artista 🅴 — na fila" in saida
     assert "Busca:" not in saida
 
 
@@ -682,8 +682,8 @@ def test_sync_diff_nominal_orfa_estado_e_idempotente(ambiente, capsys):
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "-y"]) == 0
     saida = capsys.readouterr().out
     assert "SINCRONIZAÇÃO" in saida
-    assert "[02/03] • Dois - Artista [E]" in saida
-    assert "Orfa - Alguém [E]" in saida
+    assert "[02/03] • Dois - Artista 🅴" in saida
+    assert "Orfa - Alguém 🅴" in saida
     assert "_removidas/" in saida
     assert "[+]" not in saida
     chamada = ambiente["executar_chamadas"][0]
@@ -733,7 +733,7 @@ def test_sync_dry_run_nao_baixa_move_nem_grava_estado(ambiente, capsys):
     pasta, _colecao = _preparar_sync(ambiente)
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--dry-run"]) == 0
     saida = capsys.readouterr().out
-    assert "prévia" in saida and "[02/03] • Dois - Artista [E]" in saida
+    assert "prévia" in saida and "[02/03] • Dois - Artista 🅴" in saida
     assert ambiente["executar_chamadas"] == []
     assert (pasta / "99. Orfa.mp3").exists()
     assert not (ambiente["cfg"] / "sync-estado.json").exists()
@@ -796,7 +796,7 @@ def test_sync_atalho_orfa_e_ja_sincronizada(ambiente, capsys):
     assert cli.main(["sync-playlist", "https://www.deezer.com/playlist/99", "--atalho", "-y"]) == 0
     saida = capsys.readouterr().out
     assert saida.startswith("Deezer: 1 baixada(s)")
-    assert "Aviso: Orfa - Alguém [E] — movida p/ _removidas/" in saida
+    assert "Aviso: Orfa - Alguém 🅴 — movida p/ _removidas/" in saida
     assert "SINCRONIZAÇÃO" not in saida and "[02/03]" not in saida
     assert not (pasta / "99. Orfa.mp3").exists()
     assert all(len(tela) <= 32 for tela in atalho_mod.EMISSOR.telas)
@@ -882,7 +882,7 @@ def test_import_menu_baixar_name_pasta_e_duplicada_uma_vez(ambiente, monkeypatch
     codigo = cli.main(["import-playlist", str(arquivo), "--name", "Minha Pasta"])
     assert codigo == 1  # Três ficou sem correspondência
     saida = capsys.readouterr().out
-    assert "[01/03] ✓ Um - Artista [E]" in saida
+    assert "[01/03] ✓ Um - Artista 🅴" in saida
     assert "[+]" not in saida
     chamada = ambiente["executar_chamadas"][0]
     assert chamada["ids"] == ["1"]

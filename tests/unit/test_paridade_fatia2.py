@@ -63,7 +63,7 @@ def test_resultado_busca_enriquecido():
     assert resultado.duracao_texto == "5:20" and resultado.ano == 2001
     assert resultado.explicita is True and resultado.rank == 900000
     assert "explícita" in resultado.detalhe() and "Discovery" in resultado.detalhe()
-    assert resultado.rotulo() == "Daft Punk — One More Time"
+    assert resultado.rotulo() == "Daft Punk — One More Time 🅴"
     assert resultado.meta()["album"] == "Discovery"
     album = resultado_de({"id": 1, "title": "A", "nb_tracks": 14, "release_date": "2001-01-01"}, "album")
     assert album.total_faixas == 14 and album.ano == 2001

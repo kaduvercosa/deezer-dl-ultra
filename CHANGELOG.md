@@ -25,11 +25,16 @@
   próprio, alternativa e outro idioma nunca são apagados nem
   misturados na migração (devin PR #100).
 
-- Explícito 🅴 único, igual ao qobuz (sem publicar): filename,
-  TITLE e TITLESORT com exatamente um 🅴 em álbum, faixa, playlist
-  e multi-disco (template padrão de vários discos ganhou
-  `{explicit}`); limpa sem marcador mesmo com símbolo final da
-  API; busca/tracklist mantêm `[E]`. Advisory completo
+- Explícito 🅴 único e sempre último token, igual ao qobuz (sem
+  publicar): filename, TITLE e TITLESORT com exatamente um 🅴 no
+  fim em álbum, faixa, playlist e multi-disco, mesmo com template
+  customizado com sufixo depois do `{explicit}` ou sem placeholder
+  (`{explicit}` não posiciona mais o símbolo); busca, tracklist/
+  booklet, organize, retroativos, inspect, terminal e playlists
+  também saem com 🅴 -- nunca `[E]` novo, que só é legado de
+  entrada (dedup/mover/remover e achar arquivo antigo, marcador
+  em qualquer posição inclusive antes da versão); limpa sem
+  marcador mesmo com símbolo da API. Advisory completo
   `EXPLICIT=1`/`ITUNESADVISORY=1`/`RATING=Explicit`, com `rtng`
   nativo no M4A e leitura de advisory de outro programa como
   prova. Campos já presentes nas respostas são lidos

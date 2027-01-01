@@ -174,10 +174,14 @@ conhece.
   ação, manual/sem idioma não busca e `dl --force` nunca
   rebaixa bilíngue antiga. Testes:
   `tests/unit/test_sonda_fase3_fatia_d.py`.
-- **Explícito 🅴 único** (2027-01-01, sem publicar): filename/
-  TITLE/TITLESORT com exatamente um 🅴 igual ao qobuz (álbum/
-  faixa/playlist/multi-disco), limpa sem marcador, busca/
-  tracklist com `[E]`; advisory EXPLICIT/ITUNESADVISORY/RATING
+- **Explícito 🅴 único, sempre último token** (2027-01-01, sem
+  publicar, sobre o #99): filename/TITLE/TITLESORT com exatamente
+  um 🅴 no fim igual ao qobuz (álbum/faixa/playlist/multi-disco,
+  template customizado com sufixo depois do `{explicit}` ou sem
+  placeholder), limpa sem marcador, busca/tracklist/booklet/
+  organize/retroativos/inspect/terminal/playlists com 🅴, nunca
+  `[E]` novo (só legado de entrada, qualquer posição); advisory
+  EXPLICIT/ITUNESADVISORY/RATING
   + `rtng` M4A, leitura alheia como prova; gateway/pública lidos
   sem inventar campo, enriquecimento por ID se o gateway omite,
   desconhecido sem marcar/rebaixar; existente variantes com

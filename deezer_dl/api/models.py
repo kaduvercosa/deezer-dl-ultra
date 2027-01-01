@@ -148,16 +148,24 @@ class ResultadoBusca:
         return f"{minutos}:{segundos:02d}"
 
     def rotulo(self) -> str:
-        """``Artista — Título`` (playlist/artista: só o título)."""
-        if self.artista and self.tipo in ("track", "album"):
-            return f"{self.artista} — {self.titulo}"
-        return self.titulo
+        """``Artista — Título 🅴`` (playlist/artista: só o título).
+
+        Explícita leva 🅴 como último token; limpa perde marcador
+        legado do título e desconhecida não inventa (nunca ``[E]``).
+        """
+        from deezer_dl.nucleo.explicito import limpar_marcador, titulo_com_marcador
+
+        titulo = limpar_marcador(self.titulo)
+        nome = f"{self.artista} — {titulo}" if self.artista and self.tipo in ("track", "album") else titulo
+        return titulo_com_marcador(nome, self.explicita) if self.tipo in ("track", "album") else nome
 
     def detalhe(self) -> str:
         """Detalhes reais p/ lista textual, separados por ``·``."""
+        from deezer_dl.nucleo.explicito import limpar_marcador
+
         partes: list[str] = []
         if self.album and self.tipo == "track":
-            partes.append(self.album)
+            partes.append(limpar_marcador(self.album))
         if self.ano:
             partes.append(str(self.ano))
         if self.duracao_texto:
@@ -181,7 +189,7 @@ class ResultadoBusca:
             "name": limpar_marcador(self.titulo),
             "artist": self.artista,
             "owner": self.artista,
-            "album": self.album,
+            "album": limpar_marcador(self.album),
             "year": str(self.ano or ""),
             "type": {"track": "faixa", "album": "álbum", "artist": "artista", "playlist": "playlist"}.get(
                 self.tipo, self.tipo

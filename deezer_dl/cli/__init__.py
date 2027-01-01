@@ -2891,18 +2891,30 @@ def _nome_musica_artista(caminho: str, *, marcar_explicito: bool = True) -> str:
         artista = _primeira(tags_arquivo, "artist", "albumartist")
         titulo_bruto = _primeira(tags_arquivo, "title")
         titulo = limpar_marcador(titulo_bruto)
-        # Advisory nativo (rtng incluso) ou marcador no TITLE: um só 🅴.
-        explicito = bool(advisory_de_tags(tags_arquivo)) or tem_marcador(titulo_bruto)
+        # Advisory nativo (rtng incluso) manda; sem ele, marcador
+        # no TITLE é a prova. Limpa afirmada não ressuscita marcador.
+        advisory = advisory_de_tags(tags_arquivo)
+        explicito = advisory if advisory is not None else tem_marcador(titulo_bruto)
     except Exception:
         artista = titulo = ""
-        explicito = False
+        explicito = None
     if not titulo:
-        titulo = os.path.splitext(os.path.basename(caminho))[0]
-        titulo = re.sub(r"^\d{1,3}\s*[-_. ]\s*", "", titulo)
+        from deezer_dl.nucleo.explicito import limpar_marcador as _limpar_fb
+        from deezer_dl.nucleo.explicito import tem_marcador as _tem_fb
+
+        tronco = os.path.splitext(os.path.basename(caminho))[0]
+        tronco = re.sub(r"^\d{1,3}\s*[-_. ]\s*", "", tronco)
+        if explicito is None:
+            explicito = _tem_fb(tronco)
+        titulo = _limpar_fb(tronco)
     nome = f"{artista} - {titulo}" if artista else titulo
-    if explicito and marcar_explicito:
-        nome += " 🅴"
     nome = re.sub(r"\s+", " ", nome).strip()
+    if explicito and marcar_explicito:
+        # Truncar preservando o 🅴 como último token (nunca cortado
+        # nem antes das reticências).
+        if len(nome) > 50:
+            nome = nome[:50].rstrip() + "…"
+        nome += " 🅴"
     return nome[:53].rstrip() + "…" if len(nome) > 54 else nome
 
 
@@ -3337,7 +3349,7 @@ def _emitir_linhas(linhas: list[str]) -> None:
 def _nome_item_resumo(resultado: ResultadoItem) -> str:
     """Item do resumo só com o título (fallback: id), igual ao qobuz.
 
-    Sem artista, sem ``[E]`` e sem sufixo de posição: o índice de
+    Sem artista, sem marcador e sem sufixo de posição: o índice de
     exibição e o detalhe do item já dizem posição e estado.
     """
     return resultado.faixa.titulo or resultado.faixa.id
@@ -6081,7 +6093,7 @@ def _terminal_interativo() -> bool:
 
 
 def _nome_resultado(item: ResultadoBusca) -> str:
-    """``Título - Artista [E]`` (música-artista, sem caminho)."""
+    """``Título - Artista 🅴`` (música-artista, sem caminho)."""
     from deezer_dl.cli.colecoes import nome_faixa
 
     return nome_faixa(item.titulo, item.artista, item.explicita)
@@ -6387,6 +6399,8 @@ async def _cmd_search(args: argparse.Namespace) -> int:
                     )
                 )
             elif alvo.tipo == "album":
+                from deezer_dl.nucleo.explicito import limpar_marcador as _limpar_cabecalho
+
                 faixas = await chamar_metodo_async(cliente, "album_faixas", alvo.id)
                 for faixa in faixas:
                     faixa.album = faixa.album or alvo.titulo
@@ -6396,7 +6410,11 @@ async def _cmd_search(args: argparse.Namespace) -> int:
                     (
                         busca_mod.EstadoBusca(
                             itens=faixas,
-                            titulo=f"{alvo.rotulo()} — faixas",
+                            titulo=(
+                                f"{alvo.artista} — {_limpar_cabecalho(alvo.titulo)} — faixas"
+                                if alvo.artista
+                                else f"{_limpar_cabecalho(alvo.titulo)} — faixas"
+                            ),
                             tipo="track",
                             multiplo=True,
                         ),
@@ -6404,12 +6422,14 @@ async def _cmd_search(args: argparse.Namespace) -> int:
                     )
                 )
             elif alvo.tipo == "playlist":
+                from deezer_dl.nucleo.explicito import limpar_marcador as _limpar_cabecalho
+
                 faixas = await chamar_metodo_async(cliente, "playlist_faixas", alvo.id)
                 pilha.append(
                     (
                         busca_mod.EstadoBusca(
                             itens=faixas,
-                            titulo=f"{alvo.titulo} — faixas",
+                            titulo=f"{_limpar_cabecalho(alvo.titulo)} — faixas",
                             tipo="track",
                             multiplo=True,
                         ),
@@ -9224,7 +9244,7 @@ async def _sync_colecao(
     """Espelha a coleção da conta na pasta dela, igual aos irmãos.
 
     Diff nominal antes de agir: a baixar e a remover com
-    ``[03/16] Título - Artista [E]`` (posição real, sem caminho,
+    ``[03/16] Título - Artista 🅴`` (posição real, sem caminho,
     sem ``[+]``), já sincronizadas contadas. Confirmação no
     terminal salvo ``-y``/``--force``/``--atalho``/``--every``/
     ``--dry-run`` (script/cron/Atalho nunca travam em prompt).
@@ -11214,7 +11234,7 @@ def _tags_catalogo_retroativas(
                 ao_falhar(caminho)  # type: ignore[operator]
             continue
         # Online reconcilia e renomeia só o marcador do nome
-        # ([E]/sem -> 🅴 se explícita; limpa perde o marcador), com
+        # (legado/sem -> 🅴 último token se explícita; limpa perde), com
         # proteções: destino existente nunca é sobrescrito, sidecars
         # acompanham e desconhecido não mexe nem rebaixa.
         from deezer_dl.nucleo.explicito import renomear_so_marcador as _renomear_marcador
@@ -12928,7 +12948,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 tags_um = _tags(caminho)
                 from deezer_dl.nucleo.explicito import advisory_de_tags as _advisory_um
 
-                dados_um["explicita"] = bool(_advisory_um(tags_um))
+                dados_um["explicita"] = _advisory_um(tags_um)
                 dados_um["deezer_id"] = _primeira(tags_um, "deezer_id")
                 dados_um["isrc"] = _primeira(tags_um, "isrc")
                 dados_um["problemas"] = auditar_arquivo(caminho, dados_um)
@@ -13208,8 +13228,13 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             nome = " - ".join(
                 x for x in (str(dados["artista"]), _limpar_marcador_inspect(str(dados["titulo"]))) if x
             )
-            if dados.get("explicita") or _tem_marcador_inspect(str(dados["titulo"])):
-                nome += " [E]"
+            # 🅴 último token; limpa afirmada perde marcador legado
+            # do título, sem prova o marcador do título prova.
+            _explicita_inspect = dados.get("explicita")
+            if _explicita_inspect is True or (
+                _explicita_inspect is None and _tem_marcador_inspect(str(dados["titulo"]))
+            ):
+                nome += " 🅴"
             detalhe = dados.get("detalhe") if isinstance(dados.get("detalhe"), dict) else {}
             letras_det = detalhe.get("letras") if isinstance(detalhe, dict) else None
             onde_letra = (
