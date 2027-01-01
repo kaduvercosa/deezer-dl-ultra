@@ -514,6 +514,12 @@ def _adotar_pasta_marcada(
                     variante,
                 ),
             )
+        # Legada ``()`` marcada também é o destino do plano:
+        # só descobrir na busca de existentes dividia o álbum
+        # (faltantes na pasta nova, review devin PR #102).
+        for legada in _pastas_legadas_ano_vazio(settings, bases[0], faixas[0], excluir_preview=True):
+            if _pasta_marcada(legada) and _identidade_pasta_marcada(legada, faixas, exigir_prova=True):
+                return legada
     return ""
 
 
@@ -937,6 +943,26 @@ def _playlist_associada(pasta: str, playlist_id: str) -> bool:
         return False
 
 
+def _dono_playlist_pasta(pasta: str) -> str:
+    """ID de playlist registrado na pasta, ou ``""`` sem dono."""
+    try:
+        with open(os.path.join(pasta, ".deezer-playlist-id"), encoding="utf-8") as fh:
+            dono = fh.read().strip()
+            if dono:
+                return dono
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            for linha in fh:
+                texto = linha.strip()
+                if texto.startswith("#contexto:playlist-id:"):
+                    return texto.split(":", 2)[1]
+    except OSError:
+        pass
+    return ""
+
+
 def planejar_playlist(
     settings: Settings,
     cliente: Any,
@@ -980,6 +1006,14 @@ def planejar_playlist(
     if colecao and not any(_pasta_final_ocupada(base) for base in bases):
         for base in bases:
             for candidata in _variantes_marcadas_exatas(base):
+                # Dono registrado divergente recusa mesmo com faixa
+                # em comum: homônima de outra playlist não adota
+                # nem sobrescreve associação/M3U da original
+                # (review devin PR #102). Faixa em comum só prova
+                # pasta sem dono registrado.
+                dono = _dono_playlist_pasta(candidata)
+                if dono and dono != str(playlist_id or ""):
+                    continue
                 if _playlist_associada(candidata, playlist_id) or _identidade_pasta_marcada(
                     candidata, colecao, exigir_prova=True
                 ):
@@ -4579,6 +4613,31 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             os.path.dirname(destino_pasta),
             "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
         )
+    # Retomada marcada nunca mescla com destino ocupado (review
+    # devin PR #102): destino final com conteúdo desvia p/ a
+    # variante marcada etiquetada; se ela também está ocupada,
+    # nada renomeia/move -- a marcada fica como está.
+    _entregue_marcado = _pasta_marcada(origem) or any(
+        estado_marcador_pasta(os.path.basename(os.path.dirname(r.caminho))) != "ok"
+        or estado_marcador_pasta(os.path.basename(os.path.dirname(os.path.dirname(r.caminho)))) != "ok"
+        for r in entregues
+    )
+    if (
+        _entregue_marcado
+        and os.path.abspath(destino_pasta) != os.path.abspath(origem)
+        and _pasta_final_ocupada(destino_pasta)
+    ):
+        if _pasta_marcada(destino_pasta):
+            return
+        destino_marcado = os.path.join(
+            os.path.dirname(destino_pasta),
+            "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
+        )
+        if os.path.abspath(destino_marcado) != os.path.abspath(origem) and _pasta_final_ocupada(
+            destino_marcado
+        ):
+            return
+        destino_pasta = destino_marcado
     origem_abs = os.path.abspath(origem)
     destino_abs = os.path.abspath(destino_pasta)
     variantes_abs = {

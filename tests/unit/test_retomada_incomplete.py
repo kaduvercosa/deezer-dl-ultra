@@ -285,6 +285,60 @@ def test_renomear_nao_mescla_destino_com_conteudo(tmp_path):
     assert plano.pasta == marcada and os.path.isdir(final) and os.path.isdir(marcada)
 
 
+def test_playlist_homonima_com_dono_divergente_nao_adota(tmp_path):
+    settings = _settings(tmp_path)
+    faixas = _faixas()
+    final = dl.pasta_playlist(settings, "Viagem")
+    marcada = os.path.join(os.path.dirname(final), "[INCOMPLETE] " + os.path.basename(final))
+    os.makedirs(marcada)
+    _gravar_existente(settings, marcada, faixas[0])  # faixa em comum
+    with open(os.path.join(marcada, ".deezer-playlist-id"), "w", encoding="utf-8") as fh:
+        fh.write("123\n")
+    plano = dl.planejar_playlist(settings, None, "Viagem", faixas, playlist_id="456")
+    assert plano.pasta == final
+    plano_dono = dl.planejar_playlist(settings, None, "Viagem", faixas, playlist_id="123")
+    assert plano_dono.pasta == marcada
+
+
+def test_legada_ano_vazio_marcada_e_destino_do_plano(tmp_path):
+    settings = _settings(tmp_path)
+    faixas = _faixas()
+    for faixa in faixas:
+        faixa.ano = 0
+        faixa.data = ""
+    final = dl.pasta_album(settings, faixas[0])
+    marcada = os.path.join(os.path.dirname(final), "[INCOMPLETE] " + os.path.basename(final) + " ()")
+    os.makedirs(marcada)
+    _gravar_existente(settings, marcada, faixas[0])
+    plano = dl.planejar_album(settings, None, faixas)
+    assert plano.pasta == marcada
+    destinos = dl.reservar_destinos(settings, plano)
+    assert all(destino.startswith(marcada + os.sep) for destino in destinos.values())
+
+
+def test_hires_nao_mescla_com_final_ocupada(tmp_path):
+    from tests.unit.test_preparo_antes_do_audio import _flac_minimo
+
+    settings = _settings(tmp_path, quality=3)
+    faixas = _faixas()
+    final, marcada = _pasta_marcada(settings, faixas)
+    caminho = os.path.join(marcada, dl.nome_arquivo(settings, faixas[0]) + ".flac")
+    with open(caminho, "wb") as fh:
+        fh.write(_flac_minimo(16, 44100))
+    destino_final = final + " [FLAC 16／44.1]"
+    os.makedirs(destino_final)
+    with open(os.path.join(destino_final, "outro.txt"), "w", encoding="utf-8") as fh:
+        fh.write("de outra entrega")
+    plano = dl.PlanoLote(faixas=faixas, pasta=marcada, destinos={0: caminho})
+    resultado = dl.ResultadoItem(faixa=faixas[0], caminho=caminho)
+    dl._pasta_qualidade_real(settings, plano, [resultado])
+    # Nada mesclado na final ocupada; álbum fica na marcada etiquetada.
+    assert os.listdir(destino_final) == ["outro.txt"]
+    assert os.path.basename(plano.pasta).startswith("[INCOMPLETE] ")
+    assert os.path.isfile(resultado.caminho)
+    assert resultado.caminho.startswith(plano.pasta + os.sep)
+
+
 def test_localizar_existentes_enxerga_marcada(tmp_path):
     settings = _settings(tmp_path)
     faixas = _faixas()
