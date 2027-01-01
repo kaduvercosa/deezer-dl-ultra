@@ -32,7 +32,7 @@ from deezer_dl.biblioteca.local import (
     letra_embutida,
     reescrever_journal,
 )
-from deezer_dl.nucleo.explicito import variantes_nome
+from deezer_dl.nucleo.explicito import atualizar_m3u_colecao, variantes_nome
 
 _SIDECARS = (".lrc", ".ttml")
 _MAX_LOTES_POR_RAIZ = 20
@@ -812,24 +812,8 @@ def ler_lote(diario: str, raiz: str) -> list[str]:
 
 
 def _atualizar_m3u_undo(antigo: str, novo: str) -> None:
-    """Linha exata do playlist.m3u acompanha o nome restaurado."""
-    pasta = os.path.dirname(novo)
-    m3u = os.path.join(pasta, "playlist.m3u")
-    if not os.path.isfile(m3u):
-        return
-    try:
-        with open(m3u, encoding="utf-8") as fh:
-            linhas = fh.read().splitlines()
-    except (OSError, UnicodeDecodeError):
-        return
-    nome_antigo, nome_novo = os.path.basename(antigo), os.path.basename(novo)
-    novas = [nome_novo if linha.strip() == nome_antigo else linha for linha in linhas]
-    if novas != linhas:
-        try:
-            with open(m3u, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(novas) + "\n")
-        except OSError:
-            pass
+    """Linha do playlist.m3u (pasta ou ancestral) acompanha o nome."""
+    atualizar_m3u_colecao(antigo, novo)
 
 
 def desfazer(
@@ -946,6 +930,44 @@ def desfazer(
             erros.append(f"{original}: destino do undo já existe; undo pulado")
             pendentes.append(estado)
             continue
+        if not forcar and original and original != caminho:
+            # Sidecar que volta p/ o nome original: arquivo criado
+            # depois no caminho original (edição nova do usuário)
+            # não pode ser sobrescrito pelos bytes do snapshot.
+            pasta_sc = os.path.dirname(caminho) or "."
+            atuais_sc = _sidecars_bytes(caminho)
+            nomes_atuais = {
+                _chave_caminho(os.path.join(pasta_sc, str(item["nome"])))
+                for itens in atuais_sc.values()
+                for item in itens
+            }
+            conflito_sc = ""
+            if isinstance(estado.get("sidecars_bytes"), dict):
+                for itens in estado["sidecars_bytes"].values():
+                    for item in itens or []:
+                        if not isinstance(item, dict) or not item.get("nome"):
+                            continue
+                        alvo_sc = os.path.join(pasta_sc, str(item["nome"]))
+                        if _chave_caminho(alvo_sc) in nomes_atuais:
+                            continue
+                        if os.path.isfile(alvo_sc):
+                            try:
+                                with open(alvo_sc, "rb") as fh_sc:
+                                    conteudo_sc = fh_sc.read()
+                            except OSError:
+                                conteudo_sc = b""
+                            if conteudo_sc != base64.b64decode(str(item.get("b64") or "")):
+                                conflito_sc = alvo_sc
+                                break
+                    if conflito_sc:
+                        break
+            if conflito_sc:
+                erros.append(
+                    f"{conflito_sc}: letra externa criada depois no nome original; "
+                    "undo pulado (use --force p/ sobrescrever)"
+                )
+                pendentes.append(estado)
+                continue
         restaurados.append(original or caminho)
         if dry_run:
             continue

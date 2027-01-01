@@ -31,6 +31,7 @@ from deezer_dl.nucleo.explicito import (
     ADVISORY_EXPLICITO,
     CHAVES_ADVISORY,
     advisory_de_tags,
+    avaliacoes_rating,
     limpar_marcador,
     tem_marcador,
     titulo_com_marcador,
@@ -549,6 +550,16 @@ def gravar(
         # Catálogo afirma "não explícita": resíduo de gravação
         # anterior sai (ausência é o valor, igual aos irmãos).
         removidas.extend(("EXPLICIT", "ITUNESADVISORY", "RATING"))
+    # RATING em estrelas é avaliação do usuário, não advisory:
+    # nunca sobrescrever/apagar (EXPLICIT/ITUNESADVISORY carregam
+    # o aviso quando a avaliação ocupa o RATING).
+    avaliacoes = avaliacoes_rating(_presentes_tags(caminho).get("RATING"))
+    if avaliacoes:
+        if tags.get("RATING") == ["Explicit"]:
+            tags.pop("RATING")
+        if "RATING" in removidas:
+            removidas = [chave for chave in removidas if chave != "RATING"]
+            tags["RATING"] = avaliacoes
     if len(comentarios) > 1:
         # Nota adicional distinta fica; duplicata do gerenciado sai
         # mesmo quando o gerenciado já estava canônico.
@@ -627,11 +638,19 @@ def reconciliar_explicito_local(
         valores["TITLE"] = [final]
         valores["TITLESORT"] = [final]
     removidas: list[str] = []
+    # Avaliação em estrelas no RATING fica: advisory vai em
+    # EXPLICIT/ITUNESADVISORY e limpa só tira o resíduo advisory.
+    avaliacoes = avaliacoes_rating(presentes.get("RATING"))
     if explicita:
         if "no_explicit_tag" not in omitir:
             valores.update({chave: [valor] for chave, valor in ADVISORY_EXPLICITO.items()})
+            if avaliacoes:
+                valores.pop("RATING", None)
     else:
         removidas = list(CHAVES_ADVISORY)
+        if avaliacoes:
+            removidas.remove("RATING")
+            valores["RATING"] = avaliacoes
     mudancas = gravar_valores(caminho, valores, dry_run=dry_run, removidas=removidas)
     diffs: list[str] = []
     for chave in mudancas:
@@ -1389,7 +1408,9 @@ def tags_faltantes(
                 faltantes[chave] = valores
             continue
         if chave in CHAVES_ADVISORY and atuais and atuais != valores:
-            faltantes[chave] = valores
+            # RATING em estrelas é avaliação: completar não troca.
+            if chave != "RATING" or not avaliacoes_rating(atuais):
+                faltantes[chave] = valores
             continue
         if chave in ("TITLE", "ALBUM") and atuais and atuais != valores:
             # Só o marcador difere (base igual): reconcilia; título
@@ -1461,6 +1482,12 @@ def completar_tags_faltantes(
         for chave in ("EXPLICIT", "ITUNESADVISORY", "RATING"):
             if chave not in removidas:
                 removidas.append(chave)
+    avaliacoes = avaliacoes_rating(_presentes_tags(caminho).get("RATING"))
+    if avaliacoes and "RATING" in removidas:
+        # Limpa/toggle tira o advisory, não a avaliação em estrelas.
+        removidas = [chave for chave in removidas if chave != "RATING"]
+        if _presentes_tags(caminho).get("RATING") != avaliacoes:
+            faltantes["RATING"] = avaliacoes
     comentarios = ler_comentarios(caminho)
     if len(comentarios) > 1:
         base = faltantes["COMMENT"][0] if faltantes.get("COMMENT") else deduplicar_comentario(comentarios[0])

@@ -505,3 +505,144 @@ def test_devin_destino_numerado_isrc_divergente_pula(tmp_path):
         str(tmp_path), "01. Um 🅴", faixa.id, set(), extensao=".flac", faixa_isrc=faixa.isrc
     )
     assert destino.endswith("01. Um 🅴 [42] 1.flac")
+
+
+def test_devin99_renomeio_paralelo_nao_sobrescreve(tmp_path):
+    import threading
+
+    a = tmp_path / "Faixa.flac"
+    b = tmp_path / "Faixa [E].flac"
+    a.write_bytes(b"gravacao-a")
+    b.write_bytes(b"gravacao-b")
+    resultados: list[tuple[str, str]] = []
+    fios = [
+        threading.Thread(target=lambda p=p: resultados.append(renomear_so_marcador(str(p), True)))
+        for p in (a, b)
+    ]
+    for fio in fios:
+        fio.start()
+    for fio in fios:
+        fio.join()
+    # Um chega ao destino, o outro bloqueia: nenhuma gravação some.
+    assert sorted(erro == "" for _novo, erro in resultados) == [False, True]
+    conteudos = sorted(p.read_bytes() for p in tmp_path.glob("*.flac"))
+    assert conteudos == [b"gravacao-a", b"gravacao-b"]
+    assert (tmp_path / "Faixa 🅴.flac").exists()
+
+
+def test_devin99_m3u_subpasta_acompanha_renomeio_e_undo(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "album"
+    disco = raiz / "Disc 1"
+    disco.mkdir(parents=True)
+    caminho = _mp3(disco / "01. Um [E].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    (raiz / "playlist.m3u").write_text("Disc 1/01. Um [E].mp3\nDisc 2/01. Um [E].mp3\n", encoding="utf-8")
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and fechar(renomeados={str(caminho): novo}) == 1
+    # Só a entrada que resolve p/ esta faixa muda; homônima fica.
+    assert (raiz / "playlist.m3u").read_text(encoding="utf-8") == (
+        "Disc 1/01. Um 🅴.mp3\nDisc 2/01. Um [E].mp3\n"
+    )
+    _r, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert not erros
+    assert (raiz / "playlist.m3u").read_text(encoding="utf-8") == (
+        "Disc 1/01. Um [E].mp3\nDisc 2/01. Um [E].mp3\n"
+    )
+
+
+def test_devin99_undo_nao_sobrescreve_sidecar_criado_no_original(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    (raiz / "01. Um.lrc").write_text("[00:01] original", encoding="utf-8")
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and fechar(renomeados={str(caminho): novo}) == 1
+    # Edição nova do usuário no nome original do sidecar.
+    (raiz / "01. Um.lrc").write_text("[00:02] edicao nova", encoding="utf-8")
+    restaurados, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert restaurados == [] and erros
+    assert (raiz / "01. Um.lrc").read_text(encoding="utf-8") == "[00:02] edicao nova"
+    assert (raiz / "01. Um 🅴.mp3").exists()
+
+
+def test_devin99_rating_estrelas_preservado(tmp_path):
+    # Offline explícita: trio sem pisar na avaliação.
+    caminho = _flac(tmp_path / "a.flac")
+    escrita.gravar_valores(str(caminho), {"TITLE": ["Um"], "EXPLICIT": ["1"], "RATING": ["5"]})
+    escrita.reconciliar_explicito_local(str(caminho))
+    tags = _tags(str(caminho))
+    assert tags["rating"] == ["5"] and tags["explicit"] == ["1"]
+    assert tags["itunesadvisory"] == ["1"] and tags["title"] == ["Um 🅴"]
+    # Offline limpa: resíduo advisory sai, avaliação fica.
+    caminho2 = _flac(tmp_path / "b.flac")
+    escrita.gravar_valores(
+        str(caminho2),
+        {"TITLE": ["Dois 🅴"], "EXPLICIT": ["0"], "RATING": ["4"]},
+    )
+    escrita.reconciliar_explicito_local(str(caminho2))
+    tags2 = _tags(str(caminho2))
+    assert tags2["rating"] == ["4"] and "explicit" not in tags2
+    assert tags2["title"] == ["Dois"]
+    # Catálogo explícita e limpa idem.
+    caminho3 = _flac(tmp_path / "c.flac")
+    escrita.gravar_valores(str(caminho3), {"RATING": ["5"]})
+    escrita.gravar(str(caminho3), _faixa(explicita=True))
+    assert _tags(str(caminho3))["rating"] == ["5"]
+    escrita.gravar(str(caminho3), _faixa(explicita=False))
+    tags3 = _tags(str(caminho3))
+    assert tags3["rating"] == ["5"] and "explicit" not in tags3
+    # Completar faltantes também não troca nem apaga a avaliação.
+    caminho4 = _flac(tmp_path / "d.flac")
+    escrita.gravar_valores(str(caminho4), {"RATING": ["3"]})
+    escrita.completar_tags_faltantes(str(caminho4), _faixa(explicita=True))
+    assert _tags(str(caminho4))["rating"] == ["3"]
+    escrita.completar_tags_faltantes(str(caminho4), _faixa(explicita=False))
+    assert _tags(str(caminho4))["rating"] == ["3"]
+
+
+def test_devin99_renomeio_bloqueado_nao_conclui_checkpoint(tmp_path):
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um [E].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    (raiz / "01. Um 🅴.mp3").write_bytes(b"ocupante")
+    concluidos: list[str] = []
+    falhos: list[str] = []
+    _alterados, erros, _g = cli._tags_catalogo_retroativas(
+        argparse.Namespace(force=True),  # catálogo real c/ cliente falso
+        Settings(),
+        str(raiz),
+        [str(caminho)],
+        multi=False,
+        dry_run=False,
+        omitir=(),
+        trabalhadores=1,
+        detalhes={},
+        cliente=_ClienteExplicito(),
+        ao_processar=concluidos.append,
+        ao_falhar=falhos.append,
+    )
+    assert erros and falhos == [str(caminho)] and concluidos == []
+
+
+def test_devin99_chave_incremental_invalida_pre_explicito():
+    import inspect
+
+    fonte = inspect.getsource(cli)
+    assert '"tags-explicito-unico"' in fonte
+    assert '"tags-sort-exato"' not in fonte

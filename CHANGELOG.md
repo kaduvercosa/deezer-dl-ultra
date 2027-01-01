@@ -18,6 +18,12 @@
   DEEZER_ID/ISRC; `tags` online reconcilia e renomeia só o
   marcador (destino existente bloqueia, sidecars/M3U acompanham),
   offline reconcilia do arquivo e `organize` usa o mesmo 🅴.
+  Renomeio serializado com destino reservado (paralelo não
+  sobrescreve), `playlist.m3u` de ancestral (multi-disco)
+  acompanha, undo não sobrescreve sidecar criado no nome
+  original, `RATING` em estrelas é avaliação preservada,
+  `--incremental` invalida checkpoint anterior ao marcador e
+  renomeio bloqueado fica pendente p/ retomada.
 
 - Linha viva única de verdade (foto 2027-01-01, faixa 10/14 com
   duas ``Aguardando: MusicBrainz`` de 5s e 7s e saltos de tela):

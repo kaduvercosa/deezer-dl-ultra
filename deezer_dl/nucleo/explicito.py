@@ -106,6 +106,23 @@ def advisory_de_tags(tags: Mapping[str, Any]) -> bool | None:
     return False if negativo else None
 
 
+def avaliacoes_rating(valores: object) -> list[str]:
+    """Valores de ``RATING`` que são avaliação do usuário (estrelas).
+
+    Advisory é só ``Explicit``/``Clean``; qualquer outro valor
+    (``5``, ``4.5``, ``80``) é avaliação de outro programa e nunca
+    pode ser sobrescrito/apagado pela reconciliação do advisory.
+    """
+    if valores is None:
+        return []
+    itens = valores if isinstance(valores, (list, tuple)) else [valores]
+    return [
+        str(v).strip()
+        for v in itens
+        if str(v).strip() and str(v).strip().lower() not in ("explicit", "clean")
+    ]
+
+
 def explicito_de_status(valor: object) -> bool | None:
     """Status ``explicit_content_*`` do Deezer: 1 explícito, 0/3 limpo.
 
@@ -138,17 +155,30 @@ def combinar_explicito(*valores: bool | None) -> bool | None:
     return None
 
 
+_TRAVA_RENOMEIO = threading.Lock()
+
+
 def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool = False) -> tuple[str, str]:
     """Renomeia só o marcador final do nome; ``(novo_caminho, erro)``.
 
     Proteções: desconhecido (``None``) não mexe; destino existente
     (inclusive variante só de caixa/Unicode) nunca é sobrescrito;
-    sidecars ``.lrc``/``.ttml`` do mesmo tronco acompanham e a
-    linha do ``playlist.m3u`` da pasta é atualizada. Dry-run só
-    devolve o destino planejado.
+    sidecars ``.lrc``/``.ttml`` do mesmo tronco acompanham e as
+    linhas dos ``playlist.m3u`` da coleção (pasta e ancestrais que
+    listam o caminho relativo) são atualizadas. A verificação de
+    colisão e todos os movimentos são serializados (workers de
+    ``tags`` em paralelo não convergem p/ o mesmo destino livre) e
+    cada destino é reservado com criação exclusiva antes do
+    movimento, p/ outro processo também enxergar o destino ocupado.
+    Dry-run só devolve o destino planejado.
     """
     if explicita is None:
         return caminho, ""
+    with _TRAVA_RENOMEIO:
+        return _renomear_so_marcador(caminho, explicita, dry_run=dry_run)
+
+
+def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tuple[str, str]:
     pasta = os.path.dirname(caminho)
     nome, extensao = os.path.splitext(os.path.basename(caminho))
     base = limpar_marcador(nome)
@@ -180,8 +210,16 @@ def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool 
             if os.path.exists(alvo):
                 return caminho, f"renomear marcador: destino já existe: {alvo}"
             pares.append((os.path.join(pasta, entrada), alvo))
+    # Reserva exclusiva de cada destino: quem chegar depois (outro
+    # worker já serializado, ou outro processo) vê o destino ocupado
+    # em vez de sobrescrever no os.rename (POSIX substitui).
+    reservas: list[str] = []
     feitos: list[tuple[str, str]] = []
     try:
+        for _origem, alvo in pares:
+            fd = os.open(alvo, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(fd)
+            reservas.append(alvo)
         for origem, alvo in pares:
             os.rename(origem, alvo)
             feitos.append((origem, alvo))
@@ -191,29 +229,63 @@ def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool 
                 os.rename(alvo, origem)
             except OSError:
                 pass
+        for alvo in reservas:
+            if alvo not in {a for _o, a in feitos}:
+                try:
+                    os.remove(alvo)
+                except OSError:
+                    pass
+        if isinstance(exc, FileExistsError):
+            return caminho, f"renomear marcador: destino já existe: {exc.filename or destino}"
         return caminho, f"renomear marcador: {exc}"
-    _atualizar_m3u(pasta, os.path.basename(caminho), novo_nome + extensao)
+    atualizar_m3u_colecao(caminho, destino)
     return destino, ""
 
 
 _TRAVA_M3U = threading.Lock()
 
 
-def _atualizar_m3u(pasta: str, antigo: str, novo: str) -> None:
-    # Retag paralelo renomeia várias faixas da mesma playlist:
-    # ler-modificar-gravar serializado p/ nenhuma atualização cair.
+def atualizar_m3u_colecao(antigo: str, novo: str) -> None:
+    """Atualiza a entrada do arquivo nos ``playlist.m3u`` da coleção.
+
+    A playlist pode morar na pasta da faixa ou num ancestral
+    (multi-disco: M3U na raiz do álbum listando ``Disc 1/Faixa``):
+    cada ancestral com ``playlist.m3u`` é conferido e só a linha que
+    resolve exatamente p/ o caminho antigo (relativa àquele M3U) é
+    trocada -- homônima de outra pasta não é tocada. Sobe no máximo
+    alguns níveis p/ não varrer a biblioteca inteira.
+    """
     with _TRAVA_M3U:
-        _atualizar_m3u_sem_trava(pasta, antigo, novo)
+        pasta = os.path.dirname(os.path.abspath(novo))
+        for _nivel in range(5):
+            _atualizar_m3u_pasta(pasta, antigo, novo)
+            pai = os.path.dirname(pasta)
+            if pai == pasta:
+                break
+            pasta = pai
 
 
-def _atualizar_m3u_sem_trava(pasta: str, antigo: str, novo: str) -> None:
+def _atualizar_m3u_pasta(pasta: str, antigo: str, novo: str) -> None:
     caminho_m3u = os.path.join(pasta, "playlist.m3u")
     try:
         with open(caminho_m3u, encoding="utf-8") as fh:
             linhas = fh.read().splitlines()
     except OSError:
         return
-    novas = [novo if linha.strip() == antigo else linha for linha in linhas]
+    rel_antigo = os.path.relpath(os.path.abspath(antigo), pasta)
+    rel_novo = os.path.relpath(os.path.abspath(novo), pasta)
+    if rel_antigo.startswith(".." + os.sep):
+        return
+    novas = []
+    for linha in linhas:
+        texto = linha.strip()
+        # Entrada relativa com / ou \\ (M3U de outro sistema) que
+        # resolve p/ o caminho antigo desta pasta.
+        normalizada = texto.replace("\\", "/")
+        if normalizada == rel_antigo.replace(os.sep, "/"):
+            novas.append(rel_novo.replace(os.sep, "/") if "/" in texto or "\\" in texto else rel_novo)
+        else:
+            novas.append(linha)
     if novas == linhas:
         return
     try:

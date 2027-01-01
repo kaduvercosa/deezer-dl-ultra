@@ -74,7 +74,7 @@ from deezer_dl.downloads.transferencia import (
 )
 from deezer_dl.nucleo.exceptions import DownloadError, StreamProtegidoError
 from deezer_dl.nucleo.executores import rodar, rodar_isolado, thread_isolada
-from deezer_dl.nucleo.explicito import MARCADOR, limpar_marcador, variantes_nome
+from deezer_dl.nucleo.explicito import MARCADOR, avaliacoes_rating, limpar_marcador, variantes_nome
 from deezer_dl.tags import escrita as tags_escrita
 
 _EXTENSOES_CONHECIDAS = (".flac", ".mp3", ".opus", ".ogg", ".m4a", ".mp4")
@@ -2921,6 +2921,11 @@ def baixar_faixa(
                 )
                 and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
             }
+            # RATING em estrelas é avaliação do usuário: volta p/
+            # o substituto mesmo com advisory do catálogo/limpa.
+            _avaliacoes = avaliacoes_rating(tags_antigas.get("rating") or tags_antigas.get("RATING"))
+            if _avaliacoes:
+                preservar["RATING"] = _avaliacoes
             # Total local de faixa/disco (MP3 lê "3/16" junto) fica
             # quando o catálogo só fornece o número.
             for chave_par, chave_numero, chave_total in (
@@ -3516,6 +3521,11 @@ async def baixar_faixa_async(
                 )
                 and not (getattr(settings, "musicbrainz", False) and chave.upper().startswith("MUSICBRAINZ_"))
             }
+            # RATING em estrelas é avaliação do usuário: volta p/
+            # o substituto mesmo com advisory do catálogo/limpa.
+            _avaliacoes = avaliacoes_rating(tags_antigas.get("rating") or tags_antigas.get("RATING"))
+            if _avaliacoes:
+                preservar["RATING"] = _avaliacoes
             # Total local de faixa/disco (MP3 lê "3/16" junto) fica
             # quando o catálogo só fornece o número.
             for chave_par, chave_numero, chave_total in (

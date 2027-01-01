@@ -11174,7 +11174,9 @@ def _tags_catalogo_retroativas(
             caminho = caminho_novo
             estado.setdefault("renomeados", {})[caminho_original] = caminho
         if not mudancas and not diff_renomeio:
-            if ao_processar is not None and not dry_run and not incompleto:
+            # Renomeio bloqueado deixa pendente p/ retomada: o
+            # ao_falhar já marcou, concluir aqui apagaria a marca.
+            if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
                 ao_processar(caminho_original)  # type: ignore[operator]
             continue
         alterados += 1
@@ -11230,7 +11232,7 @@ def _tags_catalogo_retroativas(
         if diff_renomeio:
             diffs.append(diff_renomeio)
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
-        if ao_processar is not None and not dry_run and not incompleto:
+        if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
             ao_processar(caminho_original)  # type: ignore[operator]
     if estado.get("pipeline"):
         # Pipeline por arquivo: quem coordena agrega falhas e
@@ -13531,10 +13533,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # ReplayGain segue separado. O sufixo de versão invalida o
         # checkpoint anterior ao TITLESORT/ALBUMSORT exato: sem ele
         # o --incremental pulava arquivo já feito e o código de
-        # ordenação errado nunca era corrigido.
+        # ordenação errado nunca era corrigido. A versão atual
+        # invalida também o anterior ao marcador 🅴 único/advisory:
+        # faixa explícita já feita sem 🅴 no título precisa voltar.
         modo_tags = ":".join(
             [
-                "tags-sort-exato",
+                "tags-explicito-unico",
                 "multi" if multi else "single",
                 "preservar" if preservar_numeracao else ("continuo" if continuo else "por-disco"),
                 "omitir:" + ",".join(sorted(omitir)) if omitir else "sem-omitir",
