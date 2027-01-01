@@ -448,3 +448,33 @@ def test_separadas_importa_sem_apagar_offset_original(tmp_path):
     assert resultado["success"] and resultado["alterada"], resultado
     assert "[offset:+250]" in letra_embutida(caminho)
     assert TRADUCAO in _tags(caminho)["lyrics-pt"]
+
+
+def test_intercalada_alternativa_mesma_contagem_nao_confunde(tmp_path):
+    intercalada = (
+        "[00:01.000]Hello world\n[00:02.000]Ola mundo\n[00:05.000]Goodbye world\n[00:06.000]Adeus mundo"
+    )
+    alternativa4 = "[00:01.500]Oi\n[00:03.500]Mundo\n[00:05.500]Tchau\n[00:07.500]Mundo"
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [intercalada], "LYRICS-PT": [alternativa4], **DECLARADA})
+    separadas = Settings(lyrics_translation_layout="separadas")
+    assert servico.aplicar_layout_traducao(separadas, caminho, force=True)
+    letra = letra_embutida(caminho)
+    assert "Hello world" in letra and "Ola mundo" not in letra
+    assert alternativa4 in _tags(caminho)["lyrics-pt"]
+
+
+def test_separadas_importa_word_sync_do_sidecar(tmp_path):
+    caminho = _arquivo(tmp_path)
+    gravar_valores(caminho, {"LYRICS": [MONO], "LYRICS-PT": ["[00:09.000]Outra coisa solta"]})
+    sidecar = (
+        "[00:01.000]<00:01.100>Hello <00:01.450>world\n[00:01.000]Ola mundo\n"
+        "[00:05.000]Goodbye world\n[00:05.000]Adeus mundo"
+    )
+    with open(os.path.splitext(caminho)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write(sidecar)
+    separadas = Settings(lyrics_translation_layout="separadas", lyrics_word_sync=True)
+    resultado = servico.converter_letra_local(separadas, caminho, somente_melhor=True)
+    assert resultado["success"] and resultado["alterada"], resultado
+    assert "<00:01.450>world" in letra_embutida(caminho)
+    assert TRADUCAO in _tags(caminho)["lyrics-pt"]

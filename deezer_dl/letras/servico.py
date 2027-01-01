@@ -457,13 +457,16 @@ def aplicar_layout_traducao(
                             for ms, texto_linha in linhas_campo
                             if ms is not None and _texto_visivel_linha(texto_linha)
                         )
-                        if len(tempos_campo) != len(tempos_principal):
+                        if len(tempos_campo) != len(tempos_principal) or any(
+                            abs(campo_ms - principal_ms) > 1000
+                            for campo_ms, principal_ms in zip(tempos_campo, tempos_principal, strict=True)
+                        ):
                             # Campo alternativo ao lado de juntas
                             # com tempos distintos não transforma a
                             # principal em monolíngue (devin #100);
                             # já separada tem um verso de tradução
-                            # p/ cada original, mesmo com tempos
-                            # próprios da tradução.
+                            # p/ cada original, nos tempos dele ou
+                            # próximos (tempos próprios).
                             continue
                         pareada = _parear_lrc_local(
                             principal,
@@ -5025,8 +5028,12 @@ def converter_letra_local(
                 # tempos (só sem declaração) não regrava.
                 linhas_atuais, _cab = _linhas_lrc_local(atual)
                 linhas_novas, _cab2 = _linhas_lrc_local(conteudo)
-                mesmos_versos = [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] == [
-                    (ms, _texto_visivel_linha(t)) for ms, t in linhas_novas if t
+                # Word-sync ligado: marcas por palavra contam --
+                # fonte com marcas importa p/ o original (devin
+                # #100); desligado, só o texto visível.
+                _comparar = (lambda t: t.strip()) if settings.lyrics_word_sync else _texto_visivel_linha
+                mesmos_versos = [(ms, _comparar(t)) for ms, t in linhas_atuais if t] == [
+                    (ms, _comparar(t)) for ms, t in linhas_novas if t
                 ]
                 if not mesmos_versos or (
                     # Separadas: principal já só original, mas o
