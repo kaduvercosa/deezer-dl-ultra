@@ -2808,9 +2808,10 @@ def alvos_upgrade_bilingue(
             # Só a parte desta combinação formato/local: par de
             # outra saída (TTML ES+EN) não torna o LRC elegível.
             marcador = f"{saida['formato']}/{saida['local']}"
-            partes_combo = [parte for parte in origem_efetiva.split(";") if marcador in parte.lower()] or [
-                origem_efetiva
-            ]
+            todas_partes = origem_efetiva.split(";")
+            partes_combo = [parte for parte in todas_partes if marcador in parte.lower()]
+            if not partes_combo and len(todas_partes) == 1:
+                partes_combo = todas_partes  # origem legada sem marcador
             pares = _re_par.findall(
                 r"\b((?:unknown|und|[a-z]{2,3}(?:-[a-z]{2})?)\+[a-z]{2,3}(?:-[a-z]{2})?)\b",
                 ";".join(partes_combo).lower(),
