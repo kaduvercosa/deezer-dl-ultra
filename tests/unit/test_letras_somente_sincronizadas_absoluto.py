@@ -416,3 +416,124 @@ def test_word_sync_false_na_ausencia_e_true_explicito_preservado(tmp_path):
     exemplo = open(os.path.join(raiz, "docs", "config.example.ini"), encoding="utf-8").read()
     assert "lyrics_word_sync = false" in exemplo
     assert "lyrics_word_sync = true" not in exemplo
+
+
+def test_ttml_linha_preserva_traducoes_fora_do_alvo(tmp_path):
+    # Devin #96: achatar spans não apaga tradução es (nem a segunda).
+    ttml = TTML_WORD.replace(
+        '<ttm:translation type="subtitle" xml:lang="pt">\n<text for="L1">Olá mundo</text></ttm:translation>',
+        '<ttm:translation type="subtitle" xml:lang="es">'
+        '<text for="L1">Hola mundo</text></ttm:translation>'
+        '<ttm:translation type="subtitle" xml:lang="fr">'
+        '<text for="L1">Bonjour monde</text></ttm:translation>',
+    )
+    if "Hola mundo" not in ttml:  # formatação do fixture pode variar
+        ttml = TTML_WORD.replace("Olá mundo", "Hola mundo").replace('xml:lang="pt"', 'xml:lang="es"')
+    caminho = _arquivo(tmp_path)
+    escrita.gravar_valores(caminho, {"LYRICS_TTML": [ttml]})
+    settings = Settings(lyrics_format="ttml", lyrics_location="ambos", lyrics_word_sync=False)
+    resultado = servico.converter_letra_local(settings, caminho)
+    assert resultado["success"] is True, resultado
+    for saida in (
+        (_tags(caminho).get("lyrics_ttml") or [""])[0],
+        open(os.path.splitext(caminho)[0] + ".ttml", encoding="utf-8").read(),
+    ):
+        assert "Hola mundo" in saida
+        assert "Hello" in saida and "world" in saida
+        assert "<span" not in saida
+        assert 'begin="00:00:01.000"' in saida
+
+
+def test_lrcred_fraca_duracao_declarada_divergente_fora(monkeypatch):
+    # Devin #96: último verso cabe, mas duração declarada 148 x 132
+    # sem identidade forte continua fora; com ISRC exato, entra.
+    from ultra_core.letras.engine import LyricsCandidate, LyricsEngine
+
+    consulta = SimpleNamespace(
+        track="HIGH",
+        artist="PRISCILLA",
+        album="Álbum",
+        isrc="BRXXX2600001",
+        upc="",
+        duration=132,
+    )
+    texto = "[00:01.00]começo\n[02:00.00]fim"
+    for identidade, esperado in (({}, False), ({"isrc": "BRXXX2600001"}, True)):
+        cand = LyricsCandidate(
+            texto,
+            "LrcRed",
+            True,
+            track="HIGH",
+            artist="PRISCILLA",
+            album="Outro",
+            duration=148,
+            **identidade,
+        )
+
+        def consultar(self, provider_name, query, network_budget, cand=cand):
+            return None if getattr(query, "duration", None) else cand
+
+        monkeypatch.setattr(LyricsEngine, "_consultar_fonte", consultar)
+        motor = object.__new__(servico.MotorLetras)
+        motor.settings = SimpleNamespace(lyrics_translation_lang="pt-BR")
+        motor.definir_etapa(lambda _texto: None)
+        obtida = motor._consultar_fonte("_provider_lrcred", consulta, 15)
+        assert (obtida is not None) is esperado, identidade
+
+
+def test_google_preserva_prova_lrcred_forte(tmp_path, monkeypatch):
+    # Devin #96: candidata nova do Google herda a exceção de duração.
+    from ultra_core.letras.engine import LyricsCandidate, LyricsEngine
+
+    candidata = LyricsCandidate(
+        "[00:01.00]start\n[02:28.00]end",
+        "LrcRed",
+        True,
+        track="HIGH",
+        artist="PRISCILLA",
+        album="Álbum",
+        isrc="BRXXX2600001",
+        duration=148,
+    )
+    candidata._identidade_forte_lrcred = True
+    traduzida = LyricsCandidate(
+        "[00:01.00]start\n[00:01.00]começo\n[02:28.00]end\n[02:28.00]fim",
+        "LrcRed",
+        True,
+        bilingual=True,
+        translation_kind="automatica",
+        track="HIGH",
+        artist="PRISCILLA",
+        album="Álbum",
+        isrc="BRXXX2600001",
+        duration=148,
+    )
+    monkeypatch.setattr(LyricsEngine, "_com_traducao_automatica", lambda self, c, b=None, **kw: traduzida)
+    motor = object.__new__(servico.MotorLetras)
+    motor.settings = SimpleNamespace(
+        lyrics_auto_translation=True,
+        lyrics_translation_lang="pt-BR",
+        lyrics_word_sync=False,
+    )
+    motor.definir_etapa(lambda _texto: None)
+    from ultra_core.letras import engine as engine_nucleo
+
+    motor.terminal = engine_nucleo._ui_padrao
+    obtida = motor._com_traducao_automatica(candidata, 15)
+    assert obtida is traduzida
+    assert obtida._identidade_forte_lrcred is True
+
+    # E a entrega (direta/prefetch) publica a prova p/ a barreira.
+    caminho = _arquivo(tmp_path)
+    resultado = motor.entregar_prefetch(
+        {
+            "tipo": "entrega",
+            "candidate": obtida,
+            "result": {"success": True, "source": "LrcRed", "synchronized": True},
+            "destino": (caminho, True, False, False, False, None),
+        },
+        file_path=caminho,
+    )
+    assert resultado["success"] is True, resultado
+    assert resultado["identidade_forte_lrcred"] is True
+    assert "[02:28.00]fim" in letra_embutida(caminho)

@@ -310,6 +310,15 @@ def _candidata_cabe_na_duracao(candidata: Any, duracao: Any) -> bool:
         return True
     if segundos <= 0:
         return True
+    declarada = getattr(candidata, "duration", None)
+    try:
+        # Sem identidade forte, a duração declarada do resultado
+        # também vale (filtro de busca do núcleo: divergência > 3 s
+        # fora), mesmo se o último verso couber na faixa.
+        if declarada and abs(float(declarada) - segundos) > 3:
+            return False
+    except (TypeError, ValueError):
+        pass
     if not _letra_cabe_na_duracao(str(getattr(candidata, "text", "") or ""), segundos):
         return False
     estruturada = getattr(candidata, "estruturada", None)
@@ -372,16 +381,72 @@ def _candidata_para_entrega(candidata: Any, *, manter_word_sync: bool) -> Any:
 
 
 def _ttml_sem_palavras(texto: str, idioma_traducao: str = "") -> str:
-    """TTML word-by-word -> linha por linha, tradução no mesmo `begin`."""
-    try:
-        from ultra_core.letras.ttml import letra_de_ttml, renderizar_ttml
+    """TTML word-by-word -> linha por linha, tradução no mesmo `begin`.
 
-        estruturada = letra_de_ttml(texto, idioma_traducao=idioma_traducao)
-        if estruturada is None or not any(getattr(linha, "palavras", ()) for linha in estruturada.linhas):
-            return texto
-        return renderizar_ttml(_estruturada_sem_palavras(estruturada))
+    Achata os spans de palavra no XML existente: blocos de tradução
+    (inclusive fora do idioma alvo), metadados e ids das linhas
+    ficam intactos — mudar a granularidade nunca apaga conteúdo.
+    """
+    import re
+    import xml.etree.ElementTree as ET
+
+    try:
+        for prefixo, uri in re.findall(r'xmlns(?::([\w.-]+))?="([^"]+)"', texto):
+            if prefixo != "xml":
+                ET.register_namespace(prefixo or "", uri)
+        raiz = ET.fromstring(texto)
     except Exception:
         return texto
+
+    def local(tag: Any) -> str:
+        return str(tag).rsplit("}", 1)[-1]
+
+    pais = {filho: pai for pai in raiz.iter() for filho in pai}
+    spans = [
+        elemento
+        for elemento in raiz.iter()
+        if local(elemento.tag) == "span" and any(local(pai.tag) == "p" for pai in _ancestrais(elemento, pais))
+    ]
+    if not spans:
+        return texto
+    # De dentro p/ fora: span vira texto/filhos no pai, cauda inclusa.
+    for span in reversed(spans):
+        pai = pais.get(span)
+        if pai is None:
+            continue
+        indice = list(pai).index(span)
+        if span.text:
+            if indice == 0:
+                pai.text = (pai.text or "") + span.text
+            else:
+                anterior = pai[indice - 1]
+                anterior.tail = (anterior.tail or "") + span.text
+        filhos = list(span)
+        for deslocamento, filho in enumerate(filhos):
+            pai.insert(indice + deslocamento, filho)
+        if span.tail:
+            if filhos:
+                ultimo = filhos[-1]
+                ultimo.tail = (ultimo.tail or "") + span.tail
+            elif indice == 0:
+                pai.text = (pai.text or "") + span.tail
+            else:
+                anterior = pai[indice - 1]
+                anterior.tail = (anterior.tail or "") + span.tail
+        pai.remove(span)
+    for chave in list(raiz.attrib):
+        if local(chave) == "timing":
+            raiz.attrib[chave] = "Line"
+    return ET.tostring(raiz, encoding="unicode", xml_declaration=True)
+
+
+def _ancestrais(elemento: Any, pais: dict[Any, Any]) -> list[Any]:
+    cadeia = []
+    atual = pais.get(elemento)
+    while atual is not None:
+        cadeia.append(atual)
+        atual = pais.get(atual)
+    return cadeia
 
 
 def _sem_traducao_indevida(resultado: Any, idioma: str) -> Any:
@@ -1323,6 +1388,11 @@ class MotorLetras(LyricsEngine):
             original = _candidata_original_sem_traducao(candidate)
             if original is None:
                 return candidate
+            if getattr(candidate, "_identidade_forte_lrcred", False):
+                try:
+                    original._identidade_forte_lrcred = True
+                except Exception:
+                    pass
             traduzida = self._com_traducao_automatica(original, network_budget, on_provider=on_provider)
             return traduzida if getattr(traduzida, "bilingual", False) else candidate
         if not _candidata_sincronizada_valida(candidate):
@@ -1339,6 +1409,13 @@ class MotorLetras(LyricsEngine):
         self._notificar_etapa(f"letra:buscando:{rotulo}:{teto:g}")
         inicio = time.monotonic()
         resultado = super()._com_traducao_automatica(candidate, network_budget, **kwargs)
+        if getattr(candidate, "_identidade_forte_lrcred", False) and resultado is not candidate:
+            # O núcleo cria outra candidata ao traduzir: a prova de
+            # identidade forte (exceção de duração) vai junto.
+            try:
+                resultado._identidade_forte_lrcred = True
+            except Exception:
+                pass
         if not getattr(resultado, "bilingual", False) and time.monotonic() - inicio >= teto - 0.25:
             self._notificar_etapa(f"letra:timeout:{rotulo}:{teto:g}")
         return resultado
@@ -4250,10 +4327,18 @@ def converter_letra_local(
         texto_lrc = "\n".join([*cabecalho, texto_lrc])
     texto_ttml = ""
     if settings.lyrics_format in ("ttml", "ambos"):
-        try:
-            texto_ttml = renderizar_ttml(melhor)
-        except Exception:
-            texto_ttml = ""
+        fonte_ttml = {"TTML embutido": ttml_embutido, "sidecar .ttml": sidecar_ttml}.get(descricao_fonte, "")
+        traducoes = [linha.traducao for linha in melhor.linhas if linha.traducao]
+        if fonte_ttml and all(traducao in fonte_ttml for traducao in traducoes):
+            # TTML -> TTML copia o XML da fonte (só achata spans se
+            # linha por linha): traduções fora do alvo e metadados
+            # não somem ao completar a outra saída.
+            texto_ttml = fonte_ttml if settings.lyrics_word_sync else _ttml_sem_palavras(fonte_ttml, alvo)
+        else:
+            try:
+                texto_ttml = renderizar_ttml(melhor)
+            except Exception:
+                texto_ttml = ""
 
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
