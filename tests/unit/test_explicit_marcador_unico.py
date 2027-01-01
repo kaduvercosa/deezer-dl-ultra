@@ -462,3 +462,18 @@ def test_devin_undo_force_nao_sobrescreve_original(tmp_path):
     restaurados, erros = desfazer_mod.desfazer(diario, str(raiz), forcar=True)
     assert restaurados == [] and erros
     assert caminho.read_bytes() == b"outro audio"
+
+
+def test_devin_upgrade_flac_nao_sobrescreve_outro_isrc(tmp_path):
+    from deezer_dl.downloads.downloader import _ajustar_extensao
+
+    settings = Settings(directory=str(tmp_path), quality=2)
+    faixa = _faixa(explicita=True)
+    mp3 = _mp3(tmp_path / "01. Um.mp3")
+    escrita.gravar_valores(str(mp3), {"TITLE": ["Um"], "ISRC": ["BRXXX2600001"]})
+    flac_outro = _flac(tmp_path / "01. Um.flac")
+    escrita.gravar_valores(str(flac_outro), {"TITLE": ["Um"], "ISRC": ["OUTRO0000001"]})
+    destino = _ajustar_extensao(str(mp3), ".flac", str(tmp_path), settings, faixa)
+    # Nem o FLAC de outra gravação nem o MP3 de origem como alvo.
+    assert destino != str(flac_outro) and destino != str(mp3)
+    assert destino.endswith(".flac")

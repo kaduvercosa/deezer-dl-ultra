@@ -857,6 +857,7 @@ def _destino_livre(
     extensao: str = ".mp3",
     reutilizavel: Callable[[str], bool] | None = None,
     faixa_isrc: str = "",
+    somente_extensao: bool = False,
 ) -> str:
     """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
 
@@ -874,7 +875,13 @@ def _destino_livre(
     # pedido FLAC prefere FLAC e aceita MP3 como alvo de upgrade.
     # Extensão pedida primeiro (MP3 íntegro vence FLAC truncado
     # homônimo; FLAC pedido vence MP3), demais como reutilização.
-    ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    # Ajuste de extensão: alvo tem de ter a extensão pedida, senão
+    # o MP3 de origem volta pelo ISRC e recebe áudio FLAC (devin).
+    ordem_ext = (
+        (extensao,)
+        if somente_extensao
+        else (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
+    )
     existente = _existente(
         pasta, nome, faixa_id, reutilizavel=reutilizavel, faixa_isrc=faixa_isrc, extensoes=ordem_ext
     )
@@ -892,6 +899,14 @@ def _destino_livre(
             continue
         if os.path.isfile(candidato) and id_da_tag(candidato) not in ("", faixa_id):
             continue
+        if (
+            os.path.isfile(candidato)
+            and faixa_isrc
+            and isrc_da_tag(candidato)
+            and isrc_da_tag(candidato) != faixa_isrc.strip().upper().replace("-", "")
+            and id_da_tag(candidato) != faixa_id
+        ):
+            continue  # homônimo de outra gravação (ISRC divergente)
         if os.path.isfile(candidato) and not _aceita(candidato):
             continue
         return candidato
@@ -1580,8 +1595,15 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
     # Prévia nunca grava por cima da faixa completa no ajuste de
     # extensão (devin PR #60): completo existente bloqueia o
     # candidato e o destino livre só aceita prévia como alvo.
+    isrc_candidato = isrc_da_tag(candidato) if os.path.isfile(candidato) else ""
     if os.path.isfile(candidato) and (
         id_da_tag(candidato) not in ("", faixa.id)
+        or (
+            faixa.isrc
+            and isrc_candidato
+            and isrc_candidato != faixa.isrc.strip().upper().replace("-", "")
+            and id_da_tag(candidato) != faixa.id
+        )
         or not _reutilizavel(settings, candidato)
         or (settings.preview and not _arquivo_preview(candidato))
     ):
@@ -1593,6 +1615,7 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
             extensao=extensao,
             reutilizavel=lambda c: _arquivo_preview(c) if settings.preview else _reutilizavel(settings, c),
             faixa_isrc=faixa.isrc,
+            somente_extensao=True,
         )
     return candidato
 
