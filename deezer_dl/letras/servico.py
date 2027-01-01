@@ -2805,11 +2805,14 @@ def alvos_upgrade_bilingue(
             # (nativa) e rebuscar viraria loop de upgrade.
             import re as _re_par
 
-            # Só a parte desta combinação formato/local: par de
-            # outra saída (TTML ES+EN) não torna o LRC elegível.
-            marcador = f"{saida['formato']}/{saida['local']}"
+            # Só a parte que cobre esta combinação (ambos expande
+            # igual à classificação): par de outra saída (TTML
+            # ES+EN) não torna o LRC elegível.
+            combo_saida = (saida["formato"], saida["local"])
             todas_partes = origem_efetiva.split(";")
-            partes_combo = [parte for parte in todas_partes if marcador in parte.lower()]
+            partes_combo = [
+                parte for parte in todas_partes if combo_saida in _combos_expandidos(*_combo_da_origem(parte))
+            ]
             if not partes_combo and len(todas_partes) == 1:
                 partes_combo = todas_partes  # origem legada sem marcador
             pares = _re_par.findall(

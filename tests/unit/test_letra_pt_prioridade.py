@@ -226,3 +226,18 @@ def test_par_de_outra_saida_nao_torna_lrc_elegivel(tmp_path):
     caminho = _arquivo(tmp_path, letra=PT_HUMANA, origem=origem)
     alvos = real.alvos_upgrade_bilingue(settings, caminho)
     assert ("lrc", "embutida", 5) not in alvos
+
+
+def test_lrc_ambos_es_en_com_ttml_e_elegivel(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred", lyrics_location="ambos")
+    origem = (
+        "LrcRed · sincronizada · ES+EN · tradução humana · lrc/ambos; "
+        "LrcRed · sincronizada · tradução humana · ttml/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=EN_HUMANA, origem=origem)
+    with open(str(tmp_path / "03. Música.lrc"), "w", encoding="utf-8") as fh:
+        fh.write(EN_HUMANA)
+    alvos = real.alvos_upgrade_bilingue(settings, caminho)
+    assert ("lrc", "embutida", 5) in alvos
+    assert ("lrc", "arquivo", 5) in alvos
