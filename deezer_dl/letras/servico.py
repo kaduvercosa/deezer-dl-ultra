@@ -5028,12 +5028,8 @@ def converter_letra_local(
                 # tempos (só sem declaração) não regrava.
                 linhas_atuais, _cab = _linhas_lrc_local(atual)
                 linhas_novas, _cab2 = _linhas_lrc_local(conteudo)
-                # Word-sync ligado: marcas por palavra contam --
-                # fonte com marcas importa p/ o original (devin
-                # #100); desligado, só o texto visível.
-                _comparar = (lambda t: t.strip()) if settings.lyrics_word_sync else _texto_visivel_linha
-                mesmos_versos = [(ms, _comparar(t)) for ms, t in linhas_atuais if t] == [
-                    (ms, _comparar(t)) for ms, t in linhas_novas if t
+                mesmos_versos = [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] == [
+                    (ms, _texto_visivel_linha(t)) for ms, t in linhas_novas if t
                 ]
                 if not mesmos_versos or (
                     # Separadas: principal já só original, mas o
@@ -5043,11 +5039,25 @@ def converter_letra_local(
                     and local == "embutida"
                     and not campo_compativel
                 ):
-                    # Só falta o campo: principal fica byte a byte
-                    # (cabeçalho/offset dela não somem, devin #100).
-                    alteracoes.append(
-                        (formato, local, atual if mesmos_versos and layout == "separadas" else conteudo)
-                    )
+                    if mesmos_versos and layout == "separadas":
+                        # Só falta o campo: principal preservada
+                        # (cabeçalho/offset/marcas dela não somem);
+                        # word-sync da fonte entra sob o cabeçalho
+                        # atual quando ela traz marcas novas
+                        # (devin PR #100).
+                        marcas_atual = "<" in atual
+                        marcas_novas = "<" in conteudo
+                        if settings.lyrics_word_sync and marcas_novas and not marcas_atual:
+                            _linhas_novas, cab_novo = _linhas_lrc_local(conteudo)
+                            corpo = conteudo
+                            for linha_cab in cab_novo:
+                                corpo = corpo.replace(linha_cab + "\n", "", 1)
+                            conteudo_final = "\n".join([*_cab, corpo]) if _cab else corpo
+                        else:
+                            conteudo_final = atual
+                    else:
+                        conteudo_final = conteudo
+                    alteracoes.append((formato, local, conteudo_final))
             elif force and not somente_melhor and melhor.bilingue and atual_bilingue:
                 # Tempos diferentes do par: realinha no tempo do
                 # original só se o conteúdo é o mesmo par.
