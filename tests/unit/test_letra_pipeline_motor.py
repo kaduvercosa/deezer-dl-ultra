@@ -497,9 +497,9 @@ def test_origem_desconhecida_nao_e_rank_inferior():
     assert servico.nivel_letra("  ", False) is None
     assert servico.nivel_letra("Manual", False) is None
     assert servico.nivel_origem_registrada("Manual · sincronizada (lrc/embutida)", "lrc", "embutida") is None
-    assert servico.nivel_letra("Deezer", False) == 5
-    assert servico.nivel_letra("KuGou", False) == 6
-    assert servico.nivel_letra("Megalobiz", False) == 6
+    assert servico.nivel_letra("Deezer", False) == 6
+    assert servico.nivel_letra("KuGou", False) == 7
+    assert servico.nivel_letra("Megalobiz", False) == 7
 
 
 def test_letra_sincronizada_sem_origem_nao_e_trocada(tmp_path):

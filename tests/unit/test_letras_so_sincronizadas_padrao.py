@@ -526,7 +526,7 @@ def test_buscar_e_gravar_corrige_idioma_e_uslt(tmp_path):
     # letra PT rotulada EN não vira bilíngue EN+PT.
     settings = Settings(lyrics_auto_translation=True)
     assert settings.lyrics_auto_translation is True
-    assert settings.lyrics_translation_lang == "pt"
+    assert settings.lyrics_translation_lang == "pt-BR"
 
     class Motor:
         def fetch_and_inject(self, caminho_motor, artista, titulo, album, **kw):

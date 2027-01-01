@@ -10,8 +10,8 @@ existente completa só as saídas de letra que faltam, sem rebaixar o
 áudio. Letra sincronizada sem tradução, com origem de provedor
 registrada e idioma alvo configurado, busca bilíngue melhor mesmo
 sem `--force`: só candidata bilíngue de nível estritamente melhor
-entra (Deezer traduzido > externo traduzido > Deezer sincronizada
-> outros sincronizada > Google); sem bilíngue melhor, a existente
+entra (humana no alvo > automática no alvo opt-in > humana fora
+do alvo > monolíngue; existente es+en sobe p/ PT); sem bilíngue melhor, a existente
 fica como preservada, sem loop de retry.
 
 ## Só sincronizada por padrão
@@ -56,13 +56,13 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
   completa a matriz e alinha tempos diferentes do par no tempo do
   original. Fora da escolha nada é apagado (campo, TTML e sidecar
   ficam) e vazio nunca apaga valor existente.
-- Prioridade de entrega: Deezer sincronizada com tradução
-  humana primeiro > provedor externo sincronizado com tradução
-  humana (ex.: LrcRed) > Deezer sincronizada sem tradução >
-  outros sincronizados sem tradução > Google por último, só sem
-  tradução humana. Tradução automática (Google web) vem
+- Prioridade de entrega: tradução humana no idioma alvo (padrão pt-BR; Deezer primeiro) > tradução automática no alvo (opt-in) > tradução humana fora do alvo (ex.: EN) > monolíngue.
+  EN de detecção fraca é reserva e não bloqueia LrcRed PT;
+  `lyrics_translation_lang` ausente vale pt-BR (nativa pede
+  `Accept-Language: pt-BR`), explícito/vazio preservados.
+  Tradução automática (Google web) vem
   opcional e desligada por padrão (`lyrics_auto_translation = false`,
-  como nos irmãos); quando ativada, sem tradução humana, as linhas
+  como nos irmãos); quando ativada, sem tradução humana no alvo, as linhas
   são enviadas ao Google, com original e tradução no mesmo
   timestamp/campo LYRICS e COMMENT marcando a fonte e o tipo.
 - O provedor vencedor aparece na tela do Atalho e no slot 07 do

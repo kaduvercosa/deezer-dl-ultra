@@ -195,10 +195,9 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   sem ele `lineTranslated` dependia do locale da conta) e teto
   da fonte de verdade (JWT+GraphQL+gw-light dividem os 15s via
   `prazo_s` absoluto de parede, limitador/transporte bloqueado
-  não segura a cascata); idioma vazio
-  com automática ligada vale `pt` em `opcoes`/`idioma_alvo`
-  (config antiga: Google nem era chamado e a nativa sem
-  tradução entregava muda), painel do `lyrics` mostra
+  não segura a cascata); ausente no INI o
+  padrão é `pt-BR`; explícito/vazio preservados (vazio = sem
+  tradução, mesmo com automática ligada), painel do `lyrics` mostra
   automática ligada/desligada+motivo (vazio+desligada não pede
   nem entrega `lineTranslated`); bilíngue intercalada de
   provedor sem marca `bilingual` só é reconhecida humana em

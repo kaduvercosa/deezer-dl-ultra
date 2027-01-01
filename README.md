@@ -64,12 +64,10 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   fonte local — sidecar `.lrc`, TTML ou campo separado — e
   `--force` converte localmente quando a candidata nova não
   serve, sem apagar campo/TTML/sidecar fora da escolha;
-  prioridade: Deezer sincronizada com tradução humana >
-  provedor externo sincronizado com tradução humana > Deezer
-  sincronizada sem tradução > outros sincronizados sem tradução
-  > Google por último; tradução automática é **opt-in**, como nos
+  prioridade: tradução humana no idioma alvo (padrão pt-BR; Deezer primeiro) > tradução automática no alvo (opt-in) > tradução humana fora do alvo (ex.: EN) > monolíngue;
+  tradução automática é **opt-in**, como nos
   irmãos (`lyrics_auto_translation = false` por padrão): quando
-  ativada, sem tradução humana, as linhas da letra são enviadas ao
+  ativada, sem tradução humana no alvo, as linhas da letra são enviadas ao
   Google Tradutor web não oficial, com original e tradução no mesmo
   timestamp) e
   qualidade real sondada (`MP3 prévia 30s · N kbps`) — nunca como

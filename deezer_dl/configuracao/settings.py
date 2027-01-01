@@ -288,7 +288,7 @@ DESCRICOES_LOCAIS: dict[str, str] = {
     "hook_timeout": "prazo (s) dos comandos de hook (on_complete/on_error/on_finish)",
     "interactive_sort_date": "busca interativa ordena por data de lançamento",
     "lyrics_providers": "provedores de letra permitidos, separados por vírgula (vazio = cascata completa)",
-    "lyrics_translation_lang": "idioma alvo da tradução da letra (ex.: pt)",
+    "lyrics_translation_lang": "idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)",
     "lyrics_word_sync": "sincronia por palavra/letra (padrão false: LRC linha por linha, Neutron)",
     "max_workers": "arquivos/faixas em paralelo (teto por modo; adaptativo pode ajustar)",
     "multi_value_tags": "uma tag por valor (artista/gênero) em vez de valores juntos por vírgula",
@@ -473,7 +473,7 @@ class Settings:
     save_lrc: bool = False
     lyrics_providers: str = ""
     lyrics_word_sync: bool = False
-    lyrics_translation_lang: str = "pt"
+    lyrics_translation_lang: str = "pt-BR"  # ausente no INI; explícito/vazio preservados
     lyrics_auto_translation: bool = False
     lyrics_format: str = "lrc"
     lyrics_location: str = "embutida"
