@@ -282,3 +282,19 @@ def test_permanente_retroativa_nao_deixa_viva_orfa(monkeypatch):
         assert sum("Aguardando" in linha for linha in linhas) == 1
     finally:
         _fechar(contextos)
+
+
+def test_vista_do_nucleo_publicado_sem_campo_nao_quebra():
+    """ultra-core 0.10.8/0.10.9: vista __slots__ sem o campo novo."""
+
+    class VistaPublicada:
+        __slots__ = ("linhas",)
+
+    class VistaNova:
+        separada_do_anterior = False
+
+    cli._marcar_vista_separada(VistaPublicada())  # não levanta
+    cli._marcar_vista_separada(None)
+    nova = VistaNova()
+    cli._marcar_vista_separada(nova)
+    assert nova.separada_do_anterior is True

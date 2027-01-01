@@ -3531,6 +3531,19 @@ def _alimentar_vista(
             terminal.anotar_ramo(rotulo_aviso, texto_aviso)
 
 
+def _marcar_vista_separada(vista: Any) -> None:
+    """Marca a vista como já separada, se o núcleo conhece o campo.
+
+    Núcleo publicado (0.10.8/0.10.9) usa ``__slots__`` sem
+    ``separada_do_anterior``: gravar quebraria o fecho da faixa
+    (Devin PR #95, jobs Windows com o núcleo do PyPI). Sem o
+    campo, o prefixo do núcleo publicado manda e nada quebra;
+    com ele (editável/novo), nenhum branco é somado ao respiro.
+    """
+    if vista is not None and hasattr(vista, "separada_do_anterior"):
+        vista.separada_do_anterior = True
+
+
 def _emitir_fecho_faixa(
     terminal: Any,
     settings: settings_mod.Settings,
@@ -3588,9 +3601,7 @@ def _emitir_fecho_faixa(
         if separada:
             # Já há respiro acima (viva separada/separador emitido):
             # o núcleo não prefixa outro branco no bloco atômico.
-            vista = terminal._vista.get()
-            if vista is not None:
-                vista.separada_do_anterior = True
+            _marcar_vista_separada(terminal._vista.get())
         try:
             if resultado.erro:
                 terminal.anotar_ramo("Erro", resultado.erro)
@@ -4040,8 +4051,7 @@ async def _executar_plano(
                 estado["vista"] = terminal._vista.get()
                 # Baixando já abriu/separou o bloco da faixa: ramo
                 # cola nele, sem branco interno do núcleo.
-                if estado["vista"] is not None:
-                    estado["vista"].separada_do_anterior = True
+                _marcar_vista_separada(estado["vista"])
             else:
                 token_vista = terminal._vista.set(estado["vista"])
             try:
