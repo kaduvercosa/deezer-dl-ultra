@@ -161,11 +161,16 @@ def test_viva_da_capa_colada_no_painel_pula_uma_linha(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_TRANSITORIA_LINHAS", 0)
     viva = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
     viva.registrar(1, "Um", "Capa", provedor="Apple", agora=100.0)
+    cli._marcar_separador()  # painel fechou: respiro entre blocos
     viva.desenhar(agora=101.0)
-    assert "\r\n[" in capsys.readouterr().err  # linha vazia e depois a viva
-    assert cli._TRANSITORIA_LINHAS == 2  # apagar remove as duas
+    # Um branco depois do painel e a viva; Capa salva nasce nela.
+    # Windows traduz o \n do separador p/ \r\n no stderr real.
+    err = capsys.readouterr().err.replace("\r\n", "\n")
+    assert err.startswith("\n\r\033[K[-] Capa: Apple")
+    assert cli._TRANSITORIA_LINHAS == 1  # só a viva, sem branco próprio
+    assert cli._TRANSITORIA_SEPARADA is True
     viva.apagar()
-    assert capsys.readouterr().err.count("\033[K") == 2
+    assert capsys.readouterr().err.count("\033[K") == 1
 
     outra = cli._LinhaVivaEtapas(1, limiar_s=0.0, respiro_capa=True)
     outra.registrar(1, "Um", "Letra", agora=100.0)
@@ -281,7 +286,10 @@ def test_delay_longo_nao_avisa_antes_de_5s(monkeypatch):
     assert escritos == []
     agora[0] += 2.0
     vigia.tick()
-    assert escritos and escritos[-1].startswith("\n\r")
+    # 1ª aparição do vigia: núcleo novo prefixa o branco, o
+    # publicado (0.10.8/0.10.9) não -- o escritor aceita os dois.
+    assert escritos and escritos[-1].startswith(("\n\r", "\r"))
+    assert "Aguardando: Deezer" in escritos[-1]
 
 
 def test_provisorio_de_faixa_avulsa_nao_encolhe_album_inteiro(tmp_path):
