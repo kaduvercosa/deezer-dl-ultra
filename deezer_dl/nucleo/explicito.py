@@ -221,12 +221,15 @@ def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tu
             os.close(fd)
             reservas.append(alvo)
         for origem, alvo in pares:
-            os.rename(origem, alvo)
+            # replace (não rename): no Windows rename não sobrescreve
+            # nem a própria reserva; a reserva exclusiva é o que
+            # impede outro processo de ocupar o destino antes.
+            os.replace(origem, alvo)
             feitos.append((origem, alvo))
     except OSError as exc:
         for origem, alvo in reversed(feitos):
             try:
-                os.rename(alvo, origem)
+                os.replace(alvo, origem)
             except OSError:
                 pass
         for alvo in reservas:
