@@ -164,7 +164,9 @@ def test_viva_da_capa_colada_no_painel_pula_uma_linha(monkeypatch, capsys):
     cli._marcar_separador()  # painel fechou: respiro entre blocos
     viva.desenhar(agora=101.0)
     # Um branco depois do painel e a viva; Capa salva nasce nela.
-    assert capsys.readouterr().err.startswith("\n\r\033[K[-] Capa: Apple")
+    # Windows traduz o \n do separador p/ \r\n no stderr real.
+    err = capsys.readouterr().err.replace("\r\n", "\n")
+    assert err.startswith("\n\r\033[K[-] Capa: Apple")
     assert cli._TRANSITORIA_LINHAS == 1  # só a viva, sem branco próprio
     assert cli._TRANSITORIA_SEPARADA is True
     viva.apagar()

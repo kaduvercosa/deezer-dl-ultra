@@ -79,7 +79,7 @@ def test_viva_abaixo_da_barra_sem_postfix(capsys):
     err = capsys.readouterr().err
     # Barra em linha própria e a viva colada abaixo dela, dentro
     # do bloco da faixa; cursor volta p/ a barra.
-    assert "\r\n[|] Letra: Musixmatch · 6s de 15s\033[1A" in err
+    assert "\r\n[|] Letra: Musixmatch · 6s de 15s\033[1A" in err.replace("\r\r\n", "\r\n")
     assert criadas[0].postfix is None  # nada no postfix cortável
     barra.fechar()
     assert criadas[0].fechada and not barra.ativa
