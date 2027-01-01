@@ -287,8 +287,10 @@ def test_motor_captura_e_entrega_prefetch(tmp_path, monkeypatch):
 
     def fetch_fake(**kw):
         captura = motor._captura_local().atual
+        from types import SimpleNamespace
+
         motor._entregar_letra(
-            object(),
+            SimpleNamespace(text="[00:01.00]verso", source="LRCLIB", synchronized=True, estruturada=None),
             {"success": True, "source": "LRCLIB", "synchronized": True},
             None,
             "ident",

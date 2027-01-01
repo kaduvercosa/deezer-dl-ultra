@@ -39,13 +39,14 @@ repositório. Chaves principais:
   (legado, padrão `false`; quem manda é o local),
   `lyrics_format` (lrc padrão/ttml/ambos), `lyrics_location`
   (embutida padrão/arquivo/ambos), `lyrics_word_sync`
-  (padrão `false`),
+  (padrão `false` na ausência: linha por linha; `true` explícito
+  preservado),
   `lyrics_auto_translation` (padrão `false`, opt-in; quando
   ativada, sem tradução humana, linhas são enviadas ao Google
   Tradutor web), `lyrics_translation_lang`,
-  `lyrics_providers`, `only_synced_lyrics` (padrão `true`: só
-  letra sincronizada, sem sincronia é descartada; `false`
-  explícito aceita e nunca é sobrescrito pelo completar),
+  `lyrics_providers`, `only_synced_lyrics` (regra absoluta `true`:
+  só letra sincronizada, sem sincronia é descartada; `false`
+  legado é aceito sem efeito e nunca reabre plain),
   `og_cover` (capa Apple
   HQ), `cover_priority` (prioridade da capa: `apple,deezer` é o
   padrão — Deezer só como última opção se a Apple não encontrar;
@@ -115,7 +116,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `lyrics_providers` — provedores de letra permitidos, separados por vírgula (vazio = cascata completa)
 - `lyrics_translation_lang` — idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)
 - `lyrics_ttml` — legada: migra para lyrics_format/lyrics_location=ambos
-- `lyrics_word_sync` — sincronia por palavra/letra (padrão false: LRC linha por linha, Neutron)
+- `lyrics_word_sync` — sincronia por palavra (padrão `false`: LRC/TTML linha por linha; `true` explícito preserva palavra por palavra, tradução no mesmo timestamp/`begin`)
 - `max_workers` — arquivos/faixas em paralelo (teto por modo; adaptativo pode ajustar)
 - `multi_value_tags` — uma tag por valor (artista/gênero) em vez de valores juntos por vírgula
 - `multiple_disc_one_dir` — vários discos numa pasta só (sem subpasta por disco)
@@ -156,7 +157,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `on_complete` — comando ao concluir um lançamento
 - `on_error` — comando em erro de lançamento
 - `on_finish` — comando ao terminar o lote
-- `only_synced_lyrics` — só letra sincronizada (false libera plana nativa do programa)
+- `only_synced_lyrics` — só letra sincronizada, sem exceção (false legado sem efeito)
 - `pipeline` — pipeline rede/pós: vaga de rede liberada ao fim do áudio; letra pré-buscada e entregue fora do worker
 - `playlist_as_albums` — playlist como álbuns
 - `playlist_folder` — template da pasta de playlist (padrão Playlist/{playlist_name})
@@ -177,7 +178,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `smart_discography` — discografia sem duplicatas/edições repetidas do mesmo lançamento
 - `subsonic_url` — URL do servidor Navidrome/Subsonic
 - `subsonic_user` — usuário do Navidrome/Subsonic
-- `synced_lyrics` — preferir letra sincronizada quando houver
+- `synced_lyrics` — letra sincronizada, sem exceção (false legado sem efeito)
 - `track_format` — template do nome da faixa ({track_number}, {track_title_base}, {explicit}...)
 - `trash_auto_clean` — limpar a lixeira do a-Shell/iOS automaticamente (só no iOS)
 - `trash_max_size_mb` — teto da lixeira do iOS em MB (0 = sem teto; graça de 1 hora)

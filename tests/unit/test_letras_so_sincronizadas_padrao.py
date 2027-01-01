@@ -1,12 +1,12 @@
-"""Letras só sincronizadas por padrão (autorizado em 2026-12-26).
+"""Letras só sincronizadas, sem exceção.
 
-``only_synced_lyrics=true`` é o padrão em Settings/tabela/exemplo/
-assistente/doctor; ``false`` explícito no config.ini continua sendo
-o opt-out respeitado e completar nunca sobrescreve. Sob o padrão,
-cascata e nativa sem sincronia (e TTML sem tempos) não são gravadas
-nem em saída ausente -- download, retroativo e ``--force`` --, a
-existente não é apagada/rebaixada e resumo/Atalho/COMMENT não fingem
-sucesso nem provedor sincronizado.
+``only_synced_lyrics=true`` é o valor efetivo em Settings/tabela/
+exemplo/assistente/doctor; ``false`` legado no config.ini, importado,
+mutado ou por flag não reabre letra plana. Cascata e nativa sem
+sincronia (e TTML sem tempos) não são gravadas nem em saída ausente
+-- download, fila/retry/Atalho, retroativo e ``--force`` --, plain
+existente só sobe com sincronizada válida (sem ela fica intacta) e
+resumo/Atalho/COMMENT não fingem sucesso nem provedor sincronizado.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def _provedor_fake(monkeypatch, *, sincronizada: bool, fonte: str = "Genius"):
                 "preservada_sem_rebaixar": True,
                 "error": "letra existente preservada (sem bilíngue melhor)",
             }
-        exigir = kwargs.get("exigir_sincronizada") or settings.only_synced_lyrics
+        exigir = True  # regra absoluta, mesmo com false legado/mutado
         if exigir and not sincronizada:
             return {
                 "success": False,
@@ -156,11 +156,11 @@ def test_opcoes_compatível_com_opcoesletra_antigo_e_novo(monkeypatch):
 
     monkeypatch.setattr(servico, "OpcoesLetra", ComCampo)
     assert servico.opcoes(Settings()).only_synced_lyrics is True
-    assert servico.opcoes(Settings(only_synced_lyrics=False)).only_synced_lyrics is False
+    assert servico.opcoes(Settings(only_synced_lyrics=False)).only_synced_lyrics is True
     assert Nova  # (classe de referência do contrato novo)
 
 
-def test_completar_acrescenta_true_e_preserva_false_explicito(tmp_path):
+def test_completar_acrescenta_true_e_false_legado_nao_reabre(tmp_path):
     pasta = str(tmp_path / "cfg")
     os.makedirs(pasta)
     caminho = os.path.join(pasta, "config.ini")
@@ -170,7 +170,8 @@ def test_completar_acrescenta_true_e_preserva_false_explicito(tmp_path):
     assert "only_synced_lyrics = true" in open(caminho, encoding="utf-8").read()
     assert settings_mod.carregar(pasta).only_synced_lyrics is True
 
-    # False explícito é opt-out: completar não sobrescreve.
+    # False legado: completar não reescreve o arquivo à toa, mas o
+    # valor efetivo é true e nada plain volta a ser aceito.
     pasta2 = str(tmp_path / "cfg2")
     os.makedirs(pasta2)
     caminho2 = os.path.join(pasta2, "config.ini")
@@ -180,7 +181,8 @@ def test_completar_acrescenta_true_e_preserva_false_explicito(tmp_path):
     texto = open(caminho2, encoding="utf-8").read()
     assert "only_synced_lyrics = false" in texto
     assert "only_synced_lyrics = true" not in texto
-    assert settings_mod.carregar(pasta2).only_synced_lyrics is False
+    assert settings_mod.carregar(pasta2).only_synced_lyrics is True
+    assert settings_mod.carregar(pasta2).synced_lyrics is True
 
 
 def test_flag_only_synced_liga_na_sessao():
@@ -247,16 +249,17 @@ def test_download_sincronizada_aceita_cascata_e_nativa(tmp_path, monkeypatch):
     assert LETRA_SYNC in letra_embutida(caminho2)
 
 
-def test_opt_out_explicito_aceita_sem_sincronia(tmp_path, monkeypatch):
+def test_false_legado_nao_aceita_sem_sincronia(tmp_path, monkeypatch):
     from deezer_dl.biblioteca.local import letra_embutida
 
     _provedor_fake(monkeypatch, sincronizada=False)
     caminho = _arquivo(tmp_path)
     settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
     resultado = servico.completar_letra(settings, _faixa(), caminho, cliente=None)
-    assert resultado["success"] is True
-    assert LETRA_SEM_SYNC in letra_embutida(caminho)
-    assert "sem sincronização" in servico.origem_letra(resultado)
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    assert letra_embutida(caminho) == ""
+    assert servico.origem_letra(resultado) == ""
 
 
 def test_existente_sem_sincronia_preservada_sem_force_e_com_force(tmp_path, monkeypatch):
@@ -323,7 +326,7 @@ def test_nativa_direta_sem_sincronia_e_ttml_sem_tempos_descartadas(tmp_path):
     assert resultado["success"] is False
     assert not os.path.isfile(os.path.splitext(caminho)[0] + ".ttml")
 
-    # Opt-out explícito: nativa sem sincronia grava.
+    # False legado/mutado também não grava nativa plain.
     resultado = servico.gravar_letra_nativa(
         Settings(only_synced_lyrics=False, synced_lyrics=False),
         _faixa(),
@@ -331,8 +334,9 @@ def test_nativa_direta_sem_sincronia_e_ttml_sem_tempos_descartadas(tmp_path):
         LETRA_SEM_SYNC,
         False,
     )
-    assert resultado["success"] is True
-    assert letra_embutida(caminho) == LETRA_SEM_SYNC
+    assert resultado["success"] is False
+    assert resultado["descartada_sem_sincronia"] is True
+    assert letra_embutida(caminho) == ""
 
 
 def test_buscar_e_gravar_real_exige_pelo_padrao_e_prova_no_conteudo(tmp_path):

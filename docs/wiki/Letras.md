@@ -14,16 +14,25 @@ entra (humana no alvo > automática no alvo opt-in > humana fora
 do alvo > monolíngue; existente es+en sobe p/ PT); sem bilíngue melhor, a existente
 fica como preservada, sem loop de retry.
 
-## Só sincronizada por padrão
+## Só sincronizada, sem exceção
 
-`only_synced_lyrics = true` é o padrão: letra sem sincronia da
-cascata ou do próprio Deezer (e TTML sem tempos) é descartada,
-mesmo quando a saída está ausente — no download, na fila/Atalho,
-no retroativo e com `--force`. Letra existente nunca é apagada nem
-rebaixada por isso, e o resumo diz quando só havia sem sincronia.
-Para aceitar sem sincronia, ponha `only_synced_lyrics = false`
-explicitamente no `config.ini` (o `config completar` nunca
-sobrescreve esse `false`). A busca tem teto total por faixa, com
+`only_synced_lyrics = true` é regra absoluta: letra sem sincronia
+da cascata, do próprio Deezer, de sidecar ou de `UNSYNCEDLYRICS`
+(e TTML sem tempos) nunca é gravada como entrega nova, mesmo
+quando a saída está ausente — no download, na fila, no retry, no
+Atalho, em `lyrics`, em `tags` e com `--force`. `false` legado no
+config e `--no-only-synced-lyrics` em comando/fila antigos são
+aceitos sem efeito, para nada quebrar, mas nunca reabrem plain.
+Sem sincronizada, nada grava. Plain existente nunca é apagada nem
+rebaixada: ela só sobe p/ sincronizada válida no mesmo alvo e,
+sem ela, fica intacta; `UNSYNCEDLYRICS` preexistente é campo
+separado e também não é apagado nem copiado p/ o principal.
+
+No LrcRed, identidade forte vence duração divergente: ISRC exato,
+ou UPC+título+artista exatos, ou artista+título+álbum exatos
+aceitam, por exemplo, PRISCILLA — HIGH (faixa de 2:12) com letra
+até 2:28. Sem identidade forte, a tolerância de duração continua
+valendo e candidata divergente é descartada. A busca tem teto total por faixa, com
 etapa visível e aviso de demora transitório. O idioma no COMMENT/
 resumo é o da letra entregue (detecção do texto vence metadado do
 provedor: português não aparece EN, bilíngue aparece `EN+PT` e
@@ -39,12 +48,12 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
 - `lyrics_location`: `embutida` (padrão), `arquivo` ou `ambos`.
   No padrão não nasce `.lrc` solto (`save_lrc = false`; legado
   em `true` sem `lyrics_location` continua valendo `ambos`).
-- `lyrics_word_sync`: `false` por padrão. O Neutron só mostra
-  LRC linha por linha (não funciona letra a letra/palavra):
-  candidata ou existente com marcas por palavra/letra é entregue
-  linha por linha na conversão/`--force`, original e tradução no
-  mesmo timestamp. Sincronização por palavra só com escolha
-  explícita (`lyrics_word_sync = true`).
+- `lyrics_word_sync`: `false` por padrão entrega LRC e TTML linha
+  por linha (o Neutron só mostra LRC assim; não funciona letra a
+  letra/palavra): candidata ou existente com marcas/spans por
+  palavra é entregue linha por linha na conversão/`--force`.
+  `true` preserva palavra por palavra nos dois formatos. Nos dois
+  modos, original e tradução ficam no mesmo timestamp/`begin`.
 - Bilíngue é intercalada no campo principal, original e tradução
   no mesmo timestamp (Neutron mostra uma abaixo da outra); campo
   separado `LYRICS-<LANG>` fica como extra. Existente monolíngue

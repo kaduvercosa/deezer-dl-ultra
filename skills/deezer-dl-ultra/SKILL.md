@@ -78,8 +78,9 @@ conhece.
   TTML, campo separado com tempos diferentes) sem rede/sem
   rebaixar e `--force` converte localmente quando a candidata
   nova não serve, sem apagar campo/TTML/sidecar fora da matriz;
-  só sincronizada por padrão (`only_synced_lyrics=true`;
-  `false` explícito aceita sem sincronia); existente sem sincronia
+  só sincronizada sem exceção (`only_synced_lyrics=true`;
+  `false` legado/`--no-only-synced-lyrics` sem efeito, nunca
+  reabrem plain); existente sem sincronia
   sobe p/ sincronizada válida (mesmo campo, COMMENT troca), sem ela
   fica intacta; `lyrics`/ajuda/linhas concisas iguais ao qobuz
   (toda flag com descrição curta). Prioridade: Deezer

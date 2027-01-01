@@ -1660,28 +1660,28 @@ def _completar_letra(
             if origem:
                 # Já completa: provedor/sincronia reais do COMMENT
                 # (``LRCLIB · sincronizada · lrc/embutida``). Sem
-                # sincronia sob only_synced não vira entrega nova.
+                # sincronia nunca vira entrega nova (regra absoluta).
                 partes = [parte.strip() for parte in origem.split("·")]
                 sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
                 traducao = "|traducao" if any("tradução" in parte for parte in partes) else ""
-                if settings.only_synced_lyrics and sincronia == "sem-sync":
+                if sincronia == "sem-sync":
                     _etapa("letra:sem-sync")
                 else:
                     _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
         if origem and not final_emitida:
             # Provedor do resultado mesmo se o serviço não emitiu
-            # (dublê/compatível): a etapa final não some. Sob
-            # only_synced, sem sincronia nunca anuncia provedor
+            # (dublê/compatível): a etapa final não some. Sem
+            # sincronia nunca anuncia provedor
             # como entregue: é ``sem sincronizada`` e nada gravou.
             partes = [parte.strip() for parte in origem.split("·")]
             sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
             traducao = "|traducao" if any("tradução" in parte for parte in partes) else ""
-            if settings.only_synced_lyrics and sincronia == "sem-sync":
+            if sincronia == "sem-sync":
                 _etapa("letra:sem-sync")
             else:
                 _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
         if not origem:
-            _etapa("letra:sem-sync" if settings.only_synced_lyrics else "letra:sem")
+            _etapa("letra:sem-sync")
     except Exception:
         # Letra gravada antes da falha não vira "sem letra": origem
         # registrada no COMMENT prova o que ficou no arquivo.
@@ -1689,12 +1689,12 @@ def _completar_letra(
         if origem and not final_emitida:
             partes = [parte.strip() for parte in origem.split("·")]
             sincronia = "sincronizada" if "sincronizada" in partes else "sem-sync"
-            if settings.only_synced_lyrics and sincronia == "sem-sync":
+            if sincronia == "sem-sync":
                 _etapa("letra:sem-sync")
             else:
                 _etapa(f"letra: {partes[0]}|{sincronia}")
         elif not origem:
-            _etapa("letra:sem-sync" if settings.only_synced_lyrics else "letra:sem")
+            _etapa("letra:sem-sync")
     if origem:
         # Tags em try próprio: falha aqui não apaga a letra já
         # gravada nem a origem devolvida (falso "Sem letra").
@@ -2036,15 +2036,14 @@ def _completar_existente(
     if settings.lyrics:
         _etapa("letra:inicio")
         letra_aud = auditar_letra(settings, destino)
-        quer_sync = bool(settings.only_synced_lyrics)
+        quer_sync = True  # regra absoluta: plain é incompleta/upgrade
         from deezer_dl.letras.servico import alvos_upgrade_bilingue
 
         # Sincronizada monolíngue de provedor registrado busca
         # bilíngue melhor sem --force (fatia D); manual/sem idioma
         # alvo não entra e não vira incompleto eterno.
-        # Alvo é por saída: outra saída sem sincronia (config
-        # only_synced desligada) não bloqueia o upgrade da
-        # sincronizada monolíngue (devin PR #62).
+        # Alvo é por saída: outra saída sem sincronia não bloqueia
+        # o upgrade da sincronizada monolíngue (devin PR #62).
         upgrade_bilingue = bool(
             alvos_upgrade_bilingue(settings, destino, saidas=letra_aud.saidas, origem=letra_aud.origem)
         )
@@ -2148,16 +2147,16 @@ def _completar_existente(
                 partes_letra = [parte.strip() for parte in letra_origem_final.split("·")]
                 sincronia_letra = "sincronizada" if "sincronizada" in partes_letra else "sem-sync"
                 traducao_letra = "|traducao" if any("tradução" in parte for parte in partes_letra) else ""
-                if settings.only_synced_lyrics and sincronia_letra == "sem-sync":
+                if sincronia_letra == "sem-sync":
                     # Existente sem sincronia mantida/incompleta:
                     # nunca anunciada como entregue (foto Deezer).
                     _etapa("letra:sem-sync")
                 else:
                     _etapa(f"letra: {partes_letra[0]}|{sincronia_letra}{traducao_letra}")
             elif auditar_letra(settings, destino).estado == "sem_sincronia":
-                _etapa("letra:sem-sync" if settings.only_synced_lyrics else "letra: manual|sem-sync")
+                _etapa("letra:sem-sync")
             else:
-                _etapa("letra:sem-sync" if settings.only_synced_lyrics else "letra:sem")
+                _etapa("letra:sem-sync")
     # --- COMMENT duplicado + tags faltantes ---
     comentarios_antes = tags_escrita.ler_comentarios(destino)
     comment_duplicado = bool(comentarios_antes) and (
@@ -2899,7 +2898,7 @@ def baixar_faixa(
     if letra_sync_antiga:
         # Sincronizada antiga volta por saída se a nova rebaixou;
         # sem-sincronia antiga volta se a rebusca não gravou nada
-        # (ex.: dl --force sob only_synced rejeitou a nativa plana):
+        # (ex.: dl --force rejeitou a nativa plana):
         # substituir o áudio nunca apaga a letra que já existia,
         # nem desfaz tradução nova de outra saída (devin PR #62).
         letra_restaurada, letra_origem = _restaurar_letra_antiga(
@@ -2923,14 +2922,8 @@ def baixar_faixa(
         if settings.lyrics:
             letra_aud = auditar_letra(settings, destino)
             if letra_aud.estado == "ausente":
-                restante.append(
-                    "sem letra sincronizada nos provedores (sem sincronia é descartada)"
-                    if settings.only_synced_lyrics
-                    else "sem letra nos provedores (pode ser instrumental)"
-                )
-            elif letra_aud.estado == "sem_sincronia" and (
-                settings.only_synced_lyrics or settings.synced_lyrics
-            ):
+                restante.append("sem letra sincronizada nos provedores (sem sincronia é descartada)")
+            elif letra_aud.estado == "sem_sincronia":
                 restante.append("letra sem sincronia (nenhum provedor sincronizado)")
             if not letra_origem:
                 letra_origem = letra_aud.origem
@@ -3525,14 +3518,8 @@ async def baixar_faixa_async(
         if settings.lyrics:
             letra_aud = await rodar("scan", auditar_letra, settings, destino)
             if letra_aud.estado == "ausente":
-                restante.append(
-                    "sem letra sincronizada nos provedores (sem sincronia é descartada)"
-                    if settings.only_synced_lyrics
-                    else "sem letra nos provedores (pode ser instrumental)"
-                )
-            elif letra_aud.estado == "sem_sincronia" and (
-                settings.only_synced_lyrics or settings.synced_lyrics
-            ):
+                restante.append("sem letra sincronizada nos provedores (sem sincronia é descartada)")
+            elif letra_aud.estado == "sem_sincronia":
                 restante.append("letra sem sincronia (nenhum provedor sincronizado)")
             if not letra_origem:
                 letra_origem = letra_aud.origem
@@ -4603,7 +4590,7 @@ async def baixar_plano(
                 if (
                     saidas
                     and all(saida["existe"] for saida in saidas)
-                    and (not settings.only_synced_lyrics or all(saida["sincronizada"] for saida in saidas))
+                    and all(saida["sincronizada"] for saida in saidas)
                     # Monolíngue sincronizada ainda busca bilíngue:
                     # pré-busca junto do áudio, igual letra faltante.
                     and not alvos_upgrade_bilingue(settings, destino, saidas=saidas)

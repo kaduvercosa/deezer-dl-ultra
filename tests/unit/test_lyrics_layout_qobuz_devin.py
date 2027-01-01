@@ -101,7 +101,7 @@ def test_ttml_aspas_simples_e_sincronizado_e_preservado(tmp_path):
 
 
 def test_fallback_nativa_em_cache_apos_prazo_vencido(tmp_path, monkeypatch):
-    """Devin #33: cascata expira, plana já obtida não se perde."""
+    """Devin #33: cascata expira, sincronizada em cache não se perde."""
     caminho = _arquivo(tmp_path)
     chamadas = []
 
@@ -110,7 +110,7 @@ def test_fallback_nativa_em_cache_apos_prazo_vencido(tmp_path, monkeypatch):
 
         def buscar_letra(self, faixa_id):
             chamadas.append(faixa_id)
-            return "verso plano do Deezer", False
+            return "[00:01.00]verso do Deezer", True
 
     class MotorFake:
         def __init__(self):
@@ -127,9 +127,9 @@ def test_fallback_nativa_em_cache_apos_prazo_vencido(tmp_path, monkeypatch):
     monkeypatch.setattr(servico, "TEMPO_MAXIMO_LETRA_S", 0.05)
 
     def cascata_expirada(settings, faixa, caminho_alvo, **kwargs):
-        # A 1ª fonte (Deezer) já retornou a plana p/ o cache do
-        # motor; as demais estouram o prazo total.
-        kwargs["engine"].cache[faixa.id] = ("verso plano do Deezer", False)
+        # A 1ª fonte (Deezer) já retornou a sincronizada p/ o cache
+        # do motor; as demais estouram o prazo total.
+        kwargs["engine"].cache[faixa.id] = ("[00:01.00]verso do Deezer", True)
         time.sleep(0.1)
         return {"success": False, "source": None, "error": "letra: tempo esgotado (0s)"}
 
@@ -137,10 +137,10 @@ def test_fallback_nativa_em_cache_apos_prazo_vencido(tmp_path, monkeypatch):
     settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
     resultado = servico.completar_letra(settings, _faixa(), caminho, cliente=Cliente())
     assert resultado["success"] and resultado["source"] == "Deezer"
-    assert not resultado["synchronized"]
+    assert resultado["synchronized"]
     from deezer_dl.biblioteca.local import letra_embutida
 
-    assert letra_embutida(caminho) == "verso plano do Deezer"
+    assert letra_embutida(caminho) == "[00:01.00]verso do Deezer"
     # Cache usado: nenhuma nova requisição depois do prazo.
     assert chamadas == []
 
@@ -162,7 +162,7 @@ def test_motor_proprio_fecha_mesmo_com_falha_na_gravacao(tmp_path, monkeypatch):
 
     class MotorFake:
         def nativa_em_cache(self, faixa_id):
-            return "verso plano", False
+            return "[00:01.00]verso", True
 
         def close(self):
             fechados.append("motor")
@@ -190,7 +190,7 @@ def test_motor_proprio_fecha_mesmo_com_falha_na_gravacao(tmp_path, monkeypatch):
         pode_buscar_letra = True
 
         def buscar_letra(self, faixa_id):
-            return "verso plano", False
+            return "[00:01.00]verso", True
 
     settings = Settings(only_synced_lyrics=False, synced_lyrics=False)
     with pytest.raises(OSError):

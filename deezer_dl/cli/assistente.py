@@ -204,13 +204,11 @@ def executar(
         _etapa(6, "Preferências", settings.accent_color)
         settings.lyrics = _sim_nao(perguntar, "Buscar letras? [s/n]", settings.lyrics)
         if settings.lyrics:
-            settings.only_synced_lyrics = _sim_nao(
-                perguntar,
-                "Só letra sincronizada (descarta sem sincronia)? [s/n]",
-                settings.only_synced_lyrics,
-            )
-            if settings.only_synced_lyrics:
-                settings.synced_lyrics = True
+            # Sem pergunta: só sincronizada é regra absoluta e
+            # false legado não reabre letra plana.
+            settings.only_synced_lyrics = True
+            settings.synced_lyrics = True
+            emitir_linha("Letras: só sincronizada (sem sincronia é descartada).", recuo=2)
             while True:
                 formato = (
                     perguntar("Formato da letra (lrc/ttml/ambos)", settings.lyrics_format).strip().lower()
@@ -283,10 +281,7 @@ def executar(
                     ("Paralelos", str(settings.max_workers)),
                     (
                         "Letras",
-                        (
-                            f"{settings.lyrics_format}/{settings.lyrics_location} · "
-                            + ("só sincronizada" if settings.only_synced_lyrics else "aceita sem sincronia")
-                        )
+                        (f"{settings.lyrics_format}/{settings.lyrics_location} · só sincronizada")
                         if settings.lyrics
                         else "não",
                     ),

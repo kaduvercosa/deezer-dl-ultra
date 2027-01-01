@@ -585,8 +585,8 @@ def test_dl_force_async_restaura_so_saida_rebaixada(tmp_path):
 
 
 def test_upgrade_nao_bloqueado_por_saida_sem_sincronia(tmp_path):
-    # Devin PR #62: only_synced desligado, embutida plana não pode
-    # bloquear o upgrade bilíngue do .lrc sincronizado monolíngue.
+    # Devin PR #62 + regra absoluta: embutida plana não bloqueia o
+    # upgrade bilíngue do .lrc e também sobe p/ sincronizada.
     real = importlib.reload(servico)
     settings = Settings(
         directory=str(tmp_path),
@@ -627,7 +627,7 @@ def test_upgrade_nao_bloqueado_por_saida_sem_sincronia(tmp_path):
     assert resultado is not None, motivo
     sidecar = open(str(tmp_path / "03. Música.lrc"), encoding="utf-8").read()
     assert "Olá lrcred" in sidecar and "Hello mono" not in sidecar
-    assert letra_embutida(caminho) == "Hello plain\nWorld plain"
+    assert "Olá lrcred" in letra_embutida(caminho)
 
 
 def test_dl_force_so_arquivo_preserva_embutida(tmp_path):
