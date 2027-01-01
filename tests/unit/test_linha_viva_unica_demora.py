@@ -47,7 +47,9 @@ def _tela(bruto: str) -> list[str]:
         if caractere == "\x1b":
             casamento = re.match(r"\x1b\[([0-9;]*)([A-Za-z])", bruto[indice:])
             if casamento:
-                numero = int(casamento.group(1) or "1")
+                # Cor truecolor (38;2;r;g;b) no Windows: só A/K
+                # mexem no cursor, e o número é o 1º parâmetro.
+                numero = int((casamento.group(1) or "1").split(";")[0] or "1")
                 if casamento.group(2) == "K":
                     linhas[linha] = linhas[linha][:coluna]
                 elif casamento.group(2) == "A":
