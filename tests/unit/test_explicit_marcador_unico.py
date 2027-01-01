@@ -733,3 +733,20 @@ def test_devin99_m3u_quebras_cr(tmp_path):
     _novo, erro = renomear_so_marcador(str(caminho), True)
     assert not erro
     assert (tmp_path / "playlist.m3u").read_bytes() == "#EXTM3U\rFaixa 🅴.mp3\rOutra.mp3\r".encode()
+
+
+def test_devin99_retomada_nao_rouba_entrada_da_versao_limpa(tmp_path):
+    limpa = tmp_path / "Faixa.mp3"
+    limpa.write_bytes(b"limpa")
+    explicita = tmp_path / "Faixa 🅴.mp3"
+    explicita.write_bytes(b"explicita")
+    (tmp_path / "playlist.m3u").write_text("Faixa.mp3\nFaixa 🅴.mp3\n", encoding="utf-8")
+    novo, erro = renomear_so_marcador(str(explicita), True)
+    assert not erro and novo == str(explicita)
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Faixa.mp3\nFaixa 🅴.mp3\n"
+    # Variante ausente em disco = entrada atrasada: retomada cura.
+    limpa.unlink()
+    (tmp_path / "playlist.m3u").write_text("Faixa.mp3\n", encoding="utf-8")
+    _novo, erro2 = renomear_so_marcador(str(explicita), True)
+    assert not erro2
+    assert (tmp_path / "playlist.m3u").read_text(encoding="utf-8") == "Faixa 🅴.mp3\n"

@@ -189,7 +189,10 @@ def _renomear_so_marcador(caminho: str, explicita: bool, *, dry_run: bool) -> tu
             # para trás numa tentativa anterior; sincroniza variantes.
             avisos = []
             for variante in variantes_nome(nome):
-                if variante != nome:
+                # Variante ainda em disco é outra gravação (versão
+                # limpa x explícita): a entrada dela na playlist
+                # não pode ser redirecionada p/ esta faixa.
+                if variante != nome and not os.path.exists(os.path.join(pasta, variante + extensao)):
                     avisos.extend(atualizar_m3u_colecao(os.path.join(pasta, variante + extensao), caminho))
             if avisos:
                 return caminho, "; ".join(avisos)
