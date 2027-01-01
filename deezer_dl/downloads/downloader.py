@@ -4037,7 +4037,7 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
         # Gerado agora ou existente de execução antiga: a saída é
         # sempre 🅴 (núcleo publicado ainda escreve [E]) e o nome
         # do arquivo nunca fica com [E] legado se o limpo está livre.
-        limpo = _tracklist.caminho_tracklist(plano.pasta, album["titulo"])
+        limpo = _tracklist.caminho_tracklist(plano.pasta, str(album["titulo"]))
         if legado and legado != limpo and os.path.isfile(legado) and not os.path.exists(limpo):
             try:
                 os.replace(legado, limpo)
