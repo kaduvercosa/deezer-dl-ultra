@@ -20,6 +20,7 @@ from collections.abc import Callable
 
 from deezer_dl.api import auth, oauth
 from deezer_dl.nucleo.exceptions import AuthError
+from deezer_dl.nucleo.orquestracao import ler_terminal
 from deezer_dl.ui.apresentacao import apresentacao, emitir_linha, prompt
 
 Perguntar = Callable[[str], str]
@@ -460,7 +461,7 @@ def executar_login(
 ) -> tuple[bool, str]:
     """Fluxo guiado; devolve (guardou, app_id usado)."""
     perguntar_padrao = perguntar is None
-    perguntar = perguntar or (lambda prompt: input(prompt))
+    perguntar = perguntar or ler_terminal
     oculto = oculto or oculto_padrao
     ap = apresentacao(accent)
     if auth.tem_login(pasta) and confirmar_troca:

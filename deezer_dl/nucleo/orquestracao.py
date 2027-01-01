@@ -23,8 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager, nullcontext
+import threading
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import wraps
 from typing import Any, TypeVar
 
@@ -100,12 +101,39 @@ async def em_fio(
     return await executores.rodar(categoria, funcao, *args, **kwargs)
 
 
-_prompt_bloqueado = False
+_leituras_terminal = 0
+_lock_leituras = threading.Lock()
+
+
+@contextmanager
+def registrar_leitura_terminal() -> Iterator[None]:
+    """Marca leitura de terminal em curso, no próprio fio.
+
+    O registro só sai quando a leitura termina de verdade: se o
+    Ctrl+C cancela a corrotina, o fio do ``input()`` continua
+    preso no stdin segurando o lock dele, e a borda precisa
+    saber disso p/ sair 130 sem o shutdown travar/abortar.
+    """
+    global _leituras_terminal
+    with _lock_leituras:
+        _leituras_terminal += 1
+    try:
+        yield
+    finally:
+        with _lock_leituras:
+            _leituras_terminal -= 1
 
 
 def prompt_bloqueado() -> bool:
-    """Há um ``input()`` de prompt ainda esperando resposta?"""
-    return _prompt_bloqueado
+    """Há leitura de terminal ainda esperando resposta?"""
+    with _lock_leituras:
+        return _leituras_terminal > 0
+
+
+def ler_terminal(prompt: str) -> str:
+    """``input`` registrado (login/assistente/busca inclusos)."""
+    with registrar_leitura_terminal():
+        return input(prompt)
 
 
 async def perguntar(prompt: str, ler: Callable[[str], str] | None = None) -> str:
@@ -124,13 +152,13 @@ async def perguntar(prompt: str, ler: Callable[[str], str] | None = None) -> str
         contexto: Any = vigiar("Escolha", aguardando_usuario=True)
     except Exception:  # núcleo sem vigia: prompt segue igual
         contexto = nullcontext()
-    global _prompt_bloqueado
-    _prompt_bloqueado = True
-    try:
-        with contexto:
-            return await executores.rodar_isolado(ler if ler is not None else input, prompt)
-    finally:
-        _prompt_bloqueado = False
+
+    def _ler_registrado() -> str:
+        with registrar_leitura_terminal():
+            return (ler if ler is not None else input)(prompt)
+
+    with contexto:
+        return await executores.rodar_isolado(_ler_registrado)
 
 
 async def chamar_metodo_async(objeto: Any, nome: str, *args: Any, **kwargs: Any) -> Any:
