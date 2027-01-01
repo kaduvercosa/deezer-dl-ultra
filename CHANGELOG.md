@@ -14,7 +14,9 @@
   leitura do link; a sessão continua enviando heartbeat no event loop
   da thread principal exigida pelo a-Shell.
 - CI dos três sistemas: testa contra o checkout editável de `ultra-core`
-  (`master`), não contra uma versão instalada do PyPI.
+  fixado no SHA do merge do PR #112 na `master`
+  (`e7b3ef7bc3e54181f37abefbe2c9a2b5a85c46c1`), não contra uma versão
+  instalada do PyPI.
 
 - **Dependências seguras, sem publicar:** `httpx>=0.29,<1`,
   `pytest>=9,<10` (pyproject, workflows e modelos coláveis),

@@ -165,6 +165,18 @@ conhece.
   ação, manual/sem idioma não busca e `dl --force` nunca
   rebaixa bilíngue antiga. Testes:
   `tests/unit/test_sonda_fase3_fatia_d.py`.
+- **Force sem rebaixar** (PR #91, 2026-12-31): `tags --force` refaz
+  tags/COMMENT e completa capa ausente/Deezer, mas não implica
+  `--force-covers` -- troca de capa sem melhoria só explícita, com
+  Apple validada e vencendo `embed_art=false`; miss/timeout/exceção
+  da Apple em `tags` são cacheados por álbum. Letra sincronizada de
+  origem desconhecida/local é preservada no `--force` (inclusive
+  `dl --force`, sem atribuir a fonte nova à restaurada) e candidata
+  de fonte sem rank conhecido não grava; KuGou/Megalobiz são fontes
+  conhecidas. Atalho direto abre `Deezer · Preparando` antes de
+  autenticação/link, heartbeat na thread principal. CI testa contra
+  ultra-core editável fixado por SHA (merge do core PR #112), não
+  PyPI; modelos `docs/ci-colavel/` byte a byte.
 
 ## Validar
 

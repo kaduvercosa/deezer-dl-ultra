@@ -583,3 +583,16 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
 
 - Atalho delegado pelo udl (2026-12-31, sem lançar): partida/emissor escrevem as telas no arquivo `ULTRA_DL_FILA_PROGRESSO` do consumidor, que reemite na thread principal (banner é do pai; `--done` do consumidor). Direto inalterado.
 | 2026-12-31 | **Auditoria semanal: novidades deduplicadas (sem publicar):** chamador com bump do SHA do reutilizável do ultra-core, `issues: write` e dry-run `somente-relatorio`; novidades PyPI/OSV/Python/Actions/a-Shell em issue única atualizada só com fingerprint novo, sem auto-update; sem tag/release/PyPI/wiki | `.github/workflows/auditoria-semanal.yml`, `docs/ci-colavel/`, `CHANGELOG.md`, `SKILL.md` |
+- 2026-12-31: PR #91 (sem publicar): miss/timeout/exceção da capa
+  Apple em `tags` cacheados por álbum (sem repetir a espera de 30 s
+  por faixa); `tags --force` não implica `--force-covers` (troca de
+  capa sem melhoria só explícita e com Apple validada,
+  `embed_art=false` respeitado salvo `--force-covers`); letra
+  sincronizada de origem desconhecida/local preservada no `--force`
+  (dl/tags/lyrics, sem atribuir a fonte nova à restaurada) e
+  candidata sem rank conhecido não grava; KuGou/Megalobiz contam
+  como fonte conhecida; Atalho direto abre com `Deezer · Preparando`
+  na thread principal; linha viva separada dos blocos com espaço na
+  limpeza; CI (Ubuntu/Windows) contra ultra-core editável fixado no
+  SHA do merge do core PR #112 (`e7b3ef7`), modelos coláveis iguais.
+  Aparelho pendente: Pull e conferir Atalho/tags no a-Shell.

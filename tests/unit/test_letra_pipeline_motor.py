@@ -491,6 +491,10 @@ def test_orcamento_e_ranks_iguais_irmaos():
 
 
 def test_origem_desconhecida_nao_e_rank_inferior():
+    # Fonte ausente/vazia também não é nível inferior: sem rank.
+    assert servico.nivel_letra("", False) is None
+    assert servico.nivel_letra(None, True, "humana") is None
+    assert servico.nivel_letra("  ", False) is None
     assert servico.nivel_letra("Manual", False) is None
     assert servico.nivel_origem_registrada("Manual · sincronizada (lrc/embutida)", "lrc", "embutida") is None
     assert servico.nivel_letra("Deezer", False) == 5

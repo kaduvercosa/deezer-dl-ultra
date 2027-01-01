@@ -71,7 +71,9 @@ Comandos: `dzdl` e `deezer-dl` (mesmo programa; também
   TITLESORT/ALBUMSORT exatos, relatório;
   `--offline`, `--suggest-names`, `--continuous-track-numbers`,
   `--covers-only`/`--both`/`--force-covers`, `--calcular-replaygain`,
-  `--resume`/`--incremental`, `--max-workers`, `--limit`)
+  `--resume`/`--incremental`, `--max-workers`, `--limit`; `--force`
+  refaz tags sem rebaixar capa Apple validada, troca sem melhoria
+  só com `--force-covers`)
 - `lyrics [pasta]` — letras retroativas igual ao qobuz
   (`--lyrics-format`/`--lyrics-location`/`--lyrics-word-sync`/
   `--lyrics-auto-translation`, `--watch`, `--no-undo`/`--undo-list`/
