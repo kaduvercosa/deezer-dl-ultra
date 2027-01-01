@@ -2,6 +2,19 @@
 
 ## Em desenvolvimento
 
+- `tags` sem flag de modo: pergunta só em terminal interativo
+  (a-Shell incluso), depois de validar config/pasta, nunca em
+  JSON/quiet/Atalho/report/progress-json; `--force`,
+  `--force-covers`, `--musicbrainz` e `--calcular-replaygain`
+  decidem ambos sem pergunta, e combinações contraditórias
+  (`--covers-only` com ReplayGain/MusicBrainz, `--tags-only` com
+  `--force-covers`, `--offline` com capas) são erro de uso.
+  Ctrl+C real/EOF na pergunta cancelam com 130 limpo, sem
+  traceback, sem pendurar no shutdown e sem gravar; a espera da
+  resposta é do usuário no vigia de demora. `--covers-only` não
+  grava tag nem ReplayGain, só capa e o slot dela no COMMENT,
+  com blocos na ordem do álbum.
+
 - Capa Apple em `tags`: sem resultado, timeout e exceção são
   cacheados por álbum; arquivos do mesmo álbum não repetem a busca
   de 30 segundos. A primeira linha viva de cada etapa fica separada

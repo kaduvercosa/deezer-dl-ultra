@@ -38,7 +38,7 @@ from ultra_core.ui.seletor import (
 from ultra_core.ui.texto import alinhar, truncar
 
 from deezer_dl.api.models import ResultadoBusca
-from deezer_dl.nucleo.orquestracao import em_fio
+from deezer_dl.nucleo.orquestracao import em_fio, ler_terminal
 from deezer_dl.ui.apresentacao import aviso as _aviso_texto
 from deezer_dl.ui.apresentacao import comando as _comando_texto
 from deezer_dl.ui.apresentacao import linha as _linha_texto
@@ -415,7 +415,7 @@ def perguntar_termo(tipo: str, historico: HistoricoBusca, accent: str = "") -> s
             style=Style.from_dict(tema_prompt(accent)),
         ).strip()
     except Exception:
-        return input("❯ ").strip()
+        return ler_terminal("❯ ").strip()
 
 
 def selecionar_textual(

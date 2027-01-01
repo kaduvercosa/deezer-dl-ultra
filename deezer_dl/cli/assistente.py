@@ -22,7 +22,7 @@ from deezer_dl.cli import login as login_mod
 from deezer_dl.configuracao import settings as settings_mod
 from deezer_dl.configuracao.constants import QUALITY_LABELS, QUALITY_NAMES
 from deezer_dl.nucleo.exceptions import ConfigError
-from deezer_dl.nucleo.orquestracao import em_fio
+from deezer_dl.nucleo.orquestracao import em_fio, ler_terminal
 from deezer_dl.ui.apresentacao import apresentacao, emitir_aviso, emitir_linha, prompt, terminal
 
 ETAPAS = ["Cor de destaque", "Login", "Pasta", "Qualidade", "Nomes", "Preferências"]
@@ -121,7 +121,7 @@ def executar(
             _etapa(1, "Cor de destaque", settings.accent_color)
             if interativo_real:
                 settings.accent_color = escolher_accent(
-                    ler=lambda prompt: input(prompt),
+                    ler=ler_terminal,
                     escrever=print,
                 )
             else:
@@ -153,7 +153,7 @@ def executar(
                         app_id_atual=settings.app_id,
                         permitir_pular=True,
                         metodo=metodo,
-                        perguntar=lambda prompt: input(prompt),
+                        perguntar=ler_terminal,
                         oculto=oculto,
                     )
                     if app_id:
