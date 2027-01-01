@@ -62,7 +62,15 @@ configuração em 6 etapas. Comandos: `dzdl` e `deezer-dl`.
   linha: marcas por palavra/letra saem na conversão/`--force`;
   word-sync só explícito), sem `.lrc` solto —
   bilíngue intercalada original/tradução no mesmo timestamp,
-  Neutron; TTML/arquivo/ambos explícitos preservados, formato e
+  Neutron (`lyrics_translation_layout = juntas`, padrão de fato
+  dos players, sem campo duplicado; `separadas` é opt-in —
+  `LYRICS` só original e `LYRICS-<LANG>` só tradução, campo que
+  nenhum player comum lê, tradução invisível na maioria deles;
+  legado `lyrics_separate_translation` equivalente, layout
+  explícito vence; TTML no bloco próprio e sidecar `.lrc`
+  intercalado nos dois, sem duplicar; `--force` migra o
+  existente preservando alternativa/outro idioma/multivalor);
+  TTML/arquivo/ambos explícitos preservados, formato e
   local independentes; existente monolíngue sobe p/ bilíngue da
   fonte local — sidecar `.lrc`, TTML ou campo separado — e
   `--force` converte localmente quando a candidata nova não

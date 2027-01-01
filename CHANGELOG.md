@@ -2,6 +2,29 @@
 
 ## Em desenvolvimento
 
+- Layout da tradução nas tags (sem publicar):
+  `lyrics_translation_layout = juntas` é o padrão de fato dos
+  players (original e tradução intercalados no `LYRICS`, mesmo
+  timestamp, sem campo duplicado); `separadas` é opt-in
+  (`LYRICS` só com o original sincronizado e `LYRICS-<LANG>` só
+  com a tradução, sem tradução na principal) com aviso em
+  help/config/docs/assistente de que nenhum player comum lê
+  `LYRICS-<LANG>` e a tradução fica invisível na maioria deles.
+  Compatibilidade `lyrics_separate_translation` true=separadas/
+  false=juntas, layout explícito vencendo quando os dois estão
+  no arquivo (completar e `config set` mantêm os dois coerentes).
+  Matriz formato × local sem duplicar: o layout muda só a tag
+  LRC embutida; TTML guarda a tradução no bloco próprio e o
+  sidecar `.lrc` continua intercalado nos dois layouts.
+  `--force` migra o existente conforme a config (juntas remove
+  só a duplicata exata; separadas separa a principal),
+  preservando alternativa, outro idioma e multivalor restante;
+  sem force nada é reescrito à toa e entrega nova já nasce no
+  layout (download/fila/retry/Atalho/`lyrics`/`tags`, FLAC/MP3
+  TXXX com USLT de tradução preservado/M4A freeform). Offset
+  próprio, alternativa e outro idioma nunca são apagados nem
+  misturados na migração (devin PR #100).
+
 - Explícito 🅴 único, igual ao qobuz (sem publicar): filename,
   TITLE e TITLESORT com exatamente um 🅴 em álbum, faixa, playlist
   e multi-disco (template padrão de vários discos ganhou

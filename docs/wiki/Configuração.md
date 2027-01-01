@@ -43,7 +43,13 @@ repositório. Chaves principais:
   preservado),
   `lyrics_auto_translation` (padrão `false`, opt-in; quando
   ativada, sem tradução humana, linhas são enviadas ao Google
-  Tradutor web), `lyrics_translation_lang`,
+  Tradutor web), `lyrics_translation_layout` (`juntas` padrão:
+  original e tradução intercalados no `LYRICS`, mesmo timestamp,
+  sem campo duplicado; `separadas` opt-in: `LYRICS` só original
+  e `LYRICS-<LANG>` só tradução — nenhum player comum lê esse
+  campo, tradução invisível na maioria dos players; legado
+  `lyrics_separate_translation` true/false equivale e o layout
+  explícito vence), `lyrics_translation_lang`,
   `lyrics_providers`, `only_synced_lyrics` (regra absoluta `true`:
   só letra sincronizada, sem sincronia é descartada; `false`
   legado é aceito sem efeito e nunca reabre plain),
@@ -113,6 +119,8 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `lyrics_auto_translation` — tradução automática opt-in pelo Google Tradutor web não oficial (linhas da letra enviadas ao Google) sem tradução humana
 - `lyrics_format` — formato da letra: lrc, ttml ou ambos
 - `lyrics_location` — local da letra: embutida, arquivo ou ambos
+- `lyrics_separate_translation` — legado: `true` = `lyrics_translation_layout = separadas`, `false` = `juntas` (layout explícito vence)
+- `lyrics_translation_layout` — tradução nas tags: `juntas` (padrão, intercalada no `LYRICS` mesmo timestamp, sem duplicata) ou `separadas` (opt-in, `LYRICS` só original e `LYRICS-<LANG>` só tradução; maioria dos players não lê o campo separado)
 - `lyrics_providers` — provedores de letra permitidos, separados por vírgula (vazio = cascata completa)
 - `lyrics_translation_lang` — idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)
 - `lyrics_ttml` — legada: migra para lyrics_format/lyrics_location=ambos

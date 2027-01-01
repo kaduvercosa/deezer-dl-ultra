@@ -2029,7 +2029,14 @@ def _gravar_mp3(
             id3.add(COMM(encoding=3, lang="por", desc="", text=tags["COMMENT"]))
             mudancas.append("COMMENT")
     if tags.get("LYRICS"):
-        quadros_principais = [q for q in id3.getall("USLT") if getattr(q, "desc", "") != "UNSYNCEDLYRICS"]
+        # Só o USLT principal (desc vazia/fonte): USLT de
+        # tradução (desc LYRICS-<LANG>) e plano ficam.
+        quadros_principais = [
+            q
+            for q in id3.getall("USLT")
+            if str(getattr(q, "desc", "") or "").upper() != "UNSYNCEDLYRICS"
+            and not str(getattr(q, "desc", "") or "").upper().startswith("LYRICS-")
+        ]
         atuais_uslt = [str(q.text) for q in quadros_principais]
         lang = lang_uslt(tags["LYRICS"][0])
         langs_atuais = [str(getattr(q, "lang", "")) for q in quadros_principais]

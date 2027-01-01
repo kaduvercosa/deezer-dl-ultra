@@ -197,7 +197,8 @@ o fallback compatível, sem depender de API nova.
   (valor válido é preservado; sem FFmpeg, avisa e não grava); `--resume` continua
   execução interrompida e `--incremental` só pega novo/alterado
 - `lyrics [pasta]` — letras retroativas igual ao qobuz (painel/bloco/resumo;
-  LRC/TTML, --lyrics-format/--lyrics-location/--lyrics-word-sync,
+  LRC/TTML, --lyrics-format/--lyrics-location/--lyrics-word-sync/
+  --lyrics-translation-layout juntas|separadas,
   --lyrics-auto-translation/--no-lyrics-auto-translation
   (aliases --formato/--local/--word-sync/--traducao-automatica),
   --only-synced-lyrics/--no-only-synced-lyrics, --no-lyrics,
@@ -218,7 +219,19 @@ o fallback compatível, sem depender de API nova.
   manual) p/ sincronizada válida no mesmo campo, COMMENT trocando
   provedor/sincronia; sem sincronizada, existente fica intacta.
   Padrão `lrc`+`embutida` (bilíngue intercalada mesmo timestamp,
-  Neutron; sem `.lrc` solto), existente monolíngue sobe p/
+  Neutron; sem `.lrc` solto). Layout da tradução nas tags:
+  `lyrics_translation_layout = juntas` (padrão, intercalada no
+  `LYRICS`, sem campo duplicado) ou `separadas` (opt-in: `LYRICS`
+  só original e `LYRICS-<LANG>` só tradução — nenhum player
+  comum lê esse campo, tradução invisível na maioria deles);
+  legado `lyrics_separate_translation` true/false equivale,
+  layout explícito vence. TTML guarda a tradução no bloco
+  próprio e o sidecar `.lrc` continua intercalado nos dois
+  layouts, sem duplicar; fora da LRC embutida nada muda.
+  `--force` migra o existente entre layouts (juntas remove só a
+  duplicata exata; separadas separa a principal), preservando
+  alternativa, outro idioma e multivalor restante; sem force
+  nada é reescrito à toa. Existente monolíngue sobe p/
   bilíngue da fonte local (sidecar/TTML/campo separado) sem rede.
   Com `--force` rebusca tudo pela config
   atual sem prompt e sem regredir sincronizada; candidata nova

@@ -1858,6 +1858,22 @@ def _flags_download(p: argparse.ArgumentParser, *, ajuda_force: str = "") -> Non
     )
     p.add_argument("--lyrics-word-sync", action="store_true", help="sincronia por palavra, quando houver")
     p.add_argument(
+        "--lyrics-translation-layout",
+        choices=["juntas", "separadas"],
+        default="",
+        help="tradução juntas (padrão) ou separadas em LYRICS-<LANG>",
+    )
+    p.add_argument(
+        "--lyrics-separate-translation",
+        action="store_true",
+        help="legado de separadas (opt-in, players não leem)",
+    )
+    p.add_argument(
+        "--no-lyrics-separate-translation",
+        action="store_true",
+        help="legado de juntas (padrão)",
+    )
+    p.add_argument(
         "--lyrics-auto-translation", action="store_true", help="tradução automática (Google) se faltar humana"
     )
     p.add_argument(
@@ -2389,6 +2405,26 @@ def _parser() -> argparse.ArgumentParser:
                 dest="word_sync",
                 action="store_true",
                 help="sincronia por palavra, quando houver",
+            )
+            sp.add_argument(
+                "--lyrics-translation-layout",
+                "--layout-traducao",
+                dest="layout_traducao",
+                choices=["juntas", "separadas"],
+                default="",
+                help="tradução juntas (padrão) ou separadas em LYRICS-<LANG>",
+            )
+            sp.add_argument(
+                "--lyrics-separate-translation",
+                dest="traducao_separada",
+                action="store_true",
+                help="legado de separadas (opt-in, players não leem)",
+            )
+            sp.add_argument(
+                "--no-lyrics-separate-translation",
+                dest="sem_traducao_separada",
+                action="store_true",
+                help="legado de juntas (padrão)",
             )
             sp.add_argument(
                 "--lyrics-auto-translation",
@@ -3061,6 +3097,15 @@ def _aplicar_flags(
         settings.save_lrc = settings.lyrics_location in ("arquivo", "ambos")
     if getattr(args, "lyrics_word_sync", False):
         settings.lyrics_word_sync = True
+    if getattr(args, "lyrics_separate_translation", False):
+        settings.lyrics_translation_layout = "separadas"
+        settings.lyrics_separate_translation = True
+    if getattr(args, "no_lyrics_separate_translation", False):
+        settings.lyrics_translation_layout = "juntas"
+        settings.lyrics_separate_translation = False
+    if getattr(args, "lyrics_translation_layout", ""):
+        settings.lyrics_translation_layout = args.lyrics_translation_layout
+        settings.lyrics_separate_translation = args.lyrics_translation_layout == "separadas"
     if getattr(args, "lyrics_auto_translation", False):
         settings.lyrics_auto_translation = True
     if getattr(args, "no_lyrics_auto_translation", False):
@@ -7357,7 +7402,15 @@ async def _cmd_doctor(args: argparse.Namespace) -> int:
         (
             "ok",
             "Letras",
-            (f"só sincronizada (regra absoluta) · {settings.lyrics_format}/{settings.lyrics_location}")
+            (
+                f"só sincronizada (regra absoluta) · {settings.lyrics_format}/{settings.lyrics_location}"
+                f" · tradução {settings.lyrics_translation_layout or 'juntas'}"
+                + (
+                    " (campo separado: maioria dos players não lê)"
+                    if settings.lyrics_translation_layout == "separadas"
+                    else ""
+                )
+            )
             if settings.lyrics
             else "desligadas (lyrics=false)",
         ),
@@ -10603,6 +10656,13 @@ def _processar_letra_arquivo(
             if refazer_pausas:
                 return "dry-run", "pausas seriam refeitas pela regra atual"
             if force:
+                from deezer_dl.letras.servico import aplicar_layout_traducao, layout_traducao
+
+                if aplicar_layout_traducao(settings, caminho, force=True, simular=True):
+                    return (
+                        "dry-run",
+                        f"tradução migraria p/ {layout_traducao(settings)} com --force",
+                    )
                 return "dry-run", "letra seria rebuscada com --force (nível igual/melhor, sem rebaixar)"
             from deezer_dl.letras.servico import converter_letra_local
 
@@ -14878,6 +14938,15 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             settings.lyrics_location = args.local
         if getattr(args, "word_sync", False):
             settings.lyrics_word_sync = True
+        if getattr(args, "traducao_separada", False):
+            settings.lyrics_translation_layout = "separadas"
+            settings.lyrics_separate_translation = True
+        if getattr(args, "sem_traducao_separada", False):
+            settings.lyrics_translation_layout = "juntas"
+            settings.lyrics_separate_translation = False
+        if getattr(args, "layout_traducao", ""):
+            settings.lyrics_translation_layout = args.layout_traducao
+            settings.lyrics_separate_translation = args.layout_traducao == "separadas"
         if getattr(args, "traducao_automatica", False):
             settings.lyrics_auto_translation = True
         if getattr(args, "sem_traducao_automatica", False):
@@ -14903,6 +14972,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 settings.lyrics_format,
                 settings.lyrics_location,
                 "word" if settings.lyrics_word_sync else "linha",
+                "layout:" + (settings.lyrics_translation_layout or "juntas"),
                 "trad:" + settings.lyrics_translation_lang
                 if settings.lyrics_auto_translation
                 else "sem-trad",
@@ -15000,6 +15070,15 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 (
                     "Sincronia",
                     "só letra sincronizada (regra absoluta)",
+                )
+            )
+            _pares_letra.append(
+                (
+                    "Tradução nas tags",
+                    "separadas: LYRICS só original + LYRICS-<LANG> só tradução "
+                    "(opt-in; maioria dos players não lê o campo separado)"
+                    if settings.lyrics_translation_layout == "separadas"
+                    else "juntas: original e tradução intercalados no LYRICS, mesmo timestamp",
                 )
             )
             if settings.lyrics_auto_translation:
@@ -15531,6 +15610,10 @@ _GRUPOS_AJUDA: list[tuple[str, tuple[str, ...]]] = [
             "--lyrics-format",
             "--lyrics-location",
             "--lyrics-word-sync",
+            "--lyrics-translation-layout",
+            "--lyrics-separate-translation",
+            "--no-lyrics-separate-translation",
+            "--layout-traducao",
             "--lyrics-auto-translation",
             "--lyrics-provider",
             "--provedor",
@@ -15819,6 +15902,18 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
             "no_lyrics_auto_translation",
             "--lyrics-auto-translation",
             "--no-lyrics-auto-translation",
+        ),
+        (
+            "lyrics_separate_translation",
+            "no_lyrics_separate_translation",
+            "--lyrics-separate-translation",
+            "--no-lyrics-separate-translation",
+        ),
+        (
+            "traducao_separada",
+            "sem_traducao_separada",
+            "--lyrics-separate-translation",
+            "--no-lyrics-separate-translation",
         ),
         (
             "traducao_automatica",

@@ -403,8 +403,15 @@ def letra_embutida(caminho: str, *, incluir_ttml: bool = False) -> str:
         try:
             audio_mp3 = File(caminho, easy=False)
             frames = audio_mp3.tags.getall("USLT") if audio_mp3 and audio_mp3.tags else []
+            # Principal: desc vazia ou nome da fonte; plano
+            # UNSYNCEDLYRICS e tradução LYRICS-<LANG> não são.
             principal = next(
-                (frame for frame in frames if getattr(frame, "desc", "") != "UNSYNCEDLYRICS"),
+                (
+                    frame
+                    for frame in frames
+                    if str(getattr(frame, "desc", "") or "").upper() != "UNSYNCEDLYRICS"
+                    and not str(getattr(frame, "desc", "") or "").upper().startswith("LYRICS-")
+                ),
                 None,
             )
             if principal is not None and str(getattr(principal, "text", "") or "").strip():
