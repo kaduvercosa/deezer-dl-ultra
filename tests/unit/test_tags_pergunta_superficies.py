@@ -166,3 +166,20 @@ def test_so_capas_sem_tags_nem_replaygain_ordem_album(tmp_path, monkeypatch, cap
     indices = re.findall(r"\[(\d\d)/03\] Artista - Faixa (\d)", saida)
     assert indices == [("01", "1"), ("02", "2"), ("03", "3")]
     assert "só capas (nenhuma tag é regravada)" in saida
+
+
+def test_progress_json_do_perfil_nao_pergunta(tmp_path, monkeypatch, capsys):
+    raiz = tmp_path / "musica"
+    _mp3(raiz / "a.mp3")
+    _cfg(tmp_path, monkeypatch)
+    cfg = tmp_path / "cfg"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "config.ini").write_text("[deezer-dl-ultra]\nprogress_json = true\n", encoding="utf-8")
+    _tty(monkeypatch)
+
+    async def nao_perguntar(_prompt):  # pragma: no cover
+        raise AssertionError("progress_json do perfil: não pergunta")
+
+    monkeypatch.setattr(cli, "perguntar", nao_perguntar)
+    assert cli.main(["tags", str(raiz), "--offline"]) == 0
+    assert "O que atualizar?" not in capsys.readouterr().out

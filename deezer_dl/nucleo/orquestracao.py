@@ -100,6 +100,14 @@ async def em_fio(
     return await executores.rodar(categoria, funcao, *args, **kwargs)
 
 
+_prompt_bloqueado = False
+
+
+def prompt_bloqueado() -> bool:
+    """Há um ``input()`` de prompt ainda esperando resposta?"""
+    return _prompt_bloqueado
+
+
 async def perguntar(prompt: str, ler: Callable[[str], str] | None = None) -> str:
     """``input`` fora do laço; EOF propaga como no caminho síncrono.
 
@@ -116,8 +124,13 @@ async def perguntar(prompt: str, ler: Callable[[str], str] | None = None) -> str
         contexto: Any = vigiar("Escolha", aguardando_usuario=True)
     except Exception:  # núcleo sem vigia: prompt segue igual
         contexto = nullcontext()
-    with contexto:
-        return await executores.rodar_isolado(ler if ler is not None else input, prompt)
+    global _prompt_bloqueado
+    _prompt_bloqueado = True
+    try:
+        with contexto:
+            return await executores.rodar_isolado(ler if ler is not None else input, prompt)
+    finally:
+        _prompt_bloqueado = False
 
 
 async def chamar_metodo_async(objeto: Any, nome: str, *args: Any, **kwargs: Any) -> Any:

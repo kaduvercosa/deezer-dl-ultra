@@ -91,6 +91,7 @@ from deezer_dl.nucleo.orquestracao import (
     mapa_em_fio,
     mapa_limitado,
     perguntar,
+    prompt_bloqueado,
     rodar_na_borda,
 )
 from deezer_dl.ui.apresentacao import (
@@ -2673,7 +2674,7 @@ def _nome_musica_artista(caminho: str, *, marcar_explicito: bool = True) -> str:
 
 
 @fronteira_comando
-async def _escolher_modo_tags(args: argparse.Namespace) -> None:
+async def _escolher_modo_tags(args: argparse.Namespace, settings: Any = None) -> None:
     """Pergunta só tags/só capas/ambos igual qobuz/tidal (só terminal).
 
     Com --tags-only/--covers-only/--both, --offline, --json ou
@@ -2696,6 +2697,7 @@ async def _escolher_modo_tags(args: argparse.Namespace) -> None:
         or getattr(args, "offline", False)
         or getattr(args, "json", False)
         or getattr(args, "progress_json", False)
+        or bool(getattr(settings, "progress_json", False))
         or getattr(args, "report", "")
         or getattr(args, "dry_run", False)
         or getattr(args, "undo", False)
@@ -2713,8 +2715,22 @@ async def _escolher_modo_tags(args: argparse.Namespace) -> None:
         interativo = False
     # a-Shell: stdin/stdout não são TTY, mas o input() espera o
     # usuário de verdade (Atalho já saiu acima); sem isto a
-    # pergunta nunca aparecia no aparelho.
-    interativo = interativo or paths_mod.eh_ios()
+    # pergunta nunca aparecia no aparelho. Redirecionamento
+    # explícito não é o terminal do app: stdout p/ arquivo,
+    # stdin de arquivo ou /dev/null seguem no padrão sem ler.
+    if not interativo and paths_mod.eh_ios():
+        interativo = True
+        try:
+            import stat as _stat
+
+            modo_saida = os.fstat(sys.stdout.fileno()).st_mode
+            modo_entrada = os.fstat(sys.stdin.fileno())
+            if _stat.S_ISREG(modo_saida) or _stat.S_ISREG(modo_entrada.st_mode):
+                interativo = False
+            elif _stat.S_ISCHR(modo_entrada.st_mode) and modo_entrada.st_rdev == os.makedev(1, 3):
+                interativo = False  # stdin é /dev/null
+        except Exception:
+            pass
     if not interativo:
         return
     print()
@@ -15690,11 +15706,13 @@ async def _cmd_local(args: argparse.Namespace) -> int:
         # nunca acontecia). Ctrl+C/EOF sobem p/ o main: 130.
         # Validar antes de perguntar: config/pasta inválida erra
         # sem o usuário responder uma pergunta à toa.
-        def _validar_tags() -> None:
-            _pasta_local(args, _settings(args))
+        def _validar_tags() -> Any:
+            settings_validacao = _settings(args)
+            _pasta_local(args, settings_validacao)
+            return settings_validacao
 
-        await em_fio(_validar_tags)
-        await _escolher_modo_tags(args)
+        settings_tags = await em_fio(_validar_tags)
+        await _escolher_modo_tags(args, settings_tags)
     if args.comando == "tags":
         # Sinal compartilhado com o coordenador do lote: Ctrl+C
         # cancela esta corrotina; o evento para arquivos/etapas
@@ -16233,7 +16251,10 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["DEEZER_DL_ATALHO"] = atalho_env_anterior
     if erro_saida is not None:
         raise erro_saida
-    if interrompido_real and not paths_mod.eh_ios():
+    if interrompido_real and prompt_bloqueado() and not paths_mod.eh_ios():
+        # Só com prompt ainda bloqueado: Ctrl+C no lote espera a
+        # gravação em curso e o fechamento do diário terminarem
+        # (saída forçada corromperia a faixa em escrita).
         # O fio do input() continua preso no stdin e segura o lock
         # dele: o shutdown do interpretador pendurava esperando
         # esse lock (Ctrl+C no prompt nunca saía). Limpeza e
