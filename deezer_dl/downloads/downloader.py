@@ -799,8 +799,14 @@ def nomes_m3u_colecao(
             # Pedido completo nunca resolve p/ prévia vizinha
             # (devin PR #8): .mp3 prévia ordena antes do .flac.
             reutilizavel = None if settings.preview else lambda caminho: not _arquivo_preview(caminho)
-            esperado = _existente(plano.pasta, nome_base, faixa.id, reutilizavel=reutilizavel) or _existente(
-                plano.pasta, f"{nome_base} [{faixa.id}]", faixa.id, reutilizavel=reutilizavel
+            esperado = _existente(
+                plano.pasta, nome_base, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc
+            ) or _existente(
+                plano.pasta,
+                f"{nome_base} [{faixa.id}]",
+                faixa.id,
+                reutilizavel=reutilizavel,
+                faixa_isrc=faixa.isrc,
             )
             if esperado:
                 esperados[posicao] = os.path.basename(esperado)
@@ -850,6 +856,7 @@ def _destino_livre(
     *,
     extensao: str = ".mp3",
     reutilizavel: Callable[[str], bool] | None = None,
+    faixa_isrc: str = "",
 ) -> str:
     """Caminho reservado: existente da mesma faixa, ou nome sem colisão.
 
@@ -868,7 +875,9 @@ def _destino_livre(
     # Extensão pedida primeiro (MP3 íntegro vence FLAC truncado
     # homônimo; FLAC pedido vence MP3), demais como reutilização.
     ordem_ext = (extensao,) + tuple(e for e in _EXTENSOES_CONHECIDAS if e != extensao)
-    existente = _existente(pasta, nome, faixa_id, reutilizavel=reutilizavel, extensoes=ordem_ext)
+    existente = _existente(
+        pasta, nome, faixa_id, reutilizavel=reutilizavel, faixa_isrc=faixa_isrc, extensoes=ordem_ext
+    )
     if existente and _chave_caminho(existente) not in usados:
         return existente
     candidato = os.path.join(pasta, nome + extensao)
@@ -1059,7 +1068,9 @@ def _existente_etiquetado(
     for variante in variantes:
         pasta = os.path.join(variante, subpasta) if subpasta else variante
         for candidato_nome in (nome, f"{nome} [{faixa.id}]"):
-            achado = _existente(pasta, candidato_nome, faixa.id, reutilizavel=reutilizavel)
+            achado = _existente(
+                pasta, candidato_nome, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc
+            )
             if achado and id_da_tag(achado) == faixa.id and _chave_caminho(achado) not in usados:
                 return achado
     return ""
@@ -1242,10 +1253,14 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
         pasta = os.path.join(raiz, subpasta) if subpasta else raiz
         nome = nome_arquivo(settings, faixa)
         for candidato in (nome, f"{nome} [{faixa.id}]"):
-            achado = _existente(pasta, candidato, faixa.id, reutilizavel=reutilizavel)
+            achado = _existente(pasta, candidato, faixa.id, reutilizavel=reutilizavel, faixa_isrc=faixa.isrc)
             if (
                 achado
-                and (not exigir_id or id_da_tag(achado) == faixa.id)
+                and (
+                    not exigir_id
+                    or id_da_tag(achado) == faixa.id
+                    or (faixa.isrc and isrc_da_tag(achado) == faixa.isrc.strip().upper().replace("-", ""))
+                )
                 and _chave_caminho(achado) not in ocupados
             ):
                 return achado
@@ -1295,6 +1310,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
             ocupados,
             extensao=ext,
             reutilizavel=reutilizavel,
+            faixa_isrc=faixa.isrc,
         )
         if esperado_existente(destino, faixa):
             return destino
@@ -1439,6 +1455,7 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                         usados,
                         extensao=ext,
                         reutilizavel=reutilizavel,
+                        faixa_isrc=faixa.isrc,
                     )
         if not destino and plano.tipo_destino == "album":
             # Entrega antiga em pasta com () de ano vazio é a mesma
@@ -1522,9 +1539,10 @@ def localizar_arquivos_existentes(
                     candidato_nome,
                     faixa.id,
                     reutilizavel=lambda caminho: not _arquivo_preview(caminho),
+                    faixa_isrc=faixa.isrc,
                 )
                 if not achado and previa_guardada is None:
-                    previa = _existente(pasta, candidato_nome, faixa.id)
+                    previa = _existente(pasta, candidato_nome, faixa.id, faixa_isrc=faixa.isrc)
                     if previa and (raiz == plano.pasta or id_da_tag(previa) == faixa.id):
                         previa_guardada = (previa, raiz)
                 if not achado:
@@ -1574,6 +1592,7 @@ def _ajustar_extensao(destino: str, extensao: str, pasta: str, settings: Setting
             set(),
             extensao=extensao,
             reutilizavel=lambda c: _arquivo_preview(c) if settings.preview else _reutilizavel(settings, c),
+            faixa_isrc=faixa.isrc,
         )
     return candidato
 
@@ -2646,6 +2665,7 @@ def baixar_faixa(
                 set(),
                 extensao=ext_padrao,
                 reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
+                faixa_isrc=faixa.isrc,
             )
             pasta = os.path.dirname(destino) or pasta
         if os.path.isfile(destino) and id_da_tag(destino) in ("", faixa.id):
@@ -2661,6 +2681,7 @@ def baixar_faixa(
             set(),
             extensao=ext_padrao,
             reutilizavel=lambda c: _reutilizavel_pedido(settings, c, forcar=forcar),
+            faixa_isrc=faixa.isrc,
         )
         if os.path.isfile(destino) and (forcar or _reutilizavel(settings, destino)):
             resultado_existente = _existente(destino)

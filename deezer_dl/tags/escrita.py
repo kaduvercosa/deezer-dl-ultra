@@ -1343,7 +1343,7 @@ def tags_faltantes(
     # TITLE local editado fica, mas o marcador reconcilia com o
     # catálogo (🅴 único se explícita, nenhum se limpa); sem prova
     # (None) o título local não é tocado.
-    if faixa.explicita is not None and presentes.get("TITLE"):
+    if faixa.explicita is not None and presentes.get("TITLE") and "no_track_title_tag" not in omitir:
         esperadas["TITLE"] = [titulo_com_marcador(presentes["TITLE"][0], faixa.explicita)]
     ordenacao_presente = _representacoes_ordenacao(caminho)
     fontes_locais = _fontes_ordenacao(caminho)

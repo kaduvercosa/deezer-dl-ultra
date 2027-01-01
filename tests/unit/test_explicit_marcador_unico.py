@@ -378,3 +378,87 @@ def test_undo_pendente_recupera_renomeio_sem_mapa(tmp_path):
     restaurados, erros = desfazer_mod.desfazer(diario, str(raiz))
     assert not erros and restaurados == [str(caminho)]
     assert caminho.exists() and _tags(str(caminho))["title"] == ["Um"]
+
+
+def test_devin_rating_estrela_nao_e_advisory(tmp_path):
+    assert advisory_de_tags({"rating": ["1"]}) is None
+    assert advisory_de_tags({"rating": ["5"]}) is None
+    caminho = _flac(tmp_path / "a.flac")
+    escrita.gravar_valores(
+        str(caminho),
+        {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "RATING": ["1"]},
+    )
+    alterados, erros, _g = retag_agrupado(str(tmp_path))
+    assert not erros
+    tags = _tags(str(caminho))
+    assert tags["title"] == ["Um"] and tags["rating"] == ["1"]
+
+
+def test_devin_omitir_titulo_nao_recria(tmp_path):
+    caminho = _mp3(tmp_path / "a.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    escrita.completar_tags_faltantes(str(caminho), _faixa(explicita=True), omitir=("no_track_title_tag",))
+    # Toggle remove e o plano não recria na mesma passada nem na próxima.
+    assert "title" not in _tags(str(caminho))
+    assert (
+        escrita.completar_tags_faltantes(str(caminho), _faixa(explicita=True), omitir=("no_track_title_tag",))
+        == []
+    )
+
+
+def test_devin_undo_nao_apaga_sidecar_preexistente(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    (raiz / "01. Um 🅴.lrc").write_text("[00:01] preexistente", encoding="utf-8")
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro
+    assert fechar(renomeados={str(caminho): novo}) == 1
+    _r, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert not erros
+    assert (raiz / "01. Um 🅴.lrc").read_text(encoding="utf-8") == "[00:01] preexistente"
+
+
+def test_devin_recuperacao_exige_identidade(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    diario = str(tmp_path / "undo.jsonl")
+    desfazer_mod.registrar_fechamento(diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)]))
+    caminho.unlink()  # original sumiu; vizinha é outra gravação
+    vizinha = _mp3(raiz / "01. Um 🅴.mp3")
+    escrita.gravar(str(vizinha), _faixa(id="99", isrc="OUTRO0000001", explicita=True))
+    restaurados, _erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert restaurados == [] and vizinha.exists()
+    assert _tags(str(vizinha))["deezer_id"] == ["99"]
+
+
+def test_devin_undo_force_nao_sobrescreve_original(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    diario = str(tmp_path / "undo.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and fechar(renomeados={str(caminho): novo}) == 1
+    caminho.write_bytes(b"outro audio")
+    restaurados, erros = desfazer_mod.desfazer(diario, str(raiz), forcar=True)
+    assert restaurados == [] and erros
+    assert caminho.read_bytes() == b"outro audio"

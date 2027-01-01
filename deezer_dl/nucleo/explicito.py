@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Mapping
 from typing import Any
 
@@ -94,6 +95,10 @@ def advisory_de_tags(tags: Mapping[str, Any]) -> bool | None:
     for chave in ("EXPLICIT", "ITUNESADVISORY", "RATING", "EXPLICIT_LYRICS"):
         for valor in _valores(tags, chave):
             texto = valor.strip().lower()
+            # RATING numérico é avaliação em estrelas de outro
+            # programa, não advisory: só texto Explicit/Clean prova.
+            if chave == "RATING" and texto not in ("explicit", "clean"):
+                continue
             if texto in _POSITIVOS:
                 return True
             if texto in _NEGATIVOS or (chave == "ITUNESADVISORY" and texto == "2"):
@@ -191,7 +196,17 @@ def renomear_so_marcador(caminho: str, explicita: bool | None, *, dry_run: bool 
     return destino, ""
 
 
+_TRAVA_M3U = threading.Lock()
+
+
 def _atualizar_m3u(pasta: str, antigo: str, novo: str) -> None:
+    # Retag paralelo renomeia várias faixas da mesma playlist:
+    # ler-modificar-gravar serializado p/ nenhuma atualização cair.
+    with _TRAVA_M3U:
+        _atualizar_m3u_sem_trava(pasta, antigo, novo)
+
+
+def _atualizar_m3u_sem_trava(pasta: str, antigo: str, novo: str) -> None:
     caminho_m3u = os.path.join(pasta, "playlist.m3u")
     try:
         with open(caminho_m3u, encoding="utf-8") as fh:

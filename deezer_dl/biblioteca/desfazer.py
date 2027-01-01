@@ -368,7 +368,9 @@ def _resumo_estado(caminho: str) -> str:
     return hashlib.sha256(canonico.encode("utf-8")).hexdigest()
 
 
-def _destino_renomeado(absoluto: str, renomeados: dict[str, str] | None) -> str:
+def _destino_renomeado(
+    absoluto: str, renomeados: dict[str, str] | None, estado: dict[str, Any] | None = None
+) -> str:
     """Destino do renomeio só-marcador (mapa ou variante irmã única).
 
     Sem mapa (queda dura antes do fechamento), o pendente só tem o
@@ -388,7 +390,23 @@ def _destino_renomeado(absoluto: str, renomeados: dict[str, str] | None) -> str:
         for variante in variantes_nome(tronco)
         if os.path.isfile(os.path.join(pasta, variante + ext))
     ]
-    return existentes[0] if len(existentes) == 1 else absoluto
+    if len(existentes) != 1:
+        return absoluto
+    # Vizinha só-marcador sem prova é outra gravação: só aceita com
+    # DEEZER_ID ou ISRC do snapshot iguais aos da candidata.
+    tags_antes = (estado or {}).get("tags") or {}
+    id_antes = str((tags_antes.get("deezer_id") or [""])[0]).strip()
+    isrc_antes = str((tags_antes.get("isrc") or [""])[0]).strip().upper().replace("-", "")
+    if not id_antes and not isrc_antes:
+        return absoluto
+    tags_candidata = _tags(existentes[0])
+    id_candidata = str((tags_candidata.get("deezer_id") or [""])[0]).strip()
+    isrc_candidata = str((tags_candidata.get("isrc") or [""])[0]).strip().upper().replace("-", "")
+    if (id_antes and id_candidata == id_antes) or (
+        isrc_antes and isrc_candidata == isrc_antes and not id_candidata
+    ):
+        return existentes[0]
+    return absoluto
 
 
 def gravar_lote(
@@ -410,13 +428,17 @@ def gravar_lote(
         absoluto = os.path.abspath(caminho)
         if apenas is not None and absoluto not in {os.path.abspath(c) for c in apenas}:
             continue
-        destino = _destino_renomeado(absoluto, renomeados)
+        destino = _destino_renomeado(absoluto, renomeados, estado)
         if os.path.isfile(destino) and (destino != absoluto or _mudou(estado, destino)):
             depois_sidecars = _sidecars_bytes(destino)
             tocados = [
                 ext
                 for ext in _SIDECARS
                 if (estado.get("sidecars_bytes") or {}).get(ext) != depois_sidecars.get(ext)
+                # Renomeio: sidecar que já morava no destino (sem
+                # origem) é preexistente, não nasceu no lote -- o
+                # undo não pode apagá-lo.
+                and not (destino != absoluto and not (estado.get("sidecars_bytes") or {}).get(ext))
             ]
             mudados.append(
                 {
@@ -920,7 +942,7 @@ def desfazer(
                 continue
         _original_bruto = str(estado.get("caminho_original") or "")
         original = os.path.abspath(_original_bruto) if _original_bruto else ""
-        if original and original != caminho and os.path.exists(original) and not forcar:
+        if original and original != caminho and os.path.lexists(original):
             erros.append(f"{original}: destino do undo já existe; undo pulado")
             pendentes.append(estado)
             continue
