@@ -334,3 +334,47 @@ def test_force_desconhecido_nao_rebaixa_explicito(tmp_path):
     # Helper do --force de download preserva a prova antiga.
     efetiva = escrita.faixa_sem_rebaixar_explicito(_faixa(explicita=None), {"ITUNESADVISORY": ["1"]})
     assert efetiva.explicita is True
+
+
+def test_undo_restaura_renomeio_tags_sidecar_e_m3u(tmp_path):
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um [E].mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    (raiz / "01. Um [E].lrc").write_text("[00:01] oi", encoding="utf-8")
+    (raiz / "playlist.m3u").write_text("01. Um [E].mp3\n", encoding="utf-8")
+    diario = str(tmp_path / "undo-tags.jsonl")
+    fechar = desfazer_mod.registrar_fechamento(
+        diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)])
+    )
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and novo.endswith("01. Um 🅴.mp3")
+    assert fechar(renomeados={str(caminho): novo}) == 1
+    restaurados, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert not erros and restaurados == [str(caminho)]
+    assert caminho.exists() and not (raiz / "01. Um 🅴.mp3").exists()
+    assert (raiz / "01. Um [E].lrc").exists()
+    assert (raiz / "playlist.m3u").read_text(encoding="utf-8") == "01. Um [E].mp3\n"
+    assert _tags(str(caminho))["title"] == ["Um"]
+
+
+def test_undo_pendente_recupera_renomeio_sem_mapa(tmp_path):
+    # Queda dura entre renomear e fechar: pendente só tem o nome
+    # antigo; a variante irmã única é reconhecida na recuperação.
+    from deezer_dl.biblioteca import desfazer as desfazer_mod
+
+    raiz = tmp_path / "musica"
+    raiz.mkdir()
+    caminho = _mp3(raiz / "01. Um.mp3")
+    escrita.gravar(str(caminho), _faixa(explicita=False))
+    diario = str(tmp_path / "undo-tags.jsonl")
+    desfazer_mod.registrar_fechamento(diario, str(raiz), desfazer_mod.snapshot_arquivos([str(caminho)]))
+    escrita.gravar(str(caminho), _faixa(explicita=True))
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro
+    restaurados, erros = desfazer_mod.desfazer(diario, str(raiz))
+    assert not erros and restaurados == [str(caminho)]
+    assert caminho.exists() and _tags(str(caminho))["title"] == ["Um"]

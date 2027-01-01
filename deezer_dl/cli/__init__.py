@@ -14174,7 +14174,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     progresso_fim.terminar()
         undo_gravados = 0
         if not dry and snapshot_tags:
-            undo_gravados = _fechar_undo_tags(apenas=tocados_tags)
+            undo_gravados = _fechar_undo_tags(
+                apenas=tocados_tags, renomeados=estado_catalogo.get("renomeados") or {}
+            )
         tocados_retag = set(arquivos_tags) | set(arquivos_catalogo) | set(arquivos_mb)
         relatorio = {
             "pasta": pasta,
