@@ -587,6 +587,17 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
   merge automático; 14 workflows com modelo byte a byte.
 
+- 2027-01-01: linha viva única etapa+demora (foto faixa 10/14,
+  duas ``Aguardando: MusicBrainz`` 5s/7s e saltos de tela, sem
+  lançar): escritor da demora reconhece o protocolo inteiro do
+  vigia do núcleo (1ª aparição/atualização/apagar), viva única
+  atualizando no mesmo lugar, entrega etapa<->demora na mesma
+  linha, permanente na linha da viva sem ``\n`` extra (``Capa
+  salva``/``Concluído``; respiro só entre blocos/painel, hook
+  nas superfícies ``emitir*``/retroativas), viva colada abaixo
+  da barra no sequencial. Testes de tela em
+  ``tests/unit/test_linha_viva_unica_demora.py``. Aparelho
+  pendente: Pull e conferir no a-Shell/iPad.
 - Atalho delegado pelo udl (2026-12-31, sem lançar): partida/emissor escrevem as telas no arquivo `ULTRA_DL_FILA_PROGRESSO` do consumidor, que reemite na thread principal (banner é do pai; `--done` do consumidor). Direto inalterado.
 | 2026-12-31 | **Auditoria semanal: novidades deduplicadas (sem publicar):** chamador com bump do SHA do reutilizável do ultra-core, `issues: write` e dry-run `somente-relatorio`; novidades PyPI/OSV/Python/Actions/a-Shell em issue única atualizada só com fingerprint novo, sem auto-update; sem tag/release/PyPI/wiki | `.github/workflows/auditoria-semanal.yml`, `docs/ci-colavel/`, `CHANGELOG.md`, `SKILL.md` |
 - 2027-01-01: explícito 🅴 único igual ao qobuz (sem publicar,

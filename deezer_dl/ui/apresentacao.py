@@ -202,6 +202,31 @@ def quiet_ativo() -> bool:
     return _QUIET
 
 
+# Hook da CLI p/ a viva transitória (etapa/demora) virar a
+# permanente na mesma linha, sem deixá-la órfã virando linha
+# repetida: quem imprime chama antes (``com_respiro`` = bloco
+# com um branco antes; ``bloco`` = fecha bloco e separa o
+# próximo) e repõe a viva depois, se ela continua. O hook diz
+# se o respiro ainda precisa sair -- com viva na tela, não.
+# Sem CLI carregada (testes da UI sozinha), nada acontece.
+_ANTES_PERMANENTE: Any = None
+
+
+def definir_antes_permanente(hook: Any) -> None:
+    global _ANTES_PERMANENTE
+    _ANTES_PERMANENTE = hook
+
+
+def antes_permanente(com_respiro: bool, *, bloco: bool = False) -> Any:
+    """Prepara a tela p/ permanente: ``(repor, respiro)`` ou None."""
+    if _ANTES_PERMANENTE is None:
+        return None
+    try:
+        return _ANTES_PERMANENTE(com_respiro, bloco=bloco)
+    except Exception:
+        return None  # tela nunca derruba o comando
+
+
 def emitir(accent_color: str, *blocos: Any) -> None:
     if _QUIET:
         return
@@ -209,7 +234,13 @@ def emitir(accent_color: str, *blocos: Any) -> None:
         configure(accent_color)
     texto = juntar_blocos(*blocos)
     if texto:
-        print("\n" + texto, flush=True)
+        preparo = antes_permanente(True, bloco=True)
+        repor, respiro = preparo if preparo is not None else (None, True)
+        try:
+            print(("\n" if respiro else "") + texto, flush=True)
+        finally:
+            if repor is not None:
+                repor()
 
 
 def definir_accent_atual(accent_color: str) -> None:
@@ -339,11 +370,23 @@ def emitir_linha(
     # manual com --no-browser): quiet não pode escondê-la.
     if _QUIET and not funcional:
         return
-    print(linha(texto, accent_color, recuo=recuo))
+    preparo = antes_permanente(False)
+    repor = preparo[0] if preparo is not None else None
+    try:
+        print(linha(texto, accent_color, recuo=recuo), flush=True)
+    finally:
+        if repor is not None:
+            repor()
 
 
 def emitir_aviso(texto: Any, accent_color: str | None = None, *, erro: bool = False) -> None:
-    print(aviso(texto, accent_color, erro=erro), file=sys.stderr)
+    preparo = antes_permanente(False)
+    repor = preparo[0] if preparo is not None else None
+    try:
+        print(aviso(texto, accent_color, erro=erro), file=sys.stderr, flush=True)
+    finally:
+        if repor is not None:
+            repor()
 
 
 def prompt(rotulo: str, atual: str = "", accent_color: str | None = None) -> str:

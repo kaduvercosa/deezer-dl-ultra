@@ -290,8 +290,10 @@ def test_linha_viva_so_apos_5s_com_etapa_provedor_tempo_teto_e_limpeza(monkeypat
     erro = capsys.readouterr().err
     assert "Tags: Deezer" in erro
     assert "\r\x1b[K" in erro  # limpeza, não permanente
-    assert "\r\n[" in erro  # a viva começa separada do bloco anterior
-    assert erro.endswith("\n")  # e deixa espaço antes do próximo resultado
+    assert "\r\n[" not in erro  # viva sem branco próprio
+    # Some sem pular linha: o próximo resultado nasce na linha dela.
+    assert cli._SEPARADOR_PENDENTE is False
+    assert cli._TRANSITORIA_SEPARADA is False
     assert cli._TRANSITORIA_LINHAS == 0
 
 

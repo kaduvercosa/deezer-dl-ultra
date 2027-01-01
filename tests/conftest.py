@@ -34,6 +34,8 @@ def _reiniciar_superficie_demora() -> None:
             cli_mod._DONO_STDERR["barra"] = None
             cli_mod._LINHA_ETAPAS_ATUAL = None
             cli_mod._TRANSITORIA_LINHAS = 0
+            cli_mod._SEPARADOR_PENDENTE = False
+            cli_mod._TRANSITORIA_SEPARADA = False
 
 
 @contextlib.contextmanager
