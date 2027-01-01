@@ -537,3 +537,47 @@ def test_google_preserva_prova_lrcred_forte(tmp_path, monkeypatch):
     assert resultado["success"] is True, resultado
     assert resultado["identidade_forte_lrcred"] is True
     assert "[02:28.00]fim" in letra_embutida(caminho)
+
+
+def test_ttml_linha_preserva_anotacao_ns0_e_codificacao(tmp_path):
+    # Devin #96: anotação inline sem tempo fica; prefixo ns0 achata;
+    # cópia word-sync normaliza a declaração p/ os bytes UTF-8.
+    anotado = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<tt xmlns="http://www.w3.org/ns/ttml" '
+        'xmlns:ttm="http://www.w3.org/ns/ttml#metadata">'
+        "<body><div>"
+        '<p xml:id="L1" begin="00:00:01.000" end="00:00:03.000">'
+        '<span ttm:role="x-ruby"><span ttm:role="x-ruby-base">漢</span>'
+        '<span ttm:role="x-ruby-text">かん</span></span>字</p>'
+        "</div></body></tt>"
+    )
+    assert servico._ttml_sem_palavras(anotado) == anotado
+
+    ns0 = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<ns0:tt xmlns:ns0="http://www.w3.org/ns/ttml" '
+        'xmlns:ns1="http://music.apple.com/lyric-ttml-internal" '
+        'ns1:timing="Word"><ns0:body><ns0:div>'
+        '<ns0:p begin="00:00:01.000" end="00:00:03.000">'
+        '<ns0:span begin="00:00:01.000" end="00:00:02.000">Hello</ns0:span> '
+        '<ns0:span begin="00:00:02.000" end="00:00:03.000">world</ns0:span>'
+        "</ns0:p></ns0:div></ns0:body></ns0:tt>"
+    )
+    limpo = servico._ttml_sem_palavras(ns0)
+    assert "Hello world" in limpo and ":span" not in limpo
+    assert 'timing="Line"' in limpo
+
+    caminho = _arquivo(tmp_path)
+    escrita.gravar_valores(
+        caminho, {"LYRICS_TTML": [TTML_WORD.replace('encoding="UTF-8"', 'encoding="UTF-16"')]}
+    )
+    settings = Settings(lyrics_format="ttml", lyrics_location="ambos", lyrics_word_sync=True)
+    resultado = servico.converter_letra_local(settings, caminho)
+    assert resultado["success"] is True, resultado
+    bruto = open(os.path.splitext(caminho)[0] + ".ttml", "rb").read()
+    assert b'encoding="UTF-8"' in bruto and b"UTF-16" not in bruto
+    import xml.etree.ElementTree as ET
+
+    ET.fromstring(bruto)  # bytes legíveis pelo leitor XML
+    assert b"<span" in bruto  # word-sync explícito preservado

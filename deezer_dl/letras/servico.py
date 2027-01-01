@@ -380,20 +380,41 @@ def _candidata_para_entrega(candidata: Any, *, manter_word_sync: bool) -> Any:
     return copia
 
 
+def _ttml_declaracao_utf8(texto: str) -> str:
+    """Declaração XML combinando com os bytes UTF-8 gravados."""
+    import re
+
+    return re.sub(
+        r'(<\?xml[^>]*?\bencoding\s*=\s*["\'])[^"\']+(["\'])',
+        r"\g<1>UTF-8\g<2>",
+        texto,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+
 def _ttml_sem_palavras(texto: str, idioma_traducao: str = "") -> str:
     """TTML word-by-word -> linha por linha, tradução no mesmo `begin`.
 
-    Achata os spans de palavra no XML existente: blocos de tradução
-    (inclusive fora do idioma alvo), metadados e ids das linhas
+    Achata só spans de palavra temporizados no XML existente:
+    blocos de tradução (inclusive fora do idioma alvo), metadados,
+    ids das linhas e anotações inline sem tempo (ruby/estilo/idioma)
     ficam intactos — mudar a granularidade nunca apaga conteúdo.
+    Sem span temporizado, devolve o original (só a declaração de
+    codificação é normalizada p/ UTF-8).
     """
     import re
     import xml.etree.ElementTree as ET
 
     try:
         for prefixo, uri in re.findall(r'xmlns(?::([\w.-]+))?="([^"]+)"', texto):
-            if prefixo != "xml":
-                ET.register_namespace(prefixo or "", uri)
+            # ns0/ns1... são reservados do ElementTree: o serializador
+            # escolhe prefixo válido sozinho p/ esses namespaces.
+            if prefixo != "xml" and not re.fullmatch(r"ns\d+", prefixo or ""):
+                try:
+                    ET.register_namespace(prefixo or "", uri)
+                except ValueError:
+                    pass
         raiz = ET.fromstring(texto)
     except Exception:
         return texto
@@ -405,12 +426,24 @@ def _ttml_sem_palavras(texto: str, idioma_traducao: str = "") -> str:
     spans = [
         elemento
         for elemento in raiz.iter()
-        if local(elemento.tag) == "span" and any(local(pai.tag) == "p" for pai in _ancestrais(elemento, pais))
+        if local(elemento.tag) == "span"
+        and any(local(pai.tag) == "p" for pai in _ancestrais(elemento, pais))
+        and any(local(chave) in ("begin", "end", "dur") for chave in elemento.attrib)
     ]
     if not spans:
-        return texto
-    # De dentro p/ fora: span vira texto/filhos no pai, cauda inclusa.
+        return _ttml_declaracao_utf8(texto)
+    # De dentro p/ fora: span de palavra vira texto/filhos no pai,
+    # cauda inclusa. Span com semântica (estilo/idioma/papel/ruby)
+    # fica no lugar, só perdendo os atributos de tempo.
     for span in reversed(spans):
+        semanticos = [
+            chave for chave in span.attrib if local(chave) not in ("begin", "end", "dur", "id", "key")
+        ]
+        if semanticos:
+            for chave in list(span.attrib):
+                if local(chave) in ("begin", "end", "dur"):
+                    del span.attrib[chave]
+            continue
         pai = pais.get(span)
         if pai is None:
             continue
@@ -4333,7 +4366,11 @@ def converter_letra_local(
             # TTML -> TTML copia o XML da fonte (só achata spans se
             # linha por linha): traduções fora do alvo e metadados
             # não somem ao completar a outra saída.
-            texto_ttml = fonte_ttml if settings.lyrics_word_sync else _ttml_sem_palavras(fonte_ttml, alvo)
+            texto_ttml = (
+                _ttml_declaracao_utf8(fonte_ttml)
+                if settings.lyrics_word_sync
+                else _ttml_sem_palavras(fonte_ttml, alvo)
+            )
         else:
             try:
                 texto_ttml = renderizar_ttml(melhor)
