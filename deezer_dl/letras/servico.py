@@ -393,6 +393,48 @@ def _ttml_declaracao_utf8(texto: str) -> str:
     )
 
 
+def _ler_ttml_arquivo(caminho: str) -> str:
+    """Bytes do .ttml decodificados pela codificação declarada.
+
+    Forçar UTF-8 com substituição trocava acento de ISO-8859-1 por
+    ``�`` e a regravação perdia o caractere. Declaração/BOM mandam;
+    sem eles, UTF-8 estrito e, por último, latin-1 (sem perda).
+    """
+    import codecs
+    import re
+
+    try:
+        with open(caminho, "rb") as fh:
+            bruto = fh.read()
+    except OSError:
+        return ""
+    for bom, codificacao in (
+        (codecs.BOM_UTF32_LE, "utf-32"),
+        (codecs.BOM_UTF32_BE, "utf-32"),
+        (codecs.BOM_UTF8, "utf-8-sig"),
+        (codecs.BOM_UTF16_LE, "utf-16"),
+        (codecs.BOM_UTF16_BE, "utf-16"),
+    ):
+        if bruto.startswith(bom):
+            try:
+                return bruto.decode(codificacao)
+            except UnicodeDecodeError:
+                break
+    declaracao = re.search(
+        rb'<\?xml[^>]*?\bencoding\s*=\s*["\']([A-Za-z0-9._-]+)["\']',
+        bruto[:256],
+        flags=re.IGNORECASE,
+    )
+    candidatas = [declaracao.group(1).decode("ascii")] if declaracao else []
+    candidatas.append("utf-8")
+    for codificacao in candidatas:
+        try:
+            return bruto.decode(codificacao)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return bruto.decode("latin-1")
+
+
 def _ttml_sem_palavras(texto: str, idioma_traducao: str = "") -> str:
     """TTML word-by-word -> linha por linha, tradução no mesmo `begin`.
 
@@ -2656,8 +2698,11 @@ def _remover_sincronia_palavra_entregue(settings: Settings, caminho: str) -> Non
         if settings.lyrics_location in ("arquivo", "ambos"):
             lado = os.path.splitext(caminho)[0] + f".{formato}"
             if os.path.isfile(lado):
-                with open(lado, encoding="utf-8", errors="replace") as fh:
-                    atual = fh.read()
+                if formato == "ttml":
+                    atual = _ler_ttml_arquivo(lado)
+                else:
+                    with open(lado, encoding="utf-8", errors="replace") as fh:
+                        atual = fh.read()
                 limpo = (
                     _sem_sincronia_palavra(atual)
                     if formato == "lrc"
@@ -4138,6 +4183,8 @@ def converter_letra_local(
     def _ler_sidecar(formato: str) -> str:
         destino = os.path.splitext(caminho)[0] + f".{formato}"
         if os.path.isfile(destino):
+            if formato == "ttml":
+                return _ler_ttml_arquivo(destino)
             try:
                 with open(destino, encoding="utf-8", errors="replace") as fh:
                     return fh.read()

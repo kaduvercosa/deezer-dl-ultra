@@ -581,3 +581,25 @@ def test_ttml_linha_preserva_anotacao_ns0_e_codificacao(tmp_path):
 
     ET.fromstring(bruto)  # bytes legíveis pelo leitor XML
     assert b"<span" in bruto  # word-sync explícito preservado
+
+
+def test_ttml_iso8859_sidecar_nao_perde_acento(tmp_path):
+    # Devin #96: bytes ISO-8859-1 reais, declaração idem; completar
+    # linha por linha regrava UTF-8 com coração intacto, sem �.
+    caminho = _arquivo(tmp_path)
+    sidecar = os.path.splitext(caminho)[0] + ".ttml"
+    ttml = (
+        '<?xml version="1.0" encoding="ISO-8859-1"?>'
+        '<tt xmlns="http://www.w3.org/ns/ttml"><body><div>'
+        '<p xml:id="L1" begin="00:00:01.000" end="00:00:03.000">coração</p>'
+        "</div></body></tt>"
+    )
+    with open(sidecar, "wb") as fh:
+        fh.write(ttml.encode("iso-8859-1"))
+    settings = Settings(lyrics_format="ttml", lyrics_location="arquivo", lyrics_word_sync=False)
+    resultado = servico.converter_letra_local(settings, caminho)
+    assert resultado["success"] is True, resultado
+    bruto = open(sidecar, "rb").read()
+    assert "coração".encode() in bruto
+    assert "�".encode() not in bruto
+    assert b'encoding="UTF-8"' in bruto
