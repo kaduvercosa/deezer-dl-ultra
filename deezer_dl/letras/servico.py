@@ -2758,7 +2758,7 @@ def nivel_origem_registrada(
         import re as _re_idioma
 
         achado_par = _re_idioma.search(
-            r"\b([a-z]{2,3}(?:-[a-z]{2})?\+[a-z]{2,3}(?:-[a-z]{2})?)\b", texto.lower()
+            r"\b((?:unknown|und|[a-z]{2,3}(?:-[a-z]{2})?)\+[a-z]{2,3}(?:-[a-z]{2})?)\b", texto.lower()
         )
         idioma_par = idioma_traducao_declarado(achado_par.group(1)) if achado_par else ""
         nivel = nivel_letra(fonte, bilingue, tipo, idioma_par, alvo)
@@ -2805,9 +2805,15 @@ def alvos_upgrade_bilingue(
             # (nativa) e rebuscar viraria loop de upgrade.
             import re as _re_par
 
+            # Só a parte desta combinação formato/local: par de
+            # outra saída (TTML ES+EN) não torna o LRC elegível.
+            marcador = f"{saida['formato']}/{saida['local']}"
+            partes_combo = [parte for parte in origem_efetiva.split(";") if marcador in parte.lower()] or [
+                origem_efetiva
+            ]
             pares = _re_par.findall(
-                r"\b([a-z]{2,3}(?:-[a-z]{2})?\+[a-z]{2,3}(?:-[a-z]{2})?)\b",
-                origem_efetiva.lower(),
+                r"\b((?:unknown|und|[a-z]{2,3}(?:-[a-z]{2})?)\+[a-z]{2,3}(?:-[a-z]{2})?)\b",
+                ";".join(partes_combo).lower(),
             )
             if any(
                 idioma_traducao_declarado(par) not in ("", _base_idioma(idioma_alvo(settings)))

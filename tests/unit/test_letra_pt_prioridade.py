@@ -199,3 +199,30 @@ def test_tags_sinaliza_upgrade_pt_sem_mexer_letra(tmp_path, monkeypatch, capsys)
     assert cli.main(["tags", str(raiz), "--offline"]) == 0
     saida = capsys.readouterr().out
     assert "fora do alvo PT-BR" in saida and "dzdl lyrics" in saida
+
+
+def test_ini_existente_sem_chave_usa_ptbr(tmp_path):
+    pasta = str(tmp_path / "cfg2")
+    os.makedirs(pasta)
+    with open(settings_mod.caminho_config(pasta), "w", encoding="utf-8") as fh:
+        fh.write("[deezer-dl-ultra]\nlyrics = true\n")
+    assert settings_mod.carregar(pasta, persistir=False).lyrics_translation_lang == "pt-BR"
+
+
+def test_unknown_pt_humana_nao_perde_para_automatica():
+    real = importlib.reload(servico)
+    origem = "LrcRed · sincronizada · UNKNOWN+PT · tradução humana · lrc/embutida"
+    nivel = real.nivel_origem_registrada(origem, "lrc", "embutida")
+    assert nivel is not None and nivel[0] == 2  # PT humana externa
+
+
+def test_par_de_outra_saida_nao_torna_lrc_elegivel(tmp_path):
+    real = importlib.reload(servico)
+    settings = Settings(lyrics_providers="deezer,lrcred")
+    origem = (
+        "LrcRed · sincronizada · tradução humana · lrc/embutida; "
+        "LrcRed · sincronizada · ES+EN · tradução humana · ttml/embutida"
+    )
+    caminho = _arquivo(tmp_path, letra=PT_HUMANA, origem=origem)
+    alvos = real.alvos_upgrade_bilingue(settings, caminho)
+    assert ("lrc", "embutida", 5) not in alvos

@@ -92,6 +92,15 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     # Extra com padrão diferente substitui a comum na tabela: sem
     # arquivo, com arquivo vazio, completar e reset dizem o mesmo
     # ``false``.
+    # Padrão pt-BR do deezer: extra vence a comum do núcleo (pt)
+    # na leitura de INI existente sem a chave e no completar;
+    # explícito/vazio no INI continuam preservados.
+    ChaveConfig(
+        "lyrics_translation_lang",
+        "texto",
+        "pt-BR",
+        descricao="idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)",
+    ),
     ChaveConfig(
         "lyrics_auto_translation",
         "bool",
