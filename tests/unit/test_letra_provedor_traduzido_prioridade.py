@@ -1737,6 +1737,40 @@ def test_dl_force_preserva_letra_local_bilingue_sem_origem_conhecida(tmp_path):
     assert letra_embutida(caminho) == DEEZER_BILINGUE
 
 
+def test_dl_force_repetido_nao_atribui_origem_nova_a_letra_manual(tmp_path):
+    from deezer_dl.biblioteca.local import _tags
+    from deezer_dl.downloads.downloader import _restaurar_letra_antiga
+
+    caminho = _arquivo(
+        tmp_path,
+        letra=SYNC_SEM,
+        letra_origem="Deezer · sincronizada · lrc/embutida",
+    )
+    escrita.gravar_valores(
+        caminho,
+        {"LYRICS_SOURCE": ["Deezer"], "LYRICS_BILINGUAL": ["0"], "LYRICS_LANG": ["pt"]},
+    )
+    antiga = {
+        "saidas": [{"formato": "lrc", "local": "embutida", "existe": True, "sincronizada": True}],
+        "origem": "",
+        "lyrics": [DEEZER_BILINGUE],
+        "tags_letra": {},
+    }
+
+    for _ in range(2):
+        restaurou, origem = _restaurar_letra_antiga(
+            Settings(), caminho, antiga, "Deezer · sincronizada · lrc/embutida"
+        )
+        assert restaurou
+        assert "Deezer" not in origem
+        assert "origem não registrada" in origem
+        assert letra_embutida(caminho) == DEEZER_BILINGUE
+        tags = _tags(caminho)
+        assert not tags.get("lyrics_source")
+        assert not tags.get("lyrics_bilingual")
+        assert "Deezer" not in servico.origem_letra_registrada(caminho)
+
+
 def test_bilingue_sem_marca_estruturada_vira_traducao_no_ttml(tmp_path):
     """Pares promovidos vinculam tradução no TTML (devin PR #50)."""
     import os

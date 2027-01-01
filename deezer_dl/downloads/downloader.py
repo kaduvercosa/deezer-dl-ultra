@@ -2423,6 +2423,8 @@ def _restaurar_letra_antiga(
         for campo in ("lyrics_source", "lyrics_bilingual", "lyrics_lang"):
             if tags_letra_antiga.get(campo):
                 valores_restaurar[campo.upper()] = list(tags_letra_antiga[campo])
+            else:
+                remover_tags_letra.append(campo.upper())
     if valores_restaurar or remover_tags_letra:
         tags_escrita.gravar_valores(destino, valores_restaurar, removidas=remover_tags_letra)
     base_nova = os.path.splitext(destino)[0]
@@ -2438,18 +2440,25 @@ def _restaurar_letra_antiga(
         except OSError:
             pass  # sidecar somente leitura não derruba o re-download
     origem_restaurada = _origem_restrita(origem_antiga, restaurar)
-    if origem_restaurada:
-        origem_final = "; ".join(
-            parte
-            for parte in (
-                _origem_restrita(origem_nova, set(novas) - restaurar),
-                origem_restaurada,
-            )
-            if parte
+    origem_final = "; ".join(
+        parte
+        for parte in (
+            _origem_restrita(origem_nova, set(novas) - restaurar),
+            origem_restaurada,
         )
-        tags_escrita.atualizar_slot_comentario(destino, "letra", origem_final)
-    else:
-        origem_final = origem_nova or "anterior · sem sincronização"
+        if parte
+    )
+    if not origem_final:
+        sincronizada_antiga = any(
+            saida.get("sincronizada") and (saida["formato"], saida["local"]) in restaurar for saida in antigas
+        )
+        origem_final = (
+            "anterior · sincronizada · origem não registrada"
+            if sincronizada_antiga
+            else "anterior · sem sincronização"
+        )
+    # Não atribui à letra antiga a fonte nova que foi desfeita.
+    tags_escrita.atualizar_slot_comentario(destino, "letra", origem_final)
     return True, origem_final
 
 
