@@ -5045,14 +5045,23 @@ def converter_letra_local(
                         # word-sync da fonte entra sob o cabeçalho
                         # atual quando ela traz marcas novas
                         # (devin PR #100).
-                        marcas_atual = "<" in atual
-                        marcas_novas = "<" in conteudo
-                        if settings.lyrics_word_sync and marcas_novas and not marcas_atual:
-                            _linhas_novas, cab_novo = _linhas_lrc_local(conteudo)
-                            corpo = conteudo
-                            for linha_cab in cab_novo:
-                                corpo = corpo.replace(linha_cab + "\n", "", 1)
-                            conteudo_final = "\n".join([*_cab, corpo]) if _cab else corpo
+                        if settings.lyrics_word_sync:
+                            # Mescla por verso: marca nova entra
+                            # só onde falta; marca existente e
+                            # cabeçalho/offset atuais ficam.
+                            mescladas = []
+                            for (ms_atual, texto_atual), (_ms_novo, texto_novo) in zip(
+                                linhas_atuais, linhas_novas, strict=False
+                            ):
+                                escolhido = texto_atual
+                                if "<" not in texto_atual and "<" in texto_novo:
+                                    escolhido = texto_novo
+                                if ms_atual is None:
+                                    mescladas.append(escolhido)
+                                else:
+                                    minutos, resto = divmod(max(0, ms_atual), 60000)
+                                    mescladas.append(f"[{minutos:02d}:{resto / 1000:06.3f}]{escolhido}")
+                            conteudo_final = "\n".join([*_cab, *mescladas])
                         else:
                             conteudo_final = atual
                     else:
@@ -5129,10 +5138,16 @@ def converter_letra_local(
             campo_novo = melhor.campo_traducao
             if not campo_novo and (idioma_campo or alvo):
                 campo_novo = f"LYRICS-{(idioma_campo or alvo).split('-')[0].upper()}"
-            texto_traducao = _render_pares_lrc(melhor, "traducao", texto_fonte_lrc or embutida)
+            # Referência é a principal final: offset dela vale
+            # também p/ o campo, tempos efetivos alinhados.
+            principal_final = (valores.get("LYRICS") or [embutida])[0]
+            texto_traducao = _render_pares_lrc(melhor, "traducao", principal_final)
             if campo_novo and texto_traducao:
                 existentes_campo = _campos_traducao(tags).get(campo_novo, [])
-                if not any(_campo_exato(v, melhor, settings.lyrics_word_sync) for v in existentes_campo):
+                if not any(
+                    _campo_exato(v, melhor, settings.lyrics_word_sync, principal_final)
+                    for v in existentes_campo
+                ):
                     valores[campo_novo] = [*existentes_campo, texto_traducao]
         if valores:
             from deezer_dl.tags.escrita import gravar_valores
