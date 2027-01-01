@@ -2,6 +2,14 @@
 
 ## Em desenvolvimento
 
+- Letra: idioma alvo padrão `pt-BR` quando ausente no config
+  (nativa pede `Accept-Language: pt-BR`); explícito e vazio
+  preservados. Hierarquia nova: PT humana > PT automática
+  opt-in > EN humana > monolíngue -- EN de detecção fraca é
+  reserva e não bloqueia LrcRed PT, existente `es+en` sobe p/
+  PT sem `--force`, `--force` nunca rebaixa, e o `tags` sinaliza
+  tradução fora do alvo (bloco/resumo/JSON) sem mexer na letra.
+
 - `tags` sem flag de modo: pergunta só em terminal interativo
   (a-Shell incluso), depois de validar config/pasta, nunca em
   JSON/quiet/Atalho/report/progress-json; `--force`,

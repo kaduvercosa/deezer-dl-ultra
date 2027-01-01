@@ -2361,7 +2361,7 @@ def _restaurar_letra_antiga(
     recomposta saída a saída. Devolve (restaurou, origem final).
     """
     from deezer_dl.downloads.existente import auditar_letra
-    from deezer_dl.letras.servico import nivel_origem_registrada
+    from deezer_dl.letras.servico import idioma_alvo, nivel_origem_registrada
 
     auditoria_nova = auditar_letra(_settings_preservacao_letra(settings), destino)
     novas = {(s["formato"], s["local"]): s for s in auditoria_nova.saidas}
@@ -2389,12 +2389,12 @@ def _restaurar_letra_antiga(
         if not nova["existe"] or (saida_antiga.get("sincronizada") and not nova["sincronizada"]):
             restaurar.add(combo)
             continue
-        nivel_antigo = nivel_origem_registrada(origem_antiga, combo[0], combo[1])
+        nivel_antigo = nivel_origem_registrada(origem_antiga, combo[0], combo[1], alvo=idioma_alvo(settings))
         if saida_antiga.get("sincronizada") and nivel_antigo is None:
             restaurar.add(combo)
             continue
         if nivel_antigo is not None:
-            nivel_novo = nivel_origem_registrada(origem_nova, combo[0], combo[1])
+            nivel_novo = nivel_origem_registrada(origem_nova, combo[0], combo[1], alvo=idioma_alvo(settings))
             if nivel_novo is None or nivel_antigo[0] < nivel_novo[0]:
                 restaurar.add(combo)
     if not restaurar:

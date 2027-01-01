@@ -113,7 +113,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `lyrics_format` — formato da letra: lrc, ttml ou ambos
 - `lyrics_location` — local da letra: embutida, arquivo ou ambos
 - `lyrics_providers` — provedores de letra permitidos, separados por vírgula (vazio = cascata completa)
-- `lyrics_translation_lang` — idioma alvo da tradução da letra (ex.: pt)
+- `lyrics_translation_lang` — idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)
 - `lyrics_ttml` — legada: migra para lyrics_format/lyrics_location=ambos
 - `lyrics_word_sync` — sincronia por palavra/letra (padrão false: LRC linha por linha, Neutron)
 - `max_workers` — arquivos/faixas em paralelo (teto por modo; adaptativo pode ajustar)

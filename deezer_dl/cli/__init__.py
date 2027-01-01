@@ -13909,6 +13909,36 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             finally:
                 if mostrar_viva_tags:
                     linha_viva_tags.limpar(posicao)
+            # tags não mexe na letra, mas sinaliza bilíngue fora
+            # do idioma alvo (ex.: es+en com alvo pt-BR): upgrade
+            # p/ PT é do `lyrics`, sem loop nem gravação aqui.
+            letra_upgrade = ""
+            try:
+                from deezer_dl.letras.servico import (
+                    alvos_upgrade_bilingue as _alvos_upgrade,
+                )
+                from deezer_dl.letras.servico import idioma_alvo as _idioma_alvo
+                from deezer_dl.letras.servico import (
+                    origem_letra_registrada as _origem_letra,
+                )
+
+                if any(nivel == 5 for _f, _l, nivel in _alvos_upgrade(settings, caminho)):
+                    origem_sinal = _origem_letra(caminho)
+                    par = next(
+                        (
+                            parte.strip()
+                            for parte in origem_sinal.split("·")
+                            if "+" in parte and len(parte.strip()) <= 9
+                        ),
+                        "",
+                    )
+                    alvo_sinal = _idioma_alvo(settings).upper()
+                    letra_upgrade = (
+                        f"tradução {par.upper() + ' ' if par else ''}fora do alvo "
+                        f"{alvo_sinal}; rode dzdl lyrics p/ buscar {alvo_sinal}"
+                    )
+            except Exception:
+                letra_upgrade = ""
             return {
                 "posicao": posicao,
                 "caminho": caminho,
@@ -13921,6 +13951,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 "capas": capas_catalogo + capas_local,
                 "rg_alterados": rg_alterados,
                 "rg_detalhes": rg_detalhes,
+                "letra_upgrade": letra_upgrade,
             }
 
         def _processar_arquivo_tags_seguro(
@@ -13942,6 +13973,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         capas_gravadas = 0
         alterados_rg = 0
         detalhes_rg: list[str] = []
+        letras_upgrade: list[str] = []
         if capas_bloqueadas and conjunto_capas:
             erros_tags.append(
                 "capa não embutida: embed_art=false na configuração (use --force-covers p/ forçar)"
@@ -13976,6 +14008,8 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             for detalhe_rg in resultado["rg_detalhes"]:
                 if detalhe_rg not in detalhes_rg:
                     detalhes_rg.append(detalhe_rg)
+            if resultado.get("letra_upgrade"):
+                letras_upgrade.append(_curto(caminho, pasta))
             if not humano_tags:
                 return
             diffs_bloco: list[str] = []
@@ -14013,6 +14047,10 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             else:
                 status_bloco = "atencao"
             detalhes_bloco: list[Any] = [("Erro", erro_bloco) for erro_bloco in erros_bloco]
+            if resultado.get("letra_upgrade"):
+                detalhes_bloco.append(("Letra", str(resultado["letra_upgrade"])))
+                if status_bloco == "inalterado":
+                    status_bloco = "atencao"
             if not diffs_bloco and not erros_bloco:
                 resultado_texto = (
                     "sem alteração"
@@ -14154,6 +14192,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             "erros_varredura": erros_varredura_tags,
             "replaygain_alterados": alterados_rg,
             "replaygain_detalhes": detalhes_rg,
+            "letra_upgrade_alvo": letras_upgrade,
         }
         if getattr(args, "report", ""):
             texto_relatorio = json.dumps(relatorio, ensure_ascii=False, indent=2)
@@ -14234,6 +14273,14 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 linhas_resumo.append(("Campos", top_campos, "mais alterados"))
             if avisos_tags:
                 linhas_resumo.append(("Avisos", "; ".join(avisos_tags), "pendência p/ retomada"))
+            if letras_upgrade:
+                linhas_resumo.append(
+                    (
+                        "Letra p/ upgrade",
+                        len(letras_upgrade),
+                        "tradução fora do idioma alvo; rode dzdl lyrics",
+                    )
+                )
             linhas_resumo.append(("Erros", len(erros_tags), "falhas ao consultar o Deezer ou gravar tags"))
             comando_tags = _comando_sem_dry_run() if dry and alterados else ""
             rotulo_tags = "Para aplicar de verdade"
@@ -14662,10 +14709,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 ("Pasta", _curto(pasta)),
                 (
                     "Idioma alvo",
-                    (
-                        str(settings.lyrics_translation_lang or "").strip()
-                        or ("pt" if settings.lyrics_auto_translation else "nenhum")
-                    ).upper(),
+                    (str(settings.lyrics_translation_lang or "").strip() or "nenhum").upper(),
                 ),
                 ("Gravação", _destino_letra),
             ]
@@ -14677,7 +14721,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Prioridade",
-                        "Deezer traduzido > provedor traduzido > Deezer sincronizada > outros > Google",
+                        "humana no alvo > automática no alvo (opt-in) > humana fora do alvo > monolíngue",
                     )
                 )
             _pares_letra.append(
@@ -14692,7 +14736,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 _pares_letra.append(
                     (
                         "Tradução automática",
-                        "ligada: Google, só sem tradução humana (linhas enviadas ao Google; "
+                        "ligada: Google p/ o alvo sem humana no alvo, vence humana fora do alvo (linhas ao Google; "
                         "desligue com --sem-traducao-automatica)",
                     )
                 )

@@ -205,16 +205,13 @@ def _etapa_motor(
 def idioma_alvo(settings: Settings) -> str:
     """Idioma alvo efetivo da tradução.
 
-    Vazio com tradução automática ligada (config antiga preservada)
-    vale ``pt`` -- padrão deste programa: sem isso o núcleo nem
-    chamava o Google (destino vazio) e a nativa sem tradução
-    entregava em silêncio. Automática desligada + vazio segue
-    vazio (config manda; o painel do ``lyrics`` avisa o motivo).
+    Ausente no config.ini, o padrão é ``pt-BR`` (Settings);
+    explícito é preservado como está e vazio explícito continua
+    vazio (tradução não pedida, mesmo com automática ligada --
+    o painel do ``lyrics`` avisa o motivo, sem reescrever a
+    escolha do usuário p/ pt).
     """
-    idioma = str(settings.lyrics_translation_lang or "").strip()
-    if not idioma and settings.lyrics_auto_translation:
-        return "pt"
-    return idioma
+    return str(settings.lyrics_translation_lang or "").strip()
 
 
 def opcoes(settings: Settings) -> OpcoesLetra:
@@ -883,6 +880,105 @@ def _promover_bilingue_intercalado(candidata: Any, idioma_alvo_texto: str) -> bo
     return True
 
 
+def _base_idioma(idioma: Any) -> str:
+    return str(idioma or "").strip().lower().replace("_", "-").split("-")[0]
+
+
+def idioma_traducao_declarado(idioma: Any) -> str:
+    """Idioma da tradução num par ``es+en``/``en+pt`` (``""`` sem par)."""
+    partes = [parte for parte in str(idioma or "").strip().lower().split("+") if parte.strip()]
+    return _base_idioma(partes[1]) if len(partes) > 1 else ""
+
+
+def _idioma_traducao_candidata(candidate: Any) -> str:
+    """Idioma provado da tradução da candidata (``""`` = não provado).
+
+    Estruturada manda; depois o par declarado (``es+en``); depois
+    detecção forte nas segundas linhas intercaladas. Detecção
+    fraca devolve ``""``: candidata assim é reserva, nunca
+    entrega que bloqueia a busca da tradução no alvo (LrcRed PT).
+    """
+    estruturada = getattr(candidate, "estruturada", None)
+    idioma = _base_idioma(getattr(estruturada, "idioma_traducao", ""))
+    if idioma:
+        return idioma
+    idioma = idioma_traducao_declarado(getattr(candidate, "language", ""))
+    if idioma:
+        return idioma
+    import re
+
+    por_tempo: dict[str, list[str]] = {}
+    for bruta in str(getattr(candidate, "text", "") or "").splitlines():
+        achado = re.match(r"^(\[\d+:\d{2}(?:\.\d{1,3})?\])(.*)$", bruta.strip())
+        if achado and achado.group(2).strip():
+            por_tempo.setdefault(achado.group(1), []).append(achado.group(2).strip())
+    segundas = [linhas[1] for linhas in por_tempo.values() if len(linhas) == 2]
+    if len(segundas) < 3:
+        return ""
+    try:
+        from ultra_core.letras.mxm_traducao import MIN_EVIDENCIA_IDIOMA, detect_language
+
+        detectado, evidencia = detect_language(segundas)
+    except Exception:
+        return ""
+    return str(detectado) if detectado and evidencia >= MIN_EVIDENCIA_IDIOMA else ""
+
+
+def _candidata_original_sem_traducao(candidate: Any) -> Any:
+    """Original monolíngue de bilíngue intercalada (p/ traduzir ao alvo).
+
+    Estruturada manda (versos sem a tradução); sem ela, primeira
+    linha de cada timestamp repetido. Sem pares provados devolve
+    ``None``: nunca chuta qual linha é original.
+    """
+    import dataclasses
+    import re
+
+    estruturada = getattr(candidate, "estruturada", None)
+    linhas_est = list(getattr(estruturada, "linhas", ()) or ())
+    if linhas_est and any(getattr(linha, "traducao", None) for linha in linhas_est):
+        texto = "\n".join(
+            f"[{int(linha.inicio_ms) // 60000:02d}:{(int(linha.inicio_ms) % 60000) / 1000:05.2f}]"
+            f"{linha.texto}"
+            for linha in linhas_est
+            if linha.texto
+        )
+        if texto:
+            return dataclasses.replace(
+                candidate,
+                text=texto,
+                bilingual=False,
+                translation_kind="",
+                language=_base_idioma(getattr(estruturada, "idioma_original", ""))
+                or idioma_traducao_declarado(getattr(candidate, "language", ""))
+                or "unknown",
+                estruturada=None,
+            )
+    por_tempo: dict[str, list[str]] = {}
+    ordem: list[str] = []
+    for bruta in str(getattr(candidate, "text", "") or "").splitlines():
+        achado = re.match(r"^(\[\d+:\d{2}(?:\.\d{1,3})?\])(.*)$", bruta.strip())
+        if not achado or not achado.group(2).strip():
+            continue
+        if achado.group(1) not in por_tempo:
+            por_tempo[achado.group(1)] = []
+            ordem.append(achado.group(1))
+        por_tempo[achado.group(1)].append(achado.group(2).strip())
+    pares = [tempo for tempo in ordem if len(por_tempo[tempo]) == 2]
+    if len(pares) < 3 or len(pares) * 5 < len(ordem) * 3:
+        return None
+    texto = "\n".join(f"{tempo}{por_tempo[tempo][0]}" for tempo in ordem)
+    idioma_original = str(getattr(candidate, "language", "") or "").split("+")[0]
+    return dataclasses.replace(
+        candidate,
+        text=texto,
+        bilingual=False,
+        translation_kind="",
+        language=_base_idioma(idioma_original) or "unknown",
+        estruturada=None,
+    )
+
+
 class MotorLetras(LyricsEngine):
     """Motor do núcleo com Deezer primeiro + pré-busca capturada.
 
@@ -984,34 +1080,44 @@ class MotorLetras(LyricsEngine):
     def _acao_da_candidata(
         self, candidate: Any, provider_name: str, quer_traducao: bool, tem_reserva: bool
     ) -> str:
-        """Prioridade de entrega: Deezer traduzido primeiro.
+        """Prioridade de entrega pelo idioma alvo (padrão pt).
 
-        A nativa Deezer sincronizada com tradução humana entrega
-        na hora, sem consultar provedor externo. Sem ela, provedor
-        externo sincronizado com tradução humana entrega e vence a
-        reserva Deezer sincronizada sem tradução, que por sua vez
-        vence os outros sincronizados sem tradução (não é trocada
-        por eles enquanto LrcRed/BetterLyrics/BiniLyrics/
-        Musixmatch/Unison tentam a humana). Google só por último,
-        traduzindo a vencedora sem tradução humana. Sem tradução
-        pedida nem automática ligada, a config do usuário manda e
-        a nativa entrega como antes.
+        Humana no alvo entrega na hora (Deezer primeiro, sem
+        consultar externo; externo PT vence a reserva). Humana
+        fora do alvo (EN) ou de idioma não provado (detecção
+        fraca) é reserva: segue procurando PT (LrcRed incluso) e
+        só entrega se nada melhor vier -- automática PT opt-in
+        ainda vence essa reserva na entrega. Automática no alvo
+        também é reserva (humana PT seguinte vence). Monolíngue
+        de quem traduz é reserva p/ a humana; com reserva, outra
+        monolíngue não derruba. Sem idioma alvo, a config manda
+        e a humana entrega como antes.
         """
         if not candidate or not getattr(candidate, "text", ""):
             return "seguir"
         bilingue = bool(getattr(candidate, "bilingual", False))
         tipo = str(getattr(candidate, "translation_kind", "") or "").strip().lower()
-        humana = bilingue and tipo != "automatica"
         quer = bool(
             quer_traducao or getattr(getattr(self, "settings", None), "lyrics_auto_translation", False)
         )
-        if humana:
-            # Deezer humano é a 1ª fonte e entrega na hora;
-            # externo humano só chega aqui sem Deezer humano e
-            # vence a reserva sincronizada sem tradução.
+        alvo = _base_idioma(getattr(getattr(self, "settings", None), "lyrics_translation_lang", ""))
+        if bilingue and alvo:
+            idioma = _idioma_traducao_candidata(candidate)
+            if not idioma and provider_name == "_provider_deezer" and tipo != "automatica":
+                # Nativa pedida no idioma alvo (Accept-Language) e
+                # tradução provada fora do alvo já foi removida:
+                # bilíngue que sobrou é a do alvo, mesmo sem
+                # detecção forte no texto curto.
+                idioma = alvo
+            if tipo == "automatica":
+                return "reserva" if idioma in ("", alvo) else "seguir"
+            if idioma == alvo:
+                return "entregar"
+            return "reserva"  # EN/fraca: não bloqueia a busca PT
+        if bilingue:
             return "entregar"
         if tem_reserva:
-            return "seguir"  # sem tradução/automática não derruba a reserva
+            return "seguir"  # sem tradução não derruba a reserva
         if quer and provider_name in self.TRANSLATION_SEEKERS:
             return "reserva"
         return "entregar"
@@ -1019,15 +1125,28 @@ class MotorLetras(LyricsEngine):
     def _com_traducao_automatica(
         self, candidate: Any, network_budget: Any = None, on_provider: Any = None
     ) -> Any:
-        """Google por último: só vencedora sincronizada sem humana.
+        """Google por último, mas PT automática vence EN humana.
 
-        Bilíngue de provedor (tradução humana) nunca chama o Google;
-        sem sincronia sob ``only_synced_lyrics`` também não (nem
-        grava). A cascata já buscou a humana sincronizada antes de
-        entregar a vencedora a este ponto.
+        Bilíngue já no alvo nunca chama o Google; bilíngue fora do
+        alvo (reserva EN) com automática opt-in ligada é despida
+        p/ o original e traduzida p/ o alvo -- se o Google falhar,
+        a reserva EN volta intacta (nunca rebaixa p/ monolíngue).
+        Sem sincronia sob ``only_synced_lyrics`` também não (nem
+        grava). A cascata já buscou a humana no alvo antes.
         """
         if getattr(candidate, "bilingual", False):
-            return candidate
+            alvo = _base_idioma(getattr(getattr(self, "settings", None), "lyrics_translation_lang", ""))
+            if (
+                not alvo
+                or not getattr(getattr(self, "settings", None), "lyrics_auto_translation", False)
+                or _idioma_traducao_candidata(candidate) == alvo
+            ):
+                return candidate
+            original = _candidata_original_sem_traducao(candidate)
+            if original is None:
+                return candidate
+            traduzida = self._com_traducao_automatica(original, network_budget, on_provider=on_provider)
+            return traduzida if getattr(traduzida, "bilingual", False) else candidate
         if getattr(self.settings, "only_synced_lyrics", False) and not getattr(
             candidate, "synchronized", False
         ):
@@ -1928,6 +2047,7 @@ def _buscar_e_gravar_uma_vez(
                                 origem,
                                 saida_existente["formato"],
                                 saida_existente["local"],
+                                idioma_alvo(settings),
                             )
                         )
                         is not None
@@ -1947,10 +2067,22 @@ def _buscar_e_gravar_uma_vez(
                     if presente and niveis_existentes
                     else None
                 )
+                idioma_novo = idioma_traducao_declarado(resultado.get("language"))
+                if (
+                    not idioma_novo
+                    and resultado.get("bilingual")
+                    and "deezer" in str(resultado.get("source") or "").lower()
+                ):
+                    # Nativa bilíngue é a do alvo (pedida nele e
+                    # fora do alvo removida), mesmo sem par no
+                    # idioma declarado do resultado.
+                    idioma_novo = idioma_alvo(settings)
                 novo = nivel_letra(
                     resultado.get("source"),
                     resultado.get("bilingual"),
                     resultado.get("translation_kind") or "",
+                    idioma_novo,
+                    idioma_alvo(settings),
                 )
                 if novo is None:
                     return {
@@ -2526,19 +2658,26 @@ def _combos_expandidos(formato: str, local: str) -> set[tuple[str, str]]:
     return {(fmt, loc) for fmt in formatos for loc in locais if fmt and loc}
 
 
-def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int | None:
+def nivel_letra(
+    fonte: Any,
+    bilingue: Any,
+    tipo_traducao: Any = "",
+    idioma_traducao: Any = "",
+    alvo: Any = "pt",
+) -> int | None:
     """Nível de prioridade da letra sincronizada (menor vence).
 
-    Entrega: Deezer com tradução humana > provedor externo com
-    tradução humana > Deezer sincronizada sem tradução > outros
-    sincronizados sem tradução > Google por último (só traduz a
-    vencedora sem humana). Como nível de não-rebaixamento, a
-    bilíngue automática já gravada (sincronizada + Google) fica
-    entre a humana e a sem tradução da mesma fonte: 1 = Deezer
-    humana; 2 = externa humana; 3 = Deezer automática; 4 =
-    externa automática; 5 = Deezer sem tradução; 6 = outra sem
-    tradução. Serve p/ nunca rebaixar a existente quando a
-    cascata não acha válida melhor ou igual (``--force``). Fonte
+    Hierarquia pelo idioma alvo (padrão pt): tradução humana no
+    alvo > tradução automática no alvo (opt-in) > tradução
+    humana fora do alvo (ex.: EN) > monolíngue. 1 = Deezer humana
+    no alvo; 2 = externa humana no alvo; 3 = Deezer automática no
+    alvo; 4 = externa automática no alvo; 5 = humana fora do alvo
+    ou de idioma não provado (detecção fraca não bloqueia upgrade
+    p/ o alvo); 6 = Deezer sem tradução; 7 = outra sem tradução.
+    Automática sem idioma declarado é a do alvo (Google traduz p/
+    ele). Serve p/ nunca rebaixar a existente quando a cascata
+    não acha válida melhor ou igual (``--force``) e p/ o upgrade
+    sem force (existente ``es+en`` sobe p/ PT). Fonte
     ausente/desconhecida retorna ``None``: não é nível inferior.
     """
     tipo = str(tipo_traducao or "").strip().lower()
@@ -2566,14 +2705,22 @@ def nivel_letra(fonte: Any, bilingue: Any, tipo_traducao: Any = "") -> int | Non
     if not any(provedor in nome for provedor in conhecidas):
         return None
     deezer = "deezer" in nome
-    if bilingue and tipo not in ("automatica", "automática", "automatic"):
-        return 1 if deezer else 2
-    if bilingue:
+    if not bilingue:
+        return 6 if deezer else 7
+    idioma = _base_idioma(idioma_traducao)
+    alvo_base = _base_idioma(alvo) or "pt"
+    if tipo in ("automatica", "automática", "automatic"):
+        if idioma and idioma != alvo_base:
+            return 5
         return 3 if deezer else 4
-    return 5 if deezer else 6
+    if idioma == alvo_base:
+        return 1 if deezer else 2
+    return 5
 
 
-def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int, str, bool] | None:
+def nivel_origem_registrada(
+    origem: str, formato: str, local: str, alvo: Any = "pt"
+) -> tuple[int, str, bool] | None:
     """(nível, fonte, bilíngue) da origem sincronizada gravada.
 
     Só parte da origem que cobre a combinação formato×local
@@ -2608,7 +2755,13 @@ def nivel_origem_registrada(origem: str, formato: str, local: str) -> tuple[int,
                 if marca in texto_baixo:
                     tipo = texto_baixo.partition(marca)[2].split(" ", 1)[0].strip("·,()")
                     break
-        nivel = nivel_letra(fonte, bilingue, tipo)
+        import re as _re_idioma
+
+        achado_par = _re_idioma.search(
+            r"\b((?:unknown|und|[a-z]{2,3}(?:-[a-z]{2})?)\+[a-z]{2,3}(?:-[a-z]{2})?)\b", texto.lower()
+        )
+        idioma_par = idioma_traducao_declarado(achado_par.group(1)) if achado_par else ""
+        nivel = nivel_letra(fonte, bilingue, tipo, idioma_par, alvo)
         if nivel is None:
             continue
         if melhor is None or nivel < melhor[0]:
@@ -2625,11 +2778,13 @@ def alvos_upgrade_bilingue(
     """Saídas sincronizadas monolíngues que buscam bilíngue melhor.
 
     ``(formato, local, nível existente)`` só p/ saída presente e
-    sincronizada com origem de provedor registrada sem tradução
-    (nível 5/6) e idioma alvo configurado. Manual sem origem nunca
-    é alvo sem ``--force``; bilíngue automática/humana já entregue
-    também não (sem loop de rebusca). Aceitação é estrita em
-    ``completar_letra``: só candidata bilíngue de nível menor.
+    sincronizada com origem de provedor registrada abaixo do alvo:
+    monolíngue (nível 6/7) ou bilíngue fora do alvo/não provada
+    (ex.: ``es+en``, nível 5) com idioma alvo configurado. Manual
+    sem origem nunca é alvo sem ``--force``; bilíngue já no alvo
+    (humana ou automática) também não (sem loop de rebusca).
+    Aceitação é estrita em ``completar_letra``: só candidata
+    bilíngue de nível menor (PT humana/automática sobre EN).
     """
     if not settings.lyrics or not idioma_alvo(settings):
         return []
@@ -2639,9 +2794,36 @@ def alvos_upgrade_bilingue(
     for saida in saidas_efetivas:
         if not (saida.get("existe") and saida.get("sincronizada")):
             continue
-        nivel = nivel_origem_registrada(origem_efetiva, saida["formato"], saida["local"])
-        if nivel is not None and nivel[0] >= 5:
+        nivel = nivel_origem_registrada(
+            origem_efetiva, saida["formato"], saida["local"], idioma_alvo(settings)
+        )
+        if nivel is not None and nivel[0] >= 6:
             alvos.append((saida["formato"], saida["local"], nivel[0]))
+        elif nivel is not None and nivel[0] == 5:
+            # Bilíngue fora do alvo só é alvo com par provado na
+            # origem (es+en): humana sem par pode ser a do alvo
+            # (nativa) e rebuscar viraria loop de upgrade.
+            import re as _re_par
+
+            # Só a parte que cobre esta combinação (ambos expande
+            # igual à classificação): par de outra saída (TTML
+            # ES+EN) não torna o LRC elegível.
+            combo_saida = (saida["formato"], saida["local"])
+            todas_partes = origem_efetiva.split(";")
+            partes_combo = [
+                parte for parte in todas_partes if combo_saida in _combos_expandidos(*_combo_da_origem(parte))
+            ]
+            if not partes_combo and len(todas_partes) == 1:
+                partes_combo = todas_partes  # origem legada sem marcador
+            pares = _re_par.findall(
+                r"\b((?:unknown|und|[a-z]{2,3}(?:-[a-z]{2})?)\+[a-z]{2,3}(?:-[a-z]{2})?)\b",
+                ";".join(partes_combo).lower(),
+            )
+            if any(
+                idioma_traducao_declarado(par) not in ("", _base_idioma(idioma_alvo(settings)))
+                for par in pares
+            ):
+                alvos.append((saida["formato"], saida["local"], nivel[0]))
     return alvos
 
 
@@ -2933,7 +3115,9 @@ def origem_letra_registrada(caminho: str) -> str:
                 # tradução e LRC sem intercalação não herdam o
                 # bilinguismo do irmão.
                 traducao = ""
-            return f"{fonte or 'provedor'} · sincronizada{traducao} · {formato}/embutida"
+            idioma_tag = next(iter(tags.get("lyrics_lang") or []), "").strip().upper()
+            par_idioma = f" · {idioma_tag}" if traducao and "+" in idioma_tag else ""
+            return f"{fonte or 'provedor'} · sincronizada{par_idioma}{traducao} · {formato}/embutida"
 
         if origem:
             partes = []
@@ -4400,7 +4584,14 @@ def completar_letra(
                 # original, saída presente sincronizada): pior não
                 # grava, igual/melhor sobrescreve com --force.
                 nivel_nativo = (
-                    nivel_letra("Deezer", bilingue_nativa, "humana" if bilingue_nativa else "") or 99
+                    nivel_letra(
+                        "Deezer",
+                        bilingue_nativa,
+                        "humana" if bilingue_nativa else "",
+                        idioma_alvo(settings) if bilingue_nativa else "",
+                        idioma_alvo(settings),
+                    )
+                    or 99
                 )
                 saidas_originais = {(saida["formato"], saida["local"]): saida for saida in saidas_antes}
                 elegiveis: list[tuple[str, str, bool, int | None]] = []
@@ -4413,7 +4604,9 @@ def completar_letra(
                         continue
                     saida_original = saidas_originais.get((formato_alvo, local_alvo), {})
                     existente_combo = (
-                        nivel_origem_registrada(origem_registrada, formato_alvo, local_alvo)
+                        nivel_origem_registrada(
+                            origem_registrada, formato_alvo, local_alvo, idioma_alvo(settings)
+                        )
                         if saida_original.get("existe") and saida_original.get("sincronizada")
                         else None
                     )
@@ -4519,7 +4712,10 @@ def completar_letra(
             # Existente traduzida intacta (cascata e fallback sem
             # candidata igual/melhor): já completa, sem falso erro.
             existente_final = nivel_origem_registrada(
-                origem_registrada, settings.lyrics_format, settings.lyrics_location
+                origem_registrada,
+                settings.lyrics_format,
+                settings.lyrics_location,
+                idioma_alvo(settings),
             )
             saidas_finais = saidas_letra(settings, caminho)
             if (

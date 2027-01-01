@@ -86,7 +86,10 @@ conhece.
   sincronizada com tradução humana primeiro > provedor externo
   sincronizado com tradução humana (ex.: LrcRed) > Deezer
   sincronizada sem tradução > outros sincronizados sem tradução
-  > Google por último sem humana; `--force` sobrescreve nível
+  > Google por último sem humana no alvo; hierarquia vigente:
+  PT humana > PT automática opt-in > EN humana > monolíngue
+  (EN fraca é reserva, existente es+en sobe, tags sinaliza);
+  `--force` sobrescreve nível
   igual/melhor e nunca rebaixa existente sem candidata válida.
   Origem/tipo por formato: captura das tags originais antes de
   limpar a cópia protege tradução humana só nas tags (sem COMMENT;
@@ -104,10 +107,8 @@ conhece.
   padrão; quando ativada, sem tradução humana, linhas são enviadas
   ao Google Tradutor web). Nativa GraphQL com
   `Accept-Language` do idioma alvo (padrão pt-BR) e teto
-  absoluto de 15s da fonte (JWT+GraphQL+gw-light); idioma vazio
-  com
-  automática ligada vale `pt` no motor (config antiga não pode
-  entregar nativa sem tradução em silêncio) e o painel do
+  absoluto de 15s da fonte (JWT+GraphQL+gw-light); ausente no INI o padrão é
+  `pt-BR`; explícito/vazio preservados (vazio = sem tradução) e o painel do
   `lyrics` mostra automática ligada/desligada com motivo.
 - **Instalação**: sem PyPI ainda, é pelo clone; desktop
   `pip install -e ".[crypto]"`, a-Shell via Working Copy +
