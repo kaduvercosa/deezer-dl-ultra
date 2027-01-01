@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import wraps
 from typing import Any, TypeVar
 
@@ -101,8 +101,23 @@ async def em_fio(
 
 
 async def perguntar(prompt: str, ler: Callable[[str], str] | None = None) -> str:
-    """``input`` fora do laço; EOF propaga como no caminho síncrono."""
-    return await executores.rodar_isolado(ler if ler is not None else input, prompt)
+    """``input`` fora do laço; EOF propaga como no caminho síncrono.
+
+    A espera é do usuário no vigia de demora
+    (``aguardando_usuario``): pensar na resposta não dispara
+    linha viva/permanente de "Aguardando" nem conta como demora
+    da etapa seguinte -- o vigia volta a contar depois da
+    resposta, quando o trabalho de verdade começa (a-Shell
+    incluso, onde o prompt espera sem TTY).
+    """
+    try:
+        from ultra_core.demora import vigiar
+
+        contexto: Any = vigiar("Escolha", aguardando_usuario=True)
+    except Exception:  # núcleo sem vigia: prompt segue igual
+        contexto = nullcontext()
+    with contexto:
+        return await executores.rodar_isolado(ler if ler is not None else input, prompt)
 
 
 async def chamar_metodo_async(objeto: Any, nome: str, *args: Any, **kwargs: Any) -> Any:

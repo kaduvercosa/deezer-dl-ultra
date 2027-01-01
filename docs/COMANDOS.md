@@ -168,7 +168,14 @@ o fallback compatível, sem depender de API nova.
 - `tags [pasta]` — retag agrupado por álbum em FLAC/MP3/M4A/Opus/Ogg (gênero
   unificado, COMMENT 8 categorias, TITLESORT/ALBUMSORT cópia exata
   de TITLE/ALBUM corrigindo código antigo, relatório; `--offline`, `--suggest-names`,
-  `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`,
+  `--continuous-track-numbers`, `--tags-only/--covers-only/--both/--force-covers`
+  (sem flag de modo, pergunta só em terminal interativo -- a-Shell
+  incluso -- depois de validar config/pasta, nunca em
+  JSON/quiet/Atalho/report/progress-json; `--force`/`--force-covers`/
+  `--musicbrainz`/`--calcular-replaygain` decidem ambos sem
+  pergunta e combinações contraditórias são erro de uso; Ctrl+C/EOF
+  na pergunta cancelam 130 limpo sem gravar; `--covers-only` não
+  grava tag nem ReplayGain, só capa e o slot dela no COMMENT),
   Blocos saem com flush agrupados por álbum (álbuns na ordem da
   varredura, faixas na ordem do álbum; paralelo continua e
   concluído posterior bufferiza até o anterior sair, painel do

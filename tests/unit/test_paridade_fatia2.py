@@ -554,7 +554,7 @@ def test_tags_flags_offline_suggest_continuous_covers(tmp_path, monkeypatch, cap
                 total_discos=2,
             ),
         )
-    assert cli.main(["tags", str(raiz), "--offline", "--covers-only"]) == 1
+    assert cli.main(["tags", str(raiz), "--offline", "--covers-only"]) == 2  # erro de uso
     assert "offline" in capsys.readouterr().err
     assert (
         cli.main(

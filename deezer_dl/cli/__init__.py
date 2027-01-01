@@ -2679,19 +2679,31 @@ async def _escolher_modo_tags(args: argparse.Namespace) -> None:
     Com --tags-only/--covers-only/--both, --offline, --json ou
     --report não pergunta: flag manda, padrão é ambos. Sem terminal
     interativo (script/cron/pipe/Atalho) também não pergunta.
+    --force/--force-covers/--musicbrainz/--calcular-replaygain já
+    decidem o modo (ambos): a opção contrária da pergunta
+    (só tags/só capas) tornaria a flag pedida um no-op silencioso.
+    Superfícies limpas (JSON/quiet/Atalho/report/progress-json)
+    nunca ganham a pergunta no meio da saída.
     """
     if (
         getattr(args, "tags_only", False)
         or getattr(args, "covers_only", False)
         or getattr(args, "both", False)
         or getattr(args, "force", False)
+        or getattr(args, "force_covers", False)
+        or getattr(args, "musicbrainz", False)
+        or getattr(args, "calcular_replaygain", False)
         or getattr(args, "offline", False)
         or getattr(args, "json", False)
+        or getattr(args, "progress_json", False)
         or getattr(args, "report", "")
         or getattr(args, "dry_run", False)
         or getattr(args, "undo", False)
+        or getattr(args, "desfazer", False)
+        or getattr(args, "suggest_names", False)
         or getattr(args, "quiet", False)
         or getattr(args, "atalho", False)
+        or getattr(args, "atalho_json", False)
         or atalho_mod.ativo()
     ):
         return
@@ -2699,6 +2711,10 @@ async def _escolher_modo_tags(args: argparse.Namespace) -> None:
         interativo = sys.stdin.isatty() and sys.stdout.isatty()
     except (AttributeError, ValueError):
         interativo = False
+    # a-Shell: stdin/stdout não são TTY, mas o input() espera o
+    # usuário de verdade (Atalho já saiu acima); sem isto a
+    # pergunta nunca aparecia no aparelho.
+    interativo = interativo or paths_mod.eh_ios()
     if not interativo:
         return
     print()
@@ -13203,7 +13219,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         from deezer_dl.tags import escrita as _tags_escrita
 
         omitir = _tags_escrita.toggles_ligados(settings)
-        calcular_rg = bool(getattr(args, "calcular_replaygain", False))
+        # Só capas: nenhuma tag regravada, ReplayGain incluso
+        # (só a capa e o slot dela no COMMENT mudam).
+        calcular_rg = bool(getattr(args, "calcular_replaygain", False)) and not getattr(
+            args, "covers_only", False
+        )
         if getattr(args, "replaygain_tolerante", False) and not calcular_rg:
             _aviso("ReplayGain: --replaygain-tolerante exige --calcular-replaygain; opção ignorada.")
         if calcular_rg and settings.no_replaygain_tag:
@@ -15556,6 +15576,27 @@ def _validar_args(args: argparse.Namespace, bruto: list[str]) -> None:
         _erro("uso: tags --musicbrainz consulta a rede e não combina com --offline")
     if comando == "tags" and getattr(args, "musicbrainz", False) and getattr(args, "covers_only", False):
         _erro("uso: tags --covers-only não grava tags; --musicbrainz pede retag (--both/--tags-only)")
+    if (
+        comando == "tags"
+        and getattr(args, "calcular_replaygain", False)
+        and getattr(args, "covers_only", False)
+    ):
+        _erro(
+            "uso: tags --covers-only não grava tags nem ReplayGain; "
+            "--calcular-replaygain pede retag (--both/--tags-only)"
+        )
+    if comando == "tags" and getattr(args, "force_covers", False) and getattr(args, "tags_only", False):
+        _erro("uso: tags --tags-only não pesquisa capa; --force-covers pede capas (--both/--covers-only)")
+    if (
+        comando == "tags"
+        and getattr(args, "offline", False)
+        and (
+            getattr(args, "covers_only", False)
+            or getattr(args, "both", False)
+            or getattr(args, "force_covers", False)
+        )
+    ):
+        _erro("uso: tags --offline não busca capa no catálogo; tire --offline ou use só o retag local")
     if comando == "duplicates" and getattr(args, "mover", False) and getattr(args, "limit", None) is not None:
         _erro("uso: duplicates --mover não aceita --limit (a cópia mantida exige a vista completa)")
     if (
@@ -15647,6 +15688,12 @@ async def _cmd_local(args: argparse.Namespace) -> int:
         # Pergunta tags/capas/ambos com await de verdade (antes o
         # corpo síncrono chamava a corrotina sem await e a escolha
         # nunca acontecia). Ctrl+C/EOF sobem p/ o main: 130.
+        # Validar antes de perguntar: config/pasta inválida erra
+        # sem o usuário responder uma pergunta à toa.
+        def _validar_tags() -> None:
+            _pasta_local(args, _settings(args))
+
+        await em_fio(_validar_tags)
         await _escolher_modo_tags(args)
     if args.comando == "tags":
         # Sinal compartilhado com o coordenador do lote: Ctrl+C
@@ -16117,8 +16164,15 @@ def main(argv: list[str] | None = None) -> int:
     # e ajuda tardia não penduram o Long Command. A exceção volta
     # a subir depois do fechamento/resumo/restauração do ambiente.
     erro_saida: BaseException | None = None
+    interrompido_real = False
     try:
         codigo = rodar_na_borda(_na_borda())
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Ctrl+C real (SIGINT cancela a tarefa da borda; o input()
+        # do prompt roda em fio daemon): 130 limpo, sem traceback
+        # nem resumo falso -- nada foi gravado pelo prompt.
+        codigo = 130
+        interrompido_real = True
     except BaseException as exc:  # SystemExit do argparse incluso
         erro_saida = exc
         codigo = exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int) else 1
@@ -16179,6 +16233,18 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["DEEZER_DL_ATALHO"] = atalho_env_anterior
     if erro_saida is not None:
         raise erro_saida
+    if interrompido_real and not paths_mod.eh_ios():
+        # O fio do input() continua preso no stdin e segura o lock
+        # dele: o shutdown do interpretador pendurava esperando
+        # esse lock (Ctrl+C no prompt nunca saía). Limpeza e
+        # resumo já rodaram acima; sair direto com 130. No
+        # a-Shell o processo é o app: só retorna o código.
+        for fluxo in (sys.stdout, sys.stderr):
+            try:
+                fluxo.flush()
+            except Exception:
+                pass
+        os._exit(130)
     return codigo
 
 
