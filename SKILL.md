@@ -600,6 +600,21 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   pendente: Pull e conferir no a-Shell/iPad.
 - Atalho delegado pelo udl (2026-12-31, sem lançar): partida/emissor escrevem as telas no arquivo `ULTRA_DL_FILA_PROGRESSO` do consumidor, que reemite na thread principal (banner é do pai; `--done` do consumidor). Direto inalterado.
 | 2026-12-31 | **Auditoria semanal: novidades deduplicadas (sem publicar):** chamador com bump do SHA do reutilizável do ultra-core, `issues: write` e dry-run `somente-relatorio`; novidades PyPI/OSV/Python/Actions/a-Shell em issue única atualizada só com fingerprint novo, sem auto-update; sem tag/release/PyPI/wiki | `.github/workflows/auditoria-semanal.yml`, `docs/ci-colavel/`, `CHANGELOG.md`, `SKILL.md` |
+- 2027-01-01: explícito 🅴 único igual ao qobuz (sem publicar,
+  empilhado sobre o PR #96): filename/TITLE/TITLESORT com
+  exatamente um 🅴 (álbum/faixa/playlist/multi-disco; template
+  padrão multi-disco ganhou `{explicit}`), limpa sem marcador
+  mesmo com símbolo da API, busca/tracklist mantêm `[E]`;
+  advisory completo EXPLICIT/ITUNESADVISORY/RATING + `rtng`
+  nativo M4A, leitura de advisory alheio como prova; campos
+  gateway/pública lidos (`EXPLICIT_TRACK_CONTENT` etc., álbum
+  no modelo), enriquecimento pela pública por ID quando o
+  gateway omite, desconhecido degrada sem marcar/rebaixar;
+  existente variantes 🅴/[E]/sem com DEEZER_ID/ISRC, `tags`
+  online renomeia só-marcador com proteções, offline reconcilia
+  do arquivo, organize idem. Helper fino
+  `deezer_dl/nucleo/explicito.py` sobre `marcador_explicito` do
+  núcleo. Testes: `tests/unit/test_explicit_marcador_unico.py`.
 - 2026-12-31: PR #91 (sem publicar): miss/timeout/exceção da capa
   Apple em `tags` cacheados por álbum (sem repetir a espera de 30 s
   por faixa); `tags --force` não implica `--force-covers` (troca de

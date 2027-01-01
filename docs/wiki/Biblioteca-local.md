@@ -10,6 +10,12 @@ download:
   (notas do usuário na 08), mesmo quando só reordena.
   TITLESORT/ALBUMSORT são cópia exata de TITLE/ALBUM (download e
   retroativo), corrigindo código de ordenação antigo errado.
+  Explícita leva exatamente um 🅴 no nome do arquivo, no TITLE e
+  no TITLESORT (limpa, nenhum), com advisory completo
+  (`EXPLICIT`/`ITUNESADVISORY`/`RATING`, `rtng` nativo no M4A);
+  `tags` online renomeia só o marcador sem sobrescrever destino
+  existente, offline reconcilia do próprio arquivo e o
+  `organize` usa o mesmo marcador.
   Relatório ao final; valor existente nunca é apagado com vazio.
 - `organize [pasta]` — reorganiza pastas/nomes pelas tags, levando
   os relacionados (`.lrc`/`.ttml` da faixa; capa/M3U/sentinela/
