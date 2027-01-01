@@ -1079,3 +1079,25 @@ def test_cobertura_slot_legado_prova_e_recusa(tmp_path):
         str(tmp_path), "Um 🅴", "42", set(), extensao=".flac", reutilizavel=lambda _p: False
     )
     assert destino2.endswith("Um [42] (2) 🅴.flac"), destino2
+
+
+def test_devin101_inspect_comparar_advisory_difere(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setenv("DEEZER_DL_ULTRA_CONFIG_DIR", str(tmp_path / "cfg"))
+    raiz = tmp_path / "musica"
+    outro = tmp_path / "outra"
+    raiz.mkdir()
+    outro.mkdir()
+    um = _flac(raiz / "01. Um.flac")
+    escrita.gravar_valores(
+        str(um), {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "EXPLICIT": ["1"]}
+    )
+    dois = _flac(outro / "01. Um.flac")
+    escrita.gravar_valores(
+        str(dois), {"TITLE": ["Um"], "ARTIST": ["Artista"], "ALBUM": ["Álbum"], "EXPLICIT": ["0"]}
+    )
+    assert cli.main(["inspect", str(raiz), str(outro), "--comparar", "--sem-espectro", "--json"]) == 0
+    dados = json.loads(capsys.readouterr().out)
+    diffs = dados["comparacao"][0]["diff"]
+    assert any("titulo" in d and "🅴" in d for d in diffs), diffs

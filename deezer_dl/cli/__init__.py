@@ -13046,11 +13046,9 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     tags_local = _tags(caminho)
                     tags_outro = _tags(str(par.get("caminho") or ""))
                     for campo, chave in (("titulo", "title"), ("album", "album")):
-                        if _primeira(tags_local, chave) == _primeira(tags_outro, chave):
-                            continue
                         if dados.get(campo) != par.get(campo):
                             diffs.append(f"{campo}: {dados.get(campo)!r} != {par.get(campo)!r}")
-                        else:
+                        elif _primeira(tags_local, chave) != _primeira(tags_outro, chave):
                             diffs.append(
                                 f"{campo}: marcador gravado difere "
                                 f"(exibição normalizada igual: {dados.get(campo)!r})"
