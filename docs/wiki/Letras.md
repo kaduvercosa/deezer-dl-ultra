@@ -54,9 +54,36 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
   palavra é entregue linha por linha na conversão/`--force`.
   `true` preserva palavra por palavra nos dois formatos. Nos dois
   modos, original e tradução ficam no mesmo timestamp/`begin`.
-- Bilíngue é intercalada no campo principal, original e tradução
-  no mesmo timestamp (Neutron mostra uma abaixo da outra); campo
-  separado `LYRICS-<LANG>` fica como extra. Existente monolíngue
+- Layout da tradução (`lyrics_translation_layout`): `juntas` é o
+  padrão de fato dos players — original e tradução intercalados
+  no campo canônico `LYRICS`, mesmo timestamp (Neutron mostra
+  uma abaixo da outra), sem campo `LYRICS-<LANG>` duplicado.
+  `separadas` é opt-in: `LYRICS` só com o original sincronizado
+  e `LYRICS-<LANG>` só com a tradução, sem tradução na
+  principal. Aviso: nenhum player comum lê `LYRICS-<LANG>`,
+  então em separadas a tradução fica invisível na maioria dos
+  players (serve p/ arquivo/ferramenta que lê o campo).
+  Compatibilidade: `lyrics_separate_translation = true`
+  equivale a separadas e `false` a juntas; com os dois no
+  arquivo, o layout explícito vence. Flags:
+  `--lyrics-translation-layout juntas|separadas` (legado
+  `--lyrics-separate-translation`/`--no-lyrics-separate-translation`).
+- Matriz formato × local sem duplicar: o layout muda só a tag
+  LRC embutida. TTML (embutido ou arquivo) guarda a tradução no
+  bloco próprio nos dois layouts e o sidecar `.lrc` continua
+  intercalado nos dois (é a única forma de a tradução existir
+  no arquivo); fora da LRC embutida nenhum campo é criado nem
+  apagado.
+- `--force` migra o estado existente conforme a config: juntas
+  intercala principal monolíngue + campo e remove só a
+  duplicata exata da tradução já na principal; separadas separa
+  a principal intercalada em original + campo. Alternativa
+  diferente, outro idioma e valores restantes de multivalor são
+  preservados (em separadas a tradução entra como valor a mais
+  ao lado da alternativa). Sem `--force`, nada é reescrito à
+  toa: campo existente fica em juntas e principal intercalada
+  fica em separadas; entrega nova já nasce no layout.
+  Existente monolíngue
   sobe p/ bilíngue sincronizada já gravada (sidecar `.lrc`, TTML
   embutido/arquivo ou campo separado, mesmo com tempos diferentes
   entre original e tradução) sem rede e sem rebaixar; no padrão
@@ -79,7 +106,8 @@ faixa do álbum separada (`faixa 08 do álbum`), nunca `[08/01]`.
 
 Flags nos modos de download: `--lyrics-format`,
 `--lyrics-location`, `--lyrics-word-sync`,
-`--lyrics-auto-translation` e `--lyrics-provider`.
+`--lyrics-translation-layout`, `--lyrics-auto-translation` e
+`--lyrics-provider`.
 
 ## Retroativo
 

@@ -32,7 +32,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `lyrics_word_sync=false`/`save_lrc=false` (Settings, tabela do
   completar e exemplo; legado `save_lrc=true` sem local = ambos,
   ttml/ambos explícito preservado); bilíngue intercalada mesmo
-  timestamp (Neutron), monolíngue sobe da fonte local
+  timestamp (Neutron) em `lyrics_translation_layout=juntas`
+  (padrão, sem campo duplicado; `separadas` opt-in põe a tradução
+  em `LYRICS-<LANG>`, invisível na maioria dos players),
+  monolíngue sobe da fonte local
   (sidecar/TTML/campo separado, tempos diferentes alinhados) e
   `--force` converte localmente sem candidata válida, sem apagar
   fora da matriz (`converter_letra_local`, testes
@@ -587,6 +590,27 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   PR `auditoria/semanal` com motivo/melhoria/evidência, nunca
   merge automático; 14 workflows com modelo byte a byte.
 
+- 2027-01-01: Layout da tradução nas tags (2027-01-01, sem publicar):
+  `lyrics_translation_layout=juntas` padrão de fato dos players
+  (original e tradução intercalados no `LYRICS`, mesmo timestamp,
+  sem `LYRICS-<LANG>` duplicado); `separadas` opt-in (`LYRICS` só
+  original + `LYRICS-<LANG>` só tradução, campo que nenhum player
+  comum lê -- tradução invisível na maioria, aviso em
+  help/config/docs/assistente/painel do `lyrics`/doctor).
+  Legado `lyrics_separate_translation` true=separadas/
+  false=juntas, layout explícito vence (completar grava
+  separadas sobre legado true; `config set` sincroniza os dois).
+  Matriz sem duplicar: layout só muda a tag LRC embutida; TTML no
+  bloco próprio e sidecar `.lrc` intercalado nos dois. Entrega
+  nova (cascata/nativa/conversão) nasce no layout com núcleo
+  antigo ou novo (`opcoes` repassa o opt-in quando aceito;
+  `aplicar_layout_traducao` reconcilia). `--force` migra o
+  existente (juntas remove só duplicata exata; separadas separa
+  a principal), sem force nada reescreve à toa; alternativa,
+  outro idioma e multivalor restante preservados, USLT de
+  tradução (desc `LYRICS-<LANG>`) intacto e principal MP3 só
+  USLT desc vazia. COMMENT slot 07 nomeia o campo só em
+  separadas. Testes `test_letras_traducao_juntas_separadas.py`.
 - 2027-01-01: linha viva única etapa+demora (foto faixa 10/14,
   duas ``Aguardando: MusicBrainz`` 5s/7s e saltos de tela, sem
   lançar): escritor da demora reconhece o protocolo inteiro do

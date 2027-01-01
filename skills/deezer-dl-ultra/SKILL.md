@@ -106,7 +106,14 @@ conhece.
   sem, também no `Agora`/`Atual` do `lyrics` retroativo. Tradução automática
   **opt-in, como nos irmãos** (`lyrics_auto_translation=false` por
   padrão; quando ativada, sem tradução humana, linhas são enviadas
-  ao Google Tradutor web). Nativa GraphQL com
+  ao Google Tradutor web). Layout nas tags:
+  `lyrics_translation_layout=juntas` padrão (intercalada no
+  `LYRICS` mesmo timestamp, sem campo duplicado); `separadas`
+  opt-in (`LYRICS` só original + `LYRICS-<LANG>` só tradução,
+  invisível na maioria dos players -- aviso em help/config/docs);
+  legado `lyrics_separate_translation` equivalente, layout
+  explícito vence; TTML/sidecar sem duplicar; `--force` migra
+  preservando alternativa/outro idioma/multivalor. Nativa GraphQL com
   `Accept-Language` do idioma alvo (padrão pt-BR) e teto
   absoluto de 15s da fonte (JWT+GraphQL+gw-light); ausente no INI o padrão é
   `pt-BR`; explícito/vazio preservados (vazio = sem tradução) e o painel do

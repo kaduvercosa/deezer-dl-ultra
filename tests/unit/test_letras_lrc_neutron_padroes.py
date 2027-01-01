@@ -599,7 +599,10 @@ def test_idioma_declarado_es_pt_nao_vira_en(tmp_path, monkeypatch):
     assert resultado["success"], resultado
     tags = _tags(caminho)
     assert "lyrics-en" not in tags
-    assert "lyrics-pt" in tags
+    # Juntas (padrão): tradução intercalada na principal, sem
+    # campo LYRICS-PT duplicado.
+    assert "lyrics-pt" not in tags
+    assert "A luz" in letra_embutida(caminho)
 
 
 def test_dueto_refrao_repetido_sem_outra_versao_nao_promove(tmp_path, monkeypatch):

@@ -232,6 +232,25 @@ def executar(
                 perguntar, "Sincronização por palavra (word-sync)? [s/n]", settings.lyrics_word_sync
             )
             emitir_linha(
+                "Tradução nas tags: juntas (padrão) intercala original e tradução no LYRICS, "
+                "mesmo timestamp, e os players leem; separadas põe a tradução em "
+                "LYRICS-<LANG>, que a maioria dos players não lê (tradução invisível)."
+            )
+            while True:
+                layout = (
+                    perguntar(
+                        "Tradução nas tags (juntas/separadas)",
+                        settings.lyrics_translation_layout or "juntas",
+                    )
+                    .strip()
+                    .lower()
+                )
+                if layout in ("juntas", "separadas"):
+                    settings.lyrics_translation_layout = layout
+                    settings.lyrics_separate_translation = layout == "separadas"
+                    break
+                emitir_aviso("Escolha juntas ou separadas")
+            emitir_linha(
                 "Tradução automática: sem tradução humana, as linhas da letra "
                 "são enviadas ao Google Tradutor web não oficial."
             )

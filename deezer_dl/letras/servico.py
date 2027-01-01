@@ -5,7 +5,10 @@ de provedores substituíveis do núcleo (LRCLIB, Musixmatch, BiniLyrics
 etc.), com ISRC/UPC/duração da faixa Deezer como identidade. Formato
 (lrc/ttml/ambos), local (embutida/arquivo/ambos), word-sync e
 tradução automática (opt-in, como nos irmãos) são as chaves
-comuns do núcleo; o resultado informa provedor/sincronização p/
+comuns do núcleo; o layout da tradução nas tags é juntas por
+padrão (intercalada no LYRICS, mesmo timestamp, sem campo
+duplicado) ou separadas opt-in (LYRICS só original e
+LYRICS-<LANG> só tradução, invisível na maioria dos players); o resultado informa provedor/sincronização p/
 COMMENT e Atalho. Falha de letra nunca derruba o download.
 
 Pipeline igual ao qobuz/tidal: a cascata roda em pré-busca junto do
@@ -235,11 +238,290 @@ def opcoes(settings: Settings) -> OpcoesLetra:
     # Diário de erros (#100) na letra, só se o núcleo instalado aceita;
     # mantém compatibilidade com instalações antigas.
     _params_opcoes = inspect.signature(OpcoesLetra).parameters
+    # Layout juntas/separadas: núcleo novo recebe o opt-in do campo
+    # (separadas) e a reconciliação local tira a tradução da
+    # principal; juntas não cria campo. Núcleo antigo sempre cria
+    # o campo e quem reconcilia é aplicar_layout_traducao.
+    if "lyrics_separate_translation" in _params_opcoes:
+        campos["lyrics_separate_translation"] = layout_traducao(settings) == "separadas"
+    if "lyrics_translation_layout" in _params_opcoes:
+        campos["lyrics_translation_layout"] = layout_traducao(settings)
     if "diario_erros" in _params_opcoes:
         from deezer_dl.nucleo.diario import diario as _diario
 
         campos["diario_erros"] = _diario()
     return OpcoesLetra(**campos)
+
+
+def layout_traducao(settings: Settings) -> str:
+    """Layout efetivo da tradução: juntas (padrão) ou separadas.
+
+    ``lyrics_translation_layout`` explícito vence; vazio/ausente cai
+    no legado ``lyrics_separate_translation`` (true=separadas).
+    Juntas é o padrão de fato dos players (original e tradução
+    intercalados no mesmo timestamp no campo canônico LYRICS);
+    separadas é opt-in: nenhum player comum lê ``LYRICS-<LANG>``,
+    então a tradução fica invisível na maioria deles.
+    """
+    layout = str(getattr(settings, "lyrics_translation_layout", "") or "").strip().lower()
+    if layout in ("juntas", "separadas"):
+        return layout
+    return "separadas" if getattr(settings, "lyrics_separate_translation", False) else "juntas"
+
+
+def _lrc_embutida_na_matriz(settings: Settings) -> bool:
+    return settings.lyrics_format in ("lrc", "ambos") and settings.lyrics_location in (
+        "embutida",
+        "ambos",
+    )
+
+
+def _campos_traducao(tags: dict[str, Any]) -> dict[str, list[str]]:
+    """Campos ``LYRICS-<LANG>`` presentes, chave maiúscula -> valores."""
+    import re
+
+    campos: dict[str, list[str]] = {}
+    for chave, valores in tags.items():
+        if re.fullmatch(r"lyrics-[a-z]{2,3}(?:-[a-z]{2,})?", str(chave).lower()):
+            textos = [str(valor) for valor in valores or [] if str(valor).strip()]
+            if textos:
+                campos[str(chave).upper()] = textos
+    return campos
+
+
+def _render_pares_lrc(estruturada: Any, modo: str, referencia: str = "") -> str:
+    """LRC da estruturada: juntas, só original ou só tradução.
+
+    Cabeçalho e pausas vêm da principal de referência; tradução
+    separada leva só os versos traduzidos, nos tempos do original.
+    """
+    linhas_ref, cabecalho = _linhas_lrc_local(referencia)
+    pausas = sorted(ms for ms, texto in linhas_ref if ms is not None and not _texto_visivel_linha(texto))
+    saida: list[tuple[int, str]] = []
+    for linha in estruturada.linhas:
+        if linha.inicio_ms is None:
+            continue
+        ms = int(linha.inicio_ms)
+        if modo in ("juntas", "original") and linha.texto:
+            saida.append((ms, str(linha.texto)))
+        if modo in ("juntas", "traducao") and linha.traducao:
+            saida.append((ms, str(linha.traducao)))
+    if modo != "traducao":
+        for ms_pausa in pausas:
+            if not any(ms == ms_pausa and not texto for ms, texto in saida):
+                saida.append((ms_pausa, ""))
+    # Estável: pausa entra na posição cronológica, par mantém ordem.
+    ordenadas = sorted(enumerate(saida), key=lambda item: (item[1][0], item[0]))
+    texto_linhas = []
+    for _indice, (ms, texto) in ordenadas:
+        minutos, resto = divmod(max(0, ms), 60000)
+        texto_linhas.append(f"[{minutos:02d}:{resto / 1000:06.3f}]{texto}")
+    return "\n".join([*cabecalho, *texto_linhas]) if cabecalho else "\n".join(texto_linhas)
+
+
+def _comparavel_lrc(texto: str, manter_word_sync: bool) -> list[tuple[int | None, str]]:
+    linhas, _cab = _linhas_lrc_local(texto)
+    return [
+        (ms, texto_linha.strip() if manter_word_sync else _texto_visivel_linha(texto_linha))
+        for ms, texto_linha in linhas
+        if _texto_visivel_linha(texto_linha)
+    ]
+
+
+def _traducao_comparavel(estruturada: Any, manter_word_sync: bool) -> list[tuple[int | None, str]]:
+    return [
+        (
+            linha.inicio_ms,
+            str(linha.traducao).strip() if manter_word_sync else _texto_visivel_linha(str(linha.traducao)),
+        )
+        for linha in estruturada.linhas
+        if linha.traducao
+    ]
+
+
+def _campo_exato(valor: str, estruturada: Any, manter_word_sync: bool) -> bool:
+    """Campo é exatamente a tradução da principal (tempos e textos)."""
+    return _comparavel_lrc(valor, manter_word_sync) == _traducao_comparavel(estruturada, manter_word_sync)
+
+
+def aplicar_layout_traducao(
+    settings: Settings,
+    caminho: str,
+    *,
+    force: bool = False,
+    entrega_nova: bool = False,
+    campos_antes: dict[str, list[str]] | None = None,
+    idioma_traducao_hint: str = "",
+    simular: bool = False,
+) -> bool:
+    """Reconcilia as tags LRC embutidas com o layout configurado.
+
+    Juntas: principal bilíngue intercalada no mesmo timestamp, sem
+    ``LYRICS-<LANG>`` duplicado. Separadas: ``LYRICS`` só com o
+    original sincronizado e ``LYRICS-<LANG>`` só com a tradução,
+    sem tradução na principal. Só vale com LRC embutida na matriz
+    formato x local: TTML guarda a tradução no bloco próprio e o
+    sidecar ``.lrc`` continua intercalado nos dois layouts, sem
+    duplicar nem apagar fora da matriz.
+
+    Estado existente só migra com ``force`` (ou numa entrega nova,
+    que já nasce no layout): sem force nada é reescrito à toa --
+    principal monolíngue + campo sobe p/ juntas como upgrade
+    bilíngue de sempre, e em separadas esse estado já está certo.
+    Alternativa diferente, outro idioma e valores restantes de
+    multivalor são preservados; só a duplicata exata da tradução
+    já na principal sai em juntas com force/entrega nova.
+    """
+    if not settings.lyrics or not _lrc_embutida_na_matriz(settings):
+        return False
+    if not os.path.isfile(caminho):
+        return False
+    from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+    tags = _tags(caminho)
+    principal = letra_embutida(caminho)
+    if not principal.strip() or not texto_sincronizado(principal, "lrc"):
+        return False
+    campos = _campos_traducao(tags)
+    manter = bool(settings.lyrics_word_sync)
+    idioma_tag = (tags.get("lyrics_lang") or [""])[0].strip().lower()
+    idioma_original = idioma_tag.split("+")[0].split("-")[0] if idioma_tag else ""
+    idioma_tag_traducao = idioma_tag.split("+")[1].split("-")[0] if "+" in idioma_tag else ""
+    tipo = (tags.get("lyrics_translation_kind_lrc") or [""])[0].strip().lower()
+    declarado = bool(
+        (tags.get("lyrics_bilingual") or [""])[0] == "1"
+        or "+" in idioma_tag
+        or tipo in ("humana", "automatica", "automática")
+    )
+    alvo = _base_idioma(idioma_alvo(settings))
+    hint = _base_idioma(idioma_traducao_hint)
+    estruturada = _parear_lrc_local(
+        principal,
+        "",
+        declarado_bilingue=declarado,
+        idioma_original=idioma_original,
+        idioma_traducao=idioma_tag_traducao or hint or alvo,
+        idioma_traducao_declarado=bool(idioma_tag_traducao or hint),
+        tipo_traducao=tipo if tipo in ("humana", "automatica", "automática") else "",
+        manter_word_sync=manter,
+    )
+    layout = layout_traducao(settings)
+    if estruturada is not None and estruturada.bilingue:
+        # Principal monolíngue de dois versos com declaração antiga
+        # pareia como um par deslocado: só é juntas de verdade com
+        # par no mesmo timestamp ou pelo menos dois pares.
+        linhas_principal, _cab = _linhas_lrc_local(principal)
+        tempos: dict[int, int] = {}
+        for ms, texto_linha in linhas_principal:
+            if ms is not None and _texto_visivel_linha(texto_linha):
+                tempos[ms] = tempos.get(ms, 0) + 1
+        pares = sum(1 for linha in estruturada.linhas if linha.traducao)
+        if not any(contagem >= 2 for contagem in tempos.values()) and pares < 2:
+            estruturada = None
+    valores: dict[str, list[str]] = {}
+    removidas: list[str] = []
+
+    def _restaurar_antes(campo_alvo: str, finais_alvo: list[str]) -> list[str]:
+        """Alternativa/outro idioma que a entrega nova apagou volta."""
+        if not entrega_nova or not campos_antes:
+            return finais_alvo
+        for campo_antes, valores_antes in campos_antes.items():
+            if campo_antes == campo_alvo:
+                for valor in valores_antes:
+                    if valor not in finais_alvo and not _campo_exato(valor, estruturada, manter):
+                        finais_alvo.append(valor)
+            else:
+                atuais = campos.get(campo_antes, [])
+                faltantes = [valor for valor in valores_antes if valor not in atuais]
+                if faltantes:
+                    valores[campo_antes] = [*atuais, *faltantes]
+        return finais_alvo
+
+    if estruturada is not None and estruturada.bilingue:
+        # Principal já juntas: migrar/remover duplicata só com
+        # force ou entrega nova; sem isso, fica como está.
+        if not (force or entrega_nova):
+            return False
+        idioma = (
+            _base_idioma(getattr(estruturada, "idioma_traducao", "")) or idioma_tag_traducao or hint or alvo
+        )
+        if not idioma:
+            return False  # sem idioma provado não se nomeia campo
+        campo = f"LYRICS-{idioma.upper()}"
+        atuais = campos.get(campo, [])
+        alternativas = [v for v in atuais if not _campo_exato(v, estruturada, manter)]
+        if layout == "juntas":
+            juntas = _render_pares_lrc(estruturada, "juntas", principal)
+            if _comparavel_lrc(principal, manter) != _comparavel_lrc(juntas, manter):
+                valores["LYRICS"] = [juntas]
+            finais = _restaurar_antes(campo, list(alternativas))
+            if finais != atuais:
+                if finais:
+                    valores[campo] = finais
+                elif atuais:
+                    removidas.append(campo)
+        else:
+            valores["LYRICS"] = [_render_pares_lrc(estruturada, "original", principal)]
+            traducao = _render_pares_lrc(estruturada, "traducao", principal)
+            finais = list(alternativas)
+            if not any(_campo_exato(v, estruturada, manter) for v in atuais):
+                finais.append(traducao)
+            finais = _restaurar_antes(campo, finais)
+            if finais != atuais:
+                valores[campo] = finais
+    else:
+        # Principal monolíngue: campo que casa é a tradução.
+        candidatos = []
+        for idioma_candidato in (idioma_tag_traducao, hint, alvo):
+            if idioma_candidato:
+                nome = f"LYRICS-{idioma_candidato.upper()}"
+                if nome in campos and nome not in candidatos:
+                    candidatos.append(nome)
+        if not candidatos and len(campos) == 1:
+            candidatos = list(campos)
+        achou = False
+        for campo in candidatos:
+            for valor in campos[campo]:
+                idioma_campo = campo.removeprefix("LYRICS-").lower()
+                estruturada = _parear_lrc_local(
+                    principal,
+                    valor,
+                    declarado_bilingue=True,
+                    idioma_original=idioma_original,
+                    idioma_traducao=idioma_campo,
+                    idioma_traducao_declarado=True,
+                    tipo_traducao=tipo if tipo in ("humana", "automatica", "automática") else "humana",
+                    manter_word_sync=manter,
+                )
+                if estruturada is not None and estruturada.bilingue:
+                    achou = True
+                    break
+            if achou:
+                break
+        if not achou or estruturada is None:
+            return False
+        if layout == "separadas":
+            return False  # já separadas: nada a reescrever
+        # Juntas: intercala (upgrade bilíngue); campo só sai se
+        # duplicata exata e com force/entrega nova.
+        valores["LYRICS"] = [_render_pares_lrc(estruturada, "juntas", principal)]
+        if force or entrega_nova:
+            atuais = campos.get(campo, [])
+            finais = [v for v in atuais if not _campo_exato(v, estruturada, manter)]
+            finais = _restaurar_antes(campo, finais)
+            if finais != atuais:
+                if finais:
+                    valores[campo] = finais
+                elif atuais:
+                    removidas.append(campo)
+    if not valores and not removidas:
+        return False
+    if simular:
+        return True
+    from deezer_dl.tags.escrita import gravar_valores
+
+    gravar_valores(caminho, valores, removidas=removidas)
+    return True
 
 
 def _normalizar_identidade_texto(valor: Any) -> str:
@@ -2027,7 +2309,8 @@ def _limpar_letras_embutidas_temporarias(caminho: str, *, limpar_lrc: bool, limp
         if extensao == ".mp3":
             if limpar_lrc:
                 for quadro in list(tags.getall("USLT")):
-                    if getattr(quadro, "desc", "") != "UNSYNCEDLYRICS":
+                    desc_quadro = str(getattr(quadro, "desc", "") or "").upper()
+                    if desc_quadro != "UNSYNCEDLYRICS" and not desc_quadro.startswith("LYRICS-"):
                         tags.delall(quadro.HashKey)
                         alterado = True
             for quadro in list(tags.getall("TXXX")):
@@ -2140,6 +2423,7 @@ def _buscar_e_gravar_uma_vez(
         return {"success": False, "source": None, "error": "letras desligadas"}
     exigir_sincronizada = True  # regra absoluta; parâmetro legado não reabre plain
     fechar = engine is None
+    campos_antes: dict[str, list[str]] = {}
     motor: Any = engine
     sessao: Any = None
     try:
@@ -2181,6 +2465,17 @@ def _buscar_e_gravar_uma_vez(
         # local de não-rebaixamento usa esta captura quando o
         # COMMENT não identifica a tradução (devin PR #71).
         origem_tags_original = origem_letra_registrada(caminho) if existia else ""
+        # Campo de tradução anterior: alternativa/outro idioma que
+        # o motor sobrescrever na cópia volta na reconciliação do
+        # layout (só a duplicata exata da nova tradução sai).
+        campos_antes = {}
+        if existia:
+            try:
+                from deezer_dl.biblioteca.local import _tags as _tags_antes
+
+                campos_antes = _campos_traducao(_tags_antes(caminho))
+            except Exception:
+                campos_antes = {}
         limpar_lrc = bool(
             limpar_existente
             and settings.lyrics_format in ("lrc", "ambos")
@@ -2557,14 +2852,21 @@ def _buscar_e_gravar_uma_vez(
             _remover_sincronia_palavra_entregue(settings, caminho)
         except Exception:
             pass
-    if (
-        resultado.get("success")
-        and settings.lyrics_format in ("lrc", "ambos")
-        and settings.lyrics_location in ("embutida", "ambos")
-    ):
+    if resultado.get("success") and _lrc_embutida_na_matriz(settings):
+        # Entrega nova nasce no layout: juntas intercalada sem
+        # campo duplicado; separadas principal só original +
+        # LYRICS-<LANG> só tradução. Alternativa anterior fica.
         try:
-            if intercalar_traducao_no_campo_principal(caminho, manter_word_sync=settings.lyrics_word_sync):
+            idioma_hint = idioma_traducao_declarado(resultado.get("language"))
+            if aplicar_layout_traducao(
+                settings,
+                caminho,
+                entrega_nova=True,
+                campos_antes=campos_antes,
+                idioma_traducao_hint=idioma_hint,
+            ):
                 resultado["bilingual"] = True
+            resultado["lyrics_translation_layout"] = layout_traducao(settings)
         except Exception:
             pass
     if resultado.get("success"):
@@ -3006,7 +3308,14 @@ def _corrigir_lang_uslt(caminho: str, idioma: str, bilingue: bool) -> None:
         return
     mudou = False
     for quadro in audio.tags.getall("USLT"):
-        if str(getattr(quadro, "desc", "")) != "UNSYNCEDLYRICS" and str(getattr(quadro, "lang", "")) != alvo:
+        # Só o USLT principal: USLT de tradução (desc LYRICS-<LANG>)
+        # e o plano UNSYNCEDLYRICS ficam intactos.
+        desc_quadro = str(getattr(quadro, "desc", "") or "").upper()
+        if (
+            desc_quadro != "UNSYNCEDLYRICS"
+            and not desc_quadro.startswith("LYRICS-")
+            and str(getattr(quadro, "lang", "")) != alvo
+        ):
             quadro.lang = alvo
             mudou = True
     if mudou:
@@ -3032,7 +3341,12 @@ def origem_letra(resultado: dict[str, Any]) -> str:
         tipo = str(resultado.get("translation_kind") or "humana").strip().lower()
         if tipo in ("automatica", "automatic"):
             tipo = "automática"  # grafia do núcleo ganha acento no COMMENT
-        partes.append(f"tradução {tipo} no mesmo campo LYRICS, timestamps iguais")
+        if resultado.get("lyrics_translation_layout") == "separadas":
+            idioma_traducao = idioma_traducao_declarado(idioma)
+            campo = f"LYRICS-{idioma_traducao.upper()}" if idioma_traducao else "LYRICS-<LANG>"
+            partes.append(f"tradução {tipo} em campo separado {campo}, LYRICS só original")
+        else:
+            partes.append(f"tradução {tipo} no mesmo campo LYRICS, timestamps iguais")
     formato = str(resultado.get("lyrics_format") or "")
     local = str(resultado.get("lyrics_location") or "")
     if formato or local:
@@ -3191,9 +3505,35 @@ def alvos_upgrade_bilingue(
         return []
     saidas_efetivas = saidas if saidas is not None else saidas_letra(settings, caminho)
     origem_efetiva = origem_letra_registrada(caminho) if origem is None else origem
+    # Principal monolíngue + campo de tradução que casa já é
+    # bilíngue completa (separadas, ou juntas ainda não intercalada
+    # sem force): não rebuscar tradução que já está no arquivo.
+    campo_completa = False
+    try:
+        from deezer_dl.biblioteca.local import _tags, letra_embutida
+
+        campos = _campos_traducao(_tags(caminho))
+        principal = letra_embutida(caminho)
+        for campo, valores_campo in campos.items():
+            for valor in valores_campo:
+                estruturada_campo = _parear_lrc_local(
+                    principal,
+                    valor,
+                    declarado_bilingue=True,
+                    idioma_traducao=campo.removeprefix("LYRICS-").lower(),
+                    idioma_traducao_declarado=True,
+                    tipo_traducao="humana",
+                    manter_word_sync=settings.lyrics_word_sync,
+                )
+                if estruturada_campo is not None and estruturada_campo.bilingue:
+                    campo_completa = True
+    except Exception:
+        campo_completa = False
     alvos: list[tuple[str, str, int]] = []
     for saida in saidas_efetivas:
         if not (saida.get("existe") and saida.get("sincronizada")):
+            continue
+        if campo_completa and (saida["formato"], saida["local"]) == ("lrc", "embutida"):
             continue
         nivel = nivel_origem_registrada(
             origem_efetiva, saida["formato"], saida["local"], idioma_alvo(settings)
@@ -3620,6 +3960,13 @@ def gravar_letra_nativa(
         }
     formatos = ("lrc", "ttml") if settings.lyrics_format == "ambos" else (settings.lyrics_format,)
     locais = ("arquivo", "embutida") if settings.lyrics_location == "ambos" else (settings.lyrics_location,)
+    campos_antes_nativa: dict[str, list[str]] = {}
+    try:
+        from deezer_dl.biblioteca.local import _tags as _tags_nativa
+
+        campos_antes_nativa = _campos_traducao(_tags_nativa(caminho))
+    except Exception:
+        campos_antes_nativa = {}
     ttml = ""
     if "ttml" in formatos:
         try:
@@ -3726,12 +4073,32 @@ def gravar_letra_nativa(
                 "error": "letra nativa sem sincronia descartada (só sincronizada)",
             }
         return {"success": False, "source": None}
+    # Entrega nova no layout: separadas separa a principal
+    # intercalada; juntas não deixa campo duplicado. Alternativa
+    # anterior preservada.
+    try:
+        hint_nativa = ""
+        if bilingue and pares:
+            hint_nativa = idioma_real("\n".join(tr for _ms, _linha, tr in pares if tr)) or _base_idioma(
+                idioma_alvo(settings)
+            )
+        aplicar_layout_traducao(
+            settings,
+            caminho,
+            entrega_nova=True,
+            campos_antes=campos_antes_nativa,
+            idioma_traducao_hint=hint_nativa,
+        )
+    except Exception:
+        pass
     idioma = idioma_real(texto) or "unknown"
     if bilingue and pares:
         original = idioma_real("\n".join(linha for _ms, linha, _tr in pares if linha))
-        traducao = idioma_real("\n".join(tr for _ms, _linha, tr in pares if tr))
-        if original and traducao and original != traducao:
-            idioma = f"{original}+{traducao}"
+        traducao = idioma_real("\n".join(tr for _ms, _linha, tr in pares if tr)) or _base_idioma(
+            idioma_alvo(settings)
+        )
+        if traducao and original != traducao:
+            idioma = f"{original or 'unknown'}+{traducao}"
     return {
         "success": True,
         "source": "Deezer",
@@ -3743,6 +4110,7 @@ def gravar_letra_nativa(
         "language": idioma,
         "lyrics_format": settings.lyrics_format,
         "lyrics_location": settings.lyrics_location,
+        "lyrics_translation_layout": layout_traducao(settings),
     }
 
 
@@ -4432,14 +4800,25 @@ def converter_letra_local(
         ("ttml", "embutida"): ttml_embutido,
         ("ttml", "arquivo"): sidecar_ttml,
     }
+    layout = layout_traducao(settings)
+    texto_lrc_original = (
+        _render_pares_lrc(melhor, "original", texto_fonte_lrc or embutida) if melhor.bilingue else texto_lrc
+    )
     alteracoes: list[tuple[str, str, str]] = []  # (formato, local, conteúdo)
     for formato in formatos:
-        conteudo = texto_lrc if formato == "lrc" else texto_ttml
-        if not conteudo.strip():
+        conteudo_base = texto_lrc if formato == "lrc" else texto_ttml
+        if not conteudo_base.strip():
             continue
-        if not texto_sincronizado(conteudo, formato):
+        if not texto_sincronizado(conteudo_base, formato):
             continue
         for local in locais:
+            # Separadas muda só a tag LRC embutida; sidecar/TTML
+            # seguem a matriz sem duplicar a tradução.
+            conteudo = (
+                texto_lrc_original
+                if layout == "separadas" and formato == "lrc" and local == "embutida"
+                else conteudo_base
+            )
             atual = atuais[(formato, local)]
             if not atual.strip():
                 # Ausente: completa da fonte local. Em somente_melhor
@@ -4500,6 +4879,17 @@ def converter_letra_local(
                 manter_word_sync=settings.lyrics_word_sync,
             )
             atual_bilingue = bool(atual_estruturada is not None and atual_estruturada.bilingue)
+            if (
+                layout == "separadas"
+                and local == "embutida"
+                and melhor.bilingue
+                and campos_separados
+                and _comparavel_lrc(atual, settings.lyrics_word_sync)
+                == _comparavel_lrc(texto_lrc_original, settings.lyrics_word_sync)
+            ):
+                # Principal só original + campo tradução: já
+                # separadas, completa -- não intercalar nem rebuscar.
+                atual_bilingue = True
             if not settings.lyrics_word_sync and _sem_sincronia_palavra(atual) != atual:
                 # Existente com sincronia por palavra/letra: Neutron
                 # só linha por linha -- conversão/--force entrega a
@@ -4559,7 +4949,14 @@ def converter_letra_local(
                 linhas_novas, _cab2 = _linhas_lrc_local(conteudo)
                 if [(ms, _texto_visivel_linha(t)) for ms, t in linhas_atuais if t] != [
                     (ms, _texto_visivel_linha(t)) for ms, t in linhas_novas if t
-                ]:
+                ] or (
+                    # Separadas: principal já só original, mas o
+                    # campo da tradução ainda falta -- completa.
+                    layout == "separadas"
+                    and formato == "lrc"
+                    and local == "embutida"
+                    and not campos_separados
+                ):
                     alteracoes.append((formato, local, conteudo))
             elif force and not somente_melhor and melhor.bilingue and atual_bilingue:
                 # Tempos diferentes do par: realinha no tempo do
@@ -4571,6 +4968,34 @@ def converter_letra_local(
                 if textos_atuais == textos_novos and linhas_atuais != linhas_novas:
                     alteracoes.append((formato, local, conteudo))
     if not alteracoes:
+        # Sem saída p/ converter, o force ainda migra o layout
+        # (juntas remove duplicata exata; separadas separa a
+        # principal), preservando alternativa/outro idioma.
+        if force and aplicar_layout_traducao(settings, caminho, force=True, simular=simular):
+            fonte_migracao = (
+                nivel_origem[1] if nivel_origem is not None else origem.split("·")[0].split("(")[0].strip()
+            )
+            idioma_migracao = ""
+            if melhor.bilingue:
+                traducao_idioma = melhor.idioma_traducao or idioma_campo or alvo
+                if traducao_idioma:
+                    idioma_migracao = (
+                        f"{melhor.idioma_original or idioma_original or 'unknown'}+{traducao_idioma}"
+                    )
+            return {
+                "success": True,
+                "alterada": True,
+                "source": fonte_migracao or "local",
+                "synchronized": bool(melhor.sincronizada),
+                "bilingual": bool(melhor.bilingue),
+                "translation_kind": (melhor.tipo_traducao or "humana") if melhor.bilingue else "",
+                "language": idioma_migracao or idioma_original or "unknown",
+                "lyrics_format": settings.lyrics_format,
+                "lyrics_location": settings.lyrics_location,
+                "lyrics_translation_layout": layout,
+                "conversao_local": descricao_fonte,
+                "saidas_convertidas": ["lrc/embutida"],
+            }
         return {
             "success": False,
             "alterada": False,
@@ -4591,24 +5016,40 @@ def converter_letra_local(
                 valores[f"LYRICS_TRANSLATION_KIND_{formato.upper()}"] = [
                     (melhor.tipo_traducao or "humana") if melhor.bilingue else "nenhuma"
                 ]
-        # Campo separado só da tradução, quando inequívoco e ausente
-        # (padrão dos irmãos); existente fica intacto.
-        if melhor.bilingue and "lrc" in formatos and "embutida" in locais and not campos_separados:
+        # Campo separado só em separadas: juntas não cria duplicata.
+        # Alternativa existente fica e a tradução entra como valor
+        # a mais (multivalor), nunca apagando a alternativa.
+        if (
+            layout == "separadas"
+            and melhor.bilingue
+            and "lrc" in formatos
+            and "embutida" in locais
+            and (force or any(f == "lrc" and loc == "embutida" for f, loc, _c in alteracoes))
+        ):
             campo_novo = melhor.campo_traducao
-            texto_traducao = melhor.texto_traducao()
+            if not campo_novo and (idioma_campo or alvo):
+                campo_novo = f"LYRICS-{(idioma_campo or alvo).split('-')[0].upper()}"
+            texto_traducao = _render_pares_lrc(melhor, "traducao", texto_fonte_lrc or embutida)
             if campo_novo and texto_traducao:
-                valores[campo_novo] = [texto_traducao]
+                existentes_campo = _campos_traducao(tags).get(campo_novo, [])
+                if not any(_campo_exato(v, melhor, settings.lyrics_word_sync) for v in existentes_campo):
+                    valores[campo_novo] = [*existentes_campo, texto_traducao]
         if valores:
             from deezer_dl.tags.escrita import gravar_valores
 
             gravar_valores(caminho, valores)
+        # Force migra o restante do estado (duplicata exata em
+        # juntas; principal juntas em separadas) sem tocar
+        # alternativa/outro idioma/multivalor restante.
+        if force:
+            aplicar_layout_traducao(settings, caminho, force=True)
     fonte_registrada = (
         nivel_origem[1] if nivel_origem is not None else origem.split("·")[0].split("(")[0].strip()
     )
     idioma = ""
     if melhor.bilingue:
         original_idioma = melhor.idioma_original or idioma_original
-        traducao_idioma = melhor.idioma_traducao or idioma_campo or alvo
+        traducao_idioma = (melhor.idioma_traducao or idioma_campo or alvo).split("-")[0]
         if traducao_idioma:
             idioma = f"{original_idioma or 'unknown'}+{traducao_idioma}"
     return {
@@ -4621,6 +5062,7 @@ def converter_letra_local(
         "language": idioma or idioma_original or "unknown",
         "lyrics_format": settings.lyrics_format,
         "lyrics_location": settings.lyrics_location,
+        "lyrics_translation_layout": layout,
         "conversao_local": descricao_fonte,
         "saidas_convertidas": [f"{formato}/{local}" for formato, local, _c in alteracoes],
     }

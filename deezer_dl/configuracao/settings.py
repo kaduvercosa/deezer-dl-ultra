@@ -112,6 +112,34 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
         "false",
         descricao="tradução automática opcional (linhas enviadas ao Google sem tradução humana)",
     ),
+    # Layout da tradução nas tags LRC embutidas: juntas (padrão) é
+    # original e tradução intercalados no LYRICS, mesmo timestamp
+    # (Neutron), sem campo duplicado; separadas é LYRICS só com o
+    # original e LYRICS-<LANG> só com a tradução. TTML guarda a
+    # tradução no bloco próprio e o sidecar .lrc continua
+    # intercalado nos dois (é a única forma de ela existir no
+    # arquivo); fora da LRC embutida nada é duplicado nem apagado.
+    ChaveConfig(
+        "lyrics_translation_layout",
+        "escolha",
+        "juntas",
+        opcoes=("juntas", "separadas"),
+        descricao=(
+            "tradução nas tags: juntas = original+tradução intercalados no LYRICS "
+            "(mesmo timestamp, padrão); separadas = LYRICS só original e "
+            "LYRICS-<LANG> só tradução (opt-in; maioria dos players não lê o campo separado)"
+        ),
+    ),
+    # Compatibilidade: true equivale a separadas e false a juntas,
+    # mas lyrics_translation_layout explícito vence quando os dois
+    # estão no arquivo. Fora do completar: quem manda é o layout.
+    ChaveConfig(
+        "lyrics_separate_translation",
+        "bool",
+        "false",
+        completavel=False,
+        descricao="legado: true = lyrics_translation_layout=separadas (layout explícito vence)",
+    ),
     # Padrão LRC embutida (Neutron): save_lrc nasce false, senão o
     # completar gravava save_lrc=true ao lado de
     # lyrics_location=embutida e apagar o local depois mudava o
@@ -304,6 +332,11 @@ DESCRICOES_LOCAIS: dict[str, str] = {
     "lyrics_providers": "provedores de letra permitidos, separados por vírgula (vazio = cascata completa)",
     "lyrics_translation_lang": "idioma alvo da tradução da letra (padrão pt-BR; vazio = sem tradução)",
     "lyrics_word_sync": "sincronia por palavra/letra (padrão false: LRC linha por linha, Neutron)",
+    "lyrics_translation_layout": (
+        "tradução nas tags: juntas = original+tradução intercalados no LYRICS "
+        "(mesmo timestamp, padrão); separadas = LYRICS só original e LYRICS-<LANG> só tradução (opt-in; maioria dos players não lê o campo separado)"
+    ),
+    "lyrics_separate_translation": "legado: true = lyrics_translation_layout=separadas (layout explícito vence)",
     "max_workers": "arquivos/faixas em paralelo (teto por modo; adaptativo pode ajustar)",
     "multi_value_tags": "uma tag por valor (artista/gênero) em vez de valores juntos por vírgula",
     "multiple_disc_one_dir": "vários discos numa pasta só (sem subpasta por disco)",
@@ -490,6 +523,11 @@ class Settings:
     lyrics_word_sync: bool = False
     lyrics_translation_lang: str = "pt-BR"  # ausente no INI; explícito/vazio preservados
     lyrics_auto_translation: bool = False
+    # Vazio = não escolhido: vale lyrics_separate_translation
+    # (true=separadas, false=juntas). validate() resolve p/ o valor
+    # efetivo e sincroniza o legado; layout explícito vence.
+    lyrics_translation_layout: str = ""
+    lyrics_separate_translation: bool = False
     lyrics_format: str = "lrc"
     lyrics_location: str = "embutida"
     lyrics_ttml: bool = False
@@ -634,6 +672,16 @@ class Settings:
         # embutida não grava .lrc solto). Letra é só sincronizada,
         # sem exceção: false legado/importado/flag não reabre plana.
         self.save_lrc = self.lyrics_location in ("arquivo", "ambos")
+        layout = str(self.lyrics_translation_layout or "").strip().lower()
+        if layout and layout not in ("juntas", "separadas"):
+            raise ConfigError(
+                f"lyrics_translation_layout inválido: {self.lyrics_translation_layout!r} "
+                "(use juntas ou separadas)"
+            )
+        if not layout:
+            layout = "separadas" if self.lyrics_separate_translation else "juntas"
+        self.lyrics_translation_layout = layout
+        self.lyrics_separate_translation = layout == "separadas"
         self.only_synced_lyrics = True
         self.synced_lyrics = True
         # Mínimos/máximos da tabela valem também p/ Settings montado
@@ -803,6 +851,7 @@ def _autocorrigir_container_antigo(
 def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
     caminho = caminho_config(pasta)
     valores: dict[str, object] = {}
+    layout_explicito = False
     if os.path.isfile(caminho):
         try:
             cfg = cfg_core.ler_config(caminho)
@@ -839,6 +888,10 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
                     trabalhadores = 0
                 if 17 <= trabalhadores <= 32:
                     cfg.set(secao, "max_workers", "16")
+            # Layout explícito vence o legado; sem layout no
+            # arquivo, o padrão da tabela (juntas) não pode apagar
+            # um lyrics_separate_translation=true gravado à mão.
+            layout_explicito = cfg.has_option(secao, "lyrics_translation_layout")
             valores = cfg_core.ler_valores(
                 cfg,
                 secao,
@@ -853,6 +906,8 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
             )
         except cfg_core.ErroConfig as exc:
             raise ConfigError(str(exc)) from exc
+    if valores and not layout_explicito:
+        valores["lyrics_translation_layout"] = ""
     conhecidos = {k: v for k, v in valores.items() if k in _CAMPOS}
     settings = Settings(**conhecidos)  # type: ignore[arg-type]
     settings.validate()
@@ -1021,6 +1076,32 @@ def definir(chave: str, valor: str, pasta: str | None = None, *, nova: bool = Fa
         )
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
+    # Layout e legado andam juntos no arquivo: set num deles
+    # sincroniza o outro, senão o layout gravado venceria um
+    # ``config set lyrics_separate_translation true`` em silêncio.
+    if chave in ("lyrics_translation_layout", "lyrics_separate_translation"):
+        layout = (
+            valor if chave == "lyrics_translation_layout" else ("separadas" if valor == "true" else "juntas")
+        )
+        try:
+            cfg_core.definir(
+                caminho,
+                SECAO,
+                "lyrics_translation_layout",
+                layout,
+                extras=CHAVES_EXTRAS,
+                sensiveis=cfg_core.CHAVES_SENSIVEIS - {"app_id"},
+            )
+            cfg_core.definir(
+                caminho,
+                SECAO,
+                "lyrics_separate_translation",
+                "true" if layout == "separadas" else "false",
+                extras=CHAVES_EXTRAS,
+                sensiveis=cfg_core.CHAVES_SENSIVEIS - {"app_id"},
+            )
+        except cfg_core.ErroConfig as exc:
+            raise ConfigError(str(exc)) from exc
     return carregar(pasta)
 
 
@@ -1151,8 +1232,27 @@ def completar(pasta: str | None = None, *, dry_run: bool = False) -> list[str]:
         return faltantes
     try:
         cfg = cfg_core.ler_config(caminho)
-        _autocorrigir_container_antigo(cfg, cfg_core.secao_padrao(cfg, SECAO), caminho)
-        return cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
+        secao = cfg_core.secao_padrao(cfg, SECAO)
+        _autocorrigir_container_antigo(cfg, secao, caminho)
+        # Legado true sem layout: o completar acrescenta o layout
+        # como separadas, nunca juntas por cima da escolha gravada.
+        legado_separado = (
+            not cfg.has_option(secao, "lyrics_translation_layout")
+            and cfg.has_option(secao, "lyrics_separate_translation")
+            and cfg.get(secao, "lyrics_separate_translation").strip().lower()
+            in ("true", "1", "yes", "on", "sim")
+        )
+        acrescentadas = cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
+        if legado_separado and "lyrics_translation_layout" in acrescentadas:
+            cfg_core.definir(
+                caminho,
+                SECAO,
+                "lyrics_translation_layout",
+                "separadas",
+                extras=CHAVES_EXTRAS,
+                sensiveis=cfg_core.CHAVES_SENSIVEIS - {"app_id"},
+            )
+        return acrescentadas
     except cfg_core.ErroConfig as exc:
         raise ConfigError(str(exc)) from exc
 
@@ -1322,6 +1422,8 @@ def importar_config(origem: str, pasta: str | None = None, *, dry_run: bool = Fa
     for chave, valor in valores.items():
         if chave not in ("since_date", "before_date"):  # intervalo é do candidato
             validar_definicao(chave, valor, pasta)
+    if "lyrics_separate_translation" in valores and "lyrics_translation_layout" not in valores:
+        candidato.lyrics_translation_layout = ""  # legado importado manda
     candidato.validate()
     if dry_run:
         return sorted(valores)
