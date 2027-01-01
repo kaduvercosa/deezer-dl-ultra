@@ -294,32 +294,45 @@ def _atualizar_m3u_pasta(pasta: str, antigo: str, novo: str) -> None:
             bruto = fh.read()
     except OSError:
         return
-    # Playlist antiga pode ser CP1252 (organizador já reconhece):
-    # fallback sem deixar UnicodeDecodeError escapar depois que o
-    # áudio já moveu; a gravação sai em UTF-8 (🅴 não cabe em CP1252).
-    try:
-        texto_m3u = bruto.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        texto_m3u = bruto.decode("cp1252", errors="replace")
-    linhas = texto_m3u.splitlines()
     rel_antigo = os.path.relpath(os.path.abspath(antigo), pasta)
     rel_novo = os.path.relpath(os.path.abspath(novo), pasta)
     if rel_antigo.startswith(".." + os.sep):
         return
-    novas = []
-    for linha in linhas:
-        texto = linha.strip()
-        # Entrada relativa com / ou \\ (M3U de outro sistema) que
-        # resolve p/ o caminho antigo desta pasta.
-        normalizada = texto.replace("\\", "/")
-        if normalizada == rel_antigo.replace(os.sep, "/"):
-            novas.append(rel_novo.replace(os.sep, "/") if "/" in texto or "\\" in texto else rel_novo)
-        else:
-            novas.append(linha)
-    if novas == linhas:
+    # Substituição em bytes, só na linha alterada: playlist antiga
+    # pode ser CP1252/CP932 e decodificar o arquivo inteiro numa
+    # codificação presumida corromperia as outras entradas ao
+    # regravar. A linha nova sai em UTF-8 (🅴 não cabe em CP1252);
+    # as demais linhas ficam byte a byte como estavam.
+    candidatos: list[tuple[bytes, str]] = []
+    for codificacao in ("utf-8", "cp1252"):
+        try:
+            candidatos.append((rel_antigo.replace(os.sep, "/").encode(codificacao), codificacao))
+        except UnicodeEncodeError:
+            continue
+    linhas = bruto.split(b"\n")
+    mudou = False
+    for indice, linha in enumerate(linhas):
+        texto = linha.strip().removeprefix(b"\xef\xbb\xbf").replace(b"\\", b"/")
+        for candidato, codificacao in candidatos:
+            if texto != candidato:
+                continue
+            separador = "/" if b"/" in linha or b"\\" in linha else os.sep
+            nova_texto = rel_novo.replace(os.sep, separador)
+            try:
+                nova_linha = nova_texto.encode(codificacao)
+            except UnicodeEncodeError:
+                nova_linha = nova_texto.encode("utf-8")
+            if linha.startswith(b"\xef\xbb\xbf"):
+                nova_linha = b"\xef\xbb\xbf" + nova_linha
+            if linha.endswith(b"\r"):
+                nova_linha += b"\r"
+            linhas[indice] = nova_linha
+            mudou = True
+            break
+    if not mudou:
         return
     try:
-        with open(caminho_m3u, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(novas) + "\n")
+        with open(caminho_m3u, "wb") as fh:
+            fh.write(b"\n".join(linhas))
     except OSError:
         pass

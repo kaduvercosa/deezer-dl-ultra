@@ -690,3 +690,15 @@ def test_devin99_reversao_nao_sobrescreve_origem_recriada(tmp_path, monkeypatch)
     assert "reversão incompleta" in erro
     assert caminho.read_bytes() == b"recriado"
     assert (tmp_path / "Faixa 🅴.mp3").read_bytes() == b"audio"
+
+
+def test_devin99_m3u_cp932_outras_entradas_intactas(tmp_path):
+    caminho = tmp_path / "Faixa.mp3"
+    caminho.write_bytes(b"x")
+    original = "Faixa.mp3\nブルー.mp3\n".encode("cp932")
+    (tmp_path / "playlist.m3u").write_bytes(original)
+    novo, erro = renomear_so_marcador(str(caminho), True)
+    assert not erro and novo.endswith("Faixa 🅴.mp3")
+    bruto = (tmp_path / "playlist.m3u").read_bytes()
+    # Linha alterada em UTF-8; a entrada CP932 fica byte a byte.
+    assert bruto == "Faixa 🅴.mp3\n".encode() + "ブルー.mp3\n".encode("cp932")
