@@ -73,7 +73,9 @@ from deezer_dl.downloads.downloader import (
     ESTADOS_INCOMPLETOS,
     PlanoLote,
     ResultadoItem,
+    artista_principal,
     baixar_plano,
+    destino_exibicao,
     gravar_capa_e_sentinela,
     localizar_arquivos_existentes,
     nomes_m3u_colecao,
@@ -3863,15 +3865,22 @@ def _resumo_lote(
 
 
 def _kind_resumo(titulo: str, subtitulo: str, resultados: list[ResultadoItem]) -> tuple[str, str]:
-    """(``DO ÁLBUM``/``DA PLAYLIST``/``DA FAIXA``/``DO RETRY``, nome)."""
-    if titulo == "Álbum":
-        nome = subtitulo.split(" -- ", 1)[-1] if subtitulo else ""
-        return "DO ÁLBUM", nome
-    if titulo == "Faixa":
-        nome = subtitulo.split(" -- ", 1)[-1] if subtitulo else ""
+    """(``DO ÁLBUM``/``DA PLAYLIST``/``DA FAIXA``/``DO RETRY``, nome).
+
+    Álbum/faixa: ``Artista principal — Título`` (só o principal,
+    sem feat., igual à pasta; título com a versão). Sem artista no
+    subtítulo, só o título, como antes.
+    """
+    if titulo in ("Álbum", "Faixa"):
+        artista, separador, nome = (subtitulo or "").partition(" -- ")
+        if not separador:
+            artista, nome = "", subtitulo or ""
         if not nome and resultados:
             nome = _titulo_faixa(resultados[0].faixa)
-        return "DA FAIXA", nome
+            artista = artista or resultados[0].faixa.artista_album or resultados[0].faixa.artista
+        principal = artista_principal(artista) if artista else ""
+        rotulo = "DO ÁLBUM" if titulo == "Álbum" else "DA FAIXA"
+        return rotulo, f"{principal} — {nome}" if principal and nome else nome
     if titulo == "Playlist":
         return "DA PLAYLIST", subtitulo
     if titulo == "Retry":
@@ -3996,7 +4005,7 @@ async def _executar_plano(
                     ("Faixas", str(len(plano.faixas))),
                     ("Qualidade pedida", QUALITY_LABELS[settings.quality]),
                     ("Modo", _rotulo_modo(settings, len(plano.faixas))),
-                    ("Destino", destino_relativo(plano.pasta, settings.directory)),
+                    ("Destino", destino_relativo(destino_exibicao(settings, plano), settings.directory)),
                 ],
                 lead=_lead_bloco(branco_antes),
             )
@@ -5527,10 +5536,11 @@ def _pares_painel(
 
     Conteúdo, ``Qualidade pedida`` (rótulo único de
     ``QUALITY_LABELS``, sem duplicar ``FLAC (FLAC)``), ``Modo`` e
-    ``Destino`` (pasta do plano relativa à base; fora da base,
-    ``destino_curto``). Não exibe teto de catálogo: o painel mantém
-    apenas a qualidade pedida, e a qualidade real aparece após o
-    download. Faixa avulsa sem ``Modo``/``Destino`` igual ao qobuz,
+    ``Destino`` (pasta final relativa à base, com a qualidade
+    prevista/sondada igual à pasta -- ``[FLAC]``/``[FLAC 16/44.1]``;
+    fora da base, ``destino_curto``). Não exibe teto de catálogo:
+    prevista nunca é 24/192 por teto, e a real sondada aparece após
+    o download. Faixa avulsa sem ``Modo``/``Destino`` igual ao qobuz,
     mantendo ``Qualidade pedida`` -- o Deezer ainda não conhece a
     qualidade entregue antes de baixar. Sem ``Espaço livre`` no
     painel; o aviso de espaço baixo continua fora do painel e no
@@ -5549,7 +5559,7 @@ def _pares_painel(
     ]
     if ref.tipo != "track":
         completos.append(("Modo", _rotulo_modo(settings, total_conteudo)))
-        destino = plano.pasta if plano is not None else settings.directory
+        destino = destino_exibicao(settings, plano) if plano is not None else settings.directory
         completos.append(("Destino", destino_relativo(destino, settings.directory)))
     return completos
 

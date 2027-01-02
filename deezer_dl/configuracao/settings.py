@@ -30,6 +30,7 @@ from deezer_dl.configuracao import paths
 from deezer_dl.configuracao.accent import normalizar_accent, resolver_accent
 from deezer_dl.configuracao.constants import (
     DEFAULT_FOLDER_FORMAT,
+    DEFAULT_MULTIPLE_DISC_TRACK_FORMAT,
     DEFAULT_PLAYLIST_FOLDER_FORMAT,
     DEFAULT_QUALITY,
     DEFAULT_TRACK_FORMAT,
@@ -159,8 +160,8 @@ CHAVES_EXTRAS: tuple[ChaveConfig, ...] = (
     ChaveConfig(
         "multiple_disc_track_format",
         "texto",
-        "{disc_number}.{track_number} - {track_title_base} {explicit}",
-        descricao="formato da faixa em vários discos",
+        DEFAULT_MULTIPLE_DISC_TRACK_FORMAT,
+        descricao="formato da faixa em vários discos (padrão com {version} depois do título)",
     ),
     # Legada morta: credencial mora em credentials.json (0600), sem
     # keyring. Fora do completar e recusada no set (ver definir).
@@ -351,7 +352,7 @@ DESCRICOES_LOCAIS: dict[str, str] = {
     "smart_discography": "discografia sem duplicatas/edições repetidas do mesmo lançamento",
     "synced_lyrics": "letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
     "only_synced_lyrics": "só letra sincronizada (regra absoluta; false legado não reabre sem sincronia)",
-    "track_format": "template do nome da faixa ({track_number}, {track_title_base}...; 🅴 sempre último token, {explicit} não posiciona)",
+    "track_format": "template do nome da faixa (padrão {track_number}. {track_title_base} {version} {explicit}: versão depois do título, sem duplicar, 🅴 depois da versão como último token; customizado existente preservado)",
     "verify_after_download": "decodificar com ffmpeg após baixar p/ detectar corrupção",
     "write_sentinel": "gravar sentinela .missing.txt p/ retry do que faltou",
 }
@@ -502,7 +503,7 @@ class Settings:
     folder_format: str = DEFAULT_FOLDER_FORMAT
     track_format: str = DEFAULT_TRACK_FORMAT
     playlist_folder: str = DEFAULT_PLAYLIST_FOLDER_FORMAT
-    multiple_disc_track_format: str = "{disc_number}.{track_number} - {track_title_base} {explicit}"
+    multiple_disc_track_format: str = DEFAULT_MULTIPLE_DISC_TRACK_FORMAT
     max_workers: int = 3
     check_storage: bool = True
     multi_value_tags: bool = False

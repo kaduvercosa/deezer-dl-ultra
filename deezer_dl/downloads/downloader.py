@@ -44,7 +44,7 @@ from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.pool import run_pool
 from ultra_core.qualidade import sondar_qualidade
 
-from deezer_dl.api.models import Faixa
+from deezer_dl.api.models import Faixa, titulo_com_versao
 from deezer_dl.configuracao.constants import QUALITY_NAMES
 from deezer_dl.configuracao.settings import Settings
 from deezer_dl.downloads.capa import chave_capa
@@ -62,6 +62,7 @@ from deezer_dl.downloads.qualidade import (
     aviso_fallback,
     detectar_drm,
     etiqueta_pasta_de_arquivos,
+    etiqueta_prevista,
     formato_entregue_confere,
     posto_qualidade,
 )
@@ -276,12 +277,19 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     Limpa/desconhecida não leva marcador em posição nenhuma,
     inclusive ``[E]`` literal digitado no template.
     """
+    # Versão sempre depois do título no filename (diferencia
+    # Remix/Live/Acoustic da mesma faixa), mesmo se o título tiver
+    # vindo só com a base e a versão no campo próprio; 🅴 continua
+    # o último token, depois da versão e de qualquer sufixo.
+    titulo_versao = limpar_marcador(titulo_com_versao(faixa.titulo, faixa.versao))
     valores = {
         "track_number": f"{faixa.numero:02d}" if faixa.numero else "00",
         "disc_number": faixa.disco or 1,
-        "title": limpar_marcador(faixa.titulo),
-        "track_title": limpar_marcador(faixa.titulo),
-        "track_title_base": limpar_marcador(faixa.titulo),
+        "title": titulo_versao,
+        "track_title": titulo_versao,
+        "track_title_base": titulo_versao,
+        "version": limpar_marcador(faixa.versao),
+        "versao": limpar_marcador(faixa.versao),
         "artist": faixa.artista,
         "album_artist": artista_principal(
             faixa.artista_album or faixa.artista, getattr(settings, "artists_with_comma", "")
@@ -298,11 +306,35 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     formato = settings.track_format
     if (faixa.total_discos or 1) > 1:
         formato = settings.multiple_disc_track_format
+    if faixa.versao and ("{version}" in formato or "{versao}" in formato):
+        # Template posiciona a versão: título entra sem ela, senão
+        # ``{track_title_base} {version}`` duplicava (Devin #108).
+        from deezer_dl.api.models import (
+            campos_do_template,
+            titulo_sem_versao_explicita,
+            versao_ja_no_titulo,
+        )
+
+        base = titulo_sem_versao_explicita(titulo_versao, faixa.versao)
+        for chave in ("title", "track_title", "track_title_base"):
+            valores[chave] = base
+        if (
+            campos_do_template(formato) & {"title", "track_title", "track_title_base"}
+            and base.casefold() == titulo_versao.casefold()
+            and versao_ja_no_titulo(titulo_versao, faixa.versao)
+        ):
+            # Versão já no título antes de outro sufixo: {version}
+            # vazio p/ não repetir, sufixos preservados.
+            valores["version"] = valores["versao"] = ""
     try:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
-        nome = f"{valores['track_number']}. {limpar_marcador(faixa.titulo)}"
+        nome = f"{valores['track_number']}. {titulo_versao}"
     nome = _limpar_nome(_colapsar_vazios(nome))
+    # Padrão traz a versão depois do título; template customizado é
+    # preservado como o usuário escreveu (sem recolocar versão que
+    # ele omitiu), sem duplicar quando ele a posiciona. O 🅴 entra
+    # depois da versão, como último token.
     return titulo_com_marcador(nome, faixa.explicita) if nome else faixa.id
 
 
@@ -1563,6 +1595,93 @@ def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
     return (
         not settings.preview and plano.tipo_destino == "album" and "{quality_tag}" in settings.folder_format
     )
+
+
+def destino_exibicao(settings: Settings, plano: PlanoLote) -> str:
+    """Pasta do DESTINO do painel, com a qualidade igual à pasta final.
+
+    A pasta do plano nasce sem etiqueta (a real só é sondada do
+    arquivo entregue, no fecho) e o painel mostrava ``Artista -
+    Álbum (2026)`` enquanto a pasta final tinha ``[FLAC 16/44.1]``
+    -- DESTINO sem qualidade mesmo a pasta tendo. Aqui a exibição
+    usa, nesta ordem:
+
+    1. a pasta do plano como está, se ela já traz etiqueta
+       (variante adotada/marcada, prévia ``[MP3 prévia]``);
+    2. a etiqueta **sondada** dos arquivos existentes das faixas do
+       plano (DEEZER_ID provado, na pasta do plano ou numa variante
+       etiquetada irmã) -- igual à que o fecho vai gravar;
+    3. a etiqueta **prevista** do catálogo/pedido
+       (``etiqueta_prevista``: ``[FLAC]``/``[FLAC 24]``/``[MP3 320]``,
+       sem bits/taxa inventados nem teto 24/192).
+
+    Só exibição: ``plano.pasta`` e a reserva de destinos não mudam.
+    Playlist/retry e template sem ``{quality_tag}`` mostram a pasta
+    real, como sempre (a pasta deles não ganha etiqueta).
+    """
+    if not _elegivel_etiqueta_real(settings, plano) or not plano.faixas:
+        return plano.pasta
+    if re.search(r"\[(?:FLAC|MP3|INCOMPLETE|IN PROGRESS)\b", os.path.basename(plano.pasta)):
+        return plano.pasta  # já etiquetada (adotada/marcada/legada)
+    etiqueta = _etiqueta_sondada_existente(settings, plano)
+    if not etiqueta:
+        etiqueta = etiqueta_prevista(plano.faixas, settings.quality)
+    if not etiqueta:
+        return plano.pasta
+    destino = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
+    destino = _destino_legado_raiz(settings, plano.pasta, destino, plano.faixas[0])
+    if _pasta_marcada(plano.pasta):
+        destino = os.path.join(
+            os.path.dirname(destino),
+            "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino)),
+        )
+    return destino
+
+
+def _etiqueta_sondada_existente(settings: Settings, plano: PlanoLote) -> str:
+    """Etiqueta sondada dos existentes do plano, ou ``""``.
+
+    Só arquivo com DEEZER_ID de faixa do plano conta (homônimo de
+    outra coleção na mesma pasta não etiqueta o DESTINO); sondagem
+    pelo cálculo do ultra-core (``etiqueta_pasta_de_arquivos``).
+    """
+    ids = {faixa.id for faixa in plano.faixas if faixa.id}
+    if not ids:
+        return ""
+    candidatas = [plano.pasta]
+    try:
+        candidatas += _pastas_variantes_etiqueta(settings, plano.pasta, plano.faixas[0], excluir_preview=True)
+    except Exception:
+        pass
+    arquivos: list[str] = []
+    vistos: set[str] = set()
+    for pasta in candidatas:
+        if not os.path.isdir(pasta):
+            continue
+        for raiz, subpastas, nomes in os.walk(pasta):
+            if os.path.abspath(raiz) != os.path.abspath(pasta):
+                subpastas[:] = []  # um nível (disco) basta
+            for nome in sorted(nomes):
+                if not nome.lower().endswith(_EXTENSOES_CONHECIDAS):
+                    continue
+                caminho = os.path.join(raiz, nome)
+                if caminho in vistos:
+                    continue
+                vistos.add(caminho)
+                try:
+                    # Prévia de 30s não etiqueta o DESTINO do pedido
+                    # completo (Devin #108): ela mora em [MP3 prévia]
+                    # e o completo grava na pasta da qualidade real.
+                    if id_da_tag(caminho) in ids and not _arquivo_preview(caminho):
+                        arquivos.append(caminho)
+                except Exception:
+                    continue
+    if not arquivos:
+        return ""
+    try:
+        return etiqueta_pasta_de_arquivos(arquivos)
+    except Exception:
+        return ""
 
 
 def _nome_pasta_preview(settings: Settings, faixa: Faixa) -> str:

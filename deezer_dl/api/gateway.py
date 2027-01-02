@@ -26,7 +26,7 @@ import httpx
 from ultra_core.demora import vigiar, vigiar_async
 from ultra_core.http_cliente import make_async_client, make_sync_client
 
-from deezer_dl.api.models import Faixa
+from deezer_dl.api.models import Faixa, titulo_com_versao
 from deezer_dl.downloads.transferencia import TransferenciaCancelada, retry_after_segundos
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 from deezer_dl.nucleo.executores import rodar
@@ -255,8 +255,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     """Converte um dicionário ``SNG_*`` do gateway para o modelo ``Faixa``."""
     titulo = _texto(dados.get("SNG_TITLE"))
     versao = _texto(dados.get("VERSION"))
-    if versao and versao.lower() not in titulo.lower():
-        titulo = f"{titulo} {versao}".strip()
+    titulo = titulo_com_versao(titulo, versao)
     data = _texto(dados.get("PHYSICAL_RELEASE_DATE")) or _texto(dados.get("DIGITAL_RELEASE_DATE"))
     artistas_brutos = dados.get("ARTISTS")
     artista = _texto(dados.get("ART_NAME"))
@@ -308,6 +307,7 @@ def faixa_de_gw(dados: dict[str, Any]) -> Faixa:
     return Faixa(
         id=_texto(dados.get("SNG_ID")),
         titulo=limpar_marcador(titulo),
+        versao=versao,
         artista=artista,
         artista_id=_texto(dados.get("ART_ID")),
         album=limpar_marcador(_texto(dados.get("ALB_TITLE"))),

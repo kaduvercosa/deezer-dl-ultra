@@ -1008,7 +1008,13 @@ def organizar(
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
         album = _nome_seguro(limpar_marcador(_primeira(tags, "album")))
         titulo_bruto = _primeira(tags, "title")
-        titulo = _nome_seguro(limpar_marcador(titulo_bruto))
+        # Versão depois do título no filename do organize também:
+        # TITLE já a traz; tag VERSION separada (outro programa)
+        # recoloca sem duplicar.
+        from deezer_dl.api.models import titulo_com_versao, versao_do_titulo
+
+        versao_org = _primeira(tags, "version") or versao_do_titulo(limpar_marcador(titulo_bruto))
+        titulo = _nome_seguro(limpar_marcador(titulo_com_versao(titulo_bruto, versao_org)))
         explicita_org = advisory_de_tags(tags)
         if explicita_org is None and tem_marcador(titulo_bruto):
             explicita_org = True
@@ -1030,6 +1036,8 @@ def organizar(
             "title": titulo,
             "track_title": titulo,
             "track_title_base": titulo,
+            "version": _nome_seguro(versao_org),
+            "versao": _nome_seguro(versao_org),
             "track_number": numero_fmt,
             "disc_number": _primeira(tags, "discnumber").split("/")[0] or "01",
             "year": ano,
@@ -1048,6 +1056,23 @@ def organizar(
             # depois de qualquer sufixo do template (e mesmo sem
             # placeholder). Na pasta, o placeholder fica onde está.
             valores_faixa = {**valores, "explicit": ""}
+            if versao_org and track_format and ("{version}" in track_format or "{versao}" in track_format):
+                # Template posiciona a versão: título sem ela, sem duplicar.
+                from deezer_dl.api.models import (
+                    campos_do_template,
+                    titulo_sem_versao_explicita,
+                    versao_ja_no_titulo,
+                )
+
+                base_org = titulo_sem_versao_explicita(titulo, versao_org)
+                for chave_org in ("title", "track_title", "track_title_base"):
+                    valores_faixa[chave_org] = base_org
+                if (
+                    campos_do_template(track_format) & {"title", "track_title", "track_title_base"}
+                    and base_org.casefold() == titulo.casefold()
+                    and versao_ja_no_titulo(titulo, versao_org)
+                ):
+                    valores_faixa["version"] = valores_faixa["versao"] = ""
             nome = (
                 track_format.format(**valores_faixa)
                 if track_format

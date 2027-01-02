@@ -10,10 +10,196 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def titulo_com_versao(titulo: object, versao: object = "") -> str:
+    """Título com a versão logo depois dele, uma vez só.
+
+    O Deezer separa a versão do título (``VERSION`` no gateway,
+    ``title_version`` na API pública): ``Um`` + ``(Remix)`` vira
+    ``Um (Remix)`` -- é o que diferencia versões no filename, nas
+    tags e na tela. Versão já presente no título (em qualquer
+    grafia de sufixo) não duplica; a base sem versão vem do
+    ``titulo_sem_versao`` do ultra-core quando disponível.
+    """
+    texto = " ".join(str(titulo or "").split()).strip()
+    ver = " ".join(str(versao or "").split()).strip()
+    if not ver:
+        return texto
+    if not texto:
+        return ver
+    try:
+        from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+        base = titulo_sem_versao(texto, ver)
+    except Exception:  # núcleo antigo sem o helper: sufixos usuais
+        base = texto
+        for sufixo in (f"({ver})", f"[{ver}]", f"- {ver}", ver):
+            if base.casefold().endswith(sufixo.casefold()):
+                base = base[: -len(sufixo)].rstrip(" -")
+                break
+    if base.casefold() != texto.casefold():
+        return texto  # versão já estava no título
+    # Grafia equivalente conta: ``Um - Remix`` já tem a versão
+    # ``(Remix)`` (e vice-versa) -- não vira ``Um - Remix (Remix)``.
+    nucleo = ver.strip("()[]").strip().casefold()
+    # Sufixo delimitado completo: ``Alive`` não tem a versão
+    # ``(Live)`` só por terminar em ``live`` (Devin #108).
+    if nucleo:
+        import re
+
+        if re.search(rf"(?:^|[\s\-–—(\[]){re.escape(nucleo)}[)\]]?$", texto, re.IGNORECASE):
+            return texto
+    if ver.casefold() in texto.casefold():
+        return texto
+    return f"{texto} {ver}"
+
+
+_PALAVRAS_VERSAO = (
+    "remix",
+    "live",
+    "ao vivo",
+    "acoustic",
+    "acústic",
+    "remaster",
+    "edit",
+    "version",
+    "versão",
+    "mix",
+    "instrumental",
+    "demo",
+    "radio",
+    "extended",
+    "sped up",
+    "slowed",
+    "karaoke",
+    "cover",
+    "reprise",
+    "interlude",
+    "intro",
+    "outro",
+    "bonus",
+    "deluxe",
+)
+
+
+def versao_do_titulo(titulo: object) -> str:
+    """Versão reconhecível no sufixo do título, ou ``""``.
+
+    ``Um (Remix)``/``Um [Live]``/``Um - Acoustic`` -> ``(Remix)``/
+    ``[Live]``/``- Acoustic``. Parênteses/colchetes finais primeiro
+    (``Re-Entry (Live)`` é ``(Live)``, não ``-Entry (Live)``);
+    travessão só delimitado por espaços. Palavra de versão em
+    limite de palavra: ``Um (feat. Oliver)`` não é versão (``live``
+    dentro de Oliver não conta). É o que o organize usa p/ não
+    perder a distinção que o download gravou no TITLE.
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).strip()
+
+    def _eh_versao(sufixo: str) -> bool:
+        if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring)\b", sufixo):
+            return False
+        # ``with`` é crédito por padrão (``(with The Radio Dept.)``);
+        # só padrão explícito de versão passa (``With Vocals
+        # Karaoke Version`` -- Devin #108).
+        # Construção explícita após ``with`` (``With Spoken Intro``,
+        # ``With the Original Instrumental``); palavra solta no nome
+        # do convidado não conta (``with the London Acoustic
+        # Orchestra`` é crédito -- Devin #108).
+        if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.match(
+            r"(?i)[(\[]?\s*with\s+(the\s+)?(spoken|vocals|original|karaoke|instrumental|intro|outro|acoustic guitar|acústic[oa] guitar|live drums|live band)\b",
+            sufixo,
+        ):
+            return False
+        return any(
+            re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
+        )
+
+    parenteses = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto)
+    if parenteses and _eh_versao(parenteses.group(1).strip()):
+        return parenteses.group(1).strip()
+    # Travessões da direita p/ a esquerda: ``Medley - Parte 2 -
+    # Live`` é ``- Live``; versão composta estende p/ a esquerda
+    # só por segmentos que também são qualificadores (``Canção -
+    # Live - 2011 Remaster`` inteira -- Devin #108). Parêntese que
+    # não é versão (ano) não esconde: ``Um - Live (2024)``.
+    separadores = list(re.finditer(r"\s[-–—]\s", texto))
+    for indice in range(len(separadores) - 1, -1, -1):
+        inicio = separadores[indice].start()
+        proximo = separadores[indice + 1].start() if indice + 1 < len(separadores) else len(texto)
+        segmento = texto[separadores[indice].end() : proximo].strip()
+        if not _eh_versao(segmento):
+            continue
+        # Estende p/ a esquerda por segmentos qualificadores contíguos.
+        while indice > 0:
+            anterior = texto[separadores[indice - 1].end() : separadores[indice].start()].strip()
+            # Extensão estrita: segmento quase todo qualificador
+            # (``Live``), não nome de música com palavra da lista
+            # (``Radio Ga Ga`` -- Devin #108).
+            palavras = re.findall(r"[^\W_]+", anterior.casefold())
+            qualificadores = set()
+            for palavra_versao in _PALAVRAS_VERSAO:
+                qualificadores.update(palavra_versao.split())
+            # Variantes explícitas, palavra inteira: prefixo solto
+            # fazia ``Radioactive`` passar por ``radio`` (Devin #108).
+            qualificadores.update(
+                {
+                    "acústico",
+                    "acústica",
+                    "acustico",
+                    "acustica",
+                    "remastered",
+                    "remasterizado",
+                    "remasterizada",
+                    "edited",
+                    "editado",
+                    "editada",
+                    "extended",
+                    "remixed",
+                    "remixado",
+                    "remixada",
+                }
+            )
+            todo_qualificador = (
+                bool(palavras)
+                and all(palavra in qualificadores or palavra.isdecimal() for palavra in palavras)
+                and any(palavra in qualificadores for palavra in palavras)
+            )
+            # Complemento explícito: ``Live at Wembley`` sim,
+            # ``Live and Let Die`` (nome de música) não.
+            com_complemento = bool(
+                re.match(
+                    r"(?i)(live|ao vivo|acoustic|acústic[oa])\s+(at|in|from|no|na|em)\b",
+                    anterior,
+                )
+                or re.match(r"(?i)(remix|mix|edit|version|versão)\s+(by|de|por)\b", anterior)
+            )
+            # Ano entre dois qualificadores faz parte da versão
+            # (``Live - 1986 - 2011 Remaster``); sozinho antes do
+            # primeiro, não (``Medley - 1999 - Live``).
+            ano_entre = (
+                bool(palavras)
+                and all(palavra.isdecimal() for palavra in palavras)
+                and indice > 1
+                and _eh_versao(texto[separadores[indice - 2].end() : separadores[indice - 1].start()].strip())
+            )
+            if not (todo_qualificador or com_complemento or ano_entre):
+                break
+            indice -= 1
+            inicio = separadores[indice].start()
+        return texto[inicio:].strip()
+    return ""
+
+
 @dataclass
 class Faixa:
     id: str
     titulo: str
+    # Versão separada do título pelo catálogo (``VERSION``/
+    # ``title_version``: ``(Remix)``, ``(Live)``...). ``titulo`` já
+    # a traz depois do título; o campo guarda a prova p/ o filename
+    # recolocar a versão mesmo se o título vier só com a base.
+    versao: str = ""
     artista: str = ""
     artista_id: str = ""
     album: str = ""
@@ -120,6 +306,7 @@ class ResultadoBusca:
     id: str
     tipo: str  # track | album | artist | playlist
     titulo: str
+    versao: str = ""  # versão da faixa (título já a traz; ver Faixa)
     artista: str = ""
     artista_id: str = ""
     album: str = ""
@@ -199,3 +386,82 @@ class ResultadoBusca:
             "tracks_count": self.total_faixas or "",
             "quality": "",
         }
+
+
+def titulo_sem_versao_explicita(titulo: object, versao: object = "") -> str:
+    """Base p/ template com ``{title} {version}``: corta só o fim.
+
+    Remove apenas o trecho final equivalente à versão explícita
+    (``Tema - Versão Remasterizada - Ao Vivo`` + ``(Ao Vivo)`` ->
+    ``Tema - Versão Remasterizada``), nunca a versão composta
+    inteira que o catálogo não informou (Devin #108).
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).strip()
+    ver = " ".join(str(versao or "").split()).strip()
+    if not texto or not ver:
+        return texto
+    try:
+        from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+        base = titulo_sem_versao(texto, ver)
+        if base.casefold() != texto.casefold():
+            return base
+    except Exception:
+        pass
+    # Versão inferida pode vir com o separador (``- Live``) e com
+    # barra crua enquanto o título já foi sanitizado (``AC／DC``):
+    # comparar na mesma forma, sem alterar o renderizado.
+    nucleo = ver.replace("/", "／").strip("()[]").strip().lstrip("-–—").strip()
+    casamento = re.search(
+        rf"(?:\s[-–—]\s|\s*[(\[]){re.escape(nucleo)}[)\]]?$",
+        texto,
+        re.IGNORECASE,
+    )
+    if casamento:
+        return texto[: casamento.start()].rstrip(" -–—")
+    return texto
+
+
+def versao_ja_no_titulo(titulo: object, versao: object = "") -> bool:
+    """Versão literal já presente (delimitada) em qualquer posição.
+
+    ``Tema (Live) [2011 Remaster]`` + ``(Live)``: o recorte do fim
+    não remove, e preencher ``{version}`` duplicaria (Devin #108).
+    Barra comparada na forma sanitizada (``AC／DC``).
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).replace("/", "／")
+    ver = " ".join(str(versao or "").split()).replace("/", "／")
+    if not texto or not ver:
+        return False
+    nucleo = ver.strip("()[]").strip().lstrip("-–—").strip()
+    if not nucleo:
+        return False
+    # Só qualificador completo: ``(Live)``, ``[Live]`` ou segmento
+    # inteiro entre travessões -- palavra solta do título da música
+    # (``Live and Let Die``) não representa a versão.
+    return bool(
+        re.search(rf"[(\[]{re.escape(nucleo)}[)\]]", texto, re.IGNORECASE)
+        or re.search(
+            rf"(?:^|\s[-–—]\s){re.escape(nucleo)}(?:\s*[(\[]\d{{4}}[)\]])?(?:$|\s[-–—]\s)",
+            texto,
+            re.IGNORECASE,
+        )
+    )
+
+
+def campos_do_template(formato: object) -> set[str]:
+    """Campos realmente renderizados (escape ``{{version}}`` não conta)."""
+    import string
+
+    try:
+        return {
+            campo.split(".")[0].split("[")[0]
+            for _, campo, _, _ in string.Formatter().parse(str(formato or ""))
+            if campo
+        }
+    except ValueError:
+        return set()

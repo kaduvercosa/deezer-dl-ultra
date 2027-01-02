@@ -236,7 +236,9 @@ def test_painel_album_destino_relativo_e_ordem(tmp_path):
     assert "Máx. no catálogo" not in rotulos
     assert dict(pares)["Qualidade pedida"] == "FLAC"  # rótulo único, sem "FLAC (FLAC)"
     esperado = os.path.relpath(plano.pasta, str(tmp_path)).replace(os.sep, "/")
-    assert dict(pares)["Destino"] == esperado and not esperado.startswith("/")
+    # DESTINO com a qualidade prevista igual à pasta final ([FLAC]),
+    # não a pasta do plano ainda sem etiqueta.
+    assert dict(pares)["Destino"] == f"{esperado} [FLAC]"
     assert "Espaço livre" not in rotulos
 
 
@@ -250,7 +252,7 @@ def test_painel_album_pasta_legada_adotada(tmp_path):
     (legada / "03. Um.mp3").write_bytes(b"mp3")
     plano = planejar_album(settings, None, [faixa])
     assert plano.pasta == str(legada)
-    assert dict(_pares(settings, "album", plano))["Destino"] == "Earth, Wind & Fire - Álbum (2020)"
+    assert dict(_pares(settings, "album", plano))["Destino"] == "Earth, Wind & Fire - Álbum (2020) [FLAC]"
 
 
 def test_painel_playlist_destino_relativo(tmp_path):

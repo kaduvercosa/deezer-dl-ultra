@@ -20,7 +20,7 @@ from ultra_core.demora import vigiar, vigiar_async
 from ultra_core.http_cliente import make_async_client, make_sync_client
 
 from deezer_dl.api.gateway import HEADERS_CDN, ClienteGateway, _capa_gw, classificar_erro_stream, faixa_de_gw
-from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
+from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca, titulo_com_versao
 from deezer_dl.downloads import criptografia
 from deezer_dl.downloads.qualidade import (
     assinatura_audio,
@@ -173,10 +173,17 @@ def resultado_de(item: dict[str, Any], tipo: str) -> ResultadoBusca:
         or _texto(album.get("cover_xl"))
         or _texto(album.get("cover_big"))
     )
+    # A pública separa a versão (``title_version``) do título e nem
+    # sempre a repete em ``title``: sem recolocar, versões da mesma
+    # faixa colidiam no filename/tela (``Um`` remix = ``Um`` live).
+    versao_publica = _texto(item.get("title_version")) if tipo == "track" else ""
     return ResultadoBusca(
         id=_texto(item.get("id")),
         tipo=tipo,
-        titulo=limpar_marcador(_texto(item.get("title")) or _texto(item.get("name"))),
+        titulo=limpar_marcador(
+            titulo_com_versao(_texto(item.get("title")) or _texto(item.get("name")), versao_publica)
+        ),
+        versao=versao_publica,
         artista=_texto(artista.get("name")) or _texto(criador.get("name")),
         artista_id=_texto(artista.get("id")),
         album=limpar_marcador(_texto(album.get("title"))),
@@ -231,9 +238,11 @@ def faixa_de(dados: dict[str, Any], album: Album | None = None) -> Faixa:
         or (album.capa_url if album else "")
     )
     bpm = dados.get("bpm")
+    versao_publica = _texto(dados.get("title_version"))
     return Faixa(
         id=_texto(dados.get("id")),
-        titulo=limpar_marcador(_texto(dados.get("title"))),
+        titulo=limpar_marcador(titulo_com_versao(_texto(dados.get("title")), versao_publica)),
+        versao=versao_publica,
         artista=_texto(artista.get("name")),
         artista_id=_texto(artista.get("id")),
         album=limpar_marcador(_texto(album_dados.get("title")) or (album.titulo if album else "")),
@@ -276,12 +285,12 @@ def resultado_de_gw(item: dict[str, Any], tipo: str) -> ResultadoBusca:
     if tipo == "track":
         titulo = _texto(item.get("SNG_TITLE"))
         versao = _texto(item.get("VERSION"))
-        if versao and versao.lower() not in titulo.lower():
-            titulo = f"{titulo} {versao}".strip()
+        titulo = titulo_com_versao(titulo, versao)
         return ResultadoBusca(
             id=_texto(item.get("SNG_ID")),
             tipo=tipo,
             titulo=limpar_marcador(titulo),
+            versao=versao,
             artista=_texto(item.get("ART_NAME")),
             artista_id=_texto(item.get("ART_ID")),
             album=limpar_marcador(_texto(item.get("ALB_TITLE"))),
