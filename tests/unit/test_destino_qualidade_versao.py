@@ -294,3 +294,11 @@ def test_devin108_versao_nao_confunde_artista_nem_feat(tmp_path):
     assert versao_do_titulo("Um (feat. Oliver)") == ""
     assert versao_do_titulo("Re-Entry (Live)") == "(Live)"
     assert versao_do_titulo("Um (Live at AC/DC)") == "(Live at AC/DC)"
+
+
+def test_devin108_versao_com_ano_entre_parenteses():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Um - Live (2024)") == "- Live (2024)"
+    assert versao_do_titulo("Re-Entry (Live)") == "(Live)"
+    assert versao_do_titulo("Um (2024)") == ""

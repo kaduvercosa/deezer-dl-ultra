@@ -95,14 +95,22 @@ def versao_do_titulo(titulo: object) -> str:
     import re
 
     texto = " ".join(str(titulo or "").split()).strip()
-    casamento = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto) or re.search(r"(\s[-–—]\s[^\-–—]+)$", texto)
-    if not casamento:
-        return ""
-    sufixo = casamento.group(1).strip()
-    if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring|with)\b", sufixo):
-        return ""
-    if any(re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO):
-        return sufixo
+    candidatos = []
+    parenteses = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto)
+    if parenteses:
+        candidatos.append(parenteses.group(1).strip())
+    travessao = re.search(r"(\s[-–—]\s.+)$", texto)
+    if travessao:
+        candidatos.append(travessao.group(1).strip())
+    for sufixo in candidatos:
+        # Parêntese que não é versão (ano) não esconde o sufixo
+        # completo: ``Um - Live (2024)`` -> ``- Live (2024)``.
+        if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring|with)\b", sufixo):
+            continue
+        if any(
+            re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
+        ):
+            return sufixo
     return ""
 
 
