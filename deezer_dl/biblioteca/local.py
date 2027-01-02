@@ -1011,9 +1011,10 @@ def organizar(
         # Versão depois do título no filename do organize também:
         # TITLE já a traz; tag VERSION separada (outro programa)
         # recoloca sem duplicar.
-        from deezer_dl.api.models import titulo_com_versao
+        from deezer_dl.api.models import titulo_com_versao, versao_do_titulo
 
-        titulo = _nome_seguro(limpar_marcador(titulo_com_versao(titulo_bruto, _primeira(tags, "version"))))
+        versao_org = _primeira(tags, "version") or versao_do_titulo(limpar_marcador(titulo_bruto))
+        titulo = _nome_seguro(limpar_marcador(titulo_com_versao(titulo_bruto, versao_org)))
         explicita_org = advisory_de_tags(tags)
         if explicita_org is None and tem_marcador(titulo_bruto):
             explicita_org = True
@@ -1035,8 +1036,8 @@ def organizar(
             "title": titulo,
             "track_title": titulo,
             "track_title_base": titulo,
-            "version": _nome_seguro(_primeira(tags, "version")),
-            "versao": _nome_seguro(_primeira(tags, "version")),
+            "version": _nome_seguro(versao_org),
+            "versao": _nome_seguro(versao_org),
             "track_number": numero_fmt,
             "disc_number": _primeira(tags, "discnumber").split("/")[0] or "01",
             "year": ano,
@@ -1055,11 +1056,28 @@ def organizar(
             # depois de qualquer sufixo do template (e mesmo sem
             # placeholder). Na pasta, o placeholder fica onde está.
             valores_faixa = {**valores, "explicit": ""}
+            if versao_org and track_format and ("{version}" in track_format or "{versao}" in track_format):
+                # Template posiciona a versão: título sem ela, sem duplicar.
+                try:
+                    from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+                    base_org = titulo_sem_versao(titulo, versao_org)
+                except Exception:
+                    base_org = titulo
+                if base_org.casefold() == titulo.casefold() and versao_do_titulo(titulo):
+                    sufixo_org = versao_do_titulo(titulo)
+                    base_org = titulo[: -len(sufixo_org)].rstrip(" -–—")
+                for chave_org in ("title", "track_title", "track_title_base"):
+                    valores_faixa[chave_org] = base_org
             nome = (
                 track_format.format(**valores_faixa)
                 if track_format
                 else (f"{numero_fmt}. " if numero_fmt else "") + titulo
             )
+            if versao_org and versao_org.strip("()[]").strip().casefold() not in nome.casefold():
+                # Template sem título não apaga a versão que o
+                # download preservou (Devin #108).
+                nome = f"{nome} {versao_org}".strip()
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue

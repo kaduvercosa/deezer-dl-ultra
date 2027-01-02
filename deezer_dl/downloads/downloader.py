@@ -306,13 +306,33 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     formato = settings.track_format
     if (faixa.total_discos or 1) > 1:
         formato = settings.multiple_disc_track_format
+    if faixa.versao and ("{version}" in formato or "{versao}" in formato):
+        # Template posiciona a versão: título entra sem ela, senão
+        # ``{track_title_base} {version}`` duplicava (Devin #108).
+        try:
+            from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+            base = titulo_sem_versao(titulo_versao, faixa.versao)
+        except Exception:
+            base = titulo_versao
+        if base.casefold() == titulo_versao.casefold():
+            # Grafia equivalente (``Um - Remix`` + ``(Remix)``): corta
+            # o sufixo reconhecível p/ a versão entrar uma vez só.
+            from deezer_dl.api.models import versao_do_titulo
+
+            sufixo = versao_do_titulo(titulo_versao)
+            if sufixo:
+                base = titulo_versao[: -len(sufixo)].rstrip(" -–—")
+        for chave in ("title", "track_title", "track_title_base"):
+            valores[chave] = base
     try:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
         nome = f"{valores['track_number']}. {titulo_versao}"
     nome = _limpar_nome(_colapsar_vazios(nome))
     versao_limpa = _limpar_nome(limpar_marcador(faixa.versao))
-    if versao_limpa and versao_limpa.casefold() not in nome.casefold():
+    nucleo_versao = versao_limpa.strip("()[]").strip().casefold()
+    if versao_limpa and nucleo_versao not in nome.casefold():
         # Template sem título/versão não pode apagar a diferença
         # entre versões: ela entra depois do nome, antes do 🅴.
         nome = f"{nome} {versao_limpa}".strip()
@@ -1631,7 +1651,7 @@ def _etiqueta_sondada_existente(settings: Settings, plano: PlanoLote) -> str:
         return ""
     candidatas = [plano.pasta]
     try:
-        candidatas += _pastas_variantes_etiqueta(settings, plano.pasta, plano.faixas[0])
+        candidatas += _pastas_variantes_etiqueta(settings, plano.pasta, plano.faixas[0], excluir_preview=True)
     except Exception:
         pass
     arquivos: list[str] = []
@@ -1650,7 +1670,10 @@ def _etiqueta_sondada_existente(settings: Settings, plano: PlanoLote) -> str:
                     continue
                 vistos.add(caminho)
                 try:
-                    if id_da_tag(caminho) in ids:
+                    # Prévia de 30s não etiqueta o DESTINO do pedido
+                    # completo (Devin #108): ela mora em [MP3 prévia]
+                    # e o completo grava na pasta da qualidade real.
+                    if id_da_tag(caminho) in ids and not _arquivo_preview(caminho):
                         arquivos.append(caminho)
                 except Exception:
                     continue

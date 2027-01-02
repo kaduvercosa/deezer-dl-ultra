@@ -229,3 +229,56 @@ def test_linha_viva_mesma_linha_vira_permanente(monkeypatch, capsys):
     print("[01/03] └─ Concluído: Um", flush=True)
     linhas = _tela(tela.getvalue())
     assert linhas == ["[01/03] Baixando: Um", "[01/03] └─ Concluído: Um"], linhas
+
+
+def test_devin108_template_com_version_nao_duplica(tmp_path):
+    settings = Settings(directory=str(tmp_path), track_format="{track_number}. {track_title_base} {version}")
+    assert nome_arquivo(settings, _faixa(versao="(Remix)", explicita=True)) == "01. Um (Remix) 🅴"
+    # Grafia equivalente no título do catálogo não duplica.
+    faixa = _faixa(titulo="Um - Remix", versao="(Remix)", explicita=True)
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Um - Remix 🅴"
+    assert titulo_com_versao("Um - Remix", "(Remix)") == "Um - Remix"
+
+
+def test_devin108_destino_sondada_ignora_previa(tmp_path):
+    settings = Settings(directory=str(tmp_path), quality=2)
+    faixa = _faixa(filesize_flac=100)
+    plano = planejar_album(settings, None, [faixa])
+    previa = tmp_path / "Album" / "Artista - Disco (2026) [MP3 prévia]"
+    previa.mkdir(parents=True)
+    arquivo = previa / "01. Um.mp3"
+    arquivo.write_bytes(b"ID3")
+    from mutagen.id3 import COMM, ID3, TXXX
+
+    tags = ID3()
+    tags.add(TXXX(encoding=3, desc="DEEZER_ID", text=[faixa.id]))
+    tags.add(COMM(encoding=3, lang="por", desc="", text=["MP3 prévia 30s · 128 kbps"]))
+    tags.save(arquivo)
+    # Prévia não etiqueta o DESTINO do pedido completo: prevista FLAC.
+    assert _destino(settings, plano) == "Album/Artista - Disco (2026) [FLAC]"
+
+
+def test_devin108_organize_template_sem_titulo_mantem_versao(tmp_path):
+    from deezer_dl.biblioteca.local import organizar
+
+    origem = tmp_path / "origem"
+    origem.mkdir()
+    arquivo = origem / "01. Um (Remix).flac"
+    arquivo.write_bytes(_flac(16, 44100))
+    from mutagen.flac import FLAC
+
+    audio = FLAC(arquivo)
+    audio["TITLE"] = "Um (Remix)"
+    audio["ARTIST"] = "Artista"
+    audio["ALBUMARTIST"] = "Artista"
+    audio["ALBUM"] = "Disco"
+    audio["TRACKNUMBER"] = "1"
+    audio.save()
+    pares, erros = organizar(
+        str(origem),
+        dry_run=True,
+        folder_format="{album_artist} - {album_title}",
+        track_format="{track_number}. {artist}",
+    )
+    assert not erros
+    assert pares and pares[0][1].endswith("01. Artista (Remix).flac"), pares

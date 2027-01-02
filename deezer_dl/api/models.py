@@ -38,9 +38,63 @@ def titulo_com_versao(titulo: object, versao: object = "") -> str:
                 break
     if base.casefold() != texto.casefold():
         return texto  # versão já estava no título
+    # Grafia equivalente conta: ``Um - Remix`` já tem a versão
+    # ``(Remix)`` (e vice-versa) -- não vira ``Um - Remix (Remix)``.
+    nucleo = ver.strip("()[]").strip().casefold()
+    if nucleo and texto.casefold().rstrip(")]").endswith(nucleo):
+        return texto
     if ver.casefold() in texto.casefold():
         return texto
     return f"{texto} {ver}"
+
+
+_PALAVRAS_VERSAO = (
+    "remix",
+    "live",
+    "ao vivo",
+    "acoustic",
+    "acústic",
+    "remaster",
+    "edit",
+    "version",
+    "versão",
+    "mix",
+    "instrumental",
+    "demo",
+    "radio",
+    "extended",
+    "sped up",
+    "slowed",
+    "karaoke",
+    "cover",
+    "reprise",
+    "interlude",
+    "intro",
+    "outro",
+    "bonus",
+    "deluxe",
+)
+
+
+def versao_do_titulo(titulo: object) -> str:
+    """Versão reconhecível no sufixo do título, ou ``""``.
+
+    ``Um (Remix)``/``Um [Live]``/``Um - Acoustic`` -> ``(Remix)``/
+    ``[Live]``/``- Acoustic``. Só sufixo com palavra de versão:
+    ``Um (feat. Outro)`` não é versão. É o que o organize usa p/
+    não perder a distinção que o download gravou no TITLE (sem tag
+    VERSION separada).
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).strip()
+    casamento = re.search(r"(\([^()]*\)|\[[^\[\]]*\]|[-–—]\s*[^-–—]+)$", texto)
+    if not casamento:
+        return ""
+    sufixo = casamento.group(1).strip()
+    if any(palavra in sufixo.casefold() for palavra in _PALAVRAS_VERSAO):
+        return sufixo
+    return ""
 
 
 @dataclass
