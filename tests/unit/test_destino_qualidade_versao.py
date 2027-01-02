@@ -446,3 +446,16 @@ def test_config_padrao_com_version_e_custom_preservado(tmp_path):
     assert carregado.track_format == "{track_number}. {artist}"
     cfg.salvar(carregado, str(pasta))
     assert "track_format = {track_number}. {artist}" in caminho.read_text(encoding="utf-8")
+
+
+def test_devin108_versao_antes_de_outro_sufixo_nao_repete(tmp_path):
+    faixa = _faixa(titulo="Tema (Live) [2011 Remaster]", versao="(Live)", explicita=True)
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Tema (Live) [2011 Remaster] 🅴"
+    multi = _faixa(
+        titulo="Tema (Live) [2011 Remaster]",
+        versao="(Live)",
+        explicita=True,
+        total_discos=2,
+        disco=2,
+    )
+    assert nome_arquivo(Settings(directory=str(tmp_path)), multi).endswith("Tema (Live) [2011 Remaster] 🅴")

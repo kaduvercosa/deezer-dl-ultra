@@ -1058,11 +1058,13 @@ def organizar(
             valores_faixa = {**valores, "explicit": ""}
             if versao_org and track_format and ("{version}" in track_format or "{versao}" in track_format):
                 # Template posiciona a versão: título sem ela, sem duplicar.
-                from deezer_dl.api.models import titulo_sem_versao_explicita
+                from deezer_dl.api.models import titulo_sem_versao_explicita, versao_ja_no_titulo
 
                 base_org = titulo_sem_versao_explicita(titulo, versao_org)
                 for chave_org in ("title", "track_title", "track_title_base"):
                     valores_faixa[chave_org] = base_org
+                if base_org.casefold() == titulo.casefold() and versao_ja_no_titulo(titulo, versao_org):
+                    valores_faixa["version"] = valores_faixa["versao"] = ""
             nome = (
                 track_format.format(**valores_faixa)
                 if track_format

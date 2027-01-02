@@ -422,3 +422,28 @@ def titulo_sem_versao_explicita(titulo: object, versao: object = "") -> str:
     if casamento:
         return texto[: casamento.start()].rstrip(" -–—")
     return texto
+
+
+def versao_ja_no_titulo(titulo: object, versao: object = "") -> bool:
+    """Versão literal já presente (delimitada) em qualquer posição.
+
+    ``Tema (Live) [2011 Remaster]`` + ``(Live)``: o recorte do fim
+    não remove, e preencher ``{version}`` duplicaria (Devin #108).
+    Barra comparada na forma sanitizada (``AC／DC``).
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).replace("/", "／")
+    ver = " ".join(str(versao or "").split()).replace("/", "／")
+    if not texto or not ver:
+        return False
+    nucleo = ver.strip("()[]").strip().lstrip("-–—").strip()
+    if not nucleo:
+        return False
+    return bool(
+        re.search(
+            rf"(?:^|[\s(\[-–—]){re.escape(nucleo)}(?:$|[\s)\]-–—])",
+            texto,
+            re.IGNORECASE,
+        )
+    )

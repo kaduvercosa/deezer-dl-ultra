@@ -309,11 +309,15 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     if faixa.versao and ("{version}" in formato or "{versao}" in formato):
         # Template posiciona a versão: título entra sem ela, senão
         # ``{track_title_base} {version}`` duplicava (Devin #108).
-        from deezer_dl.api.models import titulo_sem_versao_explicita
+        from deezer_dl.api.models import titulo_sem_versao_explicita, versao_ja_no_titulo
 
         base = titulo_sem_versao_explicita(titulo_versao, faixa.versao)
         for chave in ("title", "track_title", "track_title_base"):
             valores[chave] = base
+        if base.casefold() == titulo_versao.casefold() and versao_ja_no_titulo(titulo_versao, faixa.versao):
+            # Versão já no título antes de outro sufixo: {version}
+            # vazio p/ não repetir, sufixos preservados.
+            valores["version"] = valores["versao"] = ""
     try:
         nome = formato.format(**valores)
     except (KeyError, IndexError, ValueError):
