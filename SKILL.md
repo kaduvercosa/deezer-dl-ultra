@@ -271,7 +271,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   CI/a-Shell); `pypa/gh-action-pypi-publish` pinado por SHA
   completo; CI Python 3.10–3.15,
   macOS só semanal/manual, cobertura/Codecov só no Ubuntu 3.12
-  (outras pernas sem `--cov`), Ruff pin `ruff==0.17.8` =
+  (outras pernas sem `--cov`; Instrumento fixo `core = "ctrace"` + piso explícito do coverage no extra `dev` (`>=7.18.1` no 3.11+, `>=7.16.2,<7.17` no 3.10, fora do iOS): sysmon do 3.14+ diverge do ctrace que calibrou o piso (coveragepy #2303) e release do coverage não muda o número sozinho; meta intacta.), Ruff pin `ruff==0.17.8` =
   pre-commit, mypy/Vulture nas faixas do `dev-full`, build/Docker
   com smoke, PyPI só em release após os mesmos portões do PR,
   wiki só após versão lançada (workflow exige a tag publicada),
