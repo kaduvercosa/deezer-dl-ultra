@@ -143,7 +143,22 @@ def versao_do_titulo(titulo: object) -> str:
             # Variantes explícitas, palavra inteira: prefixo solto
             # fazia ``Radioactive`` passar por ``radio`` (Devin #108).
             qualificadores.update(
-                {"acústico", "acústica", "acustico", "acustica", "remastered", "remasterizado"}
+                {
+                    "acústico",
+                    "acústica",
+                    "acustico",
+                    "acustica",
+                    "remastered",
+                    "remasterizado",
+                    "remasterizada",
+                    "edited",
+                    "editado",
+                    "editada",
+                    "extended",
+                    "remixed",
+                    "remixado",
+                    "remixada",
+                }
             )
             todo_qualificador = (
                 bool(palavras)

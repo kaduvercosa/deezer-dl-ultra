@@ -365,3 +365,10 @@ def test_devin108_with_acoustic_guitar_e_radioactive():
     assert versao_do_titulo("Tema (with the London Acoustic Orchestra)") == ""
     assert versao_do_titulo("Medley - Radioactive - Live") == "- Live"
     assert versao_do_titulo("Tema - Acústico - 2011 Remaster") == "- Acústico - 2011 Remaster"
+
+
+def test_devin108_versao_remasterizada_composta():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Tema - Versão Remasterizada - Ao Vivo") == "- Versão Remasterizada - Ao Vivo"
+    assert versao_do_titulo("Medley - Radioactive - Live") == "- Live"
