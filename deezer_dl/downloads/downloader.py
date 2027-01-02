@@ -5207,12 +5207,17 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     # outro ramo): renomear/mesclar a pasta inteira a deslocaria
     # junto -- só as entregues mudam, pelo caminho restrito.
     if _exclusiva_album and not _aninhado and os.path.isdir(origem):
+        # Prefixo de disco configurável (ex.: "Volume {disc_number:02d}")
+        # também é subpasta do álbum, não conteúdo alheio.
+        _prefixo_disco = re.escape(str(getattr(settings, "multiple_disc_prefix", "") or ""))
+        _prefixo_disco = re.sub(r"\\\{disc_number[^}]*\\\}", r"\\d+", _prefixo_disco)
         try:
             _alheias = [
                 nome
                 for nome in os.listdir(origem_abs)
                 if os.path.isdir(os.path.join(origem_abs, nome))
                 and not re.fullmatch(r"(?i)(?:cd|dis[ck]o?|dvd)[\s._-]*\d+", nome)
+                and not (_prefixo_disco and re.fullmatch(_prefixo_disco, nome))
             ]
         except OSError:
             _alheias = []
@@ -5283,6 +5288,16 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                         os.makedirs(os.path.dirname(para_booklet), exist_ok=True)
                         shutil.move(plano.booklet, para_booklet)
                         movidos[booklet_abs] = para_booklet
+            # Capa e sentinela da raiz acompanham: sentinela esquecida
+            # na origem faz o retry baixar de novo na pasta antiga o
+            # que já foi entregue (Devin #107).
+            for nome_estado in ("cover.jpg", ".missing.txt"):
+                estado = os.path.join(origem_abs, nome_estado)
+                para_estado = os.path.join(destino_pasta, nome_estado)
+                if os.path.isfile(estado) and not os.path.exists(para_estado):
+                    os.makedirs(destino_pasta, exist_ok=True)
+                    shutil.move(estado, para_estado)
+                    movidos[estado] = para_estado
         elif os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
             if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
                 os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
