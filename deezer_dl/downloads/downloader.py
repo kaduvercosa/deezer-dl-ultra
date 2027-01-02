@@ -547,7 +547,53 @@ def _adotar_pasta_marcada(
     return ""
 
 
-def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) -> bool:
+def _renomear_seguro_nucleo(origem: str, destino: str, raiz: str) -> str:
+    """``renomear_pasta_seguro`` do núcleo; ``""`` se o núcleo é antigo.
+
+    Contrato único da classe do qobuz #176: ancestral/descendente
+    via temporária irmã só com a cadeia limpa, raiz nunca renomeia,
+    destino ocupado não mescla. Núcleo publicado/pinado antigo não
+    tem a função -- quem chama cai no caminho restrito local (só as
+    entregues mudam de pasta, conteúdo alheio nunca é varrido).
+    """
+    try:
+        from ultra_core.biblioteca import nomes as _nomes_nucleo
+
+        _renomear_nucleo = getattr(_nomes_nucleo, "renomear_pasta_seguro", None)
+        if callable(_renomear_nucleo):
+            return str(_renomear_nucleo(origem, destino, raiz=raiz or None) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _destino_legado_raiz(settings: Settings, origem: str, destino: str, faixa: Faixa) -> str:
+    """Álbum legado direto na raiz ganha etiqueta no mesmo pai.
+
+    Sem migrar p/ ``Album/`` no meio do download -- mas só legado de
+    verdade: se a origem é a provisória do próprio template (ex.:
+    ``{album_title}/[{quality_tag}]`` põe o álbum na raiz e a
+    etiqueta numa subpasta), achatar p/ a raiz renomeava a pasta
+    inteira p/ ``[FLAC ...]`` varrendo conteúdo alheio junto. Nesse
+    caso o destino aninhado do template fica como está.
+    """
+    if os.path.dirname(os.path.abspath(origem)) != os.path.abspath(settings.directory):
+        return destino
+    if os.path.dirname(os.path.abspath(origem)) == os.path.dirname(os.path.abspath(destino)):
+        return destino
+    provisoria = pasta_album(settings, faixa)
+    if os.path.dirname(os.path.abspath(origem)) == os.path.dirname(
+        os.path.abspath(provisoria)
+    ) and nome_sem_marcador_estado(os.path.basename(origem)) == nome_sem_marcador_estado(
+        os.path.basename(provisoria)
+    ):
+        return destino
+    return os.path.join(os.path.dirname(origem), os.path.basename(destino))
+
+
+def _renomear_sem_marcador(
+    plano: PlanoLote, resultados: list[ResultadoItem], settings: Settings | None = None
+) -> bool:
     """Remove o marcador renomeando a pasta, uma vez só, sem duplicar.
 
     Destino final vazio sai; destino com conteúdo NÃO é mesclado
@@ -558,6 +604,8 @@ def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) ->
     origem = plano.pasta
     if not _pasta_marcada(origem) or not os.path.isdir(origem):
         return False
+    if settings is not None and os.path.abspath(origem) == os.path.abspath(settings.directory):
+        return False  # raiz de downloads nunca renomeia (igual ao com_marcador)
     destino = os.path.join(os.path.dirname(origem), nome_sem_marcador_estado(os.path.basename(origem)))
     if os.path.abspath(destino) == os.path.abspath(origem):
         return False
@@ -4901,7 +4949,7 @@ def gravar_capa_e_sentinela(
         )
         if completo and entregues_dentro and (not (settings.preview or plano.preview) or plano.preview):
             if _pasta_marcada(plano.pasta):
-                _renomear_sem_marcador(plano, resultados)
+                _renomear_sem_marcador(plano, resultados, settings)
         elif not completo and resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
             _renomear_com_marcador(plano, resultados, settings)
 
@@ -4946,13 +4994,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
-    if os.path.dirname(os.path.abspath(origem)) == os.path.abspath(settings.directory) and os.path.dirname(
-        os.path.abspath(origem)
-    ) != os.path.dirname(os.path.abspath(destino_pasta)):
-        # Biblioteca legada (álbum direto na raiz): etiqueta no
-        # mesmo pai, sem migrar p/ Album/ no meio do download.
-        # Modelo personalizado com subpastas respeita o caminho.
-        destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
+    # Biblioteca legada (álbum direto na raiz): etiqueta no mesmo
+    # pai, sem migrar p/ Album/ no meio do download; template
+    # aninhado na raiz respeita o caminho (ver _destino_legado_raiz).
+    destino_pasta = _destino_legado_raiz(settings, origem, destino_pasta, plano.faixas[0])
     if _pasta_marcada(origem):
         # A etiqueta real entra e o marcador fica: só o fecho final,
         # com cover/booklet auditados, desmarca a pasta.
@@ -5070,14 +5115,11 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             destino_todo = (
                 pasta_album(settings, faixa_ref, quality_tag=etiqueta_toda) if etiqueta_toda else ""
             )
-            if (
-                destino_todo
-                and os.path.dirname(raiz_unica) == os.path.abspath(settings.directory)
-                and os.path.dirname(os.path.abspath(destino_todo)) != os.path.dirname(raiz_unica)
-            ):
+            if destino_todo:
                 # Biblioteca legada (álbum direto na raiz): etiqueta
-                # no mesmo pai, sem migrar p/ Album/ no parcial.
-                destino_todo = os.path.join(os.path.dirname(raiz_unica), os.path.basename(destino_todo))
+                # no mesmo pai, sem migrar p/ Album/ no parcial;
+                # template aninhado na raiz respeita o caminho.
+                destino_todo = _destino_legado_raiz(settings, raiz_unica, destino_todo, faixa_ref)
             if destino_todo and _pasta_marcada(raiz_unica):
                 destino_todo = os.path.join(
                     os.path.dirname(destino_todo),
@@ -5090,6 +5132,8 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                 not destino_todo
                 or os.path.exists(destino_todo)
                 or os.path.abspath(destino_todo).startswith(raiz_unica + os.sep)
+                or raiz_unica == os.path.abspath(settings.directory)
+                or os.path.abspath(destino_todo) == os.path.abspath(settings.directory)
             ):
                 if raiz_unica != origem_abs:
                     plano.pasta = raiz_unica  # já mora no álbum: fica
@@ -5132,10 +5176,41 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     # álbuns -- renomear/mesclar a pasta inteira moveria álbuns
     # alheios (review devin PR #105). Só as entregues deste plano
     # (e o booklet dele) mudam de pasta; o resto fica onde está.
+    # Raiz da biblioteca nunca renomeia nem é destino (template sem
+    # componente põe o álbum nela; mover a raiz levaria os outros
+    # álbuns junto) -- classe do qobuz #176.
+    if os.path.abspath(settings.directory) in (origem_abs, destino_abs):
+        return
     movidos: dict[str, str] = {}
     renomeou_inteira = False
+    # Destino aninhado (ancestral/descendente da origem): contrato
+    # único do núcleo, troca via temporária irmã só com a cadeia
+    # limpa. Recusando (conteúdo alheio na cadeia/destino ocupado)
+    # ou com núcleo antigo, só as entregues/booklet/letra externa
+    # mudam de pasta pelo caminho restrito abaixo -- nunca a
+    # varredura arquivo a arquivo da origem inteira, que varria
+    # conteúdo alheio p/ dentro do destino.
+    _aninhado = destino_abs.startswith(origem_abs + os.sep) or origem_abs.startswith(destino_abs + os.sep)
+    _aninhado_recusado = False
     try:
-        if not _exclusiva_album and os.path.abspath(origem) != destino_abs:
+        if _exclusiva_album and _aninhado and origem_abs != destino_abs and os.path.isdir(origem):
+            _final = _renomear_seguro_nucleo(origem, destino_pasta, settings.directory)
+            if _final and os.path.abspath(_final) == destino_abs:
+                renomeou_inteira = True
+                for resultado in entregues:
+                    relativo = os.path.relpath(resultado.caminho, origem)
+                    if not relativo.startswith(".." + os.sep) and relativo != "..":
+                        movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
+            elif _final and os.path.abspath(_final) != origem_abs:
+                # Recuperação deixou o conteúdo na temporária nomeada:
+                # aponta o plano p/ ela, sem fingir destino/origem.
+                plano.pasta = _final
+                return
+            else:
+                _aninhado_recusado = True
+        if renomeou_inteira:
+            pass
+        elif (not _exclusiva_album or _aninhado_recusado) and os.path.abspath(origem) != destino_abs:
             os.makedirs(destino_pasta, exist_ok=True)
             for resultado in entregues:
                 caminho_abs = os.path.abspath(resultado.caminho)
@@ -5144,10 +5219,13 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                 # Já mora no destino ou numa variante etiquetada
                 # filha da origem: relativo à origem duplicaria a
                 # etiqueta; a consolidação por variante abaixo
-                # calcula da raiz dela (review devin PR #105).
-                if caminho_abs.startswith(destino_abs + os.sep) or any(
-                    caminho_abs.startswith(variante + os.sep) for variante in variantes_abs
-                ):
+                # calcula da raiz dela (review devin PR #105). No
+                # ancestral recusado a entregue mora no destino só
+                # por estar dentro da origem: ela ainda tem de subir.
+                if (
+                    caminho_abs.startswith(destino_abs + os.sep)
+                    and not caminho_abs.startswith(origem_abs + os.sep)
+                ) or any(caminho_abs.startswith(variante + os.sep) for variante in variantes_abs):
                     continue
                 para = os.path.join(destino_pasta, os.path.relpath(caminho_abs, origem_abs))
                 if os.path.abspath(para) == caminho_abs or os.path.exists(para):
