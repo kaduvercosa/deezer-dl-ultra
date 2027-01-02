@@ -490,7 +490,8 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   desempatam mais áudios/depois nome sem misturar, completa
   vence base parcial, base/legada completa mantém fluxo atual,
   `--force` sobrescreve dentro da variante e gate de renomear
-  etiqueta (`_pasta_qualidade_real`) segue só q3. Testes em
+  etiqueta (`_pasta_qualidade_real`) em qualquer qualidade
+  desde o renderer #137 (antes só q3). Testes em
   `tests/unit/test_sonda_fase3_fatia_b.py` (devin #60: prévia
   forçada só mira prévia, candidatos por ID em lista p/ MP3 de
   fallback não esconder FLAC renomeado, nome esperado da
@@ -682,3 +683,20 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   aposentado ao lado da sincronizada; CI pin core #136
   (`91cbc0f`). Testes `test_incompleto_honesto_espacamento_pt.py`.
   Aparelho pendente: Pull no Working Copy e conferir no a-Shell.
+- 2027-01-02: renderer #137/pasta real (sem publicar): vista da
+  faixa aberta na largada com título/índice e reusada no fecho
+  (sequencial e paralelo, `ui/apresentacao.py`
+  `abrir/com/fechar_vista_faixa`, fallback núcleo antigo sem
+  `titulo=`); um branco Booklet -> primeiro `Baixando`, nenhum
+  entre blocos, painel 1 antes/depois, paralelo sem
+  ordenação/fila (flush à medida que acontece, sem `Baixando`
+  duplicado/tardio), `tags` ordenado por álbum como antes; viva
+  única após 5 s nomeando espera, viva de etapas local adiando a
+  vigia do núcleo enquanto nomeia (timeout não congela);
+  `configure` preserva estado de tela do renderer. Pasta pelo
+  cálculo central do núcleo em qualquer qualidade
+  (`[FLAC 16/44.1]`/Hi-Res real/`[MP3 320]`, misto lista reais
+  sem prometer teto, desconhecida bloqueia); `organize` sonda
+  arquivos por álbum e não divide misto. CI pin core #137
+  (`4428d8b`). Testes `test_renderer_137_pasta_real.py`.
+  Aparelho pendente: Pull nos clones e conferir no a-Shell.

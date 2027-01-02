@@ -240,8 +240,12 @@ Qualidade mostrada é sempre a real do conteúdo entregue (`FLAC 24bit/192kHz`,
 `FLAC_24` primeiro (token fresco principal e substituta), cai p/ `FLAC`/MP3 com
 aviso e `--no-fallback` tenta só `FLAC_24`; só o arquivo sondado prova bits/taxa
 reais (Hi-Res pode vir dentro do `FLAC`), e a pasta do álbum usa a
-qualidade real (ex.: `[FLAC 24／192]`, barra de largura total porque `/` é
-separador de caminho; misto sai `[FLAC 24／192 · 16／44.1]`). Entitlement Hi-Res é
+qualidade real em qualquer qualidade pedida (ex.: `[FLAC 16／44.1]`,
+`[FLAC 24／192]`, `[MP3 320]`; barra de largura total porque `/` é
+separador de caminho; misto lista as reais, ex.:
+`[FLAC 24／192 · 16／44.1]`, sem prometer o teto). O `organize`
+sonda os arquivos de cada álbum do mesmo jeito, sem dividir álbum
+misto por qualidade. Entitlement Hi-Res é
 tri-state (`can_stream_hires`: provado/não confirmado, nunca falso por default).
 O programa consulta apenas a Media API com o `license_token` da própria conta
 (sem forjar URLs legadas para contornar o plano); DRM detectado na entrega para

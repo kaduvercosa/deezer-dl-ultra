@@ -104,14 +104,19 @@ from deezer_dl.nucleo.orquestracao import (
 )
 from deezer_dl.ui.apresentacao import (
     Apresentacao,
+    abrir_vista_faixa,
+    adiar_viva_faixa,
     apresentacao,
+    com_vista_faixa,
     definir_antes_permanente,
     definir_quiet,
     destino_curto,
     destino_relativo,
+    fechar_vista_faixa,
     padrao,
     quiet_ativo,
     reset_terminal,
+    sincronizar_respiro,
     terminal,
 )
 from deezer_dl.ui.apresentacao import aviso as _aviso_texto
@@ -3337,11 +3342,20 @@ def _marcar_bloco_emitido(terminal: Any = None) -> None:
 
 
 def _respiro() -> None:
-    """Um branco entre blocos, sem somar ao que a viva já separou."""
+    """Um branco entre blocos, sem somar ao que a viva já separou.
+
+    O branco impresso aqui é sincronizado com o renderer único
+    (#137): ele é o respiro seção -> ``Baixando`` (Booklet ->
+    primeira faixa), então o núcleo não soma um segundo branco.
+    """
     global _bloco_emitido, _ultimo_branco_final
     branco_antes = _limpar_linha_transitoria()
+    imprimiu = False
     if not branco_antes and _bloco_emitido and not _ultimo_branco_final and not quiet_ativo():
         print(flush=True)
+        imprimiu = True
+    if branco_antes or imprimiu:
+        sincronizar_respiro(branco_impresso=True)
     _bloco_emitido = True
     _ultimo_branco_final = False
 
@@ -3623,8 +3637,9 @@ def _emitir_fecho_faixa(
     avisos_ramo: list[tuple[str, str]] | None = None,
     indice: str = "",
     separada: bool = False,
+    vista: Any = None,
 ) -> None:
-    """Fecha UMA faixa na árvore, na ordem de conclusão (qobuz).
+    """Fecha UMA faixa na árvore, à medida que ela conclui (qobuz).
 
     Bloco atômico do núcleo: ``Concluído: Título`` + ramos
     Arquivo/Origem/Letras/Qualidade (rótulos caem na tela estreita),
@@ -3634,43 +3649,61 @@ def _emitir_fecho_faixa(
     fechar árvore; falha é ``Não concluída`` com o erro no ramo.
     ``indice`` é o de exibição (``[02.01]`` etc.); sem ele, o de
     álbum da faixa. Quem chama segura ``_TRAVA_TERMINAL``.
+
+    ``vista`` é a MESMA aberta na largada (``Baixando``): reusá-la
+    é o contrato do renderer #137 -- fecho em vista nova fazia o
+    núcleo sintetizar um segundo ``Baixando`` antes do
+    ``Concluído``. Sem vista (existente sem largada, caminho
+    compatível), abre uma agora com o título, p/ o ``Pulando``
+    nascer como bloco de faixa (um branco após seção, colado entre
+    faixas) e a espera ser nomeada. A vista usada é fechada aqui.
+    Nada ordena nem segura o paralelo: o bloco sai com flush na
+    conclusão real, na ordem em que acontecer entre faixas.
     """
     posicao = resultado.posicao_lote or 1
     if not indice:
         indice = _indice_exibicao(resultado.faixa, posicao, total, total_discos=_total_discos_plano(plano))
     indice = indice.strip("[]")
     titulo = _titulo_faixa(resultado.faixa)
-    token_indice = terminal.set_track_index(indice)
+    if vista is None:
+        vista = abrir_vista_faixa(paralelo=True, titulo=titulo, indice=indice, terminal_ui=terminal)
+    if separada:
+        # Já há respiro acima (viva separada/separador emitido): o
+        # núcleo não prefixa outro branco no bloco atômico nem no
+        # ``Baixando`` sintetizado de um fecho sem largada.
+        _marcar_vista_separada(vista)
+        sincronizar_respiro(branco_impresso=True, terminal_ui=terminal)
     # Quiet cala largada/progresso/resumo, nunca falha nem o Estado
     # acionável do existente: a vista única tem quiet ligado e o
     # bloco do núcleo o respeita, então suspende só neste fecho
-    # (devin PR #59). Sucesso continua calado.
+    # (devin PR #59). Sucesso continua calado. Direto no atributo:
+    # ``configure`` do núcleo zeraria o estado de tela do renderer.
     quiet_anterior = bool(getattr(terminal, "quiet", False))
     if quiet_anterior and (resultado.erro or resultado.pulada):
-        terminal.configure(quiet=False)
+        terminal.quiet = False
+        # A largada foi calada pelo quiet: o núcleo não sintetiza
+        # um ``Baixando`` agora só porque o fecho suspendeu o quiet
+        # p/ mostrar falha/existente.
+        if hasattr(vista, "baixando_emitido"):
+            vista.baixando_emitido = True
     try:
-        if resultado.pulada and not resultado.erro:
-            nome_arquivo = os.path.basename(resultado.caminho) or titulo
-            if dry_run:
-                terminal.skip(f"Dry-run: {titulo}")
-            else:
-                # Igual ao qobuz: existente é aviso amarelo com
-                # "Já existe · qualidade"; Estado vai no ramo.
-                detalhe = terminal.join_meta("Já existe", resultado.qualidade_real)
-                terminal.skip(f"Pulando: {nome_arquivo} ({detalhe})")
-            if resultado.estado and not dry_run:
-                recuo = len(indice) + 6
-                terminal.detail(
-                    terminal.faint(f"{terminal.tree_last()} Estado  {_estado_curto(resultado)}"),
-                    indent=recuo,
-                )
-            return
-        token_vista = terminal.begin_track_view(parallel=True)
-        if separada:
-            # Já há respiro acima (viva separada/separador emitido):
-            # o núcleo não prefixa outro branco no bloco atômico.
-            _marcar_vista_separada(terminal._vista.get())
-        try:
+        with com_vista_faixa(vista, indice, terminal_ui=terminal):
+            if resultado.pulada and not resultado.erro:
+                nome_arquivo = os.path.basename(resultado.caminho) or titulo
+                if dry_run:
+                    terminal.skip(f"Dry-run: {titulo}")
+                else:
+                    # Igual ao qobuz: existente é aviso amarelo com
+                    # "Já existe · qualidade"; Estado vai no ramo.
+                    detalhe = terminal.join_meta("Já existe", resultado.qualidade_real)
+                    terminal.skip(f"Pulando: {nome_arquivo} ({detalhe})")
+                if resultado.estado and not dry_run:
+                    recuo = len(indice) + 6
+                    terminal.detail(
+                        terminal.faint(f"{terminal.tree_last()} Estado  {_estado_curto(resultado)}"),
+                        indent=recuo,
+                    )
+                return
             if resultado.erro:
                 terminal.anotar_ramo("Erro", resultado.erro)
             elif resultado.estado in ESTADOS_INCOMPLETOS:
@@ -3687,12 +3720,10 @@ def _emitir_fecho_faixa(
             terminal.finish_track_view(
                 titulo, success=not resultado.erro and resultado.estado not in ESTADOS_INCOMPLETOS
             )
-        finally:
-            terminal.end_track_view(token_vista)
     finally:
+        fechar_vista_faixa(vista, terminal_ui=terminal)
         if quiet_anterior and (resultado.erro or resultado.pulada):
-            terminal.configure(quiet=True)
-        terminal.reset_track_index(token_indice)
+            terminal.quiet = True
 
 
 def _resumo_lote(
@@ -4112,6 +4143,10 @@ async def _executar_plano(
         """
         if not mostrar_linha_viva:
             return
+        # A viva de etapas nomeia etapa/provedor/tempo: a vigia de
+        # faixa aberta do núcleo (#137) cede a linha única p/ ela
+        # (e assume sozinha se esta parar -- display não congela).
+        adiar_viva_faixa()
         # Só suprime áudio enquanto a barra realmente está ativa.
         # Se o tqdm falhar ao iniciar, a linha viva é a alternativa.
         linha_viva.ocultar_audio = usar_barra and barra_sequencial.ativa
@@ -4129,6 +4164,10 @@ async def _executar_plano(
     # antes do fim do áudio (sem pipeline) e esperam o ramo
     # ``Áudio transferido`` -- a ordem da árvore é a do qobuz.
     _arvore: dict[int, dict[str, Any]] = {}
+    # Vista do renderer único por posição, da largada ao fecho
+    # (sequencial e paralelo): coerência Baixando -> Concluído e
+    # viva de espera nomeando a faixa, sem ordenar entre faixas.
+    _vistas: dict[int, Any] = {}
     _fechadas: set[int] = set()
     _letra_etapa: dict[int, tuple[str, bool, bool]] = {}
     _tags_erro: set[int] = set()
@@ -4151,33 +4190,39 @@ async def _executar_plano(
             terminal = ap.terminal
             estado = _estado_arvore(posicao)
             indice = indices_exibicao[posicao - 1] if 1 <= posicao <= len(indices_exibicao) else ""
-            token = terminal.set_track_index(indice.strip("[]"))
-            if estado["vista"] is None:
-                token_vista = terminal.begin_track_view(parallel=False)
-                estado["vista"] = terminal._vista.get()
+            vista = _vistas.get(posicao)
+            if vista is None:
+                # Ramo antes da largada (letra pré-buscada): abre a
+                # vista agora; a largada/fecho reusam a mesma.
+                vista = abrir_vista_faixa(paralelo=False, indice=indice, terminal_ui=terminal)
+                _vistas[posicao] = vista
                 # Baixando já abriu/separou o bloco da faixa: ramo
                 # cola nele, sem branco interno do núcleo.
-                _marcar_vista_separada(estado["vista"])
-            else:
-                token_vista = terminal._vista.set(estado["vista"])
+                _marcar_vista_separada(vista)
+            estado["vista"] = vista
             try:
-                if kind == "lyrics":
-                    terminal.lyrics(mensagem)
-                elif kind == "done":
-                    terminal.done(mensagem)
-                elif kind == "anotar":
-                    rotulo, _, texto = mensagem.partition("\x00")
-                    terminal.anotar_ramo(rotulo, texto)
-                elif kind == "finish_ok":
-                    terminal.finish_track_view(mensagem, success=True)
-                elif kind == "finish_erro":
-                    terminal.finish_track_view(mensagem, success=False)
-                else:  # warn/error com ramo
-                    for linha in terminal.tagged_lines(kind, mensagem):
-                        terminal.emit(linha)
+                with com_vista_faixa(vista, indice, terminal_ui=terminal):
+                    if kind == "lyrics":
+                        terminal.lyrics(mensagem)
+                    elif kind == "done":
+                        terminal.done(mensagem)
+                    elif kind == "anotar":
+                        rotulo, _, texto = mensagem.partition("\x00")
+                        terminal.anotar_ramo(rotulo, texto)
+                    elif kind == "finish_ok":
+                        terminal.finish_track_view(mensagem, success=True)
+                    elif kind == "finish_erro":
+                        terminal.finish_track_view(mensagem, success=False)
+                    else:  # warn/error com ramo
+                        for linha in terminal.tagged_lines(kind, mensagem):
+                            terminal.emit(linha)
             finally:
-                terminal.end_track_view(token_vista)
-                terminal.reset_track_index(token)
+                if kind in ("finish_ok", "finish_erro"):
+                    # Só o fecho encerra a vista (sai da viva do
+                    # núcleo); ramo intermediário mantém a faixa
+                    # aberta p/ a espera ser nomeada.
+                    fechar_vista_faixa(vista, terminal_ui=terminal)
+                    _vistas.pop(posicao, None)
             if kind in ("finish_ok", "finish_erro"):
                 estado["vista"] = None
                 estado["aberto"] = False
@@ -4190,7 +4235,8 @@ async def _executar_plano(
         # sem nota de reuso da capa no tail nem sufixo de posição. O
         # índice é o de exibição (álbum [01/03]/[02.01], avulsa
         # [03/12] ou [03], playlist [01/20]); posicao_lote é interno.
-        # No paralelo as largadas saem conforme o worker pega a faixa.
+        # No paralelo as largadas saem conforme o worker pega a faixa,
+        # sem ordenação/fila de exibição entre faixas (#137).
         nonlocal iniciou
         if not intermediario:
             return
@@ -4205,11 +4251,22 @@ async def _executar_plano(
             _limpar_linha_transitoria()
             terminal = ap.terminal
             posicao = indice + 1
-            token = terminal.set_track_index(indices_exibicao[indice].strip("[]"))
-            try:
+            # Vista única da faixa, aberta na largada com título e
+            # índice: o fecho reusa a mesma (sem Baixando duplicado
+            # sintetizado pelo núcleo) e a espera é nomeada na
+            # viva. No paralelo nada segura a largada: sai com
+            # flush à medida que o worker pega a faixa.
+            vista = _vistas.get(posicao)
+            if vista is None:
+                vista = abrir_vista_faixa(
+                    paralelo=not sequencial,
+                    titulo=_titulo_faixa(faixa),
+                    indice=indices_exibicao[indice],
+                    terminal_ui=terminal,
+                )
+                _vistas[posicao] = vista
+            with com_vista_faixa(vista, indices_exibicao[indice], terminal_ui=terminal):
                 terminal.progress(f"{'Simulando' if dry_run else 'Baixando'}: {_titulo_faixa(faixa)}")
-            finally:
-                terminal.reset_track_index(token)
             if mostrar_linha_viva:
                 # Áudio nomeado desde a largada: travamento antes
                 # do primeiro byte (catálogo/existente/capa) nunca
@@ -4333,18 +4390,25 @@ async def _executar_plano(
                     ),
                     indice=indices_exibicao[posicao - 1] if 1 <= posicao <= total else "",
                     separada=branco_antes,
+                    # Mesma vista da largada: fecho sem Baixando
+                    # duplicado, à medida que conclui (sem fila).
+                    vista=_vistas.pop(posicao, None),
                 )
                 _mostrar_viva()  # pronta acima, viva da próxima colada
                 return
             if resultado.erro:
                 terminal = ap.terminal
-                token = terminal.set_track_index(
-                    indices_exibicao[posicao - 1].strip("[]") if 1 <= posicao <= total else ""
-                )
-                try:
+                # Erro dentro da vista da faixa: bloco de faixa, sem
+                # armar respiro de seção p/ o próximo Baixando.
+                with com_vista_faixa(
+                    _vistas.get(posicao),
+                    indices_exibicao[posicao - 1] if 1 <= posicao <= total else "",
+                    terminal_ui=terminal,
+                ):
                     terminal.error(f"Erro: {resultado.erro}")
-                finally:
-                    terminal.reset_track_index(token)
+                if not _estado_arvore(posicao)["aberto"]:
+                    # Sem ramo aberto não há finish: fecha a vista.
+                    fechar_vista_faixa(_vistas.pop(posicao, None), terminal_ui=terminal)
                 if _estado_arvore(posicao)["aberto"]:
                     _ramo_seq(posicao, "finish_erro", titulo)
                 _mostrar_viva()
@@ -4652,7 +4716,9 @@ async def _executar_plano(
             if booklet:
                 ap.terminal.step("Gerando Digital Booklet...")
                 ap.terminal.ok(f"└─ Concluído: {booklet} (Credits & Review)")
-            # Capa/booklet colados no Baixando seguinte: sem branco.
+            # Capa/Booklet são seção do renderer (#137): exatamente
+            # um branco entre o Concluído do Booklet e o primeiro
+            # Baixando, nenhum entre blocos de faixa.
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -4681,6 +4747,10 @@ async def _executar_plano(
         _parar_relogio_viva()
         barra_sequencial.fechar(redesenhar=False)
         linha_viva.apagar()
+        # Nenhuma vista órfã na viva do núcleo após Ctrl+C/erro.
+        for _vista_aberta in list(_vistas.values()):
+            fechar_vista_faixa(_vista_aberta, terminal_ui=ap.terminal)
+        _vistas.clear()
         _LINHA_ETAPAS_ATUAL = None
         _limpar_linha_transitoria()
         if plano_atalho >= 0:

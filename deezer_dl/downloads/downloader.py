@@ -61,7 +61,7 @@ from deezer_dl.downloads.qualidade import (
     assinatura_audio,
     aviso_fallback,
     detectar_drm,
-    etiqueta_pasta,
+    etiqueta_pasta_de_arquivos,
     formato_entregue_confere,
     posto_qualidade,
 )
@@ -1504,12 +1504,16 @@ def _destino_livre(
 
 
 def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
-    """Pasta pode ganhar/reconhecer a etiqueta de qualidade real?"""
+    """Pasta pode ganhar/reconhecer a etiqueta de qualidade real?
+
+    Em qualquer qualidade pedida (igual ao qobuz): a pasta padrão
+    leva formato+qualidade real sondada -- ``[FLAC 16/44.1]`` no
+    FLAC comum, Hi-Res real no teto, ``[MP3 320]`` no MP3, misto
+    listando as reais sem prometer o teto. Prévia tem pasta própria
+    (``[MP3 prévia]``) e playlist/retry não são renomeados.
+    """
     return (
-        settings.quality == QUALIDADE_HIRES
-        and not settings.preview
-        and plano.tipo_destino == "album"
-        and "{quality_tag}" in settings.folder_format
+        not settings.preview and plano.tipo_destino == "album" and "{quality_tag}" in settings.folder_format
     )
 
 
@@ -1719,18 +1723,20 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     ext = _extensao_padrao(settings)
     # Reconhecer entrega etiquetada não exige pedido Hi-Res:
     # avulsa em qualidade 2 com FLAC já na pasta [FLAC ...]
-    # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear
-    # pasta pela etiqueta real segue só Hi-Res.
+    # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear a
+    # pasta pela etiqueta real vale em qualquer qualidade.
     elegivel = (
         not settings.preview
         and plano.tipo_destino == "album"
         and "{quality_tag}" in settings.folder_format
         # Álbum inteiro fora do Hi-Res não consolida variante
         # parcial faixa a faixa: reaproveitar 1 faixa etiquetada
-        # dividia o álbum entre pastas (devin PR #41). Variante com
-        # o álbum inteiro é adotada no pré-passe abaixo, em
-        # qualquer qualidade; avulsa e Hi-Res seguem por faixa.
-        and (_elegivel_etiqueta_real(settings, plano) or not plano.album_completo)
+        # dividia o álbum entre pastas se o resto falhasse (devin
+        # PR #41). Variante com o álbum inteiro é adotada no
+        # pré-passe abaixo, em qualquer qualidade; avulsa e Hi-Res
+        # seguem por faixa. Renomear a pasta pela etiqueta real no
+        # fecho vale em qualquer qualidade (_pasta_qualidade_real).
+        and (settings.quality == QUALIDADE_HIRES or not plano.album_completo)
     )
 
     def reutilizavel(caminho: str) -> bool:
@@ -1959,10 +1965,11 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     # Destinos e pasta do plano vão p/ a variante (espelho da
     # legada ()): capa/booklet/sentinela/preparo moram junto dos
     # áudios, inclusive multidisco. Renomear a etiqueta pela
-    # qualidade real segue só Hi-Res (_pasta_qualidade_real).
-    # Base (ou legada ()) já completa mantém o fluxo atual: fora
-    # do Hi-Res a base vence a variante, no Hi-Res a consolidação
-    # faixa a faixa de sempre decide. Destino já posto (retry)
+    # qualidade real vale em qualquer qualidade
+    # (_pasta_qualidade_real). Base (ou legada ()) já completa
+    # mantém o fluxo atual: fora do Hi-Res a base vence a variante,
+    # no Hi-Res a consolidação faixa a faixa de sempre decide.
+    # Destino já posto (retry)
     # nunca é desviado p/ variante.
     if (
         plano.album_completo
@@ -4900,15 +4907,17 @@ def gravar_capa_e_sentinela(
 
 
 def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
-    """Pasta do álbum/faixa com a qualidade **real** no teto Hi-Res.
+    """Pasta do álbum/faixa com a qualidade **real** sondada.
 
-    Só com ``quality=3`` (os outros tiers mantêm o nome atual) e só
-    destino ``album`` (álbum inteiro ou faixa avulsa): playlist e
-    retry nunca são renomeados -- a pasta da playlist/sentinela fica
-    onde está (review devin PR #8; ``ordem_completa`` não é o tipo).
-    Sonda cada arquivo entregue/existente e renomeia para
-    ``... [FLAC 24/192]`` (uniforme) ou a etiqueta mista do núcleo
-    (``[FLAC 24/192 · 16/44.1]``). Desconhecida em qualquer faixa,
+    Em qualquer qualidade pedida e só destino ``album`` (álbum
+    inteiro ou faixa avulsa): playlist e retry nunca são
+    renomeados -- a pasta da playlist/sentinela fica onde está
+    (review devin PR #8; ``ordem_completa`` não é o tipo). Sonda
+    cada arquivo entregue/existente pelo cálculo centralizado do
+    núcleo (#137) e renomeia para ``... [FLAC 16/44.1]``/
+    ``[FLAC 24/192]``/``[MP3 320]`` (uniforme) ou a etiqueta mista
+    (``[FLAC 24/192 · 16/44.1]``), sem prometer o teto configurado.
+    Desconhecida em qualquer faixa,
     prévia ou template sem ``{quality_tag}``: não renomeia -- pasta
     nunca promete o teto. Destino já existente recebe os arquivos
     sem sobrescrever homônimo (conflito fica na origem e o resultado
@@ -4932,7 +4941,7 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         not os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep) for r in entregues
     ):
         return  # álbum dividido marcada/final: nada move aqui
-    etiqueta = etiqueta_pasta(sondar_qualidade(r.caminho) for r in entregues)
+    etiqueta = etiqueta_pasta_de_arquivos(r.caminho for r in entregues)
     if not etiqueta:
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
@@ -4988,6 +4997,9 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     variantes_abs = {
         os.path.abspath(v) for v in _pastas_variantes_etiqueta(settings, origem, plano.faixas[0])
     }
+    # Modelo sem identidade do álbum (ex.: {release_type}/[{quality_tag}]):
+    # a pasta é agrupador compartilhado por vários álbuns/edições.
+    _exclusiva_album = "{album}" in settings.folder_format or "{album_title}" in settings.folder_format
     if not plano.album_completo:
         # Raiz (origem/destino/variante) de cada entregue; subpasta
         # de disco fica um nível abaixo da raiz do álbum.
@@ -4999,32 +5011,176 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             return ""
 
         raizes = {_raiz(r.caminho) for r in entregues}
-        if len(raizes) == 1 and "" not in raizes and raizes != {origem_abs}:
-            plano.pasta = next(iter(raizes))  # já mora no álbum: fica
-            return
-        if raizes != {origem_abs}:
+        if len(raizes) != 1 or "" in raizes:
             return  # espalhado/fora: pedido parcial não consolida
+        raiz_unica = next(iter(raizes))
         ids_entregues = {r.faixa.id for r in entregues}
         caminhos_entregues = {os.path.abspath(r.caminho) for r in entregues}
-        outros = [
+        audios_raiz = [
             os.path.join(raiz, nome)
-            for raiz, _pastas, arquivos in os.walk(origem)
+            for raiz, _pastas, arquivos in os.walk(raiz_unica)
             for nome in arquivos
             if nome.lower().endswith(_EXTENSOES_CONHECIDAS)
-            and os.path.abspath(os.path.join(raiz, nome)) not in caminhos_entregues
-            and id_da_tag(os.path.join(raiz, nome)) not in ids_entregues
+        ]
+        outros = [
+            caminho
+            for caminho in audios_raiz
+            if os.path.abspath(caminho) not in caminhos_entregues and id_da_tag(caminho) not in ids_entregues
         ]
         if outros:
-            return  # pasta do álbum com outras faixas: não renomeia
+            # Faixa avulsa nova numa variante etiquetada anterior:
+            # a etiqueta tem de refletir o álbum inteiro que mora
+            # ali, não só a primeira faixa (review devin PR #105).
+            # Só renomeia a pasta inteira se todo áudio dela for
+            # provadamente deste álbum (tags) e o destino estiver
+            # livre -- sem desmembrar nem tocar noutra coleção.
+            from deezer_dl.biblioteca.local import _primeira as _primeira_tag
+            from deezer_dl.biblioteca.local import _tags as _tags_arquivo
+
+            faixa_ref = plano.faixas[0]
+            album_ref = limpar_marcador(faixa_ref.album).casefold()
+            artista_ref = artista_principal(
+                faixa_ref.artista_album or faixa_ref.artista,
+                getattr(settings, "artists_with_comma", ""),
+            ).casefold()
+
+            def _mesmo_album(caminho: str) -> bool:
+                tags_arq = _tags_arquivo(caminho)
+                album_arq = limpar_marcador(_primeira_tag(tags_arq, "album")).casefold()
+                artista_arq = artista_principal(
+                    _primeira_tag(tags_arq, "albumartist", "artist"),
+                    getattr(settings, "artists_with_comma", ""),
+                ).casefold()
+                # Outra edição do mesmo título/artista não é este
+                # álbum: ID de edição gravado, quando há dos dois
+                # lados, tem de coincidir (review devin PR #105).
+                album_id_arq = _primeira_tag(tags_arq, "deezer_album_id").strip()
+                if album_id_arq and faixa_ref.album_id and album_id_arq != str(faixa_ref.album_id):
+                    return False
+                return bool(album_arq) and album_arq == album_ref and artista_arq == artista_ref
+
+            # Pasta compartilhada (modelo sem identidade) nunca é
+            # renomeada inteira no parcial: deslocaria outra
+            # edição/álbum que mora nela (review devin PR #105).
+            etiqueta_toda = (
+                etiqueta_pasta_de_arquivos(audios_raiz)
+                if _exclusiva_album and all(_mesmo_album(c) for c in outros)
+                else ""
+            )
+            destino_todo = (
+                pasta_album(settings, faixa_ref, quality_tag=etiqueta_toda) if etiqueta_toda else ""
+            )
+            if (
+                destino_todo
+                and os.path.dirname(raiz_unica) == os.path.abspath(settings.directory)
+                and os.path.dirname(os.path.abspath(destino_todo)) != os.path.dirname(raiz_unica)
+            ):
+                # Biblioteca legada (álbum direto na raiz): etiqueta
+                # no mesmo pai, sem migrar p/ Album/ no parcial.
+                destino_todo = os.path.join(os.path.dirname(raiz_unica), os.path.basename(destino_todo))
+            if destino_todo and _pasta_marcada(raiz_unica):
+                destino_todo = os.path.join(
+                    os.path.dirname(destino_todo),
+                    "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_todo)),
+                )
+            if destino_todo and os.path.abspath(destino_todo) == raiz_unica:
+                plano.pasta = raiz_unica  # etiqueta já é a do álbum todo
+                return
+            if (
+                not destino_todo
+                or os.path.exists(destino_todo)
+                or os.path.abspath(destino_todo).startswith(raiz_unica + os.sep)
+            ):
+                if raiz_unica != origem_abs:
+                    plano.pasta = raiz_unica  # já mora no álbum: fica
+                return
+            try:
+                os.makedirs(os.path.dirname(destino_todo), exist_ok=True)
+                os.rename(raiz_unica, destino_todo)
+            except OSError:
+                if raiz_unica != origem_abs:
+                    plano.pasta = raiz_unica
+                return
+            for resultado in resultados:
+                caminho_abs = os.path.abspath(resultado.caminho) if resultado.caminho else ""
+                if caminho_abs.startswith(raiz_unica + os.sep):
+                    resultado.caminho = os.path.join(destino_todo, os.path.relpath(caminho_abs, raiz_unica))
+            plano.destinos = {
+                i: (
+                    os.path.join(destino_todo, os.path.relpath(os.path.abspath(c), raiz_unica))
+                    if os.path.abspath(c).startswith(raiz_unica + os.sep)
+                    else c
+                )
+                for i, c in plano.destinos.items()
+            }
+            if plano.booklet and os.path.abspath(plano.booklet).startswith(raiz_unica + os.sep):
+                plano.booklet = os.path.join(
+                    destino_todo, os.path.relpath(os.path.abspath(plano.booklet), raiz_unica)
+                )
+            plano.pasta = destino_todo
+            return
+        if raiz_unica != origem_abs:
+            plano.pasta = raiz_unica  # já mora no álbum: fica
+            return
         # Só as entregues na origem: renomeação normal abaixo.
     # Qualidade real no Tracklist ANTES de renomear/mover: depois
     # do rename o caminho guardado apontava p/ a pasta antiga e o
     # arquivo final ficava com a pedida (devin PR #49).
     _corrigir_qualidade_booklet(plano, resultados)
+    # Modelo sem identidade do álbum (ex.: {release_type}/[{quality_tag}]):
+    # a origem sem etiqueta é um agrupador compartilhado por vários
+    # álbuns -- renomear/mesclar a pasta inteira moveria álbuns
+    # alheios (review devin PR #105). Só as entregues deste plano
+    # (e o booklet dele) mudam de pasta; o resto fica onde está.
     movidos: dict[str, str] = {}
     renomeou_inteira = False
     try:
-        if os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
+        if not _exclusiva_album and os.path.abspath(origem) != destino_abs:
+            os.makedirs(destino_pasta, exist_ok=True)
+            for resultado in entregues:
+                caminho_abs = os.path.abspath(resultado.caminho)
+                if not caminho_abs.startswith(origem_abs + os.sep):
+                    continue
+                # Já mora no destino ou numa variante etiquetada
+                # filha da origem: relativo à origem duplicaria a
+                # etiqueta; a consolidação por variante abaixo
+                # calcula da raiz dela (review devin PR #105).
+                if caminho_abs.startswith(destino_abs + os.sep) or any(
+                    caminho_abs.startswith(variante + os.sep) for variante in variantes_abs
+                ):
+                    continue
+                para = os.path.join(destino_pasta, os.path.relpath(caminho_abs, origem_abs))
+                if os.path.abspath(para) == caminho_abs or os.path.exists(para):
+                    continue  # nunca sobrescreve homônimo
+                os.makedirs(os.path.dirname(para), exist_ok=True)
+                shutil.move(resultado.caminho, para)
+                movidos[caminho_abs] = para
+                # Letra externa (.lrc/.ttml, qualquer caixa) mora ao
+                # lado do áudio pelo mesmo nome-base: acompanha, ou
+                # a auditoria a registra ausente (devin PR #105).
+                tronco = os.path.splitext(caminho_abs)[0]
+                for nome_lado in os.listdir(os.path.dirname(caminho_abs)):
+                    lado = os.path.join(os.path.dirname(caminho_abs), nome_lado)
+                    tronco_lado, ext_lado = os.path.splitext(lado)
+                    if tronco_lado.casefold() != tronco.casefold() or ext_lado.casefold() not in (
+                        ".lrc",
+                        ".ttml",
+                    ):
+                        continue
+                    para_lado = os.path.splitext(para)[0] + ext_lado
+                    if os.path.exists(para_lado):
+                        continue
+                    shutil.move(lado, para_lado)
+                    movidos[os.path.abspath(lado)] = para_lado
+            if plano.booklet and os.path.isfile(plano.booklet):
+                booklet_abs = os.path.abspath(plano.booklet)
+                if booklet_abs.startswith(origem_abs + os.sep):
+                    para_booklet = os.path.join(destino_pasta, os.path.relpath(booklet_abs, origem_abs))
+                    if not os.path.exists(para_booklet):
+                        os.makedirs(os.path.dirname(para_booklet), exist_ok=True)
+                        shutil.move(plano.booklet, para_booklet)
+                        movidos[booklet_abs] = para_booklet
+        elif os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
             if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
                 os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
                 os.rename(origem, destino_pasta)

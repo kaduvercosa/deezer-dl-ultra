@@ -270,7 +270,8 @@ def test_organize_force_sobrescreve_destino(tmp_path, monkeypatch, capsys):
     _cfg(tmp_path, monkeypatch)
     raiz = tmp_path / "musica"
     _mp3(raiz / "solta.mp3")
-    destino = raiz / "Album" / "Artista - Álbum" / "Faixa.mp3"
+    # Destino com a etiqueta real sondada ([MP3 128]).
+    destino = raiz / "Album" / "Artista - Álbum [MP3 128]" / "Faixa.mp3"
     _mp3(destino, genero="Velho")
     antes = destino.read_bytes()
     assert cli.main(["organize", str(raiz), "--json"]) == 1

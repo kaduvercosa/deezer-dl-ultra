@@ -211,7 +211,7 @@ conhece.
   de fonte sem rank conhecido não grava; KuGou/Megalobiz são fontes
   conhecidas. Atalho direto abre `Deezer · Preparando` antes de
   autenticação/link, heartbeat na thread principal. CI testa contra
-  ultra-core editável fixado por SHA (merge do core PR #136 (`91cbc0f`)), não
+  ultra-core editável fixado por SHA (merge do core PR #137 (`4428d8b`)), não
   PyPI; modelos `docs/ci-colavel/` byte a byte.
 
 - **Incompleto honesto/espaçamento/PT** (2027-01-02, sem
@@ -223,6 +223,16 @@ conhece.
   renderer do núcleo (fallback antigo); motivo FLAC_24 agregado;
   PT padrão e só-sincronizada normalizado. CI pin core #136.
   Testes `test_incompleto_honesto_espacamento_pt.py`.
+
+- **Renderer #137/pasta real** (2027-01-02, sem publicar): um
+  branco Booklet -> primeiro `Baixando`, nenhum entre blocos,
+  paralelo sem ordenação/fila (mesma vista largada->fecho, sem
+  `Baixando` duplicado/tardio), viva única após 5 s nomeando a
+  espera, `tags` ordenado por álbum. Pasta pelo cálculo central
+  do núcleo em qualquer qualidade (`[FLAC 16/44.1]`, Hi-Res real,
+  `[MP3 320]`, misto sem prometer teto); `organize` sonda por
+  álbum sem dividir misto. CI pin core #137 (`4428d8b`). Testes
+  `test_renderer_137_pasta_real.py`.
 
 ## Validar
 
