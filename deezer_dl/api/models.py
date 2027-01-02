@@ -410,7 +410,10 @@ def titulo_sem_versao_explicita(titulo: object, versao: object = "") -> str:
             return base
     except Exception:
         pass
-    nucleo = ver.strip("()[]").strip()
+    # Versão inferida pode vir com o separador (``- Live``) e com
+    # barra crua enquanto o título já foi sanitizado (``AC／DC``):
+    # comparar na mesma forma, sem alterar o renderizado.
+    nucleo = ver.replace("/", "／").strip("()[]").strip().lstrip("-–—").strip()
     casamento = re.search(
         rf"(?:\s[-–—]\s|\s*[(\[]){re.escape(nucleo)}[)\]]?$",
         texto,

@@ -170,9 +170,10 @@ def test_filename_versao_apos_titulo_explicito_final(tmp_path):
     # Template customizado com sufixo: versão depois do título, 🅴 final.
     custom = Settings(directory=str(tmp_path), track_format="{track_title_base} [FLAC] {explicit}")
     assert nome_arquivo(custom, faixa) == "Um (Remix) [FLAC] 🅴"
-    # Template sem título/versão não apaga a diferença entre versões.
+    # Template customizado preservado: sem título/versão, fica como
+    # o usuário escreveu (padrão é que traz a versão); 🅴 final.
     sem_titulo = Settings(directory=str(tmp_path), track_format="{track_number}. {artist}")
-    assert nome_arquivo(sem_titulo, faixa).endswith("(Remix) 🅴")
+    assert nome_arquivo(sem_titulo, faixa) == "01. Artista feat. Outro 🅴"
     # Limpa: versão fica, marcador nenhum.
     limpa = _faixa(versao="(Remix)", explicita=False)
     assert nome_arquivo(settings, limpa) == "01. Um (Remix)"
@@ -258,7 +259,7 @@ def test_devin108_destino_sondada_ignora_previa(tmp_path):
     assert _destino(settings, plano) == "Album/Artista - Disco (2026) [FLAC]"
 
 
-def test_devin108_organize_template_sem_titulo_mantem_versao(tmp_path):
+def test_organize_template_customizado_preservado_e_version_sem_duplicar(tmp_path):
     from deezer_dl.biblioteca.local import organizar
 
     origem = tmp_path / "origem"
@@ -281,7 +282,17 @@ def test_devin108_organize_template_sem_titulo_mantem_versao(tmp_path):
         track_format="{track_number}. {artist}",
     )
     assert not erros
-    assert pares and pares[0][1].endswith("01. Artista (Remix).flac"), pares
+    # Customizado preservado: sem título/versão, sem recolocar.
+    assert pares and pares[0][1].endswith("01. Artista.flac"), pares
+    # {title} {version} sem duplicar a versão inferida do TITLE.
+    pares, erros = organizar(
+        str(origem),
+        dry_run=True,
+        folder_format="{album_artist} - {album_title}",
+        track_format="{title} {version}",
+    )
+    assert not erros
+    assert pares and pares[0][1].endswith("Um (Remix).flac"), pares
 
 
 def test_devin108_versao_nao_confunde_artista_nem_feat(tmp_path):
@@ -289,7 +300,9 @@ def test_devin108_versao_nao_confunde_artista_nem_feat(tmp_path):
 
     settings = Settings(directory=str(tmp_path), track_format="{track_number}. {artist}")
     faixa = _faixa(artista="Olive", versao="(Live)", explicita=False)
-    assert nome_arquivo(settings, faixa) == "01. Olive (Live)"
+    # Customizado preservado; no padrão a versão vem depois do título.
+    assert nome_arquivo(settings, faixa) == "01. Olive"
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Um (Live)"
     assert titulo_com_versao("Alive", "(Live)") == "Alive (Live)"
     assert versao_do_titulo("Um (feat. Oliver)") == ""
     assert versao_do_titulo("Re-Entry (Live)") == "(Live)"
@@ -378,3 +391,34 @@ def test_devin108_title_version_mantem_composta(tmp_path):
     settings = Settings(directory=str(tmp_path), track_format="{title} {version}")
     faixa = _faixa(titulo="Tema - Versão Remasterizada - Ao Vivo", versao="(Ao Vivo)", explicita=False)
     assert nome_arquivo(settings, faixa) == "Tema - Versão Remasterizada (Ao Vivo)"
+
+
+def test_devin108_organize_title_version_travessao_e_barra(tmp_path):
+    from mutagen.flac import FLAC
+
+    from deezer_dl.biblioteca.local import organizar
+
+    for titulo, esperado in [
+        ("Tema - Live", "Tema - Live.flac"),
+        ("Tema (Live at AC/DC)", "Tema (Live at AC／DC).flac"),
+        ("Tema - Live - 2011 Remaster", "Tema - Live - 2011 Remaster.flac"),
+    ]:
+        origem = tmp_path / titulo.replace("/", "_")
+        origem.mkdir()
+        arquivo = origem / "01.flac"
+        arquivo.write_bytes(_flac(16, 44100))
+        audio = FLAC(arquivo)
+        audio["TITLE"] = titulo
+        audio["ARTIST"] = "Artista"
+        audio["ALBUMARTIST"] = "Artista"
+        audio["ALBUM"] = "Disco"
+        audio["TRACKNUMBER"] = "1"
+        audio.save()
+        pares, erros = organizar(
+            str(origem),
+            dry_run=True,
+            folder_format="{album_artist} - {album_title}",
+            track_format="{title} {version}",
+        )
+        assert not erros
+        assert pares and pares[0][1].endswith(esperado), (titulo, pares)

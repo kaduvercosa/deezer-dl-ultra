@@ -694,7 +694,7 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   `ResultadoBusca.versao`, título sempre com ela depois do título
   (`titulo_com_versao` sobre `titulo_sem_versao` do núcleo) e
   filename idem em todo template (`{version}`/`{versao}` novos;
-  template sem título ganha a versão antes do 🅴, último token).
+  template customizado preservado como o usuário escreveu, 🅴 depois da versão como último token).
   Resumo álbum/faixa e Atalho: artista principal sem feat.
   Painel 1 branco antes/depois e viva única mesma linha em teste
   (`test_destino_qualidade_versao.py`). Aparelho pendente: Pull.
