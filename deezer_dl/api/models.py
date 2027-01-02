@@ -446,7 +446,7 @@ def versao_ja_no_titulo(titulo: object, versao: object = "") -> bool:
     return bool(
         re.search(rf"[(\[]{re.escape(nucleo)}[)\]]", texto, re.IGNORECASE)
         or re.search(
-            rf"(?:^|\s[-–—]\s){re.escape(nucleo)}(?:$|\s[-–—]\s)",
+            rf"(?:^|\s[-–—]\s){re.escape(nucleo)}(?:\s*[(\[]\d{{4}}[)\]])?(?:$|\s[-–—]\s)",
             texto,
             re.IGNORECASE,
         )

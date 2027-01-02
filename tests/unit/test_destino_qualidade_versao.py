@@ -467,3 +467,10 @@ def test_devin108_live_and_let_die_e_template_so_version(tmp_path):
     so_versao = _faixa(titulo="Tema (Live) [2011 Remaster]", versao="(Live)", explicita=False)
     settings = Settings(directory=str(tmp_path), track_format="{version}")
     assert nome_arquivo(settings, so_versao) == "(Live)"
+
+
+def test_devin108_versao_travessao_com_ano_nao_duplica(tmp_path):
+    faixa = _faixa(titulo="Tema - Live (2024)", versao="- Live", explicita=False)
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Tema - Live (2024)"
+    solta = _faixa(titulo="Live and Let Die", versao="Live", explicita=False)
+    assert nome_arquivo(Settings(directory=str(tmp_path)), solta) == "01. Live and Let Die Live"
