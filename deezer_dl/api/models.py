@@ -440,10 +440,28 @@ def versao_ja_no_titulo(titulo: object, versao: object = "") -> bool:
     nucleo = ver.strip("()[]").strip().lstrip("-–—").strip()
     if not nucleo:
         return False
+    # Só qualificador completo: ``(Live)``, ``[Live]`` ou segmento
+    # inteiro entre travessões -- palavra solta do título da música
+    # (``Live and Let Die``) não representa a versão.
     return bool(
-        re.search(
-            rf"(?:^|[\s(\[-–—]){re.escape(nucleo)}(?:$|[\s)\]-–—])",
+        re.search(rf"[(\[]{re.escape(nucleo)}[)\]]", texto, re.IGNORECASE)
+        or re.search(
+            rf"(?:^|\s[-–—]\s){re.escape(nucleo)}(?:$|\s[-–—]\s)",
             texto,
             re.IGNORECASE,
         )
     )
+
+
+def campos_do_template(formato: object) -> set[str]:
+    """Campos realmente renderizados (escape ``{{version}}`` não conta)."""
+    import string
+
+    try:
+        return {
+            campo.split(".")[0].split("[")[0]
+            for _, campo, _, _ in string.Formatter().parse(str(formato or ""))
+            if campo
+        }
+    except ValueError:
+        return set()
