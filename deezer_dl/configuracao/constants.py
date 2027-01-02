@@ -25,11 +25,9 @@ DEFAULT_QUALITY = 3  # padrão Hi-Res; quality salvo no config é preservado
 # antigo (sem tipo/Playlist) continua sendo encontrada p/ existente.
 try:
     from ultra_core.biblioteca.nomes import DEFAULT_FOLDER as _PASTA_NUCLEO
-    from ultra_core.biblioteca.nomes import DEFAULT_TRACK as _FAIXA_NUCLEO
     from ultra_core.biblioteca.nomes import PLAYLIST_FOLDER as _PLAYLIST_NUCLEO
 except Exception:  # núcleo antigo sem os templates: literais iguais
     _PASTA_NUCLEO = "{release_type}/{album_artist} - {album_title} ({year}) [{quality_tag}]"
-    _FAIXA_NUCLEO = "{track_number}. {track_title_base} {explicit}"
     _PLAYLIST_NUCLEO = "Playlist"
 
 DEFAULT_FOLDER_FORMAT = _PASTA_NUCLEO
