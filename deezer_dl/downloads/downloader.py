@@ -547,7 +547,53 @@ def _adotar_pasta_marcada(
     return ""
 
 
-def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) -> bool:
+def _renomear_seguro_nucleo(origem: str, destino: str, raiz: str) -> str:
+    """``renomear_pasta_seguro`` do núcleo; ``""`` se o núcleo é antigo.
+
+    Contrato único da classe do qobuz #176: ancestral/descendente
+    via temporária irmã só com a cadeia limpa, raiz nunca renomeia,
+    destino ocupado não mescla. Núcleo publicado/pinado antigo não
+    tem a função -- quem chama cai no caminho restrito local (só as
+    entregues mudam de pasta, conteúdo alheio nunca é varrido).
+    """
+    try:
+        from ultra_core.biblioteca import nomes as _nomes_nucleo
+
+        _renomear_nucleo = getattr(_nomes_nucleo, "renomear_pasta_seguro", None)
+        if callable(_renomear_nucleo):
+            return str(_renomear_nucleo(origem, destino, raiz=raiz or None) or "")
+    except Exception:
+        pass
+    return ""
+
+
+def _destino_legado_raiz(settings: Settings, origem: str, destino: str, faixa: Faixa) -> str:
+    """Álbum legado direto na raiz ganha etiqueta no mesmo pai.
+
+    Sem migrar p/ ``Album/`` no meio do download -- mas só legado de
+    verdade: se a origem é a provisória do próprio template (ex.:
+    ``{album_title}/[{quality_tag}]`` põe o álbum na raiz e a
+    etiqueta numa subpasta), achatar p/ a raiz renomeava a pasta
+    inteira p/ ``[FLAC ...]`` varrendo conteúdo alheio junto. Nesse
+    caso o destino aninhado do template fica como está.
+    """
+    if os.path.dirname(os.path.abspath(origem)) != os.path.abspath(settings.directory):
+        return destino
+    if os.path.dirname(os.path.abspath(origem)) == os.path.dirname(os.path.abspath(destino)):
+        return destino
+    provisoria = pasta_album(settings, faixa)
+    if os.path.dirname(os.path.abspath(origem)) == os.path.dirname(
+        os.path.abspath(provisoria)
+    ) and nome_sem_marcador_estado(os.path.basename(origem)) == nome_sem_marcador_estado(
+        os.path.basename(provisoria)
+    ):
+        return destino
+    return os.path.join(os.path.dirname(origem), os.path.basename(destino))
+
+
+def _renomear_sem_marcador(
+    plano: PlanoLote, resultados: list[ResultadoItem], settings: Settings | None = None
+) -> bool:
     """Remove o marcador renomeando a pasta, uma vez só, sem duplicar.
 
     Destino final vazio sai; destino com conteúdo NÃO é mesclado
@@ -558,6 +604,8 @@ def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) ->
     origem = plano.pasta
     if not _pasta_marcada(origem) or not os.path.isdir(origem):
         return False
+    if settings is not None and os.path.abspath(origem) == os.path.abspath(settings.directory):
+        return False  # raiz de downloads nunca renomeia (igual ao com_marcador)
     destino = os.path.join(os.path.dirname(origem), nome_sem_marcador_estado(os.path.basename(origem)))
     if os.path.abspath(destino) == os.path.abspath(origem):
         return False
@@ -1580,10 +1628,20 @@ def _pastas_variantes_etiqueta(
             if not any(formato in meio.upper() for formato in ("FLAC", "MP3", "AAC", "OGG", "OPUS")):
                 continue
             caminho = os.path.join(pai, entrada, cauda) if cauda else os.path.join(pai, entrada)
-            if os.path.abspath(caminho) == os.path.abspath(pasta_base):
-                continue
-            if os.path.isdir(caminho) and caminho not in variantes:
-                variantes.append(caminho)
+            # Qualidade antes do título ([{quality_tag}]/{album_title}):
+            # a entrega parcial mora em [FLAC...]/[INCOMPLETE] Disco --
+            # marcador na folha da cauda também é a mesma variante,
+            # senão repetir o download duplica as faixas entregues.
+            caminhos = [caminho]
+            if cauda:
+                pai_cauda, folha_cauda = os.path.split(cauda)
+                for marcador_estado in ("[INCOMPLETE] ", "[IN PROGRESS] "):
+                    caminhos.append(os.path.join(pai, entrada, pai_cauda, marcador_estado + folha_cauda))
+            for caminho in caminhos:
+                if os.path.abspath(caminho) == os.path.abspath(pasta_base):
+                    continue
+                if os.path.isdir(caminho) and caminho not in variantes:
+                    variantes.append(caminho)
     return variantes
 
 
@@ -4901,7 +4959,7 @@ def gravar_capa_e_sentinela(
         )
         if completo and entregues_dentro and (not (settings.preview or plano.preview) or plano.preview):
             if _pasta_marcada(plano.pasta):
-                _renomear_sem_marcador(plano, resultados)
+                _renomear_sem_marcador(plano, resultados, settings)
         elif not completo and resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
             _renomear_com_marcador(plano, resultados, settings)
 
@@ -4946,13 +5004,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)
     origem = plano.pasta
-    if os.path.dirname(os.path.abspath(origem)) == os.path.abspath(settings.directory) and os.path.dirname(
-        os.path.abspath(origem)
-    ) != os.path.dirname(os.path.abspath(destino_pasta)):
-        # Biblioteca legada (álbum direto na raiz): etiqueta no
-        # mesmo pai, sem migrar p/ Album/ no meio do download.
-        # Modelo personalizado com subpastas respeita o caminho.
-        destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
+    # Biblioteca legada (álbum direto na raiz): etiqueta no mesmo
+    # pai, sem migrar p/ Album/ no meio do download; template
+    # aninhado na raiz respeita o caminho (ver _destino_legado_raiz).
+    destino_pasta = _destino_legado_raiz(settings, origem, destino_pasta, plano.faixas[0])
     if _pasta_marcada(origem):
         # A etiqueta real entra e o marcador fica: só o fecho final,
         # com cover/booklet auditados, desmarca a pasta.
@@ -5070,14 +5125,11 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             destino_todo = (
                 pasta_album(settings, faixa_ref, quality_tag=etiqueta_toda) if etiqueta_toda else ""
             )
-            if (
-                destino_todo
-                and os.path.dirname(raiz_unica) == os.path.abspath(settings.directory)
-                and os.path.dirname(os.path.abspath(destino_todo)) != os.path.dirname(raiz_unica)
-            ):
+            if destino_todo:
                 # Biblioteca legada (álbum direto na raiz): etiqueta
-                # no mesmo pai, sem migrar p/ Album/ no parcial.
-                destino_todo = os.path.join(os.path.dirname(raiz_unica), os.path.basename(destino_todo))
+                # no mesmo pai, sem migrar p/ Album/ no parcial;
+                # template aninhado na raiz respeita o caminho.
+                destino_todo = _destino_legado_raiz(settings, raiz_unica, destino_todo, faixa_ref)
             if destino_todo and _pasta_marcada(raiz_unica):
                 destino_todo = os.path.join(
                     os.path.dirname(destino_todo),
@@ -5090,6 +5142,8 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                 not destino_todo
                 or os.path.exists(destino_todo)
                 or os.path.abspath(destino_todo).startswith(raiz_unica + os.sep)
+                or raiz_unica == os.path.abspath(settings.directory)
+                or os.path.abspath(destino_todo) == os.path.abspath(settings.directory)
             ):
                 if raiz_unica != origem_abs:
                     plano.pasta = raiz_unica  # já mora no álbum: fica
@@ -5132,10 +5186,65 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     # álbuns -- renomear/mesclar a pasta inteira moveria álbuns
     # alheios (review devin PR #105). Só as entregues deste plano
     # (e o booklet dele) mudam de pasta; o resto fica onde está.
+    # Raiz da biblioteca nunca renomeia nem é destino (template sem
+    # componente põe o álbum nela; mover a raiz levaria os outros
+    # álbuns junto) -- classe do qobuz #176.
+    if os.path.abspath(settings.directory) in (origem_abs, destino_abs):
+        return
     movidos: dict[str, str] = {}
     renomeou_inteira = False
+    # Destino aninhado (ancestral/descendente da origem): contrato
+    # único do núcleo, troca via temporária irmã só com a cadeia
+    # limpa. Recusando (conteúdo alheio na cadeia/destino ocupado)
+    # ou com núcleo antigo, só as entregues/booklet/letra externa
+    # mudam de pasta pelo caminho restrito abaixo -- nunca a
+    # varredura arquivo a arquivo da origem inteira, que varria
+    # conteúdo alheio p/ dentro do destino.
+    _aninhado = destino_abs.startswith(origem_abs + os.sep) or origem_abs.startswith(destino_abs + os.sep)
+    _aninhado_recusado = False
+    # Subpasta alheia na origem (outra edição morando na pasta
+    # provisória, ex.: [{quality_tag}]/{album_title} com destino em
+    # outro ramo): renomear/mesclar a pasta inteira a deslocaria
+    # junto -- só as entregues mudam, pelo caminho restrito.
+    if _exclusiva_album and not _aninhado and os.path.isdir(origem):
+        # Prefixo de disco configurável (ex.: "Volume {disc_number:02d}")
+        # também é subpasta do álbum, não conteúdo alheio.
+        _prefixo_disco = re.escape(str(getattr(settings, "multiple_disc_prefix", "") or ""))
+        _prefixo_disco = re.sub(r"\\\{disc_number[^}]*\\\}", r"\\d+", _prefixo_disco)
+        # Prefixo só é disco em álbum multidisco: em disco único,
+        # "Volume 01" é outra edição e não pode ir junto (Devin #107).
+        if not any((faixa.total_discos or 1) > 1 or (faixa.disco or 1) > 1 for faixa in plano.faixas):
+            _prefixo_disco = ""
+        try:
+            _alheias = [
+                nome
+                for nome in os.listdir(origem_abs)
+                if os.path.isdir(os.path.join(origem_abs, nome))
+                and not re.fullmatch(r"(?i)(?:cd|dis[ck]o?|dvd)[\s._-]*\d+", nome)
+                and not (_prefixo_disco and re.fullmatch(_prefixo_disco, nome))
+            ]
+        except OSError:
+            _alheias = []
+        _aninhado_recusado = bool(_alheias)
     try:
-        if not _exclusiva_album and os.path.abspath(origem) != destino_abs:
+        if _exclusiva_album and _aninhado and origem_abs != destino_abs and os.path.isdir(origem):
+            _final = _renomear_seguro_nucleo(origem, destino_pasta, settings.directory)
+            if _final and os.path.abspath(_final) == destino_abs:
+                renomeou_inteira = True
+                for resultado in entregues:
+                    relativo = os.path.relpath(resultado.caminho, origem)
+                    if not relativo.startswith(".." + os.sep) and relativo != "..":
+                        movidos[os.path.abspath(resultado.caminho)] = os.path.join(destino_pasta, relativo)
+            elif _final and os.path.abspath(_final) != origem_abs:
+                # Recuperação deixou o conteúdo na temporária nomeada:
+                # aponta o plano p/ ela, sem fingir destino/origem.
+                plano.pasta = _final
+                return
+            else:
+                _aninhado_recusado = True
+        if renomeou_inteira:
+            pass
+        elif (not _exclusiva_album or _aninhado_recusado) and os.path.abspath(origem) != destino_abs:
             os.makedirs(destino_pasta, exist_ok=True)
             for resultado in entregues:
                 caminho_abs = os.path.abspath(resultado.caminho)
@@ -5144,10 +5253,13 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                 # Já mora no destino ou numa variante etiquetada
                 # filha da origem: relativo à origem duplicaria a
                 # etiqueta; a consolidação por variante abaixo
-                # calcula da raiz dela (review devin PR #105).
-                if caminho_abs.startswith(destino_abs + os.sep) or any(
-                    caminho_abs.startswith(variante + os.sep) for variante in variantes_abs
-                ):
+                # calcula da raiz dela (review devin PR #105). No
+                # ancestral recusado a entregue mora no destino só
+                # por estar dentro da origem: ela ainda tem de subir.
+                if (
+                    caminho_abs.startswith(destino_abs + os.sep)
+                    and not caminho_abs.startswith(origem_abs + os.sep)
+                ) or any(caminho_abs.startswith(variante + os.sep) for variante in variantes_abs):
                     continue
                 para = os.path.join(destino_pasta, os.path.relpath(caminho_abs, origem_abs))
                 if os.path.abspath(para) == caminho_abs or os.path.exists(para):
@@ -5180,6 +5292,35 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                         os.makedirs(os.path.dirname(para_booklet), exist_ok=True)
                         shutil.move(plano.booklet, para_booklet)
                         movidos[booklet_abs] = para_booklet
+            # Capa e sentinela da raiz acompanham: sentinela esquecida
+            # na origem faz o retry baixar de novo na pasta antiga o
+            # que já foi entregue (Devin #107).
+            for nome_estado in ("cover.jpg", ".missing.txt"):
+                estado = os.path.join(origem_abs, nome_estado)
+                para_estado = os.path.join(destino_pasta, nome_estado)
+                if nome_estado == ".missing.txt" and os.path.isfile(estado):
+                    # Sentinela de playlist/outro álbum na pasta
+                    # compartilhada não acompanha: só a deste álbum,
+                    # provada por contexto ou IDs do plano.
+                    try:
+                        dados_sentinela = _ler_sentinela(estado)
+                    except OSError:
+                        # Ilegível aqui só não anda (áudio já moveu e
+                        # precisa remapear); fora daqui a leitura segue
+                        # levantando p/ a sincronização não apagar
+                        # pendências que não conseguiu ler.
+                        continue
+                    ids_plano = {faixa.id for faixa in plano.faixas if faixa.id}
+                    if not (
+                        (plano.contexto and dados_sentinela["contexto"] == plano.contexto)
+                        or ids_plano & set(dados_sentinela["ids"])
+                        or ids_plano & {parte[0] for parte in dados_sentinela["ordem"]}
+                    ):
+                        continue
+                if os.path.isfile(estado) and not os.path.exists(para_estado):
+                    os.makedirs(destino_pasta, exist_ok=True)
+                    shutil.move(estado, para_estado)
+                    movidos[estado] = para_estado
         elif os.path.isdir(origem) and os.path.abspath(origem) != destino_abs:
             if not os.path.exists(destino_pasta) and not destino_abs.startswith(origem_abs + os.sep):
                 os.makedirs(os.path.dirname(destino_pasta), exist_ok=True)
@@ -5235,6 +5376,22 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             os.makedirs(os.path.dirname(para), exist_ok=True)
             shutil.move(resultado.caminho, para)
             movidos[caminho_abs] = para
+            # Letra externa de mesmo nome-base acompanha a faixa da
+            # variante, senão fica separada na pasta antiga.
+            tronco = os.path.splitext(caminho_abs)[0]
+            for nome_lado in os.listdir(os.path.dirname(caminho_abs)):
+                lado = os.path.join(os.path.dirname(caminho_abs), nome_lado)
+                tronco_lado, ext_lado = os.path.splitext(lado)
+                if tronco_lado.casefold() != tronco.casefold() or ext_lado.casefold() not in (
+                    ".lrc",
+                    ".ttml",
+                ):
+                    continue
+                para_lado = os.path.splitext(para)[0] + ext_lado
+                if os.path.exists(para_lado):
+                    continue
+                shutil.move(lado, para_lado)
+                movidos[os.path.abspath(lado)] = para_lado
     except OSError:
         return  # renomear é organização: falha não perde download
 

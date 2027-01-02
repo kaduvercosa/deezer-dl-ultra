@@ -2,6 +2,18 @@
 
 ## Em desenvolvimento
 
+- Renomeio aninhado/raiz pelo núcleo (sem publicar): classe do
+  qobuz #176 conferida e corrigida -- template aninhado na raiz
+  (`{album_title}/[{quality_tag}]`) era achatado como legado e
+  renomeava a pasta inteira p/ `[FLAC ...]` na raiz; destino
+  ancestral misturava as entregues em ancestral com conteúdo
+  alheio; `_renomear_sem_marcador` renomeava a raiz marcada. Agora
+  o destino aninhado usa o `renomear_pasta_seguro` do ultra-core
+  (temporária irmã só com a cadeia limpa; recusando ou com núcleo
+  antigo, só entregues/booklet/letra externa mudam de pasta),
+  legado de verdade continua ganhando etiqueta no mesmo pai e a
+  raiz nunca renomeia nem é destino. Pin de CI sobe p/ o merge do
+  núcleo. Validação no aparelho pendente após Pull.
 - **Cobertura: instrumento fixo ctrace + piso explícito (sem
   publicar):** `core = "ctrace"` em `[tool.coverage.run]` -- mesmo
   instrumento em toda perna/local que o da perna Linux 3.12 que
