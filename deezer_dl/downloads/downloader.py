@@ -775,9 +775,10 @@ def auditar_completude(
             if not os.path.isfile(os.path.join(plano.pasta, "cover.jpg")):
                 faltas_album.append("cover.jpg")
         if (
-            plano.tipo_destino == "album"
-            and plano.album_completo
-            and not plano.faixa_avulsa
+            (
+                (plano.tipo_destino == "album" and plano.album_completo and not plano.faixa_avulsa)
+                or (plano.tipo_destino == "retry" and plano.contexto.startswith("album:"))
+            )
             and not getattr(settings, "no_credits", False)
             and plano.faixas
         ):
@@ -4592,7 +4593,12 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
     faixa baixada/existente de verdade e nunca sobrescreve o que já
     existe. Extra: falha aqui não muda o resultado do download.
     """
-    if getattr(settings, "no_credits", False) or plano.tipo_destino != "album" or plano.faixa_avulsa:
+    if getattr(settings, "no_credits", False) or plano.faixa_avulsa:
+        return ""
+    if plano.tipo_destino == "retry":
+        if not plano.contexto.startswith("album:") or "booklet" not in plano.incompletudes:
+            return ""
+    elif plano.tipo_destino != "album":
         return ""
     prontas = [r for r in resultados if not r.erro and r.caminho]
     if not prontas or not plano.faixas:
@@ -4855,7 +4861,7 @@ def gravar_capa_e_sentinela(
     # sentinela, sem falta do álbum, resultados completos), uma
     # vez só e sem mesclar destino com conteúdo. Faixa avulsa não
     # fecha nem marca o álbum inteiro; prévia não marca.
-    if _colecao_inteira(plano) and not (settings.preview or plano.preview):
+    if _colecao_inteira(plano):
         if faltantes_final is not None:
             completo = (
                 not faltantes_final
@@ -4867,7 +4873,7 @@ def gravar_capa_e_sentinela(
         if completo:
             if _pasta_marcada(plano.pasta):
                 _renomear_sem_marcador(plano, resultados)
-        elif resultados and _pode_marcar(plano):
+        elif resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
             _renomear_com_marcador(plano, resultados, settings)
 
 
@@ -4900,6 +4906,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     entregues = [r for r in resultados if not r.erro and r.caminho and os.path.isfile(r.caminho)]
     if not entregues:
         return
+    if _pasta_marcada(plano.pasta) and any(
+        not os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep) for r in entregues
+    ):
+        return  # álbum dividido marcada/final: nada move aqui
     etiqueta = etiqueta_pasta(sondar_qualidade(r.caminho) for r in entregues)
     if not etiqueta:
         return
@@ -4912,10 +4922,9 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         # mesmo pai, sem migrar p/ Album/ no meio do download.
         # Modelo personalizado com subpastas respeita o caminho.
         destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
-    if _pasta_marcada(origem) and not (plano.album_completo and _resultados_completos(resultados)):
-        # Retomada ainda incompleta (falha/parcial ou faixa
-        # avulsa): a etiqueta real entra, o marcador fica -- pasta
-        # final sem marcador só quando o álbum fecha inteiro.
+    if _pasta_marcada(origem):
+        # A etiqueta real entra e o marcador fica: só o fecho final,
+        # com cover/booklet auditados, desmarca a pasta.
         destino_pasta = os.path.join(
             os.path.dirname(destino_pasta),
             "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
@@ -5998,9 +6007,9 @@ async def baixar_plano(
                     and len(saida) == len(plano.faixas)
                     and len(plano.colecao_completa) <= len(plano.faixas)
                 )
-                if completo and _pasta_marcada(plano.pasta):
-                    await rodar("disco", _renomear_sem_marcador, plano, saida)
-                elif not completo and saida and _pode_marcar(plano):
+                # Desmarcar só no fecho final (gravar_capa_e_sentinela),
+                # com cover/booklet auditados; aqui só marca.
+                if not completo and saida and _pode_marcar(plano) and not (settings.preview or plano.preview):
                     await rodar("disco", _renomear_com_marcador, plano, saida, settings)
         return saida
     finally:

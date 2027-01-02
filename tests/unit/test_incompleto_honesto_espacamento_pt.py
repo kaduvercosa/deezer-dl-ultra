@@ -209,3 +209,41 @@ def test_pt_padrao_ausente_explicito_preservado(tmp_path):
     # Explícito/vazio preservados: sem tradução pedida não vira PT.
     assert servico.idioma_alvo(Settings(lyrics_translation_lang="en")) == "en"
     assert servico.idioma_alvo(Settings(lyrics_translation_lang="")) == ""
+
+
+def test_preview_nao_marca_e_retry_preview_desmarca(tmp_path):
+    settings = _settings(tmp_path, preview=True)
+    faixa = _faixa()
+    pasta = os.path.join(str(tmp_path), "Art - Disco (2026)")
+    caminho = _arquivo(pasta, faixa)
+    plano = dl.PlanoLote(faixas=[faixa], pasta=pasta, preview=True)
+    resultado = dl.ResultadoItem(faixa=faixa, caminho=caminho, erro="prévia falhou")
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], CAPA_APPLE)
+    assert plano.pasta == pasta and os.path.isdir(pasta)
+    # Marcada antiga de prévia fecha e desmarca no retry completo.
+    marcada = os.path.join(str(tmp_path), "[INCOMPLETE] Art - Disco (2026)")
+    os.rename(pasta, marcada)
+    plano.pasta = marcada
+    resultado.caminho = os.path.join(marcada, os.path.basename(caminho))
+    resultado.erro = ""
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], CAPA_APPLE)
+    assert plano.pasta == pasta and os.path.isdir(pasta)
+
+
+def test_retry_booklet_gera_e_fecha(tmp_path):
+    settings = _settings(tmp_path)
+    faixa = _faixa()
+    pasta = os.path.join(str(tmp_path), "[INCOMPLETE] Art - Disco (2026)")
+    caminho = _arquivo(pasta, faixa)
+    plano = dl.PlanoLote(
+        faixas=[faixa],
+        pasta=pasta,
+        tipo_destino="retry",
+        contexto="album:9",
+        incompletudes=["booklet"],
+    )
+    resultado = dl.ResultadoItem(faixa=faixa, caminho=caminho, qualidade_real="MP3 128kbps")
+    dl.gravar_capa_e_sentinela(settings, plano, [resultado], CAPA_APPLE)
+    final = os.path.join(str(tmp_path), "Art - Disco (2026)")
+    assert plano.pasta == final
+    assert any(nome.endswith("Tracklist.txt") for nome in os.listdir(final))

@@ -4235,29 +4235,6 @@ async def _executar_plano(
     def progresso(resultado: ResultadoItem) -> None:
         nonlocal concluidas
         concluidas += 1
-        if settings.progress_json and not atalho:
-            print(
-                json.dumps(
-                    {
-                        "evento": "faixa_concluida",
-                        "indice": concluidas,
-                        "total": total,
-                        "id": resultado.faixa.id,
-                        "titulo": resultado.faixa.titulo,
-                        "estado": "falha"
-                        if resultado.erro
-                        else "parcial"
-                        if resultado.estado in ESTADOS_INCOMPLETOS
-                        else "existente"
-                        if resultado.pulada
-                        else "baixada",
-                        "qualidade_real": resultado.qualidade_real,
-                        "erro": resultado.erro,
-                    },
-                    ensure_ascii=False,
-                ),
-                flush=True,
-            )
         if atalho or not resultado.posicao_lote:
             return
         linha_viva.encerrar_etapa(resultado.posicao_lote, "Áudio")
@@ -4307,9 +4284,31 @@ async def _executar_plano(
             )
         if quiet and not (resultado.pulada or resultado.erro):
             return
-        if settings.progress_json:
-            # JSONL puro: existente/falha já saíram como evento
-            # estruturado no progresso; texto aqui quebraria o leitor.
+        if settings.progress_json and not atalho:
+            # JSONL puro pós-letra/auditoria: parcial de letra sai
+            # como parcial, nunca como baixada (devin PR #104).
+            print(
+                json.dumps(
+                    {
+                        "evento": "faixa_concluida",
+                        "indice": posicao or concluidas,
+                        "total": total,
+                        "id": resultado.faixa.id,
+                        "titulo": resultado.faixa.titulo,
+                        "estado": "falha"
+                        if resultado.erro
+                        else "parcial"
+                        if resultado.estado in ESTADOS_INCOMPLETOS
+                        else "existente"
+                        if resultado.pulada
+                        else "baixada",
+                        "qualidade_real": resultado.qualidade_real,
+                        "erro": resultado.erro,
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
             return
         titulo = _titulo_faixa(resultado.faixa)
         with _TRAVA_TERMINAL:
@@ -6794,6 +6793,10 @@ async def _cmd_retry(args: argparse.Namespace) -> int:
 
             m3u_ordem = await em_fio(_ler_m3u)
         eh_playlist = contexto.startswith(("playlist:", "playlist-id:")) or (not contexto and tem_m3u)
+        incompletudes_brutas = grupo.get("incompletudes")
+        incompletudes_retry = (
+            [str(item) for item in incompletudes_brutas] if isinstance(incompletudes_brutas, list) else []
+        )
         plano = PlanoLote(
             faixas=faixas,
             pasta=pasta,
@@ -6808,6 +6811,7 @@ async def _cmd_retry(args: argparse.Namespace) -> int:
             # com etiqueta, mesmo recuperando faixa com quality=3
             # (review devin PR #8).
             tipo_destino="retry",
+            incompletudes=incompletudes_retry,
         )
         if contexto.startswith("playlist-id:"):
             subtitulo = contexto.split(":", 2)[2] if contexto.count(":") >= 2 else pasta

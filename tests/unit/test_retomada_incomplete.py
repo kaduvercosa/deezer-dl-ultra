@@ -185,6 +185,8 @@ def test_retomada_completa_sem_rebaixar_e_remove_marcador(tmp_path, monkeypatch)
     resultados = asyncio.run(dl.baixar_plano(settings, cliente, plano, capa=CAPA_APPLE))
     assert cliente.streams == 0
     assert [r.erro for r in resultados] == ["", ""]
+    # Desmarcar só no fecho final, com cover/booklet auditados.
+    dl.gravar_capa_e_sentinela(settings, plano, resultados, CAPA_APPLE)
     assert plano.pasta == final and os.path.isdir(final) and not os.path.exists(marcada)
     entregues = sorted(os.path.basename(r.caminho) for r in resultados)
     assert entregues == ["01. Faixa 1.mp3", "02. Faixa 2.mp3"]
