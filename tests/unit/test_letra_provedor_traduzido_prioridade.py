@@ -615,8 +615,9 @@ def test_mp3_letra_plana_pequena_nao_bloqueia_sincronizada(tmp_path):
     """UNSYNCEDLYRICS pequeno lido primeiro não descarta o LRC novo.
 
     A leitura prioriza o USLT principal e só usa o plano sem
-    principal: a sincronizada publica e o plano de outro app fica
-    preservado (devin PR #71).
+    principal: a sincronizada publica e aposenta o plano ao lado
+    dela (só sincronizada, nunca plana; núcleo novo). Sem
+    sincronizada, o plano existente ficaria intacto.
     """
     from mutagen.id3 import ID3, USLT
 
@@ -641,7 +642,7 @@ def test_mp3_letra_plana_pequena_nao_bloqueia_sincronizada(tmp_path):
     assert resultado["success"] and resultado["synchronized"] and resultado["alterada"]
     assert letra_embutida(caminho) == SYNC_SEM  # principal sincronizado vence a leitura
     quadros = {(q.desc, str(q.text)) for q in ID3(caminho).getall("USLT")}
-    assert ("UNSYNCEDLYRICS", "letra plana") in quadros  # plano preservado
+    assert ("UNSYNCEDLYRICS", "letra plana") not in quadros  # plano aposentado
     # Marcador monolíngue do formato entregue fica nas tags.
     assert _tags(caminho)["lyrics_translation_kind_lrc"] == ["nenhuma"]
 

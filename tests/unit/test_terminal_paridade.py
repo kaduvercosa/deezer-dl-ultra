@@ -68,17 +68,19 @@ def _faixas(total: int = 2) -> list[Faixa]:
 def _letra(monkeypatch):
     import deezer_dl.letras.servico as letras
 
-    monkeypatch.setattr(
-        letras,
-        "buscar_e_gravar",
-        lambda settings, faixa, caminho, **kwargs: {
+    def buscar(settings, faixa, caminho, **kwargs):
+        from deezer_dl.tags import escrita
+
+        escrita.gravar_valores(caminho, {"LYRICS": ["[00:01.00] verso sincronizado"]})
+        return {
             "success": True,
             "source": "LRCLIB",
             "synchronized": True,
             "lyrics_format": "lrc",
             "lyrics_location": "embutida",
-        },
-    )
+        }
+
+    monkeypatch.setattr(letras, "buscar_e_gravar", buscar)
 
 
 def _executar(
@@ -151,6 +153,10 @@ def test_render_album_playlist_sequencial_paralelo(
     # Respiro: painel -> largadas e árvore -> resumo nunca colados.
     assert "\n\n[01/02] Baixando:" in saida or "\n\n[02/02] Baixando:" in saida
     assert "\n\n╭─ RESUMO DO ÁLBUM" in saida
+    if workers == 1:
+        # Sem branco entre blocos de faixa (Baixando/Concluído):
+        # respiro só do painel/resumo.
+        assert "\n\n[02/02] Baixando:" not in saida
     # Sem nota de reuso da capa na largada (idêntico ao qobuz);
     # sem ramo Capa na árvore e sem linha agregada/"Buscando letra".
     junto = " ".join(saida.split())

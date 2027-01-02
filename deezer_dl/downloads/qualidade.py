@@ -253,6 +253,18 @@ def aviso_curto(aviso: str, qualidade_real: str = "") -> str:
         texto,
     )
     texto = texto.replace("fallback de formato registrado:", "fallback de formato:")
+    # Motivo verboso da Media API vira conciso na linha (o completo
+    # fica no aviso/JSON): sem repetir a frase em toda faixa.
+    texto = re.sub(
+        r"motivo: FLAC_24 \[causa não classificada[^\]]*\] Media API não devolveu "
+        r"fonte de stream nem erro explicativo",
+        "motivo: FLAC_24 sem fonte (causa não classificada)",
+        texto,
+    )
+    texto = texto.replace(
+        "Media API não devolveu fonte de stream nem erro explicativo",
+        "sem fonte de stream",
+    )
     return texto.strip(" ;·")
 
 

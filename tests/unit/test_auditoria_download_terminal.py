@@ -389,10 +389,11 @@ def test_letra_gravada_tags_falham_sem_falso_sem_letra(tmp_path, monkeypatch):
     with open(destino, "wb") as fh:
         fh.write(MP3)
     etapas = []
-    origem = downloader._completar_letra(
+    origem, erro = downloader._completar_letra(
         _settings(tmp_path), None, _faixa(), destino, "MP3", None, "", "", "", etapas.append
     )
     assert origem.startswith("LRCLIB")
+    assert "tags não completaram" in erro
     assert "letra:sem" not in etapas
     assert etapas.count("letra: LRCLIB|sincronizada") == 1
     assert any(e.startswith("tags:erro:") for e in etapas)

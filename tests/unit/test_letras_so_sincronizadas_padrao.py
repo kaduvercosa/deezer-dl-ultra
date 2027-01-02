@@ -170,8 +170,8 @@ def test_completar_acrescenta_true_e_false_legado_nao_reabre(tmp_path):
     assert "only_synced_lyrics = true" in open(caminho, encoding="utf-8").read()
     assert settings_mod.carregar(pasta).only_synced_lyrics is True
 
-    # False legado: completar não reescreve o arquivo à toa, mas o
-    # valor efetivo é true e nada plain volta a ser aceito.
+    # False legado: completar normaliza p/ true no arquivo (núcleo
+    # novo) e nada plain volta a ser aceito.
     pasta2 = str(tmp_path / "cfg2")
     os.makedirs(pasta2)
     caminho2 = os.path.join(pasta2, "config.ini")
@@ -179,8 +179,8 @@ def test_completar_acrescenta_true_e_false_legado_nao_reabre(tmp_path):
         fh.write(f"[deezer-dl-ultra]\ndirectory = {tmp_path}\nonly_synced_lyrics = false\n")
     settings_mod.completar(pasta2)
     texto = open(caminho2, encoding="utf-8").read()
-    assert "only_synced_lyrics = false" in texto
-    assert "only_synced_lyrics = true" not in texto
+    assert "only_synced_lyrics = true" in texto
+    assert "only_synced_lyrics = false" not in texto
     assert settings_mod.carregar(pasta2).only_synced_lyrics is True
     assert settings_mod.carregar(pasta2).synced_lyrics is True
 
