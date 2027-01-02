@@ -99,6 +99,15 @@ def versao_do_titulo(titulo: object) -> str:
     def _eh_versao(sufixo: str) -> bool:
         if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring)\b", sufixo):
             return False
+        # ``with`` é crédito por padrão (``(with The Radio Dept.)``);
+        # só padrão explícito de versão passa (``With Vocals
+        # Karaoke Version`` -- Devin #108).
+        if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.search(
+            r"(?i)\b(vocals|karaoke|version|versão|mix|remix|live|instrumental)\b", sufixo
+        ):
+            return False
+        if re.match(r"(?i)[(\[]?\s*with\s+the\b", sufixo):
+            return False
         return any(
             re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
         )
@@ -128,9 +137,23 @@ def versao_do_titulo(titulo: object) -> str:
             qualificadores = set()
             for palavra_versao in _PALAVRAS_VERSAO:
                 qualificadores.update(palavra_versao.split())
-            if not palavras or not all(
-                palavra in qualificadores or palavra.isdecimal() for palavra in palavras
-            ):
+            # Número sozinho não é qualificador (``Medley - 1999 -
+            # Live``); complemento de local só após qualificador de
+            # gravação (``Live at Wembley``, ``Acústico``), nunca
+            # nome de música (``Radio Ga Ga``).
+            todo_qualificador = (
+                bool(palavras)
+                and all(palavra in qualificadores or palavra.isdecimal() for palavra in palavras)
+                and any(palavra in qualificadores for palavra in palavras)
+            )
+            com_complemento = bool(
+                re.match(
+                    r"(?i)(live|ao vivo|acoustic|acústic[oa]|remix|remaster(?:ed)?|"
+                    r"instrumental|karaoke)\b",
+                    anterior,
+                )
+            )
+            if not (todo_qualificador or com_complemento):
                 break
             indice -= 1
             inicio = separadores[indice].start()
