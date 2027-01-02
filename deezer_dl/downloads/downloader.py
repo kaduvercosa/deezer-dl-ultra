@@ -4598,6 +4598,9 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
     if plano.tipo_destino == "retry":
         if not plano.contexto.startswith("album:") or "booklet" not in plano.incompletudes:
             return ""
+        total_album = max((f.total_faixas or 0) for f in plano.faixas) if plano.faixas else 0
+        if total_album and len(plano.faixas) < total_album:
+            return ""  # booklet parcial bloquearia a conclusão
     elif plano.tipo_destino != "album":
         return ""
     prontas = [r for r in resultados if not r.erro and r.caminho]
@@ -4649,6 +4652,20 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
                 do_programa = False
             if not do_programa:
                 return gerado
+            if plano.tipo_destino == "retry":
+                try:
+                    with open(legado, encoding="utf-8") as fh:
+                        cobre = _booklet_cobre_plano(plano, fh.read())
+                except OSError:
+                    cobre = False
+                if not cobre:
+                    # Provisório parcial do programa: regenera inteiro.
+                    try:
+                        os.remove(legado)
+                    except OSError:
+                        return gerado
+                    gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
+                    legado = gerado or legado
         else:
             gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
             legado = gerado
@@ -4870,7 +4887,12 @@ def gravar_capa_e_sentinela(
             )
         else:
             completo = _resultados_completos(resultados) and not plano.incompletudes
-        if completo:
+        entregues_dentro = all(
+            not r.caminho or os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep)
+            for r in resultados
+            if not r.erro
+        )
+        if completo and entregues_dentro and (not (settings.preview or plano.preview) or plano.preview):
             if _pasta_marcada(plano.pasta):
                 _renomear_sem_marcador(plano, resultados)
         elif resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):

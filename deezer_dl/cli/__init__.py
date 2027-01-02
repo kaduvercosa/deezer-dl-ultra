@@ -4044,6 +4044,7 @@ async def _executar_plano(
 
     total = len(plano.faixas)
     concluidas = 0
+    json_concluidas = 0
     iniciou = False
     comecou = time.monotonic()
     # Sequencial = 1 worker efetivo: barra tqdm em linha própria
@@ -4265,6 +4266,7 @@ async def _executar_plano(
 
     def concluido(resultado: ResultadoItem) -> None:
         """Fecha a faixa na ordem de conclusão real (pós-letra)."""
+        nonlocal json_concluidas
         posicao = resultado.posicao_lote or 0
         if posicao in _fechadas:
             return
@@ -4282,16 +4284,16 @@ async def _executar_plano(
                 f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
                 + (" · tradução" if traducao else "")
             )
-        if quiet and not (resultado.pulada or resultado.erro):
-            return
         if settings.progress_json and not atalho:
             # JSONL puro pós-letra/auditoria: parcial de letra sai
             # como parcial, nunca como baixada (devin PR #104).
+            json_concluidas += 1
             print(
                 json.dumps(
                     {
                         "evento": "faixa_concluida",
-                        "indice": posicao or concluidas,
+                        "indice": json_concluidas,
+                        "posicao": posicao,
                         "total": total,
                         "id": resultado.faixa.id,
                         "titulo": resultado.faixa.titulo,
@@ -4309,6 +4311,8 @@ async def _executar_plano(
                 ),
                 flush=True,
             )
+            return
+        if quiet and not (resultado.pulada or resultado.erro):
             return
         titulo = _titulo_faixa(resultado.faixa)
         with _TRAVA_TERMINAL:
