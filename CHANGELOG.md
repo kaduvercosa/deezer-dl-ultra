@@ -2,6 +2,22 @@
 
 ## Em desenvolvimento
 
+- mypy completo no rigor do qobuz (sem publicar): mesma
+  configuração estrita da referência (`check_untyped_defs`,
+  `disallow_untyped_defs`/`disallow_incomplete_defs` em todo
+  módulo, `warn_unreachable`, `strict_equality`, `extra_checks` e
+  os códigos extras `possibly-undefined`/`truthy-*`/
+  `ignore-without-code`/`redundant-expr`/`unused-awaitable`), sem
+  baseline e sem nenhum `type: ignore` nos 63 arquivos de
+  `deezer_dl` (eram 37). Correção na causa: assinaturas/callbacks
+  tipados, `TypedDict` nos resumos da biblioteca, overloads do
+  catálogo por tipo, protocolo da medição ReplayGain e o
+  `tags` do mutagen alargado para `ID3 | None`/`MP4Tags | None`
+  (o mutagen infere `None`; em runtime pode ser `None` de
+  verdade). Ramo morto da auditoria de existente e checks
+  redundantes removidos sem mudar comportamento; fechador do
+  undo inicializado (`possibly-undefined`). Sem mudança de
+  comportamento para quem usa.
 - Retomada `[INCOMPLETE]` do mesmo álbum (sem publicar): baixar
   de novo reconhece a pasta `[INCOMPLETE]`/`[IN PROGRESS]` (nome
   exato, variante etiquetada `[FLAC ...]` ou legada `()` com

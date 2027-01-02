@@ -86,7 +86,7 @@ def _validar_candidato(arl: str, validador: ValidadorArl | None) -> dict[str, An
         return {"id": "", "name": ""}
     try:
         info = validador(valor)
-        if isinstance(info, dict) and str(info.get("id") or ""):
+        if str(info.get("id") or ""):
             return info
     except AuthError:
         return None

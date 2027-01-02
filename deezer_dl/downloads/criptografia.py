@@ -78,7 +78,7 @@ def _backend_cryptography() -> _DecryptFn | None:
 
 def _backend_pycryptodome() -> _DecryptFn | None:
     try:
-        from Crypto.Cipher import Blowfish as PyCryptoBlowfish  # type: ignore[import-not-found]
+        from Crypto.Cipher import Blowfish as PyCryptoBlowfish
     except ImportError:
         return None
 
@@ -91,7 +91,7 @@ def _backend_pycryptodome() -> _DecryptFn | None:
 
 def _backend_blowfish_puro() -> _DecryptFn | None:
     try:
-        import blowfish  # type: ignore[import-not-found]
+        import blowfish
     except ImportError:
         return None
 

@@ -21,6 +21,7 @@ import configparser
 import os
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from ultra_core import configuracao as cfg_core
 from ultra_core.configuracao import ChaveConfig
@@ -908,8 +909,10 @@ def carregar(pasta: str | None = None, *, persistir: bool = True) -> Settings:
             raise ConfigError(str(exc)) from exc
     if valores and not layout_explicito:
         valores["lyrics_translation_layout"] = ""
-    conhecidos = {k: v for k, v in valores.items() if k in _CAMPOS}
-    settings = Settings(**conhecidos)  # type: ignore[arg-type]
+    # A tabela do núcleo já validou tipo de cada chave conhecida;
+    # o dict é a fronteira dinâmica com o dataclass.
+    conhecidos: dict[str, Any] = {k: v for k, v in valores.items() if k in _CAMPOS}
+    settings = Settings(**conhecidos)
     settings.validate()
     return settings
 
@@ -964,7 +967,7 @@ def salvar(settings: Settings, pasta: str | None = None, *, limpar: bool = False
 
 
 def validar_definicao(
-    chave: str, valor: str, pasta: str | None = None, *, nova: bool = False
+    chave: str | None, valor: str | None, pasta: str | None = None, *, nova: bool = False
 ) -> tuple[str, str]:
     """Valida ``config set`` sem gravar; devolve (chave, valor normalizado).
 

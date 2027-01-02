@@ -28,7 +28,11 @@ import hashlib
 import os
 import struct
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
 
 from ultra_core.demora import vigiar
 from ultra_core.qualidade import sondar_qualidade
@@ -268,9 +272,8 @@ def _auditar_audio_sem_cache(settings: Settings, faixa: Faixa, caminho: str) -> 
         return auditoria
     if ffprobe is None and motivo_ffprobe:
         auditoria.metodo = f"{metodo} (ffprobe indisponível)"
-    if suspeita:
-        auditoria.estado = "incerto"
-        auditoria.motivo = suspeita
+    # Suspeita aqui é vazia: com suspeita, o bloco de decode acima
+    # já retornou (incerto/corrompido/degradado).
     return auditoria
 
 
@@ -308,7 +311,9 @@ def capa_embutida_bytes(caminho: str) -> bytes:
             from mutagen.mp3 import MP3
 
             audio_mp3 = MP3(caminho)
-            quadros: list = audio_mp3.tags.getall("APIC") if audio_mp3.tags else []
+            # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+            tags_mp3: ID3 | None = audio_mp3.tags
+            quadros: list[Any] = tags_mp3.getall("APIC") if tags_mp3 else []
             return bytes(quadros[0].data) if quadros else b""
         if minusculo.endswith((".opus", ".ogg")):
             import base64
@@ -331,7 +336,8 @@ def capa_embutida_bytes(caminho: str) -> bytes:
             from mutagen.mp4 import MP4
 
             audio_mp4 = MP4(caminho)
-            tags_mp4: dict = dict(audio_mp4.tags or {})
+            tags_brutas: MP4Tags | None = audio_mp4.tags
+            tags_mp4: dict[str, Any] = dict(tags_brutas or {})
             capas = tags_mp4.get("covr") or []
             return bytes(capas[0]) if capas else b""
     except Exception:

@@ -16,7 +16,11 @@ import os
 import re
 import struct
 import subprocess
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
 from urllib.parse import urlsplit
 
 from deezer_dl.biblioteca.local import (
@@ -217,7 +221,9 @@ def _capas(caminho: str) -> list[dict[str, object]]:
             from mutagen.mp3 import MP3
 
             audio = MP3(caminho)
-            quadros_apic: list[Any] = audio.tags.getall("APIC") if audio.tags else []
+            # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+            tags_mp3: ID3 | None = audio.tags
+            quadros_apic: list[Any] = tags_mp3.getall("APIC") if tags_mp3 else []
             for quadro in quadros_apic:
                 dim = _dimensoes(quadro.data or b"")
                 capas.append(
@@ -234,7 +240,8 @@ def _capas(caminho: str) -> list[dict[str, object]]:
             from mutagen.mp4 import MP4
 
             audio_mp4 = MP4(caminho)
-            tags_mp4: dict[str, Any] = dict(audio_mp4.tags or {})
+            tags_brutas: MP4Tags | None = audio_mp4.tags
+            tags_mp4: dict[str, Any] = dict(tags_brutas or {})
             capas_mp4: list[Any] = list(tags_mp4.get("covr", []))
             for capa in capas_mp4:
                 bruto = bytes(capa)

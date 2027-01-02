@@ -12,8 +12,8 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+from typing import Any, TypeVar
 
 import httpx
 from ultra_core.demora import vigiar, vigiar_async
@@ -39,6 +39,8 @@ from deezer_dl.downloads.transferencia import (
 from deezer_dl.nucleo.exceptions import AuthError, DeezerUltraError
 from deezer_dl.nucleo.executores import rodar
 from deezer_dl.nucleo.explicito import combinar_explicito, explicito_de_status, limpar_marcador
+
+_T = TypeVar("_T")
 
 BASE = "https://api.deezer.com"
 _LIMITE_BINARIO = 25 * 1024 * 1024  # capas/prévias: teto defensivo de 25 MiB
@@ -648,7 +650,7 @@ class ClienteDeezer:
                 break
         return itens[:limite]
 
-    def _catalogo(self, operacao, via_gateway, via_publica):
+    def _catalogo(self, operacao: str, via_gateway: Callable[[], _T], via_publica: Callable[[], _T]) -> _T:
         """Roteia catálogo pela ordem configurada, com fallback claro.
 
         Gateway exige ARL (sem login é pulado com motivo registrado);
@@ -656,7 +658,7 @@ class ClienteDeezer:
         registra ``ultimo_fallback_catalogo``. Fonte única que falha
         levanta o erro dela, sem mascarar.
         """
-        fontes: dict[str, Callable[[], Any]] = {"gateway": via_gateway, "publica": via_publica}
+        fontes: dict[str, Callable[[], _T]] = {"gateway": via_gateway, "publica": via_publica}
         ordem = self.catalog_provider.split(",")
         motivos: list[str] = []
         for indice, fonte in enumerate(ordem):
@@ -946,7 +948,7 @@ class ClienteDeezer:
         )
 
     # -- catálogo via gateway ---------------------------------------------
-    def _buscar_gateway(self, termo, tipo, limite, indice):
+    def _buscar_gateway(self, termo: str, tipo: str, limite: int, indice: int) -> list[ResultadoBusca]:
         chave = {"track": "TRACK", "album": "ALBUM", "artist": "ARTIST", "playlist": "PLAYLIST"}.get(tipo)
         if chave is None:
             raise DeezerUltraError(f"tipo de busca sem rota no gateway: {tipo}")
@@ -1101,7 +1103,7 @@ class ClienteDeezer:
             lambda: self._artista_publico(artista_id),
         )
 
-    def _artista_albuns_gateway(self, artista_id, limite, indice):
+    def _artista_albuns_gateway(self, artista_id: str, limite: int, indice: int) -> list[ResultadoBusca]:
         itens = self.gateway.get_artist_discography(artista_id)
         return [resultado_de_gw(a, "album") for a in itens[indice : indice + limite]]
 
@@ -1233,7 +1235,7 @@ class ClienteDeezer:
     def favoritos_albuns(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
 
-        def via_publica():
+        def via_publica() -> list[ResultadoBusca]:
             if not self.access_token:
                 raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
             return [resultado_de(a, "album") for a in self._paginas("/user/me/albums", limite)]
@@ -1250,7 +1252,7 @@ class ClienteDeezer:
         """Artistas favoritos: gateway (perfil) primeiro, OAuth fallback."""
         self._exigir_login()
 
-        def via_publica():
+        def via_publica() -> list[ResultadoBusca]:
             if not self.access_token:
                 raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
             return [resultado_de(a, "artist") for a in self._paginas("/user/me/artists", limite)]
@@ -1720,7 +1722,12 @@ class ClienteDeezer:
                 break
         return itens[:limite]
 
-    async def _catalogo_async(self, operacao, via_gateway, via_publica):
+    async def _catalogo_async(
+        self,
+        operacao: str,
+        via_gateway: Callable[[], Awaitable[_T]],
+        via_publica: Callable[[], Awaitable[_T]],
+    ) -> _T:
         """Roteia catálogo pela ordem configurada, com fallback claro.
 
         Gateway exige ARL (sem login é pulado com motivo registrado);
@@ -1728,7 +1735,10 @@ class ClienteDeezer:
         registra ``ultimo_fallback_catalogo``. Fonte única que falha
         levanta o erro dela, sem mascarar.
         """
-        fontes: dict[str, Callable[[], Any]] = {"gateway": via_gateway, "publica": via_publica}
+        fontes: dict[str, Callable[[], Awaitable[_T]]] = {
+            "gateway": via_gateway,
+            "publica": via_publica,
+        }
         ordem = self.catalog_provider.split(",")
         motivos: list[str] = []
         for indice, fonte in enumerate(ordem):
@@ -1736,9 +1746,9 @@ class ClienteDeezer:
                 motivos.append("gateway: sem login ARL")
                 continue
             try:
-                resultado = fontes[fonte]()
-                if asyncio.iscoroutine(resultado):
-                    resultado = await resultado
+                # Seam síncrono legado também vale: só aguarda corrotina.
+                bruto: Any = fontes[fonte]()
+                resultado = await bruto if asyncio.iscoroutine(bruto) else bruto
             except DeezerUltraError as exc:
                 motivos.append(f"{fonte}: {exc}")
                 if indice == len(ordem) - 1:
@@ -1975,7 +1985,9 @@ class ClienteDeezer:
         )
 
     # -- catálogo via gateway ---------------------------------------------
-    async def _buscar_gateway_async(self, termo, tipo, limite, indice):
+    async def _buscar_gateway_async(
+        self, termo: str, tipo: str, limite: int, indice: int
+    ) -> list[ResultadoBusca]:
         chave = {"track": "TRACK", "album": "ALBUM", "artist": "ARTIST", "playlist": "PLAYLIST"}.get(tipo)
         if chave is None:
             raise DeezerUltraError(f"tipo de busca sem rota no gateway: {tipo}")
@@ -2130,7 +2142,9 @@ class ClienteDeezer:
             lambda: self._artista_publico_async(artista_id),
         )
 
-    async def _artista_albuns_gateway_async(self, artista_id, limite, indice):
+    async def _artista_albuns_gateway_async(
+        self, artista_id: str, limite: int, indice: int
+    ) -> list[ResultadoBusca]:
         itens = await self.gateway.get_artist_discography_async(artista_id)
         return [resultado_de_gw(a, "album") for a in itens[indice : indice + limite]]
 
@@ -2262,7 +2276,7 @@ class ClienteDeezer:
     async def favoritos_albuns_async(self, limite: int = 500) -> list[ResultadoBusca]:
         self._exigir_login()
 
-        async def via_publica():
+        async def via_publica() -> list[ResultadoBusca]:
             if not self.access_token:
                 raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
             return [resultado_de(a, "album") for a in (await self._paginas_async("/user/me/albums", limite))]
@@ -2277,7 +2291,7 @@ class ClienteDeezer:
         """Artistas favoritos: gateway (perfil) primeiro, OAuth fallback."""
         self._exigir_login()
 
-        async def via_publica():
+        async def via_publica() -> list[ResultadoBusca]:
             if not self.access_token:
                 raise AuthError("favoritos pela API pública pedem OAuth; com ARL use o gateway")
             return [

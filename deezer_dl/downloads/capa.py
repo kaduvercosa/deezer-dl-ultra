@@ -30,7 +30,8 @@ import inspect
 import re
 import threading
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from ultra_core.biblioteca.nomes import classify_release_type
 from ultra_core.demora import vigiar, vigiar_async
@@ -43,6 +44,8 @@ from deezer_dl.nucleo.executores import abandonar, submeter, thread_isolada
 # Enriquecer total/UPC na API pública é só prova p/ a Apple: se a
 # consulta demorar, a busca segue sem ela em vez de segurar a capa
 # (e o áudio) atrás de um pedido que nem é a capa.
+_T = TypeVar("_T")
+
 PRAZO_ENRIQUECER_CAPA_S = 5.0
 # Reserva p/ baixar a capa Deezer depois de a Apple vencer o teto:
 # sem ela, o timeout da Apple comia o prazo inteiro e o fallback
@@ -89,7 +92,13 @@ def chave_capa(faixa: Faixa) -> str:
     return f"faixa:{faixa.id}"
 
 
-def buscar_uma_vez(cache: dict, travas: dict, trava_global: threading.Lock, chave: str, buscar):
+def buscar_uma_vez(
+    cache: dict[str, _T],
+    travas: dict[str, threading.Lock],
+    trava_global: threading.Lock,
+    chave: str,
+    buscar: Callable[[], _T],
+) -> _T:
     """Single-flight por chave: paralelo não repete a mesma busca.
 
     Retroativos (tags/capas) consultavam o cache, soltavam a trava

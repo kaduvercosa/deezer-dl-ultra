@@ -15,11 +15,24 @@ import math
 import os
 import re
 from collections.abc import Callable
+from typing import Protocol
 
 from deezer_dl.biblioteca.local import _primeira, _tags, listar_audio
 from deezer_dl.tags import escrita as tags_escrita
 
 CAMPOS = ("REPLAYGAIN_TRACK_GAIN", "REPLAYGAIN_TRACK_PEAK")
+
+
+class AnaliseReplayGain(Protocol):
+    """Contrato da medição (ultra-core ou dublê de teste)."""
+
+    @property
+    def ganho_db(self) -> float: ...
+
+    @property
+    def pico(self) -> float: ...
+
+
 _NUMERO = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -54,7 +67,9 @@ def pendentes(caminho: str) -> list[str]:
     return [chave for chave in CAMPOS if not replaygain_valido(chave, _primeira(tags, chave.lower()))]
 
 
-def _medir_padrao(caminho: str, *, ffmpeg_location: str, tolerante: bool) -> tuple[object, str]:
+def _medir_padrao(
+    caminho: str, *, ffmpeg_location: str, tolerante: bool
+) -> tuple[AnaliseReplayGain | None, str]:
     from ultra_core.replaygain import analisar_replaygain
 
     motivos: list[str] = []
@@ -73,7 +88,7 @@ def completar_arquivo_estado(
     dry_run: bool = False,
     tolerante: bool = False,
     ffmpeg_location: str = "",
-    medir: Callable[..., tuple[object, str]] | None = None,
+    medir: Callable[..., tuple[AnaliseReplayGain | None, str]] | None = None,
 ) -> tuple[list[str], str, str]:
     """Como ``completar_arquivo``, mais o estado p/ o progresso.
 
@@ -91,8 +106,8 @@ def completar_arquivo_estado(
     if analise is None:
         return [], motivo or "não foi possível medir (FFmpeg indisponível?)", "pendente"
     valores_todos = {
-        "REPLAYGAIN_TRACK_GAIN": [f"{analise.ganho_db:.2f} dB"],  # type: ignore[attr-defined]
-        "REPLAYGAIN_TRACK_PEAK": [f"{analise.pico:.8f}"],  # type: ignore[attr-defined]
+        "REPLAYGAIN_TRACK_GAIN": [f"{analise.ganho_db:.2f} dB"],
+        "REPLAYGAIN_TRACK_PEAK": [f"{analise.pico:.8f}"],
     }
     valores = {chave: valores_todos[chave] for chave in faltantes}
     gravados = tags_escrita.gravar_valores(caminho, valores, dry_run=dry_run)
@@ -109,7 +124,7 @@ def completar_arquivo(
     dry_run: bool = False,
     tolerante: bool = False,
     ffmpeg_location: str = "",
-    medir: Callable[..., tuple[object, str]] | None = None,
+    medir: Callable[..., tuple[AnaliseReplayGain | None, str]] | None = None,
 ) -> tuple[list[str], str]:
     """Preenche GAIN/PEAK faltantes de um arquivo.
 
@@ -135,7 +150,7 @@ def completar_pasta(
     ffmpeg_location: str = "",
     limite: int | None = None,
     arquivos: list[str] | None = None,
-    medir: Callable[..., tuple[object, str]] | None = None,
+    medir: Callable[..., tuple[AnaliseReplayGain | None, str]] | None = None,
     ao_processar: Callable[[str, str], None] | None = None,
 ) -> tuple[int, list[str], list[str]]:
     """ReplayGain retroativo numa pasta: ``(alterados, erros, detalhes)``.

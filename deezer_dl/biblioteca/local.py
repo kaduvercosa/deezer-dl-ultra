@@ -23,7 +23,11 @@ import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, wait
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Protocol, TypedDict, TypeVar, cast
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
 
 from deezer_dl.nucleo.executores import esta_no_pool, executor, tetos
 
@@ -248,7 +252,72 @@ def _limitar(arquivos: list[str], limite: int | None) -> list[str]:
     return arquivos[: max(0, limite)] if limite is not None else arquivos
 
 
-def stats(raiz: str, *, limite: int | None = None, workers: int = 1) -> dict[str, object]:
+class ResumoBiblioteca(TypedDict):
+    """Retorno de ``biblioteca_resumo`` (JSON da library)."""
+
+    pasta: str
+    arquivos: int
+    total_arquivos: int
+    truncado: bool
+    limite: int | None
+    bytes: int
+    albuns: list[tuple[str, int]]
+    artistas: list[tuple[str, int]]
+    formatos: dict[str, int]
+    anos: list[tuple[str, int]]
+    generos: list[tuple[str, int]]
+    explicitas: int
+    sem_letra: list[str]
+    sem_tags: list[str]
+    sem_capa: list[str]
+    sem_id: list[str]
+    sem_isrc: list[str]
+    erros_varredura: list[str]
+
+
+class StatsBiblioteca(TypedDict):
+    """Retorno de ``stats`` (contagens, sem as listas de caminhos)."""
+
+    arquivos: int
+    total_arquivos: int
+    truncado: bool
+    limite: int | None
+    bytes: int
+    pasta: str
+    formatos: dict[str, int]
+    albuns: int
+    artistas: int
+    artistas_lista: list[tuple[str, int]]
+    anos: list[tuple[str, int]]
+    generos: list[tuple[str, int]]
+    explicitas: int
+    sem_letra: int
+    sem_capa: int
+    sem_id: int
+    erros_varredura: list[str]
+
+
+class ComparacaoCatalogo(TypedDict):
+    """Retorno de ``comparar_catalogo`` (disco x catálogo local)."""
+
+    pasta: str
+    arquivos: int
+    total_arquivos: int
+    truncado: bool
+    limite: int | None
+    bytes: int
+    formatos: dict[str, int]
+    catalogo: int
+    catalogo_invalidas: int
+    erros_varredura: list[str]
+    novos_no_disco: list[str]
+    sumidos_do_disco: list[str]
+    sem_id: list[str]
+    sem_isrc: list[str]
+    entradas: list[dict[str, object]]
+
+
+def stats(raiz: str, *, limite: int | None = None, workers: int = 1) -> StatsBiblioteca:
     resumo = biblioteca_resumo(raiz, workers=workers, limite=limite)
     return {
         "arquivos": resumo["arquivos"],
@@ -258,15 +327,15 @@ def stats(raiz: str, *, limite: int | None = None, workers: int = 1) -> dict[str
         "bytes": resumo["bytes"],
         "pasta": raiz,
         "formatos": resumo["formatos"],
-        "albuns": len(resumo["albuns"]),  # type: ignore[arg-type]
-        "artistas": len(resumo["artistas"]),  # type: ignore[arg-type]
+        "albuns": len(resumo["albuns"]),
+        "artistas": len(resumo["artistas"]),
         "artistas_lista": resumo["artistas"],
         "anos": resumo["anos"],
         "generos": resumo["generos"],
         "explicitas": resumo["explicitas"],
-        "sem_letra": len(resumo["sem_letra"]),  # type: ignore[arg-type]
-        "sem_capa": len(resumo["sem_capa"]),  # type: ignore[arg-type]
-        "sem_id": len(resumo["sem_id"]),  # type: ignore[arg-type]
+        "sem_letra": len(resumo["sem_letra"]),
+        "sem_capa": len(resumo["sem_capa"]),
+        "sem_id": len(resumo["sem_id"]),
         "erros_varredura": resumo["erros_varredura"],
     }
 
@@ -1399,7 +1468,25 @@ def desfazer_organizar(
     return movidos, erros
 
 
-def _audio_vorbis(caminho: str):
+class AudioVorbis(Protocol):
+    """Objeto mutagen de FLAC/Opus/Ogg (comentários Vorbis)."""
+
+    def get(self, chave: str, padrao: Any = None) -> Any: ...
+
+    def keys(self) -> Any: ...
+
+    def items(self) -> Any: ...
+
+    def __getitem__(self, chave: str) -> list[str]: ...
+
+    def __setitem__(self, chave: str, valores: list[str]) -> None: ...
+
+    def __delitem__(self, chave: str) -> None: ...
+
+    def save(self) -> None: ...
+
+
+def _audio_vorbis(caminho: str) -> AudioVorbis:
     """Objeto mutagen de FLAC/Opus/Ogg (comentários Vorbis)."""
     minusculo = caminho.lower()
     if minusculo.endswith(".flac"):
@@ -1519,9 +1606,11 @@ def _normalizar_arquivo(
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
-        if audio_mp3.tags is None:
+        # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+        tags_mp3: ID3 | None = audio_mp3.tags
+        if tags_mp3 is None:
             return False
-        quadros_comm = [q for q in audio_mp3.tags.getall("COMM") if q.text]
+        quadros_comm = [q for q in tags_mp3.getall("COMM") if q.text]
         quadros_comm.sort(key=lambda q: bool(getattr(q, "desc", "")))
         if quadros_comm:
             gerenciado = quadros_comm[0]
@@ -1551,7 +1640,7 @@ def _normalizar_arquivo(
                             *[str(v) for v in gerenciado.text],
                             *extras_distintos,
                         ]
-                    del audio_mp3.tags[quadro.HashKey]
+                    del tags_mp3[quadro.HashKey]
                     if diffs is not None and not any("COMMENT" in d for d in diffs):
                         diffs.append("COMMENT: duplicado removido (notas 08 mantidas)")
                     mudou = True
@@ -1564,12 +1653,12 @@ def _normalizar_arquivo(
             ("TPE3", TPE3, "CONDUCTOR"),
         )
         for quadro_id, classe, nome_campo in quadros_multi:
-            atual_quadro = audio_mp3.tags.get(quadro_id)
+            atual_quadro = tags_mp3.get(quadro_id)
             if atual_quadro is None:
                 if quadro_id == "TCON" and valores_genero:
                     if diffs is not None:
                         diffs.append(f"GENRE: (vazio) -> {_resumo_valores(valores_genero)}")
-                    audio_mp3.tags.add(TCON(encoding=3, text=valores_genero))
+                    tags_mp3.add(TCON(encoding=3, text=valores_genero))
                     mudou = True
                 continue
             valores = _ajustar_multi([str(v) for v in atual_quadro.text], multi)
@@ -1580,13 +1669,13 @@ def _normalizar_arquivo(
                     diffs.append(
                         f"{nome_campo}: {_resumo_valores([str(v) for v in atual_quadro.text])} -> {_resumo_valores(valores)}"
                     )
-                audio_mp3.tags.delall(quadro_id)
-                audio_mp3.tags.add(classe(encoding=3, text=valores))
+                tags_mp3.delall(quadro_id)
+                tags_mp3.add(classe(encoding=3, text=valores))
                 mudou = True
         # Créditos em TXXX (onde o deezer grava PRODUCER/MIXER/
         # ENGINEER/ARRANGER e também LYRICIST/CONDUCTOR): converte
         # no lugar, preservando a grafia da descrição.
-        for quadro in list(audio_mp3.tags.getall("TXXX")):
+        for quadro in list(tags_mp3.getall("TXXX")):
             desc = str(getattr(quadro, "desc", ""))
             if desc.upper() not in _CAMPOS_MULTI:
                 continue
@@ -1595,49 +1684,51 @@ def _normalizar_arquivo(
             if valores and atuais != valores:
                 if diffs is not None:
                     diffs.append(f"{desc.upper()}: {_resumo_valores(atuais)} -> {_resumo_valores(valores)}")
-                del audio_mp3.tags[quadro.HashKey]
-                audio_mp3.tags.add(TXXX(encoding=3, desc=desc, text=valores))
+                del tags_mp3[quadro.HashKey]
+                tags_mp3.add(TXXX(encoding=3, desc=desc, text=valores))
                 mudou = True
         for campo_sort, quadro_fonte, campo_fonte, quadro_sort, classe_sort, toggle in (
             ("TITLESORT", "TIT2", "TITLE", "TSOT", TSOT, "no_track_title_tag"),
             ("ALBUMSORT", "TALB", "ALBUM", "TSOA", TSOA, "no_album_title_tag"),
         ):
-            quadro_titulo = audio_mp3.tags.get(quadro_fonte)
+            quadro_titulo = tags_mp3.get(quadro_fonte)
             if quadro_titulo is not None:
-                valores_fonte = [str(v) for v in quadro_titulo.text]
+                valores_fonte: list[str] = [str(v) for v in quadro_titulo.text]
             else:
                 # Título/álbum só em TXXX: mesma seleção da leitura
                 # da biblioteca, a última representação equivalente.
                 representacoes = [
                     [str(v) for v in q.text]
-                    for q in audio_mp3.tags.getall("TXXX")
+                    for q in tags_mp3.getall("TXXX")
                     if str(getattr(q, "desc", "")).upper() == campo_fonte
                 ]
                 valores_fonte = representacoes[-1] if representacoes else []
-            fonte = next((v for v in valores_fonte if v.strip()), "")
-            if toggle in omitir or not fonte.strip():
+            fonte_texto = next((v for v in valores_fonte if v.strip()), "")
+            if toggle in omitir or not fonte_texto.strip():
                 continue  # vazio nunca apaga o código existente
-            antigos = [str(v) for q in audio_mp3.tags.getall(quadro_sort) for v in q.text]
+            antigos = [str(v) for q in tags_mp3.getall(quadro_sort) for v in q.text]
             velhos_txxx = [
-                q for q in audio_mp3.tags.getall("TXXX") if str(getattr(q, "desc", "")).upper() == campo_sort
+                q for q in tags_mp3.getall("TXXX") if str(getattr(q, "desc", "")).upper() == campo_sort
             ]
             antigos_txxx = [str(v) for q in velhos_txxx for v in q.text]
-            if antigos != [fonte] or velhos_txxx:
+            if antigos != [fonte_texto] or velhos_txxx:
                 if diffs is not None:
-                    diffs.append(f"{campo_sort}: {_resumo_valores([*antigos, *antigos_txxx])} -> {fonte}")
+                    diffs.append(
+                        f"{campo_sort}: {_resumo_valores([*antigos, *antigos_txxx])} -> {fonte_texto}"
+                    )
                 for quadro_velho in velhos_txxx:
-                    del audio_mp3.tags[quadro_velho.HashKey]
-                if antigos != [fonte]:
-                    audio_mp3.tags.delall(quadro_sort)
-                    audio_mp3.tags.add(classe_sort(encoding=3, text=[fonte]))
+                    del tags_mp3[quadro_velho.HashKey]
+                if antigos != [fonte_texto]:
+                    tags_mp3.delall(quadro_sort)
+                    tags_mp3.add(classe_sort(encoding=3, text=[fonte_texto]))
                 mudou = True
         if numero_continuo:
             texto = f"{numero_continuo}/{total_continuo}" if total_continuo else str(numero_continuo)
-            if str(audio_mp3.tags.get("TRCK", "")) != texto:
+            if str(tags_mp3.get("TRCK", "")) != texto:
                 if diffs is not None:
-                    diffs.append(f"TRACKNUMBER: {audio_mp3.tags.get('TRCK', '') or '(vazio)'} -> {texto}")
-                audio_mp3.tags.delall("TRCK")
-                audio_mp3.tags.add(TRCK(encoding=3, text=texto))
+                    diffs.append(f"TRACKNUMBER: {tags_mp3.get('TRCK', '') or '(vazio)'} -> {texto}")
+                tags_mp3.delall("TRCK")
+                tags_mp3.add(TRCK(encoding=3, text=texto))
                 mudou = True
         if mudou and not dry_run:
             audio_mp3.save()
@@ -1646,9 +1737,9 @@ def _normalizar_arquivo(
         from mutagen.mp4 import MP4
 
         audio_mp4 = MP4(caminho)
-        if audio_mp4.tags is None:
+        tags_mp4: MP4Tags | None = audio_mp4.tags
+        if tags_mp4 is None:
             return False
-        tags_mp4 = audio_mp4.tags
         for atomo in ("\xa9ART", "aART", "\xa9wrt", "\xa9gen"):
             valores = [str(v) for v in tags_mp4.get(atomo, [])]
             if not valores:
@@ -1722,8 +1813,8 @@ def _normalizar_arquivo(
                     and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
                 ]
                 valores_fonte = representacoes[-1] if representacoes else []
-            fonte = next((v for v in valores_fonte if v.strip()), "")
-            if toggle in omitir or not fonte.strip():
+            fonte_texto = next((v for v in valores_fonte if v.strip()), "")
+            if toggle in omitir or not fonte_texto.strip():
                 continue  # vazio nunca apaga o código existente
             antigos = [str(v) for v in tags_mp4.get(atomo_sort, [])]
             chaves_livres = [
@@ -1737,13 +1828,15 @@ def _normalizar_arquivo(
                 for chave_atomo in chaves_livres
                 for v in tags_mp4[chave_atomo]
             ]
-            if antigos != [fonte] or chaves_livres:
+            if antigos != [fonte_texto] or chaves_livres:
                 if diffs is not None:
-                    diffs.append(f"{campo_sort}: {_resumo_valores([*antigos, *antigos_livres])} -> {fonte}")
+                    diffs.append(
+                        f"{campo_sort}: {_resumo_valores([*antigos, *antigos_livres])} -> {fonte_texto}"
+                    )
                 for chave_atomo in chaves_livres:
                     del tags_mp4[chave_atomo]
-                if antigos != [fonte]:
-                    tags_mp4[atomo_sort] = [fonte]
+                if antigos != [fonte_texto]:
+                    tags_mp4[atomo_sort] = [fonte_texto]
                 mudou = True
         if numero_continuo:
             par = [(numero_continuo, total_continuo or 0)]
@@ -2211,7 +2304,7 @@ def executar_retag_tarefa(
     dry_run: bool = False,
     multi: bool = False,
     omitir: tuple[str, ...] = (),
-    ao_processar: object = None,
+    ao_processar: Callable[[str, bool], None] | None = None,
 ) -> tuple[str, str, bool, str, list[str]]:
     """Executa UMA tarefa preparada: ``(grupo, caminho, mudou, erro, diffs)``."""
     grupo, caminho, genero_lista, numero, total = tarefa
@@ -2248,13 +2341,13 @@ def executar_retag_tarefa(
                 diffs.extend(f"{chave}: removida (toggle)" for chave in removidas_real)
     except Exception as exc:  # arquivo ilegível não derruba o lote
         if ao_processar is not None:
-            ao_processar(caminho, True)  # type: ignore[operator]
+            ao_processar(caminho, True)
         return grupo, caminho, False, f"{caminho}: {exc}", diffs
     # Checkpoint já, sem esperar o lote inteiro recolher
     # (review devin PR #8): queda/interrupção depois daqui não
     # faz o --resume reprocessar este arquivo.
     if ao_processar is not None and not dry_run:
-        ao_processar(caminho, False)  # type: ignore[operator]
+        ao_processar(caminho, False)
     return grupo, caminho, mudou, "", diffs
 
 
@@ -2268,7 +2361,7 @@ def retag_agrupado(
     continuo: bool = False,
     arquivos: list[str] | None = None,
     omitir: tuple[str, ...] = (),
-    ao_processar: object = None,
+    ao_processar: Callable[[str, bool], None] | None = None,
     catalogo: list[str] | None = None,
     detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
     arquivos_sem_voto: set[str] | None = None,
@@ -2319,7 +2412,9 @@ def retag_agrupado(
         arquivos_sem_voto=arquivos_sem_voto,
     )
 
-    def executar(tarefa: tuple[str, str, list[str], int | None, int | None]):
+    def executar(
+        tarefa: tuple[str, str, list[str], int | None, int | None],
+    ) -> tuple[str, str, bool, str, list[str]]:
         return executar_retag_tarefa(
             tarefa, dry_run=dry_run, multi=multi, omitir=omitir, ao_processar=ao_processar
         )
@@ -2386,8 +2481,8 @@ def embutir_capa(caminho: str, capa: bytes, *, dry_run: bool = False, forcar: bo
     if minusculo.endswith((".opus", ".ogg")):
         import struct
 
-        audio = _audio_vorbis(caminho)
-        if audio.get("METADATA_BLOCK_PICTURE") and not forcar:
+        audio_vorbis = _audio_vorbis(caminho)
+        if audio_vorbis.get("METADATA_BLOCK_PICTURE") and not forcar:
             return False
         mime_bytes = mime.encode("ascii")
         bloco = struct.pack(">I", 3)
@@ -2395,22 +2490,25 @@ def embutir_capa(caminho: str, capa: bytes, *, dry_run: bool = False, forcar: bo
         bloco += struct.pack(">I", 0)
         bloco += struct.pack(">IIII", 0, 0, 0, 0)
         bloco += struct.pack(">I", len(capa)) + capa
-        audio["METADATA_BLOCK_PICTURE"] = [base64.b64encode(bloco).decode("ascii")]
+        audio_vorbis["METADATA_BLOCK_PICTURE"] = [base64.b64encode(bloco).decode("ascii")]
         if not dry_run:
-            audio.save()
+            audio_vorbis.save()
         return True
     if minusculo.endswith(".mp3"):
         from mutagen.id3 import APIC
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
-        if audio_mp3.tags is None:
+        # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+        tags_mp3: ID3 | None = audio_mp3.tags
+        if tags_mp3 is None:
             audio_mp3.add_tags()
-        assert audio_mp3.tags is not None
-        if audio_mp3.tags.getall("APIC") and not forcar:
+            tags_mp3 = audio_mp3.tags
+        assert tags_mp3 is not None
+        if tags_mp3.getall("APIC") and not forcar:
             return False
-        audio_mp3.tags.delall("APIC")
-        audio_mp3.tags.add(APIC(encoding=3, mime=mime, type=3, desc="", data=capa))
+        tags_mp3.delall("APIC")
+        tags_mp3.add(APIC(encoding=3, mime=mime, type=3, desc="", data=capa))
         if not dry_run:
             audio_mp3.save()
         return True
@@ -2418,13 +2516,15 @@ def embutir_capa(caminho: str, capa: bytes, *, dry_run: bool = False, forcar: bo
         from mutagen.mp4 import MP4, MP4Cover
 
         audio_mp4 = MP4(caminho)
-        if audio_mp4.tags is None:
+        tags_mp4: MP4Tags | None = audio_mp4.tags
+        if tags_mp4 is None:
             audio_mp4.add_tags()
-        assert audio_mp4.tags is not None
-        if audio_mp4.tags.get("covr") and not forcar:
+            tags_mp4 = audio_mp4.tags
+        assert tags_mp4 is not None
+        if tags_mp4.get("covr") and not forcar:
             return False
         formato = MP4Cover.FORMAT_PNG if mime == "image/png" else MP4Cover.FORMAT_JPEG
-        audio_mp4.tags["covr"] = [MP4Cover(capa, imageformat=formato)]
+        tags_mp4["covr"] = [MP4Cover(capa, imageformat=formato)]
         if not dry_run:
             audio_mp4.save()
         return True
@@ -2445,12 +2545,14 @@ def tem_capa(caminho: str) -> bool:
             from mutagen.mp3 import MP3
 
             audio_mp3 = MP3(caminho)
-            return bool(audio_mp3.tags and audio_mp3.tags.getall("APIC"))
+            tags_mp3: ID3 | None = audio_mp3.tags
+            return bool(tags_mp3 and tags_mp3.getall("APIC"))
         if minusculo.endswith((".m4a", ".mp4")):
             from mutagen.mp4 import MP4
 
             audio_mp4 = MP4(caminho)
-            return bool(audio_mp4.tags and audio_mp4.tags.get("covr"))
+            tags_mp4: MP4Tags | None = audio_mp4.tags
+            return bool(tags_mp4 and tags_mp4.get("covr"))
     except Exception:
         return False
     return False
@@ -2462,7 +2564,7 @@ def comparar_catalogo(
     *,
     workers: int = 1,
     limite: int | None = None,
-) -> dict[str, object]:
+) -> ComparacaoCatalogo:
     """Scan disco x catálogo local (``sync-db``): novos, sumidos, sem ID.
 
     Identidade por caminho normalizado (relativo e absoluto do mesmo
@@ -2513,7 +2615,7 @@ def comparar_catalogo(
     }
 
 
-def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None) -> dict[str, object]:
+def biblioteca_resumo(raiz: str, *, workers: int = 1, limite: int | None = None) -> ResumoBiblioteca:
     """Resumo da ``library``: álbuns/artistas/formatos/anos/gêneros e faltas.
 
     Uma leitura de tags por arquivo alimenta tudo (sem reler p/

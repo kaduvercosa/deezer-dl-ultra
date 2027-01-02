@@ -657,7 +657,7 @@ def similaridade(a: str, b: str) -> float:
     if not a or not b:
         return 0.0  # chave vazia nunca é correspondência
     try:
-        from rapidfuzz import fuzz  # type: ignore[import-not-found]
+        from rapidfuzz import fuzz
 
         return float(fuzz.ratio(a, b)) / 100.0
     except Exception:

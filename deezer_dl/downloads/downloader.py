@@ -38,7 +38,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.pool import run_pool
@@ -5011,6 +5011,7 @@ async def baixar_plano(
         nonlocal capa_necessaria
         capa_necessaria = True
         if futuro_capas is not None:
+            capas: dict[str, tuple[bytes, str]] = {}
             try:
                 # Prazo absoluto da busca: faixa sequencial seguinte
                 # não ganha outro teto inteiro de espera.
@@ -5309,7 +5310,8 @@ async def baixar_plano(
             captura = caixa.get("captura")
             return captura if isinstance(captura, dict) and captura else None
 
-        _esperar.caixa = caixa  # type: ignore[attr-defined]
+        # Atributo dinâmico lido via getattr na entrega assíncrona.
+        cast(Any, _esperar).caixa = caixa
 
         return _esperar
 
@@ -5354,7 +5356,13 @@ async def baixar_plano(
             _avisar_concluido(resultado)
 
     async def _entregar_letra_inner(
-        resultado, indice, capa_faixa, origem_capa, apple_faixa, apple_album, captura
+        resultado: ResultadoItem,
+        indice: int,
+        capa_faixa: bytes | None,
+        origem_capa: str,
+        apple_faixa: str,
+        apple_album: str,
+        captura: dict[str, Any] | None,
     ) -> None:
         faixa = resultado.faixa
         async with semaforo_entrega:

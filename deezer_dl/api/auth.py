@@ -88,7 +88,7 @@ def ler_sessao(pasta: str | None = None) -> Sessao:
         return lido if confirmado or lido is not False else None
 
     try:
-        guardado = int(float(dados.get("guardado_em")))  # type: ignore[arg-type]
+        guardado = int(float(str(dados.get("guardado_em"))))
     except (TypeError, ValueError, OverflowError):
         guardado = 0  # arquivo editado à mão não derruba a leitura
     return Sessao(
