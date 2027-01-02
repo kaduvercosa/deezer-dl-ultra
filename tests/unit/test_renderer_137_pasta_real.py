@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import re
+from pathlib import Path
 
 from deezer_dl import cli
 from deezer_dl.api.models import Faixa
@@ -249,3 +250,121 @@ def test_organize_sonda_e_nao_divide_album_misto(tmp_path):
     assert (destino / "booklet.pdf").is_file()
     assert (destino / "Disco - Tracklist.txt").is_file()
     assert len(movidos) == 5
+
+
+def _mp3_tags(caminho, titulo, numero=1, comentario=""):
+    caminho = Path(caminho)
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_bytes((b"\xff\xfb\x90\x00" + b"\x00" * 413) * 8)
+    from mutagen.id3 import COMM, ID3, TALB, TDRC, TIT2, TPE1, TPE2, TRCK
+
+    tags = ID3()
+    tags.add(TIT2(encoding=3, text=titulo))
+    tags.add(TPE1(encoding=3, text="Artista"))
+    tags.add(TPE2(encoding=3, text="Artista"))
+    tags.add(TALB(encoding=3, text="Disco"))
+    tags.add(TRCK(encoding=3, text=str(numero)))
+    tags.add(TDRC(encoding=3, text="2026"))
+    if comentario:
+        tags.add(COMM(encoding=3, lang="por", desc="", text=comentario))
+    tags.save(str(caminho))
+
+
+def _flac_tags(caminho, numero, bits, taxa):
+    from mutagen.flac import FLAC
+
+    caminho = Path(caminho)
+
+    caminho.parent.mkdir(parents=True, exist_ok=True)
+    caminho.write_bytes(_flac(bits, taxa))
+    audio = FLAC(str(caminho))
+    audio["title"] = f"Faixa {numero}"
+    audio["artist"] = "Artista"
+    audio["albumartist"] = "Artista"
+    audio["album"] = "Disco"
+    audio["tracknumber"] = str(numero)
+    audio["date"] = "2026"
+    audio.save()
+
+
+def test_organize_previa_nao_troca_completa_com_force(tmp_path):
+    """Devin #105: prévia e completa MP3 128 têm pastas distintas."""
+    from deezer_dl.biblioteca.local import organizar
+
+    completa = tmp_path / "Album" / "Artista - Disco (2026) [MP3 128]" / "01. Faixa 1.mp3"
+    _mp3_tags(completa, "Faixa 1", comentario="Qualidade: MP3 128kbps\nFonte: Deezer")
+    previa = tmp_path / "Album" / "Artista - Disco (2026) [MP3 prévia]" / "01. Faixa 1.mp3"
+    _mp3_tags(previa, "Faixa 1", comentario="Qualidade: MP3 prévia 30s\nFonte: Deezer")
+    _movidos, erros = organizar(
+        str(tmp_path),
+        folder_format=Settings().folder_format,
+        track_format=Settings().track_format,
+        forcar=True,
+    )
+    assert not erros
+    assert completa.is_file() and previa.is_file()
+    from deezer_dl.tags.escrita import ler_comentario
+
+    assert "prévia" not in ler_comentario(str(completa)).lower()
+    assert "prévia" in ler_comentario(str(previa)).lower()
+
+
+def test_organize_limit_nao_separa_album_misto(tmp_path):
+    """Devin #105: --limit move uma, mas a etiqueta é do álbum todo."""
+    from deezer_dl.biblioteca.local import organizar
+
+    pasta = tmp_path / "Album" / "Artista - Disco (2026) [FLAC 24／96 · 16／44.1]"
+    _flac_tags(pasta / "01. Faixa 1.flac", 1, 24, 96000)
+    _flac_tags(pasta / "02. Faixa 2.flac", 2, 16, 44100)
+    _movidos, erros = organizar(
+        str(tmp_path),
+        folder_format=Settings().folder_format,
+        track_format=Settings().track_format,
+        limite=1,
+    )
+    assert not erros
+    assert (pasta / "01. Faixa 1.flac").is_file()
+    assert (pasta / "02. Faixa 2.flac").is_file()
+    assert not (tmp_path / "Album" / "Artista - Disco (2026) [FLAC 24／96]").exists()
+
+
+def test_pasta_modelo_sem_identidade_nao_move_outros_albuns(tmp_path):
+    """Devin #105: {release_type}/[{quality_tag}] é agrupador comum."""
+    from deezer_dl.downloads.downloader import _pasta_qualidade_real, pasta_album
+
+    settings = Settings(directory=str(tmp_path), folder_format="{release_type}/[{quality_tag}]")
+    faixas = _faixas(2)
+    plano = PlanoLote(faixas=faixas, pasta=pasta_album(settings, faixas[0]), album_completo=True)
+    os.makedirs(plano.pasta)
+    alheio = os.path.join(plano.pasta, "outro-album.flac")
+    with open(alheio, "wb") as fh:
+        fh.write(_flac(16, 44100))
+    resultados = []
+    for i, faixa in enumerate(faixas, start=1):
+        caminho = os.path.join(plano.pasta, f"0{i}.flac")
+        with open(caminho, "wb") as fh:
+            fh.write(_flac(16, 44100))
+        resultados.append(ResultadoItem(faixa=faixa, caminho=caminho, posicao_lote=i))
+    _pasta_qualidade_real(settings, plano, resultados)
+    assert os.path.isfile(alheio)  # álbum alheio ficou no agrupador
+    assert all(os.path.isfile(r.caminho) for r in resultados)
+    assert all("[FLAC 16／44.1]" in r.caminho for r in resultados)
+
+
+def test_avulsa_atualiza_etiqueta_mista_da_variante(tmp_path):
+    """Devin #105: 2ª avulsa em outra qualidade atualiza a pasta."""
+    from deezer_dl.downloads.downloader import _pasta_qualidade_real, pasta_album
+
+    settings = Settings(directory=str(tmp_path))
+    faixas = _faixas(2)
+    variante = pasta_album(settings, faixas[0], quality_tag="MP3 128")
+    os.makedirs(variante)
+    _mp3_tags(os.path.join(variante, "01. Faixa Um.mp3"), "Faixa Um", 1)
+    nova = os.path.join(variante, "02. Faixa Dois.flac")
+    _flac_tags(nova, 2, 16, 44100)
+    plano = PlanoLote(faixas=[faixas[1]], pasta=variante, album_completo=False)
+    resultado = ResultadoItem(faixa=faixas[1], caminho=nova, posicao_lote=1)
+    _pasta_qualidade_real(settings, plano, [resultado])
+    assert os.path.basename(plano.pasta).endswith("[FLAC 16／44.1 · MP3 128]"), plano.pasta
+    assert os.path.isfile(resultado.caminho)
+    assert os.path.isfile(os.path.join(plano.pasta, "01. Faixa Um.mp3"))

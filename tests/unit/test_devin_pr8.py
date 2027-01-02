@@ -674,10 +674,11 @@ def test_devin_preview_sem_quality_tag_nao_bloqueia_completo(tmp_path):
     assert (pasta / "01. Um.mp3").is_file()
 
 
-def test_devin_faixa_avulsa_nao_renomeia_pasta_com_outras_faixas(tmp_path):
+def test_devin_faixa_avulsa_etiqueta_mista_do_album_todo(tmp_path):
     # Álbum sem etiqueta com outras faixas: pedir uma avulsa em
-    # qualidade 3 reutiliza no lugar, sem renomear a pasta inteira
-    # pela qualidade de uma faixa só.
+    # qualidade 3 reutiliza no lugar e a pasta inteira ganha a
+    # etiqueta mista sondada do álbum todo (nunca a qualidade de
+    # uma faixa só, nunca desmembrando o álbum -- devin PR #105).
     pasta = tmp_path / "dl" / "Artista - Álbum (2026)"
     pasta.mkdir(parents=True)
     um = pasta / "01. Um.flac"
@@ -690,9 +691,11 @@ def test_devin_faixa_avulsa_nao_renomeia_pasta_com_outras_faixas(tmp_path):
     plano = downloader.planejar_album(settings, None, [_faixa("1", "Um", 1, total_faixas=2)], completo=False)
     cliente = _ClienteFlac({"1": (24, 192000)})
     resultados = asyncio.run(downloader.baixar_plano(settings, cliente, plano))
-    assert cliente.qualidades == [] and resultados[0].caminho == str(um)
-    assert plano.pasta == str(pasta) and dois.is_file()
-    assert not list((tmp_path / "dl").glob("*[FLAC*"))
+    mista = tmp_path / "dl" / "Artista - Álbum (2026) [FLAC 24／192 · 16／44.1]"
+    assert cliente.qualidades == []
+    assert resultados[0].caminho == str(mista / "01. Um.flac")
+    assert plano.pasta == str(mista)
+    assert (mista / "02. Dois.flac").is_file() and not pasta.exists()
 
 
 def test_dl_de_faixa_pela_cli_nao_cria_tracklist(tmp_path, monkeypatch, capsys):

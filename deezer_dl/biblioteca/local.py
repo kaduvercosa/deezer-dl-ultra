@@ -873,11 +873,19 @@ def organizar(
         detalhes["limite"] = limite
     from deezer_dl.tags.escrita import ler_comentario as _ler_comentario_cache
 
-    _tags_cache = dict(zip(arquivos_organizar, _paralelo(arquivos_organizar, _tags, workers), strict=True))
+    # Etiqueta da pasta representa o álbum inteiro, não o lote:
+    # com --limit, sondar só as selecionadas tiraria uma faixa da
+    # pasta mista já correta p/ uma de qualidade única, separando-a
+    # do resto do álbum (review devin PR #105). O limite restringe
+    # quem move; tags/COMMENT/sonda da etiqueta leem todos.
+    _arquivos_etiqueta = (
+        todos if "{quality_tag}" in folder_format or "{quality}" in folder_format else arquivos_organizar
+    )
+    _tags_cache = dict(zip(_arquivos_etiqueta, _paralelo(_arquivos_etiqueta, _tags, workers), strict=True))
     _comentario_cache = dict(
         zip(
-            arquivos_organizar,
-            _paralelo(arquivos_organizar, _ler_comentario_cache, workers),
+            _arquivos_etiqueta,
+            _paralelo(_arquivos_etiqueta, _ler_comentario_cache, workers),
             strict=True,
         )
     )
@@ -895,7 +903,10 @@ def organizar(
         from deezer_dl.nucleo.explicito import limpar_marcador as _limpar_marcador_org
         from deezer_dl.tags.escrita import qualidade_do_comentario as _qualidade_comentario_org
 
-        def _chave_album_org(caminho: str) -> tuple[str, str, str, str] | None:
+        def _eh_previa_org(caminho: str) -> bool:
+            return "prévia" in _qualidade_comentario_org(_comentario_cache.get(caminho, "")).lower()
+
+        def _chave_album_org(caminho: str) -> tuple[str, str, str, str, str] | None:
             tags_org = _tags_cache.get(caminho, {})
             artista_org = _nome_seguro(_primeira(tags_org, "albumartist", "artist"))
             album_org = _nome_seguro(_limpar_marcador_org(_primeira(tags_org, "album")))
@@ -906,10 +917,15 @@ def organizar(
                 album_org.casefold(),
                 _primeira(tags_org, "date", "year")[:4],
                 _rotulo_tipo_tags(tags_org),
+                # Prévia e completa do mesmo álbum são pastas
+                # distintas (o download separa): agrupar juntas dava
+                # o mesmo destino às duas e o --force trocava a
+                # completa pela prévia (review devin PR #105).
+                "previa" if _eh_previa_org(caminho) else "completa",
             )
 
-        _grupos_org: dict[tuple[str, str, str, str], list[str]] = {}
-        for _caminho_org in arquivos_organizar:
+        _grupos_org: dict[tuple[str, str, str, str, str], list[str]] = {}
+        for _caminho_org in _arquivos_etiqueta:
             _chave_org = _chave_album_org(_caminho_org)
             if _chave_org is not None:
                 _grupos_org.setdefault(_chave_org, []).append(_caminho_org)
@@ -918,16 +934,13 @@ def organizar(
 
             _sondas_org = dict(
                 zip(
-                    arquivos_organizar,
-                    _paralelo(arquivos_organizar, _sondar_org, workers),
+                    _arquivos_etiqueta,
+                    _paralelo(_arquivos_etiqueta, _sondar_org, workers),
                     strict=True,
                 )
             )
-            for _caminhos_grupo in _grupos_org.values():
-                if all(
-                    "prévia" in _qualidade_comentario_org(_comentario_cache.get(c, "")).lower()
-                    for c in _caminhos_grupo
-                ):
+            for _chave_grupo, _caminhos_grupo in _grupos_org.items():
+                if _chave_grupo[-1] == "previa":
                     _etiqueta_grupo = "MP3 prévia"
                 else:
                     _etiqueta_grupo = etiqueta_pasta(_sondas_org.get(c) for c in _caminhos_grupo)
