@@ -52,7 +52,7 @@ jobs:
         with:
           repository: kaduvercosa/ultra-core
           # Fonte editável reproduzível; SHA do merge do core PR #136 na master.
-          ref: 91cbc0f7302c4d31f47129fbdd95ff8ae206a907
+          ref: 4428d8b834ebc55c68bbe36de6c12b00beb2bd72
           path: .ultra-core
           persist-credentials: false
 
