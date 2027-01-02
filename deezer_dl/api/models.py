@@ -10,10 +10,48 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 
+def titulo_com_versao(titulo: object, versao: object = "") -> str:
+    """Título com a versão logo depois dele, uma vez só.
+
+    O Deezer separa a versão do título (``VERSION`` no gateway,
+    ``title_version`` na API pública): ``Um`` + ``(Remix)`` vira
+    ``Um (Remix)`` -- é o que diferencia versões no filename, nas
+    tags e na tela. Versão já presente no título (em qualquer
+    grafia de sufixo) não duplica; a base sem versão vem do
+    ``titulo_sem_versao`` do ultra-core quando disponível.
+    """
+    texto = " ".join(str(titulo or "").split()).strip()
+    ver = " ".join(str(versao or "").split()).strip()
+    if not ver:
+        return texto
+    if not texto:
+        return ver
+    try:
+        from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+        base = titulo_sem_versao(texto, ver)
+    except Exception:  # núcleo antigo sem o helper: sufixos usuais
+        base = texto
+        for sufixo in (f"({ver})", f"[{ver}]", f"- {ver}", ver):
+            if base.casefold().endswith(sufixo.casefold()):
+                base = base[: -len(sufixo)].rstrip(" -")
+                break
+    if base.casefold() != texto.casefold():
+        return texto  # versão já estava no título
+    if ver.casefold() in texto.casefold():
+        return texto
+    return f"{texto} {ver}"
+
+
 @dataclass
 class Faixa:
     id: str
     titulo: str
+    # Versão separada do título pelo catálogo (``VERSION``/
+    # ``title_version``: ``(Remix)``, ``(Live)``...). ``titulo`` já
+    # a traz depois do título; o campo guarda a prova p/ o filename
+    # recolocar a versão mesmo se o título vier só com a base.
+    versao: str = ""
     artista: str = ""
     artista_id: str = ""
     album: str = ""
@@ -120,6 +158,7 @@ class ResultadoBusca:
     id: str
     tipo: str  # track | album | artist | playlist
     titulo: str
+    versao: str = ""  # versão da faixa (título já a traz; ver Faixa)
     artista: str = ""
     artista_id: str = ""
     album: str = ""

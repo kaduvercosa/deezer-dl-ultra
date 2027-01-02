@@ -366,3 +366,49 @@ def agregado_resumo(rotulos: Iterable[str | None]) -> tuple[str, bool]:
         partes.append(f"qualidade desconhecida · {desconhecidas} {unidade}")
         grupos += 1
     return " · ".join(partes), grupos > 1
+
+
+def qualidade_prevista_faixa(faixa: Any, qualidade_pedida: int) -> QualidadeReal:
+    """Qualidade prevista da faixa antes de baixar (p/ o DESTINO).
+
+    Só o que o catálogo prova: ``FILESIZE_FLAC_24 > 0`` prevê
+    FLAC 24-bit (taxa só o arquivo sondado diz -- nunca 24/192 por
+    teto), ``FILESIZE_FLAC > 0`` prevê FLAC sem bits, MP3 pelos
+    filesizes de 320/128. Sem filesize (API pública), vale o formato
+    do tier pedido, sem bits/taxa inventados. Pedido menor que o
+    catálogo prevê o pedido (quem pede MP3 128 não recebe FLAC).
+    """
+    flac24 = int(getattr(faixa, "filesize_flac_24", 0) or 0) or int(
+        getattr(faixa, "fallback_filesize_flac_24", 0) or 0
+    )
+    flac = int(getattr(faixa, "filesize_flac", 0) or 0)
+    mp3_320 = int(getattr(faixa, "filesize_mp3_320", 0) or 0)
+    mp3_128 = int(getattr(faixa, "filesize_mp3_128", 0) or 0)
+    if qualidade_pedida >= 3 and flac24:
+        return QualidadeReal(formato="FLAC", bits=24)
+    if qualidade_pedida >= 2 and (flac or flac24):
+        return QualidadeReal(formato="FLAC")
+    if qualidade_pedida >= 1 and mp3_320:
+        return QualidadeReal(formato="MP3", bitrate_kbps=320)
+    if mp3_128 and (qualidade_pedida <= 0 or flac or flac24 or mp3_320):
+        # Catálogo provou teto menor que o pedido: prevê o fallback
+        # real (MP3 128), não o tier que a faixa não tem.
+        return QualidadeReal(formato="MP3", bitrate_kbps=128)
+    # Sem prova do catálogo: formato do tier, sem número inventado.
+    if qualidade_pedida >= 2:
+        return QualidadeReal(formato="FLAC")
+    return QualidadeReal(formato="MP3", bitrate_kbps=320 if qualidade_pedida == 1 else 128)
+
+
+def etiqueta_prevista(faixas: Iterable[Any], qualidade_pedida: int) -> str:
+    """Etiqueta prevista da pasta (``FLAC``/``FLAC 24``/``MP3 320``).
+
+    Agregado do ultra-core sobre a prevista de cada faixa: misto
+    lista as distintas (``FLAC 24 · FLAC``), nunca a maior pelas
+    outras nem o teto 24/192. A etiqueta final da pasta continua
+    sendo a sondada do arquivo (``FLAC 16/44.1`` etc.).
+    """
+    lista = list(faixas)
+    if not lista:
+        return ""
+    return etiqueta_pasta(qualidade_prevista_faixa(faixa, qualidade_pedida) for faixa in lista)

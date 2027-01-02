@@ -683,6 +683,21 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   aposentado ao lado da sincronizada; CI pin core #136
   (`91cbc0f`). Testes `test_incompleto_honesto_espacamento_pt.py`.
   Aparelho pendente: Pull no Working Copy e conferir no a-Shell.
+- 2027-01-02: DESTINO/versão/resumo (sem publicar): painel
+  `Destino` com a qualidade prevista do catálogo/pedido
+  (`[FLAC]`/`[FLAC 24]`/`[MP3 320]`, sem teto inventado) ou
+  sondada dos existentes com DEEZER_ID provado, igual à pasta
+  final (`destino_exibicao`/`etiqueta_prevista`, agregado do
+  ultra-core; só exibição, plano/reserva intactos; playlist/
+  retry/template sem `{quality_tag}` mostram a pasta real).
+  Versão (`VERSION`/`title_version`) guardada em `Faixa.versao`/
+  `ResultadoBusca.versao`, título sempre com ela depois do título
+  (`titulo_com_versao` sobre `titulo_sem_versao` do núcleo) e
+  filename idem em todo template (`{version}`/`{versao}` novos;
+  template sem título ganha a versão antes do 🅴, último token).
+  Resumo álbum/faixa e Atalho: artista principal sem feat.
+  Painel 1 branco antes/depois e viva única mesma linha em teste
+  (`test_destino_qualidade_versao.py`). Aparelho pendente: Pull.
 - 2027-01-02: renderer #137/pasta real (sem publicar): vista da
   faixa aberta na largada com título/índice e reusada no fecho
   (sequencial e paralelo, `ui/apresentacao.py`

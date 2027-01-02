@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- DESTINO com qualidade, filename com versão e resumo com artista
+  principal (sem publicar): o `DESTINO` do painel mostra a
+  qualidade prevista do catálogo/pedido (`[FLAC]`/`[FLAC 24]`/
+  `[MP3 320]`, sem teto 24/192 inventado) ou a sondada dos
+  existentes (`[FLAC 16／44.1]`), igual à pasta final -- antes
+  saía sem qualidade mesmo a pasta tendo. A versão da faixa
+  (`VERSION` do gateway/`title_version` da API pública, que antes
+  se perdia) vai sempre depois do título no filename
+  (`01. Um (Remix) 🅴`), diferenciando versões em álbum,
+  multi-disco, playlist, organize e template customizado, com o
+  🅴 como último token; `{version}`/`{versao}` novos no template.
+  Resumo do álbum/faixa e do Atalho com o artista principal (sem
+  feat.), igual à pasta. Painel com exatamente um branco
+  antes/depois e linha viva única na mesma linha conferidos em
+  teste. Testes em `tests/unit/test_destino_qualidade_versao.py`;
+  validação no aparelho pendente após Pull.
+
 - Renomeio aninhado/raiz pelo núcleo (sem publicar): classe do
   qobuz #176 conferida e corrigida -- template aninhado na raiz
   (`{album_title}/[{quality_tag}]`) era achatado como legado e

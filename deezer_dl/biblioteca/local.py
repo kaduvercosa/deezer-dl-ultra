@@ -1008,7 +1008,12 @@ def organizar(
         artista = _nome_seguro(_primeira(tags, "albumartist", "artist"))
         album = _nome_seguro(limpar_marcador(_primeira(tags, "album")))
         titulo_bruto = _primeira(tags, "title")
-        titulo = _nome_seguro(limpar_marcador(titulo_bruto))
+        # Versão depois do título no filename do organize também:
+        # TITLE já a traz; tag VERSION separada (outro programa)
+        # recoloca sem duplicar.
+        from deezer_dl.api.models import titulo_com_versao
+
+        titulo = _nome_seguro(limpar_marcador(titulo_com_versao(titulo_bruto, _primeira(tags, "version"))))
         explicita_org = advisory_de_tags(tags)
         if explicita_org is None and tem_marcador(titulo_bruto):
             explicita_org = True
@@ -1030,6 +1035,8 @@ def organizar(
             "title": titulo,
             "track_title": titulo,
             "track_title_base": titulo,
+            "version": _nome_seguro(_primeira(tags, "version")),
+            "versao": _nome_seguro(_primeira(tags, "version")),
             "track_number": numero_fmt,
             "disc_number": _primeira(tags, "discnumber").split("/")[0] or "01",
             "year": ano,

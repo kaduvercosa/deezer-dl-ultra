@@ -1104,8 +1104,14 @@ def _registrar_item(
 
 
 def registrar(resultados: list) -> None:
+    from deezer_dl.api.models import titulo_com_versao
+    from deezer_dl.downloads.downloader import artista_principal
+
     for resultado in resultados:
-        nome = f"{resultado.faixa.artista} — {resultado.faixa.titulo}".strip(" —") or resultado.faixa.id
+        # Resumo total: artista principal (sem feat., igual à pasta)
+        # e título com a versão, diferenciando versões.
+        titulo = titulo_com_versao(resultado.faixa.titulo, getattr(resultado.faixa, "versao", ""))
+        nome = f"{artista_principal(resultado.faixa.artista)} — {titulo}".strip(" —") or resultado.faixa.id
         # Existente completado/incompleto/corrompido entra no
         # resumo total com nome e motivo, nunca sucesso silencioso.
         estado_existente = getattr(resultado, "estado", "") or ""

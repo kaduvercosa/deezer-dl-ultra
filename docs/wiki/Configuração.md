@@ -187,7 +187,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `subsonic_url` — URL do servidor Navidrome/Subsonic
 - `subsonic_user` — usuário do Navidrome/Subsonic
 - `synced_lyrics` — letra sincronizada, sem exceção (false legado sem efeito)
-- `track_format` — template do nome da faixa ({track_number}, {track_title_base}...; 🅴 sempre último token, {explicit} não posiciona)
+- `track_format` — template do nome da faixa ({track_number}, {track_title_base} com a versão depois do título, {version}...; 🅴 sempre último token, {explicit} não posiciona)
 - `trash_auto_clean` — limpar a lixeira do a-Shell/iOS automaticamente (só no iOS)
 - `trash_max_size_mb` — teto da lixeira do iOS em MB (0 = sem teto; graça de 1 hora)
 - `trash_retention_days` — dias na lixeira do iOS antes de apagar (0 = sem espera)
