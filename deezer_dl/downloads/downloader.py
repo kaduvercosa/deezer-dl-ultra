@@ -4369,7 +4369,13 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     }
     if not os.path.isfile(caminho):
         return dados
-    with open(caminho, encoding="utf-8", errors="replace") as fh:
+    try:
+        fh = open(caminho, encoding="utf-8", errors="replace")
+    except OSError:
+        # Sentinela ilegível não pode abortar quem já moveu áudio
+        # (renomeio restrito): sem prova, ela simplesmente não anda.
+        return dados
+    with fh:
         for linha in fh:
             linha = linha.strip()
             if linha.startswith("#contexto:"):
