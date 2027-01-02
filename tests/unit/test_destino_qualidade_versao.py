@@ -282,3 +282,15 @@ def test_devin108_organize_template_sem_titulo_mantem_versao(tmp_path):
     )
     assert not erros
     assert pares and pares[0][1].endswith("01. Artista (Remix).flac"), pares
+
+
+def test_devin108_versao_nao_confunde_artista_nem_feat(tmp_path):
+    from deezer_dl.api.models import versao_do_titulo
+
+    settings = Settings(directory=str(tmp_path), track_format="{track_number}. {artist}")
+    faixa = _faixa(artista="Olive", versao="(Live)", explicita=False)
+    assert nome_arquivo(settings, faixa) == "01. Olive (Live)"
+    assert titulo_com_versao("Alive", "(Live)") == "Alive (Live)"
+    assert versao_do_titulo("Um (feat. Oliver)") == ""
+    assert versao_do_titulo("Re-Entry (Live)") == "(Live)"
+    assert versao_do_titulo("Um (Live at AC/DC)") == "(Live at AC/DC)"

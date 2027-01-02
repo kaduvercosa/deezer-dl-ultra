@@ -331,8 +331,12 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
         nome = f"{valores['track_number']}. {titulo_versao}"
     nome = _limpar_nome(_colapsar_vazios(nome))
     versao_limpa = _limpar_nome(limpar_marcador(faixa.versao))
-    nucleo_versao = versao_limpa.strip("()[]").strip().casefold()
-    if versao_limpa and nucleo_versao not in nome.casefold():
+    # Versão emitida pelos campos do template (título já a traz, ou
+    # {version} posiciona): não recolocar por coincidência de texto
+    # noutro campo (``Olive`` contém ``live`` -- Devin #108).
+    campos_template = set(re.findall(r"\{(\w+)", formato))
+    emitiu_versao = bool(campos_template & {"title", "track_title", "track_title_base", "version", "versao"})
+    if versao_limpa and not emitiu_versao:
         # Template sem título/versão não pode apagar a diferença
         # entre versões: ela entra depois do nome, antes do 🅴.
         nome = f"{nome} {versao_limpa}".strip()

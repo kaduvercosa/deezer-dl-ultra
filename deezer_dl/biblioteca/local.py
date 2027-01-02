@@ -1074,10 +1074,16 @@ def organizar(
                 if track_format
                 else (f"{numero_fmt}. " if numero_fmt else "") + titulo
             )
-            if versao_org and versao_org.strip("()[]").strip().casefold() not in nome.casefold():
-                # Template sem título não apaga a versão que o
-                # download preservou (Devin #108).
-                nome = f"{nome} {versao_org}".strip()
+            campos_org = set(re.findall(r"\{(\w+)", track_format or ""))
+            emitiu_org = (
+                bool(campos_org & {"title", "track_title", "track_title_base", "version", "versao"})
+                or not track_format
+            )
+            if versao_org and not emitiu_org:
+                # Template sem título/versão não apaga a versão que o
+                # download preservou (Devin #108); comparação por
+                # campo, não por texto (barra vira fullwidth no nome).
+                nome = f"{nome} {_nome_seguro(versao_org)}".strip()
         except (KeyError, IndexError, ValueError) as exc:
             erros.append(f"{caminho}: formato inválido: {exc}")
             continue

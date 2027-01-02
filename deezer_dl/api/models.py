@@ -41,8 +41,13 @@ def titulo_com_versao(titulo: object, versao: object = "") -> str:
     # Grafia equivalente conta: ``Um - Remix`` já tem a versão
     # ``(Remix)`` (e vice-versa) -- não vira ``Um - Remix (Remix)``.
     nucleo = ver.strip("()[]").strip().casefold()
-    if nucleo and texto.casefold().rstrip(")]").endswith(nucleo):
-        return texto
+    # Sufixo delimitado completo: ``Alive`` não tem a versão
+    # ``(Live)`` só por terminar em ``live`` (Devin #108).
+    if nucleo:
+        import re
+
+        if re.search(rf"(?:^|[\s\-–—(\[]){re.escape(nucleo)}[)\]]?$", texto, re.IGNORECASE):
+            return texto
     if ver.casefold() in texto.casefold():
         return texto
     return f"{texto} {ver}"
@@ -80,19 +85,23 @@ def versao_do_titulo(titulo: object) -> str:
     """Versão reconhecível no sufixo do título, ou ``""``.
 
     ``Um (Remix)``/``Um [Live]``/``Um - Acoustic`` -> ``(Remix)``/
-    ``[Live]``/``- Acoustic``. Só sufixo com palavra de versão:
-    ``Um (feat. Outro)`` não é versão. É o que o organize usa p/
-    não perder a distinção que o download gravou no TITLE (sem tag
-    VERSION separada).
+    ``[Live]``/``- Acoustic``. Parênteses/colchetes finais primeiro
+    (``Re-Entry (Live)`` é ``(Live)``, não ``-Entry (Live)``);
+    travessão só delimitado por espaços. Palavra de versão em
+    limite de palavra: ``Um (feat. Oliver)`` não é versão (``live``
+    dentro de Oliver não conta). É o que o organize usa p/ não
+    perder a distinção que o download gravou no TITLE.
     """
     import re
 
     texto = " ".join(str(titulo or "").split()).strip()
-    casamento = re.search(r"(\([^()]*\)|\[[^\[\]]*\]|[-–—]\s*[^-–—]+)$", texto)
+    casamento = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto) or re.search(r"(\s[-–—]\s[^\-–—]+)$", texto)
     if not casamento:
         return ""
     sufixo = casamento.group(1).strip()
-    if any(palavra in sufixo.casefold() for palavra in _PALAVRAS_VERSAO):
+    if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring|with)\b", sufixo):
+        return ""
+    if any(re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO):
         return sufixo
     return ""
 
