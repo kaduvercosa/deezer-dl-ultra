@@ -21,7 +21,11 @@ import json
 import os
 import tempfile
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
 
 from deezer_dl.biblioteca.local import (
     _chave_caminho,
@@ -74,7 +78,9 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
             from mutagen.mp3 import MP3
 
             audio = MP3(caminho)
-            quadros: list[Any] = audio.tags.getall("APIC") if audio.tags else []
+            # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+            tags_mp3: ID3 | None = audio.tags
+            quadros: list[Any] = tags_mp3.getall("APIC") if tags_mp3 else []
             for quadro in quadros:
                 capas.append(
                     {
@@ -88,7 +94,8 @@ def _capas(caminho: str) -> list[dict[str, Any]]:
             from mutagen.mp4 import MP4
 
             audio_mp4_capa = MP4(caminho)
-            lista = audio_mp4_capa.tags.get("covr") if audio_mp4_capa.tags else None
+            tags_capa: MP4Tags | None = audio_mp4_capa.tags
+            lista = tags_capa.get("covr") if tags_capa else None
             capas_mp4: list[Any] = list(lista or [])
             for capa_mp4 in capas_mp4:
                 capas.append(
@@ -114,7 +121,8 @@ def _comentarios(caminho: str) -> list[dict[str, Any]]:
         from mutagen.mp3 import MP3
 
         audio = MP3(caminho)
-        quadros: list[Any] = audio.tags.getall("COMM") if audio.tags else []
+        tags_mp3: ID3 | None = audio.tags
+        quadros: list[Any] = tags_mp3.getall("COMM") if tags_mp3 else []
         return [
             {
                 "desc": q.desc or "",
@@ -166,8 +174,9 @@ def _snapshot_bruto(caminho: str) -> dict[str, Any]:
 
             audio = MP3(caminho)
             quadros: list[dict[str, Any]] = []
-            if audio.tags:
-                for quadro in audio.tags.values():
+            tags_mp3: ID3 | None = audio.tags
+            if tags_mp3:
+                for quadro in tags_mp3.values():
                     attrs = {
                         str(k): _serializar_valor(v)
                         for k, v in vars(quadro).items()
@@ -189,8 +198,9 @@ def _snapshot_bruto(caminho: str) -> dict[str, Any]:
 
             audio_mp4 = MP4(caminho)
             atomos: dict[str, Any] = {}
-            if audio_mp4.tags:
-                for chave, valores in audio_mp4.tags.items():
+            tags_mp4: MP4Tags | None = audio_mp4.tags
+            if tags_mp4:
+                for chave, valores in tags_mp4.items():
                     lista = valores if isinstance(valores, list) else [valores]
                     atomos[str(chave)] = [
                         {
@@ -214,25 +224,27 @@ def _restaurar_bruto(caminho: str, bruto: dict[str, Any]) -> None:
         from mutagen.mp3 import MP3
 
         audio = MP3(caminho)
-        if audio.tags is None:
+        tags_mp3: ID3 | None = audio.tags
+        if tags_mp3 is None:
             audio.add_tags()
-        assert audio.tags is not None
+            tags_mp3 = audio.tags
+        assert tags_mp3 is not None
         # Playcount do player (POPM) posterior não é edição do lote:
         # preserva o atual em vez de voltar ao do snapshot.
-        popm_atual = [q for q in audio.tags.getall("POPM")]
-        for chave in list(audio.tags.keys()):
-            del audio.tags[chave]
+        popm_atual = [q for q in tags_mp3.getall("POPM")]
+        for chave in list(tags_mp3.keys()):
+            del tags_mp3[chave]
         for item in bruto.get("quadros") or []:
             classe = Frames.get(str(item.get("id") or ""))
             if classe is None:
                 continue
             attrs = {k: _desserializar_valor(v) for k, v in (item.get("attrs") or {}).items()}
-            audio.tags.add(classe(**attrs))
+            tags_mp3.add(classe(**attrs))
         if popm_atual:
-            for quadro in list(audio.tags.getall("POPM")):
-                del audio.tags[quadro.HashKey]
+            for quadro in list(tags_mp3.getall("POPM")):
+                del tags_mp3[quadro.HashKey]
             for quadro in popm_atual:
-                audio.tags.add(quadro)
+                tags_mp3.add(quadro)
         audio.save()
         return
     if formato == "vorbis":
@@ -247,7 +259,9 @@ def _restaurar_bruto(caminho: str, bruto: dict[str, Any]) -> None:
         if caminho.lower().endswith(".flac"):
             from mutagen.flac import Picture
 
-            audio_v.clear_pictures()
+            # Só FLAC tem pictures; o protocolo Vorbis não promete.
+            audio_flac: Any = audio_v
+            audio_flac.clear_pictures()
             for item in bruto.get("capas") or []:
                 foto = Picture()
                 foto.type = int(item["tipo"]) if item.get("tipo") is not None else 3
@@ -258,20 +272,22 @@ def _restaurar_bruto(caminho: str, bruto: dict[str, Any]) -> None:
                 foto.depth = int(item.get("profundidade") or 0)
                 foto.colors = int(item.get("cores") or 0)
                 foto.data = base64.b64decode(str(item["dados_b64"]))
-                audio_v.add_picture(foto)
+                audio_flac.add_picture(foto)
         audio_v.save()
         return
     if formato == "mp4":
         from mutagen.mp4 import MP4, MP4Cover
 
         audio_mp4 = MP4(caminho)
-        if audio_mp4.tags is None:
+        tags_mp4: MP4Tags | None = audio_mp4.tags
+        if tags_mp4 is None:
             audio_mp4.add_tags()
-        assert audio_mp4.tags is not None
+            tags_mp4 = audio_mp4.tags
+        assert tags_mp4 is not None
         # Contagem de reprodução posterior fica (átomo pcst do iTunes).
-        pcst_atual = audio_mp4.tags.get("pcst")
-        for chave in list(audio_mp4.tags.keys()):
-            del audio_mp4.tags[chave]
+        pcst_atual = tags_mp4.get("pcst")
+        for chave in list(tags_mp4.keys()):
+            del tags_mp4[chave]
         for chave, valores in (bruto.get("atomos") or {}).items():
             restaurados = []
             for valor in valores or []:
@@ -285,9 +301,9 @@ def _restaurar_bruto(caminho: str, bruto: dict[str, Any]) -> None:
                 else:
                     restaurados.append(_desserializar_valor(valor))
             if restaurados:
-                audio_mp4.tags[str(chave)] = restaurados
+                tags_mp4[str(chave)] = restaurados
         if pcst_atual is not None:
-            audio_mp4.tags["pcst"] = pcst_atual
+            tags_mp4["pcst"] = pcst_atual
         audio_mp4.save()
 
 
@@ -507,7 +523,13 @@ def _recuperar_pendente(diario: str) -> int:
     return gravados
 
 
-def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]]):
+class FecharUndo(Protocol):
+    """Fechador devolvido por ``registrar_fechamento``."""
+
+    def __call__(self, apenas: set[str] | None = None, renomeados: dict[str, str] | None = None) -> int: ...
+
+
+def registrar_fechamento(diario: str, raiz: str, antes: dict[str, dict[str, Any]]) -> FecharUndo:
     """Write-ahead + fechamento idempotente (Ctrl-C e queda dura).
 
     O snapshot vai p/ ``<diario>.pendente.json`` antes de qualquer
@@ -616,7 +638,9 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
         if minusculo.endswith(".flac"):
             from mutagen.flac import Picture
 
-            audio.clear_pictures()
+            # Só FLAC tem pictures; o protocolo Vorbis não promete.
+            audio_flac: Any = audio
+            audio_flac.clear_pictures()
             for item in capas_estado:
                 dados = base64.b64decode(str(item["dados_b64"]))
                 foto = Picture()
@@ -630,7 +654,7 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
                 foto.depth = int(item.get("profundidade") or 0)
                 foto.colors = int(item.get("cores") or 0)
                 foto.data = dados
-                audio.add_picture(foto)
+                audio_flac.add_picture(foto)
         audio.save()
         return
     if minusculo.endswith(".mp3"):
@@ -658,10 +682,11 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
-        if audio_mp3.tags is None:
+        id3: ID3 | None = audio_mp3.tags
+        if id3 is None:
             audio_mp3.add_tags()
-        assert audio_mp3.tags is not None
-        id3 = audio_mp3.tags
+            id3 = audio_mp3.tags
+        assert id3 is not None
         simples = {
             "TITLE": TIT2,
             "ARTIST": TPE1,
@@ -746,10 +771,11 @@ def _restaurar_legado(caminho: str, estado: dict[str, Any]) -> None:
         from deezer_dl.tags.escrita import _ATOMOS_MP4
 
         audio_mp4 = MP4(caminho)
-        if audio_mp4.tags is None:
+        mp4_tags: MP4Tags | None = audio_mp4.tags
+        if mp4_tags is None:
             audio_mp4.add_tags()
-        assert audio_mp4.tags is not None
-        mp4_tags = audio_mp4.tags
+            mp4_tags = audio_mp4.tags
+        assert mp4_tags is not None
         for atomo in [*_ATOMOS_MP4.values(), "covr", "trkn", "disk"]:
             if atomo in mp4_tags:
                 del mp4_tags[atomo]

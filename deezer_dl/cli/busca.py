@@ -21,7 +21,10 @@ import shutil
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from prompt_toolkit.key_binding import KeyPressEvent
 
 from ultra_core.ui.seletor import (
     HistoricoBusca,
@@ -511,7 +514,7 @@ def selecionar_tui(
         return [("", "\n".join(linhas))]
 
     def _registrar(nome: str) -> Callable[..., None]:
-        def manipulador(evento) -> None:
+        def manipulador(evento: KeyPressEvent) -> None:
             acao = estado.tecla(nome)
             if acao:
                 resultado["acao"] = acao

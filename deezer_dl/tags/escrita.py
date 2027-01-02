@@ -16,7 +16,11 @@ import base64
 import os
 import struct
 from collections.abc import Collection, Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
 
 from ultra_core.comentario import (
     CATEGORIAS_COMENTARIO,
@@ -264,7 +268,9 @@ def ler_comentarios(caminho: str) -> list[str]:
         if caminho.lower().endswith((".m4a", ".mp4")):
             from mutagen.mp4 import MP4
 
-            tags_mp4: Any = MP4(caminho).tags or {}
+            # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+            tags_brutas: MP4Tags | None = MP4(caminho).tags
+            tags_mp4: Any = tags_brutas or {}
             valores = [str(v) for v in tags_mp4.get("\xa9cmt") or [] if str(v).strip()]
             if valores:
                 return valores
@@ -1068,20 +1074,22 @@ def _presentes_tags(caminho: str) -> dict[str, list[str]]:
             from mutagen.mp4 import MP4
 
             audio = MP4(caminho)
-            if audio.tags:
+            # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+            tags_mp4: MP4Tags | None = audio.tags
+            if tags_mp4:
                 for campo in CAMPOS_MULTI:
                     valores_campo = []
                     atomo = _ATOMOS_MP4.get(campo)
                     if atomo:
-                        valores_campo.extend(str(v) for v in audio.tags.get(atomo, []))
-                    for chave_atomo in audio.tags.keys():
+                        valores_campo.extend(str(v) for v in tags_mp4.get(atomo, []))
+                    for chave_atomo in tags_mp4.keys():
                         texto_chave = str(chave_atomo)
                         if texto_chave.startswith("----:") and (
                             texto_chave.rsplit(":", 1)[-1].upper() == campo
                         ):
                             valores_campo.extend(
                                 v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
-                                for v in audio.tags[chave_atomo]
+                                for v in tags_mp4[chave_atomo]
                             )
                     limpos = list(dict.fromkeys(v.strip() for v in valores_campo if v.strip()))
                     if limpos:
@@ -1120,18 +1128,20 @@ def _representacoes_duplicadas(caminho: str) -> set[str]:
             from mutagen.mp4 import MP4
 
             audio = MP4(caminho)
-            if audio.tags:
+            # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+            tags_mp4: MP4Tags | None = audio.tags
+            if tags_mp4:
                 for campo in CAMPOS_MULTI:
                     representacoes = 0
                     atomo = _ATOMOS_MP4.get(campo)
-                    if atomo and audio.tags.get(atomo):
+                    if atomo and tags_mp4.get(atomo):
                         representacoes += 1
                     representacoes += sum(
                         1
-                        for chave_atomo in audio.tags.keys()
+                        for chave_atomo in tags_mp4.keys()
                         if str(chave_atomo).startswith("----:")
                         and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo
-                        and audio.tags[chave_atomo]
+                        and tags_mp4[chave_atomo]
                     )
                     if representacoes > 1:
                         duplicadas.add(campo)
@@ -1171,12 +1181,14 @@ def _representacoes_ordenacao(
             from mutagen.mp4 import MP4
 
             audio = MP4(caminho)
-            if audio.tags:
+            # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+            tags_mp4: MP4Tags | None = audio.tags
+            if tags_mp4:
                 for campo, (canonicas, velhas) in representacoes.items():
                     atomo = _ATOMOS_MP4[campo]
-                    if atomo in audio.tags:
-                        canonicas.append([str(v) for v in audio.tags[atomo]])
-                    for chave_atomo in audio.tags.keys():
+                    if atomo in tags_mp4:
+                        canonicas.append([str(v) for v in tags_mp4[atomo]])
+                    for chave_atomo in tags_mp4.keys():
                         texto_chave = str(chave_atomo)
                         if (
                             texto_chave.startswith("----:")
@@ -1185,7 +1197,7 @@ def _representacoes_ordenacao(
                             velhas.append(
                                 [
                                     v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
-                                    for v in audio.tags[chave_atomo]
+                                    for v in tags_mp4[chave_atomo]
                                 ]
                             )
         elif minusculo.endswith((".flac", ".opus", ".ogg")):
@@ -1247,20 +1259,22 @@ def _fontes_ordenacao(caminho: str) -> dict[str, str]:
             from mutagen.mp4 import MP4
 
             audio = MP4(caminho)
-            if audio.tags:
+            # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+            tags_mp4: MP4Tags | None = audio.tags
+            if tags_mp4:
                 for campo_sort, atomo, campo_fonte in (
                     ("TITLESORT", "\xa9nam", "TITLE"),
                     ("ALBUMSORT", "\xa9alb", "ALBUM"),
                 ):
-                    if atomo in audio.tags:
-                        valores = [str(v) for v in audio.tags[atomo]]
+                    if atomo in tags_mp4:
+                        valores = [str(v) for v in tags_mp4[atomo]]
                     else:
                         representacoes = [
                             [
                                 v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
-                                for v in audio.tags[chave_atomo]
+                                for v in tags_mp4[chave_atomo]
                             ]
-                            for chave_atomo in audio.tags.keys()
+                            for chave_atomo in tags_mp4.keys()
                             if str(chave_atomo).startswith("----:")
                             and str(chave_atomo).rsplit(":", 1)[-1].upper() == campo_fonte
                         ]
@@ -1630,36 +1644,39 @@ def _gravar_mp4(
     from mutagen.mp4 import MP4, MP4Cover
 
     audio = MP4(caminho)
-    if audio.tags is None:
+    # O mutagen infere tags=None; em runtime é MP4Tags ou None.
+    tags_mp4: MP4Tags | None = audio.tags
+    if tags_mp4 is None:
         audio.add_tags()
-    assert audio.tags is not None
+        tags_mp4 = audio.tags
+    assert tags_mp4 is not None
     mudancas: list[str] = []
 
     def _apagar_livres(chave: str, *, manter: str | None = None) -> bool:
         """Freeform do campo em qualquer caixa sai (representação
         velha ao lado da canônica manteria o campo faltante p/ sempre)."""
         apagou = False
-        for chave_atomo in list(audio.tags.keys()):
+        for chave_atomo in list(tags_mp4.keys()):
             texto_chave = str(chave_atomo)
             if (
                 texto_chave.startswith("----:")
                 and texto_chave.rsplit(":", 1)[-1].upper() == chave.upper()
                 and texto_chave != manter
             ):
-                del audio.tags[chave_atomo]
+                del tags_mp4[chave_atomo]
                 apagou = True
         return apagou
 
     for chave in removidas or []:
         atomo = _ATOMOS_MP4.get(chave)
-        if atomo and atomo in audio.tags:
-            del audio.tags[atomo]
+        if atomo and atomo in tags_mp4:
+            del tags_mp4[atomo]
             mudancas.append(chave)
         if _apagar_livres(chave) and chave not in mudancas:
             mudancas.append(chave)
     # Número/total moram no mesmo par: omitir um preserva o outro.
     if "TRACKNUMBER" in (removidas or []) or "TRACKTOTAL" in (removidas or []):
-        atual = list(audio.tags.get("trkn", []))
+        atual = list(tags_mp4.get("trkn", []))
         if atual:
             numero, total = atual[0]
             novo_par = (
@@ -1667,14 +1684,14 @@ def _gravar_mp4(
                 0 if "TRACKTOTAL" in (removidas or []) else total,
             )
             if novo_par == (0, 0):
-                del audio.tags["trkn"]
+                del tags_mp4["trkn"]
             elif [novo_par] != atual:
-                audio.tags["trkn"] = [novo_par]
+                tags_mp4["trkn"] = [novo_par]
             mudancas.extend(
                 c for c in ("TRACKNUMBER", "TRACKTOTAL") if c in (removidas or []) and c not in mudancas
             )
     if "DISCNUMBER" in (removidas or []) or "DISCTOTAL" in (removidas or []):
-        atual = list(audio.tags.get("disk", []))
+        atual = list(tags_mp4.get("disk", []))
         if atual:
             numero, total = atual[0]
             novo_par = (
@@ -1682,9 +1699,9 @@ def _gravar_mp4(
                 0 if "DISCTOTAL" in (removidas or []) else total,
             )
             if novo_par == (0, 0):
-                del audio.tags["disk"]
+                del tags_mp4["disk"]
             elif [novo_par] != atual:
-                audio.tags["disk"] = [novo_par]
+                tags_mp4["disk"] = [novo_par]
             mudancas.extend(
                 c for c in ("DISCNUMBER", "DISCTOTAL") if c in (removidas or []) and c not in mudancas
             )
@@ -1704,8 +1721,8 @@ def _gravar_mp4(
             atomo_livre = f"----:com.apple.iTunes:{chave}"
             if _apagar_livres(chave, manter=atomo_livre) and chave not in mudancas:
                 mudancas.append(chave)
-            if list(audio.tags.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
-                audio.tags[atomo_livre] = [v.encode("utf-8") for v in valores]
+            if list(tags_mp4.get(atomo_livre, [])) != [v.encode("utf-8") for v in valores]:
+                tags_mp4[atomo_livre] = [v.encode("utf-8") for v in valores]
                 if chave not in mudancas:
                     mudancas.append(chave)
     # MusicBrainz no M4A com os nomes do Picard (devin PR #10).
@@ -1717,8 +1734,8 @@ def _gravar_mp4(
         valores_mb = tags.get(chave)
         if valores_mb:
             atomo_mb = f"----:com.apple.iTunes:{nome_picard}"
-            if list(audio.tags.get(atomo_mb, [])) != [v.encode("utf-8") for v in valores_mb]:
-                audio.tags[atomo_mb] = [v.encode("utf-8") for v in valores_mb]
+            if list(tags_mp4.get(atomo_mb, [])) != [v.encode("utf-8") for v in valores_mb]:
+                tags_mp4[atomo_mb] = [v.encode("utf-8") for v in valores_mb]
                 mudancas.append(chave)
     for chave, atomo in _ATOMOS_MP4.items():
         valores = tags.get(chave)
@@ -1736,12 +1753,12 @@ def _gravar_mp4(
                     inteiros = [int(float(valores[0])) or 1]
                 except (TypeError, ValueError):
                     inteiros = [1]
-                if list(audio.tags.get(atomo, [])) != inteiros:
-                    audio.tags[atomo] = inteiros
+                if list(tags_mp4.get(atomo, [])) != inteiros:
+                    tags_mp4[atomo] = inteiros
                     if chave not in mudancas:
                         mudancas.append(chave)
-            elif list(audio.tags.get(atomo, [])) != valores:
-                audio.tags[atomo] = valores
+            elif list(tags_mp4.get(atomo, [])) != valores:
+                tags_mp4[atomo] = valores
                 if chave not in mudancas:
                     mudancas.append(chave)
     # Par número/total: componente ausente preserva o existente
@@ -1768,20 +1785,20 @@ def _gravar_mp4(
     ):
         if not numero and not total_novo:
             continue
-        atual_par = list(audio.tags.get(atomo_par, []))
+        atual_par = list(tags_mp4.get(atomo_par, []))
         num_atual, tot_atual = atual_par[0] if atual_par else (0, 0)
-        novo_par = [
+        novo_par_lista = [
             (
                 0 if omit_num in omitir else (numero or num_atual),
                 0 if omit_tot in omitir else (total_novo or tot_atual),
             )
         ]
-        if atual_par != novo_par:
-            audio.tags[atomo_par] = novo_par
+        if atual_par != novo_par_lista:
+            tags_mp4[atomo_par] = novo_par_lista
             mudancas.append(chave_num if numero else chave_tot)
     if capa:
         formato = MP4Cover.FORMAT_PNG if _mime_capa(capa) == "image/png" else MP4Cover.FORMAT_JPEG
-        audio.tags["covr"] = [MP4Cover(capa, imageformat=formato)]
+        tags_mp4["covr"] = [MP4Cover(capa, imageformat=formato)]
         mudancas.append("COVER")
     if mudancas and not dry_run:
         audio.save()
@@ -1824,10 +1841,12 @@ def _gravar_mp3(
     from mutagen.mp3 import MP3
 
     audio = MP3(caminho)
-    if audio.tags is None:
+    # O mutagen infere tags=None; em runtime é ID3 ou None.
+    id3: ID3 | None = audio.tags
+    if id3 is None:
         audio.add_tags()
-    assert audio.tags is not None
-    id3 = audio.tags
+        id3 = audio.tags
+    assert id3 is not None
     simples = {
         "TITLE": TIT2,
         "ARTIST": TPE1,
@@ -1886,14 +1905,14 @@ def _gravar_mp3(
             if (chave in CAMPOS_MULTI or chave in CAMPOS_ORDENACAO) and _apagar_txxx(chave):
                 if chave not in mudancas:
                     mudancas.append(chave)
-            novo = classe(encoding=3, text=valores)
-            if str(id3.get(classe.__name__, "")) != str(novo):
+            novo_quadro = classe(encoding=3, text=valores)
+            if str(id3.get(classe.__name__, "")) != str(novo_quadro):
                 id3.delall(classe.__name__)
-                id3.add(novo)
+                id3.add(novo_quadro)
                 if chave not in mudancas:
                     mudancas.append(chave)
     # Par número/total: componente ausente preserva o existente.
-    for quadro_par, classe_par, numero, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
+    for quadro_par, classe_par, numero_par, total_novo, chave_num, chave_tot, omit_num, omit_tot in (
         (
             "TRCK",
             TRCK,
@@ -1915,17 +1934,17 @@ def _gravar_mp3(
             "no_disc_total_tag",
         ),
     ):
-        if not numero and not total_novo:
+        if not numero_par and not total_novo:
             continue
         atual_texto = str(id3.get(quadro_par, ""))
         num_atual, _, tot_atual = atual_texto.partition("/")
-        num_final = "" if omit_num in omitir else str(numero or num_atual or "")
+        num_final = "" if omit_num in omitir else str(numero_par or num_atual or "")
         tot_final = "" if omit_tot in omitir else str(total_novo or tot_atual or "")
         texto = f"{num_final}/{tot_final}" if tot_final else num_final
         if texto and atual_texto != texto:
             id3.delall(quadro_par)
             id3.add(classe_par(encoding=3, text=texto))
-            mudancas.append(chave_num if numero else chave_tot)
+            mudancas.append(chave_num if numero_par else chave_tot)
     # MusicBrainz no padrão Picard (igual ao núcleo/qobuz): track
     # em UFID http://musicbrainz.org, álbum/artista em TXXX.
     if tags.get("MUSICBRAINZ_TRACKID"):

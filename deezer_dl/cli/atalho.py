@@ -32,6 +32,7 @@ import re
 import shlex
 import threading
 import time
+from collections.abc import Callable
 
 from ultra_core.atalho import etapa_letra, tela_etapa_escalonada
 
@@ -322,7 +323,7 @@ class Emissor:
         *,
         intervalo: float = INTERVALO_S,
         batida_s: float = BATIDA_S,
-        executar=None,
+        executar: Callable[[str], None] | None = None,
     ) -> None:
         self._intervalo = intervalo
         self._batida_s = batida_s

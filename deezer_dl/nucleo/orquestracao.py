@@ -24,10 +24,19 @@ from __future__ import annotations
 import asyncio
 import inspect
 import threading
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from functools import wraps
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 from deezer_dl.nucleo import executores, processos
 from deezer_dl.nucleo.processos import ResultadoProcesso
@@ -40,12 +49,12 @@ _R = TypeVar("_R")
 ResultadoSubprocesso = ResultadoProcesso
 
 
-def rodar_na_borda(corrotina: Awaitable[_R]) -> _R:
+def rodar_na_borda(corrotina: Coroutine[Any, Any, _R]) -> _R:
     """Único ``asyncio.run`` do programa: a borda síncrona da CLI."""
-    return asyncio.run(corrotina)  # type: ignore[arg-type]
+    return asyncio.run(corrotina)
 
 
-def fronteira_comando(funcao: Callable[..., Awaitable[_R]]) -> Callable[..., Any]:
+def fronteira_comando(funcao: Callable[..., Coroutine[Any, Any, _R]]) -> Callable[..., Any]:
     """Comando async com porta síncrona compatível.
 
     Fora de um laço (``main``, testes, delegação), roda a corrotina
@@ -63,7 +72,8 @@ def fronteira_comando(funcao: Callable[..., Awaitable[_R]]) -> Callable[..., Any
             return rodar_na_borda(funcao(*args, **kwargs))
         return funcao(*args, **kwargs)
 
-    envelope.__async_original__ = funcao  # type: ignore[attr-defined]
+    # Atributo dinâmico lido por testes/delegação (hasattr/getattr).
+    cast(Any, envelope).__async_original__ = funcao
     return envelope
 
 

@@ -23,14 +23,21 @@ import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, TypedDict, TypeVar, cast, overload
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
+    from mutagen.mp4 import MP4Tags
+
+    from deezer_dl.biblioteca.lixeira import ResultadoLimpezaLixeira
+    from deezer_dl.biblioteca.progresso import Progresso
 
 from deezer_dl import __version__, _partida
 from deezer_dl import automacao as automacao_mod
 from deezer_dl import selecao as selecao_mod
 from deezer_dl.api import auth
 from deezer_dl.api.cliente import ClienteDeezer
-from deezer_dl.api.models import Faixa, ResultadoBusca
+from deezer_dl.api.models import Album, Faixa, Playlist, ResultadoBusca
 from deezer_dl.api.referencia import Referencia, eh_id, resolver_referencia, resolver_referencia_async
 from deezer_dl.biblioteca.local import (
     anexar_journal,
@@ -111,6 +118,9 @@ from deezer_dl.ui.apresentacao import comando as _comando_texto
 from deezer_dl.ui.apresentacao import linha as _linha_texto
 from deezer_dl.ui.apresentacao import prompt as _prompt_texto
 from deezer_dl.ui.home import home_texto, probe_update
+
+_T = TypeVar("_T")
+_R = TypeVar("_R")
 
 COMANDOS = [
     "dl",
@@ -1048,7 +1058,7 @@ class _BarraSequencial:
                     self.fechar(redesenhar=False)
                 if self._barra is None:
                     self._criar(indice)
-                    barra = self._barra
+                    barra: Any = self._barra
                     if barra is not None and hasattr(barra, "refresh"):
                         barra.refresh()
                     self._desenhar_viva()
@@ -1097,7 +1107,7 @@ class _BarraSequencial:
 
     def _criar(self, indice: int) -> None:
         if self._fabrica is None:
-            from tqdm import tqdm  # type: ignore[import-untyped]
+            from tqdm import tqdm
 
             self._fabrica = tqdm
         self._barra = self._fabrica(
@@ -1616,11 +1626,11 @@ class _Parser(argparse.ArgumentParser):
     de colunas em inglês) e comando sugerido em accent.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("allow_abbrev", False)
         super().__init__(*args, **kwargs)
 
-    def error(self, message: str) -> None:  # type: ignore[override]
+    def error(self, message: str) -> NoReturn:
         import textwrap
 
         from ultra_core.ui.apresentacao import colorir_rotulo
@@ -2808,7 +2818,7 @@ def _gatilho_lixeira(
     dry_run: bool | None = None,
     limite_itens: int | None = None,
     medir_restantes: bool | None = None,
-):
+) -> ResultadoLimpezaLixeira:
     """Limpeza automática da lixeira do iOS no início do comando.
 
     Gatilhos: dl/fila baixar/fila retry/retry (delegado entra por
@@ -2855,7 +2865,7 @@ def _gatilho_lixeira(
     )
 
 
-async def _gatilho_lixeira_async(args: argparse.Namespace, **kwargs: Any):
+async def _gatilho_lixeira_async(args: argparse.Namespace, **kwargs: Any) -> ResultadoLimpezaLixeira:
     """Varredura da lixeira fora do laço (pode ser recursiva/grande).
 
     Resolve ``_gatilho_lixeira`` na chamada: seam de teste que o
@@ -3029,7 +3039,7 @@ def _comando_sem_dry_run() -> str:
     return "dzdl " + " ".join(shlex.quote(a) for a in argv)
 
 
-def _apresentacao(settings: settings_mod.Settings):
+def _apresentacao(settings: settings_mod.Settings) -> Apresentacao:
     """Painel no accent + densidade/layout resolvidos das flags/config."""
     return apresentacao(
         settings.accent_color,
@@ -3930,7 +3940,7 @@ async def _executar_plano(
     if not dry_run and plano.faixas and (settings.embed_art or settings.save_cover_file):
         from deezer_dl.downloads.capa import capas_do_plano
 
-        def buscar_capas(cancelar=None) -> dict[str, tuple[bytes, str]]:
+        def buscar_capas(cancelar: threading.Event | None = None) -> dict[str, tuple[bytes, str]]:
             avisos_capa: list[str] = []
             inicio_capa = time.monotonic()
 
@@ -5026,7 +5036,12 @@ def _filtrar_blacklist(
     return mantidas
 
 
-def _paralelo_limite(itens: list, funcao, trabalhadores: int, ao_concluir=None) -> list:
+def _paralelo_limite(
+    itens: list[_T],
+    funcao: Callable[[_T], _R],
+    trabalhadores: int,
+    ao_concluir: Callable[[_R], None] | None = None,
+) -> list[_R]:
     """Mapa paralelo limitado preservando ordem (planejamento).
 
     ``ao_concluir(resultado)``, quando dado, roda assim que cada
@@ -5039,25 +5054,30 @@ def _paralelo_limite(itens: list, funcao, trabalhadores: int, ao_concluir=None) 
 
     limite = max(1, min(int(trabalhadores or 1), 8, len(itens) or 1))
     if limite == 1:
-        resultados = []
+        resultados: list[_R] = []
         for item in itens:
             resultado = funcao(item)
             if ao_concluir is not None:
                 ao_concluir(resultado)
             resultados.append(resultado)
         return resultados
-    resultados = [None] * len(itens)
+    resultados_paralelos: list[Any] = [None] * len(itens)
     with ThreadPoolExecutor(max_workers=limite, thread_name_prefix="dzdl-plano") as pool:
         futuros = {pool.submit(funcao, item): indice for indice, item in enumerate(itens)}
         for futuro in as_completed(futuros):
             resultado = futuro.result()
             if ao_concluir is not None:
                 ao_concluir(resultado)
-            resultados[futuros[futuro]] = resultado
-    return resultados
+            resultados_paralelos[futuros[futuro]] = resultado
+    return resultados_paralelos
 
 
-async def _paralelo_limite_async(itens: list, funcao, trabalhadores: int, ao_concluir=None) -> list:
+async def _paralelo_limite_async(
+    itens: list[_T],
+    funcao: Callable[[_T], _R],
+    trabalhadores: int,
+    ao_concluir: Callable[[_R], None] | None = None,
+) -> list[_R]:
     """``_paralelo_limite`` no laço: itens em fio, ordem preservada.
 
     ``ao_concluir`` roda no laço na ordem de conclusão (checkpoint
@@ -5076,23 +5096,50 @@ async def _filtrar_blacklist_async(
     return await em_fio(_filtrar_blacklist, args, settings, faixas, avisos)
 
 
-def _cache_catalogo(args: argparse.Namespace) -> dict:
-    cache = getattr(args, "_cache_catalogo", None)
+def _cache_catalogo(args: argparse.Namespace) -> dict[tuple[str, str], Any]:
+    cache: dict[tuple[str, str], Any] | None = getattr(args, "_cache_catalogo", None)
     if cache is None:
         cache = {}
         args._cache_catalogo = cache
     return cache
 
 
-def _buscar_catalogo(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str):
+@overload
+def _buscar_catalogo(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["track"], item_id: str
+) -> Faixa: ...
+
+
+@overload
+def _buscar_catalogo(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["album"], item_id: str
+) -> Album: ...
+
+
+@overload
+def _buscar_catalogo(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["playlist"], item_id: str
+) -> Playlist: ...
+
+
+@overload
+def _buscar_catalogo(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str
+) -> Faixa | Album | Playlist: ...
+
+
+def _buscar_catalogo(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str
+) -> Faixa | Album | Playlist:
     """Faixa/álbum/playlist do cache de planejamento ou da API."""
     cache = _cache_catalogo(args)
     chave = (tipo, item_id)
     if chave in cache:
-        valor = cache[chave]
-        if isinstance(valor, Exception):
-            raise valor
-        return valor
+        guardado = cache[chave]
+        if isinstance(guardado, Exception):
+            raise guardado
+        return guardado
+    valor: Faixa | Album | Playlist
     if tipo == "track":
         valor = cliente.faixa(item_id)
     elif tipo == "album":
@@ -5108,7 +5155,33 @@ def _buscar_catalogo(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str
 _BUSCAR_CATALOGO_ORIGINAL = _buscar_catalogo
 
 
-async def _buscar_catalogo_async(args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str):
+@overload
+async def _buscar_catalogo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["track"], item_id: str
+) -> Faixa: ...
+
+
+@overload
+async def _buscar_catalogo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["album"], item_id: str
+) -> Album: ...
+
+
+@overload
+async def _buscar_catalogo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: Literal["playlist"], item_id: str
+) -> Playlist: ...
+
+
+@overload
+async def _buscar_catalogo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str
+) -> Faixa | Album | Playlist: ...
+
+
+async def _buscar_catalogo_async(
+    args: argparse.Namespace, cliente: ClienteDeezer, tipo: str, item_id: str
+) -> Faixa | Album | Playlist:
     """``_buscar_catalogo`` pelo cliente async, sem bloquear o laço.
 
     Cache é lido/gravado no laço (sem corrida); a chamada usa o
@@ -5468,16 +5541,23 @@ async def _emitir_painel_conteudo(
     """
     ref, pares, emitir = await _resolver_painel(args, settings, cliente, ref)
     if emitir and plano is None and ref.tipo in ("album", "playlist", "track"):
-        item = await _buscar_catalogo_async(args, cliente, ref.tipo, ref.track_id or ref.id)
         if ref.tipo == "playlist":
+            playlist_item = await _buscar_catalogo_async(args, cliente, "playlist", ref.track_id or ref.id)
             plano = await em_fio(
-                planejar_playlist, settings, cliente, item.titulo, item.faixas, playlist_id=str(item.id)
+                planejar_playlist,
+                settings,
+                cliente,
+                playlist_item.titulo,
+                playlist_item.faixas,
+                playlist_id=str(playlist_item.id),
             )
         elif ref.tipo == "track":
-            plano = await em_fio(planejar_album, settings, cliente, [item], completo=False)
+            faixa_item = await _buscar_catalogo_async(args, cliente, "track", ref.track_id or ref.id)
+            plano = await em_fio(planejar_album, settings, cliente, [faixa_item], completo=False)
             plano.faixa_avulsa = True
         else:
-            plano = await em_fio(planejar_album, settings, cliente, item.faixas)
+            album_item = await _buscar_catalogo_async(args, cliente, "album", ref.track_id or ref.id)
+            plano = await em_fio(planejar_album, settings, cliente, album_item.faixas)
     await _painel_apos_planejar(settings, ref, pares, emitir, plano)
     return ref
 
@@ -5542,7 +5622,7 @@ async def _baixar_ref(
             sem_data = [f for f in faixas if not f.data and not f.ano]
             if sem_data:
 
-                def _enriquecer(faixa):
+                def _enriquecer(faixa: Faixa) -> Faixa:
                     try:
                         completa = cliente.faixa(faixa.id)
                         faixa.data, faixa.ano = completa.data, completa.ano
@@ -5798,7 +5878,7 @@ async def _baixar_artista(
     if settings.filter_label and albuns and not any(a.gravadora for a in albuns):
         # A listagem do artista nem sempre traz a gravadora: enriquece
         # uma vez por álbum pela API pública, sem inventar valor.
-        def _enriquecer_gravadora(album):
+        def _enriquecer_gravadora(album: ResultadoBusca) -> ResultadoBusca:
             try:
                 album.gravadora = cliente.album_info(album.id).gravadora
             except Exception:
@@ -7937,7 +8017,7 @@ async def _cmd_completion(args: argparse.Namespace) -> int:
     return 0
 
 
-def _fila_compartilhada():
+def _fila_compartilhada() -> Any:
     """Fila única do núcleo (udl/Qobuz/Tidal/Deezer, mesmo diretório).
 
     Com ultra-core que reconhece Deezer, delega tudo a ele. Em
@@ -10517,7 +10597,9 @@ def _pasta_local(args: argparse.Namespace, settings: settings_mod.Settings) -> s
     return pasta
 
 
-def _saidas_letra_faltantes(settings, caminho: str, tags_arquivo: dict) -> list[tuple[str, str]]:
+def _saidas_letra_faltantes(
+    settings: settings_mod.Settings, caminho: str, tags_arquivo: dict[str, list[str]]
+) -> list[tuple[str, str]]:
     """Saídas (local, formato) pedidas que ainda faltam p/ a faixa.
 
     Local e formato são independentes: ``.lrc`` existente não impede
@@ -10544,7 +10626,9 @@ def _saidas_letra_faltantes(settings, caminho: str, tags_arquivo: dict) -> list[
     return faltantes
 
 
-def _letra_ja_existe(settings, caminho: str, tags_arquivo: dict) -> bool:
+def _letra_ja_existe(
+    settings: settings_mod.Settings, caminho: str, tags_arquivo: dict[str, list[str]]
+) -> bool:
     """Todas as saídas pedidas já preenchidas?"""
     return not _saidas_letra_faltantes(settings, caminho, tags_arquivo)
 
@@ -10590,10 +10674,13 @@ def _atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> None:
         from mutagen.mp3 import MP3
 
         audio_mp3 = MP3(caminho)
-        if audio_mp3.tags is None:
+        # O mutagen infere tags=None; em runtime é ID3/MP4Tags ou None.
+        tags_mp3: ID3 | None = audio_mp3.tags
+        if tags_mp3 is None:
             audio_mp3.add_tags()
-        assert audio_mp3.tags is not None
-        quadros = [q for q in audio_mp3.tags.getall("COMM") if q.text]
+            tags_mp3 = audio_mp3.tags
+        assert tags_mp3 is not None
+        quadros = [q for q in tags_mp3.getall("COMM") if q.text]
         quadros.sort(key=lambda q: bool(getattr(q, "desc", "")))
         if quadros:
             alvo = quadros[0]
@@ -10609,18 +10696,20 @@ def _atualizar_slot_comentario(caminho: str, slot: str, origem: str) -> None:
                     ]
                     if extras_distintos:
                         alvo.text = [*[str(v) for v in alvo.text], *extras_distintos]
-                    del audio_mp3.tags[quadro.HashKey]
+                    del tags_mp3[quadro.HashKey]
         else:
-            audio_mp3.tags.add(COMM(encoding=3, lang="por", desc="", text=novo))
+            tags_mp3.add(COMM(encoding=3, lang="por", desc="", text=novo))
         audio_mp3.save()
     elif minusculo.endswith((".m4a", ".mp4")):
         from mutagen.mp4 import MP4
 
         audio_mp4 = MP4(caminho)
-        if audio_mp4.tags is None:
+        tags_mp4: MP4Tags | None = audio_mp4.tags
+        if tags_mp4 is None:
             audio_mp4.add_tags()
-        assert audio_mp4.tags is not None
-        audio_mp4.tags["\xa9cmt"] = valores_finais
+            tags_mp4 = audio_mp4.tags
+        assert tags_mp4 is not None
+        tags_mp4["\xa9cmt"] = valores_finais
         audio_mp4.save()
 
 
@@ -10818,11 +10907,11 @@ def _capas_retroativas(
     trabalhadores: int,
     forcar: bool,
     dry_run: bool,
-    ao_processar=None,
+    ao_processar: Callable[[str], None] | None = None,
     arquivos: list[str] | None = None,
     permitir_sem_embed: bool = False,
     estado: dict[str, Any] | None = None,
-    etapa=None,
+    etapa: Callable[[str, str, float], None] | None = None,
     detalhes: dict[str, list[tuple[str, list[str]]]] | None = None,
 ) -> tuple[int, list[str]]:
     """Capas do catálogo embutidas retroativamente (``--covers-only``).
@@ -10878,7 +10967,7 @@ def _capas_retroativas(
 
             from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
 
-            def buscar_capa_album_cacheavel():
+            def buscar_capa_album_cacheavel() -> tuple[bytes | None, str]:
                 try:
                     return buscar_capa_album(dataclasses.replace(settings, embed_art=True), cliente, [faixa])
                 except Exception:
@@ -10984,15 +11073,15 @@ def _tags_catalogo_retroativas(
     omitir: tuple[str, ...],
     trabalhadores: int,
     detalhes: dict[str, list[tuple[str, list[str]]]],
-    cliente: object = None,
-    ao_processar: object = None,
-    ao_falhar: object = None,
+    cliente: ClienteDeezer | None = None,
+    ao_processar: Callable[[str], None] | None = None,
+    ao_falhar: Callable[[str], None] | None = None,
     continuo: bool = False,
     preservar_numeracao: bool = False,
     atualizar_capas: bool = True,
     forcar_capas: bool = False,
     estado: dict[str, Any] | None = None,
-    etapa=None,
+    etapa: Callable[[str, str, float], None] | None = None,
 ) -> tuple[int, list[str], dict[str, int]]:
     """Retag completo pelo catálogo Deezer, igual qobuz/tidal.
 
@@ -11096,7 +11185,7 @@ def _tags_catalogo_retroativas(
             albuns_cache[album_id] = (info, erro)
         return info, erro
 
-    def _capa_album(faixa: object) -> tuple[bytes | None, str]:
+    def _capa_album(faixa: Faixa) -> tuple[bytes | None, str]:
         import dataclasses
 
         from deezer_dl.downloads.capa import buscar_capa_album, buscar_uma_vez, chave_capa
@@ -11106,7 +11195,7 @@ def _tags_catalogo_retroativas(
                 return buscar_capa_album(
                     dataclasses.replace(settings, embed_art=True),
                     cliente_real,
-                    [faixa],  # type: ignore[list-item]
+                    [faixa],
                 )
             except Exception:
                 return None, ""
@@ -11116,11 +11205,11 @@ def _tags_catalogo_retroativas(
             capas_cache,
             travas_capas_cache,
             trava_album,
-            chave_capa(faixa),  # type: ignore[arg-type]
+            chave_capa(faixa),
             _buscar,
         )
 
-    def buscar(candidato: tuple[str, str]) -> tuple[str, object, str, str, str]:
+    def buscar(candidato: tuple[str, str]) -> tuple[str, Faixa | None, str, str, str]:
         caminho, faixa_id = candidato
         try:
             if etapa is not None:
@@ -11188,14 +11277,14 @@ def _tags_catalogo_retroativas(
         if erro or faixa is None:
             falhas_catalogo.append(erro)
             if ao_falhar is not None and not dry_run:
-                ao_falhar(caminho)  # type: ignore[operator]
+                ao_falhar(caminho)
             continue
         if incompleto:
             # Grava o que veio, mas sem checkpoint: a retomada
             # tenta completar pelo álbum.
             incompletos_catalogo.append(incompleto)
             if ao_falhar is not None and not dry_run:
-                ao_falhar(caminho)  # type: ignore[operator]
+                ao_falhar(caminho)
         antes = _tags(caminho)
         antes_comentario = _escrita.ler_comentario(caminho)
         # Capa só quando ausente: existente nunca é refeita no
@@ -11250,7 +11339,7 @@ def _tags_catalogo_retroativas(
         except Exception as exc:
             erros.append(f"{caminho}: {exc}")
             if ao_falhar is not None and not dry_run:
-                ao_falhar(caminho)  # type: ignore[operator]
+                ao_falhar(caminho)
             continue
         # Online reconcilia e renomeia só o marcador do nome
         # (legado/sem -> 🅴 último token se explícita; limpa perde), com
@@ -11267,7 +11356,7 @@ def _tags_catalogo_retroativas(
         if erro_renomeio:
             erros.append(f"{os.path.basename(caminho)}: {erro_renomeio}")
             if ao_falhar is not None and not dry_run:
-                ao_falhar(caminho)  # type: ignore[operator]
+                ao_falhar(caminho)
         if caminho_novo != caminho:
             # Renomeio feito mesmo com aviso (ex.: playlist não
             # sincronizada): diff e mapa acompanham o nome novo.
@@ -11278,7 +11367,7 @@ def _tags_catalogo_retroativas(
             # Renomeio bloqueado deixa pendente p/ retomada: o
             # ao_falhar já marcou, concluir aqui apagaria a marca.
             if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
-                ao_processar(caminho_original)  # type: ignore[operator]
+                ao_processar(caminho_original)
             continue
         alterados += 1
         por_grupo[grupo] = por_grupo.get(grupo, 0) + 1
@@ -11334,7 +11423,7 @@ def _tags_catalogo_retroativas(
             diffs.append(diff_renomeio)
         detalhes.setdefault(grupo, []).append((_curto(caminho, pasta), diffs))
         if ao_processar is not None and not dry_run and not incompleto and not erro_renomeio:
-            ao_processar(caminho_original)  # type: ignore[operator]
+            ao_processar(caminho_original)
     if estado.get("pipeline"):
         # Pipeline por arquivo: quem coordena agrega falhas e
         # incompletos do lote inteiro uma vez só, igual ao lote.
@@ -11364,7 +11453,7 @@ def _tags_catalogo_retroativas(
 
 def _progresso_retroativo(
     args: argparse.Namespace, pasta: str, modo: str, arquivos: list[str], *, dry: bool, forcar: bool = False
-):
+) -> tuple[Progresso, list[str], int]:
     """Abre o progresso do retroativo e filtra resume/incremental.
 
     ``--incremental`` pula o já feito com a mesma assinatura;
@@ -11564,7 +11653,9 @@ def _rotulo_provedor_letra(nome: str) -> str:
     }.get(nome, nome)
 
 
-def _listar_undo_retroativo(args: argparse.Namespace, pasta: str, modo: str, settings) -> int:
+def _listar_undo_retroativo(
+    args: argparse.Namespace, pasta: str, modo: str, settings: settings_mod.Settings
+) -> int:
     """``lyrics --undo-list``: lote guardado que o ``--undo`` desfaz."""
     from deezer_dl.biblioteca import desfazer as desfazer_mod
     from deezer_dl.ui import retroativos as _retro
@@ -11597,7 +11688,9 @@ def _listar_undo_retroativo(args: argparse.Namespace, pasta: str, modo: str, set
     return 0
 
 
-def _desfazer_retroativo(args: argparse.Namespace, pasta: str, modo: str, settings) -> int:
+def _desfazer_retroativo(
+    args: argparse.Namespace, pasta: str, modo: str, settings: settings_mod.Settings
+) -> int:
     """``tags/lyrics --undo``: restaura o último lote (resumo por último)."""
     from deezer_dl.biblioteca import desfazer as desfazer_mod
     from deezer_dl.ui import retroativos as _retro
@@ -11803,7 +11896,7 @@ def _cmd_library_catalogo_corpo(
     if acao == "missing":
         pendentes = catalogo_mod.sentinelas(pasta)
         comparacao = comparar_catalogo(pasta, catalogo, workers=trabalhadores, limite=limite_local)
-        sumidos: list[Any] = list(comparacao["sumidos_do_disco"])  # type: ignore[call-overload]
+        sumidos: list[Any] = list(comparacao["sumidos_do_disco"])
         itens = [
             (
                 f"{os.path.basename(p['pasta'])} · {len(p['ids'])} pendente(s)",
@@ -11914,7 +12007,7 @@ def _cmd_library_catalogo_corpo(
             catalogo_caminho,
             entradas,
             limite=limite_local,
-            erros_varredura=list(comparacao["erros_varredura"]),  # type: ignore[call-overload]
+            erros_varredura=list(comparacao["erros_varredura"]),
             existente=catalogo,
             malformado=malformado,
             forcar=bool(getattr(args, "force", False)),
@@ -11923,8 +12016,8 @@ def _cmd_library_catalogo_corpo(
         catalogo_mod.registrar_historico(
             pasta_perfil, "reconcile", pasta=pasta, detalhe=f"{len(entradas)} entrada(s)"
         )
-    novos_reconcile: list[Any] = list(comparacao["novos_no_disco"])  # type: ignore[call-overload]
-    sumidos_reconcile: list[Any] = list(comparacao["sumidos_do_disco"])  # type: ignore[call-overload]
+    novos_reconcile: list[Any] = list(comparacao["novos_no_disco"])
+    sumidos_reconcile: list[Any] = list(comparacao["sumidos_do_disco"])
     itens = [
         ("Novos no disco", "info", [("Total", str(len(novos_reconcile)))]),
         (
@@ -12032,7 +12125,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             return _cmd_library_catalogo(
                 args, settings, pasta, ap, trabalhadores=trabalhadores, limite_local=limite_local
             )
-        resumo_bib: dict[str, Any] = biblioteca_resumo(pasta, workers=trabalhadores, limite=limite_local)
+        resumo_bib = biblioteca_resumo(pasta, workers=trabalhadores, limite=limite_local)
         if quer_json:
             print(
                 json.dumps(
@@ -12152,7 +12245,14 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 "sem-id": "sem_id",
                 "sem-isrc": "sem_isrc",
             }[acao]
-            lista_sem = resumo_bib[chave_sem]
+            listas_sem: dict[str, list[str]] = {
+                "sem_letra": resumo_bib["sem_letra"],
+                "sem_tags": resumo_bib["sem_tags"],
+                "sem_capa": resumo_bib["sem_capa"],
+                "sem_id": resumo_bib["sem_id"],
+                "sem_isrc": resumo_bib["sem_isrc"],
+            }
+            lista_sem = listas_sem[chave_sem]
             titulo_sem = {
                 "sem-letra": "SEM LETRA",
                 "sem-tags": "SEM TAGS COMPLETAS",
@@ -12201,7 +12301,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 ),
             )
             return 1 if resumo_bib.get("erros_varredura") else 0
-        dados = resumo_bib
+        dados_bib = resumo_bib
         _retro.emitir(
             ap.painel(
                 "BIBLIOTECA",
@@ -12210,12 +12310,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     (
                         "Arquivos",
                         _rotulo_truncado(
-                            int(cast(Any, dados["total_arquivos"])),
-                            int(cast(Any, dados["arquivos"])),
+                            int(cast(Any, dados_bib["total_arquivos"])),
+                            int(cast(Any, dados_bib["arquivos"])),
                             limite_local,
                         ),
                     ),
-                    ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
+                    ("Tamanho", f"{int(str(dados_bib['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
                     ("Álbuns", str(len(resumo_bib["albuns"]))),
                     ("Artistas", str(len(resumo_bib["artistas"]))),
                     ("Formatos", ", ".join(f"{k} ×{v}" for k, v in resumo_bib["formatos"].items()) or "-"),
@@ -12230,7 +12330,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     ("Sem capa", len(resumo_bib["sem_capa"]), "arquivo(s)"),
                     ("Sem DEEZER_ID", len(resumo_bib["sem_id"]), "arquivo(s)"),
                 ],
-                conclusao=f"Biblioteca: {dados['arquivos']} arquivo(s)",
+                conclusao=f"Biblioteca: {dados_bib['arquivos']} arquivo(s)",
                 status_conclusao="alterado",
                 comando=(
                     "dzdl library [listar|artistas|albuns|sem-letra|sem-tags|sem-capa|"
@@ -12242,34 +12342,34 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
     elif args.comando == "stats":
         from deezer_dl.ui import retroativos as _retro
 
-        dados = stats(pasta, limite=limite_local, workers=trabalhadores)
-        formatos_stats: dict[str, int] = dados["formatos"]  # type: ignore[assignment]
+        dados_stats = stats(pasta, limite=limite_local, workers=trabalhadores)
+        formatos_stats: dict[str, int] = dados_stats["formatos"]
         if quer_json:
-            print(json.dumps(dados, ensure_ascii=False, indent=2))
-            return 1 if dados.get("erros_varredura") else 0
+            print(json.dumps(dados_stats, ensure_ascii=False, indent=2))
+            return 1 if dados_stats.get("erros_varredura") else 0
         else:
             blocos_stats: list = [
                 ap.painel(
                     "ESTATÍSTICAS",
                     pares=[
-                        ("Pasta", _curto(str(dados["pasta"]))),
+                        ("Pasta", _curto(str(dados_stats["pasta"]))),
                         (
                             "Arquivos",
                             _rotulo_truncado(
-                                int(cast(Any, dados["total_arquivos"])),
-                                int(cast(Any, dados["arquivos"])),
+                                int(cast(Any, dados_stats["total_arquivos"])),
+                                int(cast(Any, dados_stats["arquivos"])),
                                 limite_local,
                             ),
                         ),
-                        ("Tamanho", f"{int(str(dados['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
+                        ("Tamanho", f"{int(str(dados_stats['bytes'])) / 1e9:.2f} GB".replace(".", ",")),
                         ("Formatos", ", ".join(f"{k} ×{v}" for k, v in formatos_stats.items()) or "-"),
                     ],
                 )
             ]
             fontes_stats: list[tuple[str, Any]] = [
-                ("artistas", dados["artistas_lista"]),
-                ("generos", dados["generos"]),
-                ("anos", dados["anos"]),
+                ("artistas", dados_stats["artistas_lista"]),
+                ("generos", dados_stats["generos"]),
+                ("anos", dados_stats["anos"]),
             ]
             for flag_stats, fonte_stats in fontes_stats:
                 if not getattr(args, flag_stats, False):
@@ -12297,18 +12397,18 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 ap.resumo(
                     "Resumo",
                     [
-                        ("Arquivos", dados["arquivos"], "na biblioteca"),
-                        ("Álbuns", dados["albuns"], "álbum(ns)"),
-                        ("Artistas", dados["artistas"], "artista(s)"),
-                        ("Sem capa", dados["sem_capa"], "arquivo(s)"),
-                        ("Sem letra", dados["sem_letra"], "arquivo(s)"),
+                        ("Arquivos", dados_stats["arquivos"], "na biblioteca"),
+                        ("Álbuns", dados_stats["albuns"], "álbum(ns)"),
+                        ("Artistas", dados_stats["artistas"], "artista(s)"),
+                        ("Sem capa", dados_stats["sem_capa"], "arquivo(s)"),
+                        ("Sem letra", dados_stats["sem_letra"], "arquivo(s)"),
                     ],
-                    conclusao=f"Estatísticas: {dados['arquivos']} arquivo(s)",
+                    conclusao=f"Estatísticas: {dados_stats['arquivos']} arquivo(s)",
                     status_conclusao="alterado",
                 )
             )
             _retro.emitir(*blocos_stats)
-            return 1 if dados.get("erros_varredura") else 0
+            return 1 if dados_stats.get("erros_varredura") else 0
     elif args.comando == "scan":
         from deezer_dl.ui import retroativos as _retro
 
@@ -12322,9 +12422,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 catalogo_malformado
                 + "; nada gravado (confira o arquivo ou use scan --gravar --force p/ backup e recriar)"
             )
-        comparacao: dict[str, Any] = comparar_catalogo(
-            pasta, catalogo, workers=trabalhadores, limite=limite_local
-        )
+        comparacao = comparar_catalogo(pasta, catalogo, workers=trabalhadores, limite=limite_local)
         gravado_scan = False
         backup_scan = ""
         total_catalogo_scan = len(catalogo or [])
@@ -12406,14 +12504,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                 )
             else:
-                catalogo_por_caminho = {
-                    str(e.get("caminho") or ""): e for e in catalogo or [] if isinstance(e, dict)
-                }
-                for titulo_scan, chave_scan in (
-                    ("NOVOS NO DISCO", "novos_no_disco"),
-                    ("SUMIDOS DO DISCO", "sumidos_do_disco"),
+                catalogo_por_caminho = {str(e.get("caminho") or ""): e for e in catalogo or []}
+                for titulo_scan, caminhos_scan in (
+                    ("NOVOS NO DISCO", comparacao["novos_no_disco"]),
+                    ("SUMIDOS DO DISCO", comparacao["sumidos_do_disco"]),
                 ):
-                    caminhos_scan = comparacao[chave_scan]
                     if caminhos_scan:
                         blocos_scan.append(ap.painel(titulo_scan, pares=[("Arquivos", len(caminhos_scan))]))
                         itens_scan = []
@@ -12444,12 +12539,12 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                                 itens_scan,
                                 total_verificados=(
                                     len(caminhos_scan)
-                                    if chave_scan == "sumidos_do_disco"
+                                    if titulo_scan == "SUMIDOS DO DISCO"
                                     else int(comparacao["total_arquivos"]) or len(caminhos_scan)
                                 ),
                                 indices=(
                                     list(range(1, len(caminhos_scan) + 1))
-                                    if chave_scan == "sumidos_do_disco"
+                                    if titulo_scan == "SUMIDOS DO DISCO"
                                     else [
                                         posicoes_scan.get(str(c), i + 1) for i, c in enumerate(caminhos_scan)
                                     ]
@@ -12888,7 +12983,8 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                             "motivo": "iOS/a-Shell: a pasta já está no aparelho",
                         }
                     elif os.name == "nt":
-                        os.startfile(alvo_abrir)  # type: ignore[attr-defined]
+                        # startfile só existe no Windows (ramo os.name == "nt").
+                        cast(Any, os).startfile(alvo_abrir)
                         resultado_abrir = {"destino": abrir_destino, "alvo": alvo_abrir, "aberto": True}
                     else:
                         abridor = (
@@ -13003,7 +13099,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # Comparação: segundo arquivo/pasta por caminho relativo
         # (basename repetido em subpastas não colide); sem segundo,
         # simula o retag do catálogo igual ao qobuz (só leitura).
-        comparacao_inspect: list[dict[str, object]] = []
+        comparacao_inspect: list[dict[str, Any]] = []
         erros_comparacao: list[str] = []
         if getattr(args, "comparar", False):
             outro = os.path.expanduser(getattr(args, "comparar_com", "") or "")
@@ -13127,10 +13223,10 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         com_problemas = sum(1 for dados in resultados if dados.get("problemas"))
         duracao_total = sum(float(str(d.get("duracao") or 0)) for d in resultados)
         tamanho_total = sum(int(str(d.get("tamanho_bytes") or 0)) for d in resultados)
-        auditoria_resumo = None
+        auditoria_resumo: dict[str, Any] | None = None
         if quer_auditar:
-            pastas_erradas = []
-            comentarios_errados = []
+            pastas_erradas: list[dict[str, Any]] = []
+            comentarios_errados: list[dict[str, Any]] = []
             for dados in resultados:
                 aud = dados.get("auditoria_qualidade")
                 if not isinstance(aud, dict):
@@ -13495,7 +13591,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         if comparacao_inspect or erros_comparacao:
             linhas_comp = [
                 f"{_nome_musica_artista(str(item['arquivo']))}: "
-                + ("; ".join(str(d) for d in item["diff"]) if item["diff"] else "igual")  # type: ignore[attr-defined]
+                + ("; ".join(str(d) for d in item["diff"]) if item["diff"] else "igual")
                 for item in comparacao_inspect
             ] + [f"erro: {erro}" for erro in erros_comparacao]
             blocos_inspect.append(ap.painel("COMPARAÇÃO", linhas=linhas_comp))
@@ -13507,11 +13603,11 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         ("Faixas conferidas", str(auditoria_resumo["conferidas"])),
                         (
                             "Pasta com qualidade errada",
-                            str(len(auditoria_resumo["pastas_erradas"])),  # type: ignore[arg-type]
+                            str(len(auditoria_resumo["pastas_erradas"])),
                         ),
                         (
                             "COMMENT diferente do áudio",
-                            str(len(auditoria_resumo["comentarios_errados"])),  # type: ignore[arg-type]
+                            str(len(auditoria_resumo["comentarios_errados"])),
                         ),
                     ],
                     linhas=[
@@ -13756,6 +13852,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         # falhou ou ficou fora do --limit nunca entra aqui (fora do
         # limite continua candidato, só não é tocado agora).
         snapshot_tags = {}
+        _fechar_undo_tags = None
         tags_prontos = set(catalogo_tags) - set(arquivos_tags) if quer_retag else set()
         catalogo_prontos = set(catalogo_tags) - set(arquivos_catalogo) if quer_catalogo else set()
         if limite_local is not None:
@@ -14548,7 +14645,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 if progresso_fim is not None:
                     progresso_fim.terminar()
         undo_gravados = 0
-        if not dry and snapshot_tags:
+        if _fechar_undo_tags is not None and snapshot_tags:
             undo_gravados = _fechar_undo_tags(
                 apenas=tocados_tags, renomeados=estado_catalogo.get("renomeados") or {}
             )
@@ -14799,7 +14896,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         journal = getattr(args, "journal", "") or os.path.join(
             _pasta_perfil(args) or settings_mod.pasta_config_padrao(), "organize-journal.jsonl"
         )
-        detalhes_org: dict[str, object] = {}
+        detalhes_org: dict[str, Any] = {}
         todos_antes_org, erros_varredura_org = listar_audio_com_erros(pasta)
         if getattr(args, "undo", False) or getattr(args, "desfazer", False):
             movidos, erros_organize = desfazer_organizar(
@@ -14958,7 +15055,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                         ("Erros", len(erros_organize), "arquivo(s) com falha"),
                         (
                             "Substituídos",
-                            len(detalhes_org.get("substituidos", [])),  # type: ignore[arg-type]
+                            len(detalhes_org.get("substituidos", [])),
                             "p/ quarentena (undo devolve)",
                         ),
                         ("Pendentes", int(str(detalhes_org.get("pendentes") or 0)), "no diário"),
@@ -15082,6 +15179,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
         arquivos = a_processar_letra
         trabalhadores = getattr(args, "max_workers", None) or settings.max_workers
         snapshot_letra = {}
+        _fechar_undo_letra = None
         if not dry and a_processar_letra and not getattr(args, "no_undo", False):
             from deezer_dl.biblioteca import desfazer as _desfazer_letra
 
@@ -15190,7 +15288,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                 )
         concluidas_letra = [0]
 
-        def _item_letra(caminho: str, estado: str, fonte: str):
+        def _item_letra(caminho: str, estado: str, fonte: str) -> tuple[str, str, list[tuple[str, str]]]:
             """Bloco de uma faixa, mesmo desenho do qobuz."""
             if estado == "gravada":
                 return (
@@ -15277,7 +15375,7 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
                     )
                 )
 
-        def _checkpoint_letra(resultado) -> None:
+        def _checkpoint_letra(resultado: tuple[str, str, str]) -> None:
             concluidas_letra[0] += 1
             caminho, estado, _fonte = resultado
             try:
@@ -15323,15 +15421,13 @@ def _cmd_local_corpo(args: argparse.Namespace) -> int:
             if estado in ("sem-letra", "sem-tags", "sem-sincronia", "parcial", "erro", "desligada")
         ]
         provedores_usados: dict[str, int] = {}
-        for _c, estado, fonte in resultados_letra:
-            if estado == "gravada" and fonte:
-                provedores_usados[fonte] = provedores_usados.get(fonte, 0) + 1
+        for _c, estado, fonte_letra in resultados_letra:
+            if estado == "gravada" and fonte_letra:
+                provedores_usados[fonte_letra] = provedores_usados.get(fonte_letra, 0) + 1
         if not dry:
             progresso_letra.terminar()
         undo_letra = 0
-        if not dry and snapshot_letra:
-            from deezer_dl.biblioteca import desfazer as _desfazer_letra
-
+        if _fechar_undo_letra is not None and snapshot_letra:
             undo_letra = _fechar_undo_letra(
                 apenas={c for c, estado, _f in resultados_letra if estado in ("gravada", "parcial")}
             )

@@ -33,7 +33,10 @@ import threading
 import time
 import types
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from mutagen.id3 import ID3
 
 from ultra_core.demora import vigia_padrao, vigiar
 from ultra_core.letras.engine import LYRICS_NETWORK_BUDGET, LyricsCandidate, LyricsEngine
@@ -3373,10 +3376,12 @@ def _corrigir_lang_uslt(caminho: str, idioma: str, bilingue: bool) -> None:
     from mutagen.mp3 import MP3
 
     audio = MP3(caminho)
-    if audio.tags is None:
+    # O mutagen infere tags=None; em runtime é ID3 ou None.
+    tags_mp3: ID3 | None = audio.tags
+    if tags_mp3 is None:
         return
     mudou = False
-    for quadro in audio.tags.getall("USLT"):
+    for quadro in tags_mp3.getall("USLT"):
         # Só o USLT principal: USLT de tradução (desc LYRICS-<LANG>)
         # e o plano UNSYNCEDLYRICS ficam intactos.
         desc_quadro = str(getattr(quadro, "desc", "") or "").upper()
@@ -4024,7 +4029,7 @@ def gravar_letra_nativa(
     if not settings.lyrics_word_sync:
         # Neutron só linha por linha (ver _sem_sincronia_palavra).
         texto = _sem_sincronia_palavra(texto)
-    if sincronizada and not _letra_cabe_na_duracao(texto, _duracao_faixa(faixa, caminho)):
+    if not _letra_cabe_na_duracao(texto, _duracao_faixa(faixa, caminho)):
         return {
             "success": False,
             "source": "Deezer",

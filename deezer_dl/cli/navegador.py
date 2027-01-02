@@ -12,8 +12,12 @@ volta, r redesenha, Esc/Ctrl+C cancela.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+if TYPE_CHECKING:
+    from prompt_toolkit.key_binding import KeyPressEvent
 
 from deezer_dl.biblioteca.local import EXTENSOES
 from deezer_dl.nucleo.orquestracao import em_fio
@@ -191,8 +195,8 @@ def navegar(diretorio_inicial: str, *, accent: str = "") -> str | None:
     resultado: dict[str, str | None] = {"caminho": None}
     ligacoes = KeyBindings()
 
-    def _registrar(nome: str):
-        def manipulador(evento) -> None:
+    def _registrar(nome: str) -> Callable[[KeyPressEvent], None]:
+        def manipulador(evento: KeyPressEvent) -> None:
             acao = estado.tecla(nome)
             if acao == "cancelar":
                 evento.app.exit()
