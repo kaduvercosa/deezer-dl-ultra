@@ -103,10 +103,9 @@ def versao_do_titulo(titulo: object) -> str:
         # só padrão explícito de versão passa (``With Vocals
         # Karaoke Version`` -- Devin #108).
         if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.search(
-            r"(?i)\b(vocals|karaoke|version|versão|mix|remix|live|instrumental)\b", sufixo
+            r"(?i)\b(vocals|spoken|intro|outro|original|karaoke|version|versão|mix|remix|live|instrumental|acoustic|acústic[oa])\b",
+            sufixo,
         ):
-            return False
-        if re.match(r"(?i)[(\[]?\s*with\s+the\b", sufixo):
             return False
         return any(
             re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
@@ -146,14 +145,24 @@ def versao_do_titulo(titulo: object) -> str:
                 and all(palavra in qualificadores or palavra.isdecimal() for palavra in palavras)
                 and any(palavra in qualificadores for palavra in palavras)
             )
+            # Complemento explícito: ``Live at Wembley`` sim,
+            # ``Live and Let Die`` (nome de música) não.
             com_complemento = bool(
                 re.match(
-                    r"(?i)(live|ao vivo|acoustic|acústic[oa]|remix|remaster(?:ed)?|"
-                    r"instrumental|karaoke)\b",
+                    r"(?i)(live|ao vivo|acoustic|acústic[oa])\s+(at|in|from|no|na|em)\b",
                     anterior,
                 )
             )
-            if not (todo_qualificador or com_complemento):
+            # Ano entre dois qualificadores faz parte da versão
+            # (``Live - 1986 - 2011 Remaster``); sozinho antes do
+            # primeiro, não (``Medley - 1999 - Live``).
+            ano_entre = (
+                bool(palavras)
+                and all(palavra.isdecimal() for palavra in palavras)
+                and indice > 1
+                and _eh_versao(texto[separadores[indice - 2].end() : separadores[indice - 1].start()].strip())
+            )
+            if not (todo_qualificador or com_complemento or ano_entre):
                 break
             indice -= 1
             inicio = separadores[indice].start()

@@ -334,3 +334,13 @@ def test_devin108_with_credito_e_local_e_numero():
     assert versao_do_titulo("Tema - Live at Wembley - 2011 Remaster") == "- Live at Wembley - 2011 Remaster"
     assert versao_do_titulo("Medley - 1999 - Live") == "- Live"
     assert versao_do_titulo("Medley - Radio Ga Ga - Live") == "- Live"
+
+
+def test_devin108_live_and_let_die_spoken_intro_ano_entre():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Medley - Live and Let Die - Live") == "- Live"
+    assert versao_do_titulo("Tema (With Spoken Intro)") == "(With Spoken Intro)"
+    assert versao_do_titulo("Tema (with The Radio Dept.)") == ""
+    assert versao_do_titulo("Tema - Live - 1986 - 2011 Remaster") == "- Live - 1986 - 2011 Remaster"
+    assert versao_do_titulo("Medley - 1999 - Live") == "- Live"
