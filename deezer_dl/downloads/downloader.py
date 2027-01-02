@@ -4895,7 +4895,7 @@ def gravar_capa_e_sentinela(
         if completo and entregues_dentro and (not (settings.preview or plano.preview) or plano.preview):
             if _pasta_marcada(plano.pasta):
                 _renomear_sem_marcador(plano, resultados)
-        elif resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
+        elif not completo and resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
             _renomear_com_marcador(plano, resultados, settings)
 
 
