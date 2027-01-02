@@ -344,3 +344,15 @@ def test_devin108_live_and_let_die_spoken_intro_ano_entre():
     assert versao_do_titulo("Tema (with The Radio Dept.)") == ""
     assert versao_do_titulo("Tema - Live - 1986 - 2011 Remaster") == "- Live - 1986 - 2011 Remaster"
     assert versao_do_titulo("Medley - 1999 - Live") == "- Live"
+
+
+def test_devin108_remix_by_e_with_orquestra():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert (
+        versao_do_titulo("Tema - Remix by DJ Shadow - 2011 Remaster")
+        == "- Remix by DJ Shadow - 2011 Remaster"
+    )
+    assert versao_do_titulo("Tema (with the London Acoustic Orchestra)") == ""
+    assert versao_do_titulo("Tema (With Spoken Intro)") == "(With Spoken Intro)"
+    assert versao_do_titulo("Tema - Acústico - 2011 Remaster") == "- Acústico - 2011 Remaster"

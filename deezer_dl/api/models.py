@@ -102,8 +102,12 @@ def versao_do_titulo(titulo: object) -> str:
         # ``with`` é crédito por padrão (``(with The Radio Dept.)``);
         # só padrão explícito de versão passa (``With Vocals
         # Karaoke Version`` -- Devin #108).
-        if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.search(
-            r"(?i)\b(vocals|spoken|intro|outro|original|karaoke|version|versão|mix|remix|live|instrumental|acoustic|acústic[oa])\b",
+        # Construção explícita após ``with`` (``With Spoken Intro``,
+        # ``With the Original Instrumental``); palavra solta no nome
+        # do convidado não conta (``with the London Acoustic
+        # Orchestra`` é crédito -- Devin #108).
+        if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.match(
+            r"(?i)[(\[]?\s*with\s+(the\s+)?(spoken|vocals|original|karaoke|instrumental|intro|outro)\b",
             sufixo,
         ):
             return False
@@ -142,8 +146,15 @@ def versao_do_titulo(titulo: object) -> str:
             # nome de música (``Radio Ga Ga``).
             todo_qualificador = (
                 bool(palavras)
-                and all(palavra in qualificadores or palavra.isdecimal() for palavra in palavras)
-                and any(palavra in qualificadores for palavra in palavras)
+                and all(
+                    palavra.isdecimal()
+                    or any(palavra.startswith(qualificador) for qualificador in qualificadores)
+                    for palavra in palavras
+                )
+                and any(
+                    any(palavra.startswith(qualificador) for qualificador in qualificadores)
+                    for palavra in palavras
+                )
             )
             # Complemento explícito: ``Live at Wembley`` sim,
             # ``Live and Let Die`` (nome de música) não.
@@ -152,6 +163,7 @@ def versao_do_titulo(titulo: object) -> str:
                     r"(?i)(live|ao vivo|acoustic|acústic[oa])\s+(at|in|from|no|na|em)\b",
                     anterior,
                 )
+                or re.match(r"(?i)(remix|mix|edit|version|versão)\s+(by|de|por)\b", anterior)
             )
             # Ano entre dois qualificadores faz parte da versão
             # (``Live - 1986 - 2011 Remaster``); sozinho antes do
