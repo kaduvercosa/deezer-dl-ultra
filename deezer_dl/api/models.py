@@ -95,23 +95,37 @@ def versao_do_titulo(titulo: object) -> str:
     import re
 
     texto = " ".join(str(titulo or "").split()).strip()
-    candidatos = []
-    parenteses = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto)
-    if parenteses:
-        candidatos.append(parenteses.group(1).strip())
-    # Travessões da direita p/ a esquerda: ``Medley - Parte 2 -
-    # Live`` é ``- Live``, não ``- Parte 2 - Live`` (Devin #108).
-    for travessao in reversed(list(re.finditer(r"\s[-–—]\s", texto))):
-        candidatos.append(texto[travessao.start() :].strip())
-    for sufixo in candidatos:
-        # Parêntese que não é versão (ano) não esconde o sufixo
-        # completo: ``Um - Live (2024)`` -> ``- Live (2024)``.
+
+    def _eh_versao(sufixo: str) -> bool:
         if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring|with)\b", sufixo):
-            continue
-        if any(
+            return False
+        return any(
             re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
-        ):
-            return sufixo
+        )
+
+    parenteses = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto)
+    if parenteses and _eh_versao(parenteses.group(1).strip()):
+        return parenteses.group(1).strip()
+    # Travessões da direita p/ a esquerda: ``Medley - Parte 2 -
+    # Live`` é ``- Live``; versão composta estende p/ a esquerda
+    # só por segmentos que também são qualificadores (``Canção -
+    # Live - 2011 Remaster`` inteira -- Devin #108). Parêntese que
+    # não é versão (ano) não esconde: ``Um - Live (2024)``.
+    separadores = list(re.finditer(r"\s[-–—]\s", texto))
+    for indice in range(len(separadores) - 1, -1, -1):
+        inicio = separadores[indice].start()
+        proximo = separadores[indice + 1].start() if indice + 1 < len(separadores) else len(texto)
+        segmento = texto[separadores[indice].end() : proximo].strip()
+        if not _eh_versao(segmento):
+            continue
+        # Estende p/ a esquerda por segmentos qualificadores contíguos.
+        while indice > 0:
+            anterior = texto[separadores[indice - 1].end() : separadores[indice].start()].strip()
+            if not _eh_versao(anterior):
+                break
+            indice -= 1
+            inicio = separadores[indice].start()
+        return texto[inicio:].strip()
     return ""
 
 

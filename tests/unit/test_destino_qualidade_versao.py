@@ -309,3 +309,10 @@ def test_devin108_versao_ultimo_travessao():
 
     assert versao_do_titulo("Medley - Parte 2 - Live") == "- Live"
     assert versao_do_titulo("Um - Live (2024)") == "- Live (2024)"
+
+
+def test_devin108_versao_composta():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Canção - Live - 2011 Remaster") == "- Live - 2011 Remaster"
+    assert versao_do_titulo("Medley - Parte 2 - Live") == "- Live"
