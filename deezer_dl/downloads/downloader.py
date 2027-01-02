@@ -527,6 +527,13 @@ def _adotar_pasta_marcada(
                 os.path.dirname(legada), nome_sem_marcador_estado(os.path.basename(legada))
             )
             if _pasta_final_ocupada(final_legada):
+                # Final legada provada do álbum é o destino das
+                # faltantes (senão nasce uma terceira pasta sem
+                # ``()``); a marcada segue só como fonte de
+                # reaproveitamento por ID na reserva, sem mover
+                # nem duplicar (devin PR #102).
+                if _identidade_pasta_marcada(final_legada, faixas, exigir_prova=True):
+                    return final_legada
                 continue
             if _identidade_pasta_marcada(legada, faixas, exigir_prova=True):
                 return legada

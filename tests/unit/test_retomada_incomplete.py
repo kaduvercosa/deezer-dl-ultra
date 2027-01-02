@@ -373,11 +373,26 @@ def test_legada_final_ocupada_reserva_reaproveita(tmp_path):
     os.makedirs(legada_final)
     os.makedirs(marcada)
     caminho_final = _gravar_existente(settings, legada_final, faixas[0])
-    _gravar_existente(settings, marcada, faixas[1])
+    caminho_marcada = _gravar_existente(settings, marcada, faixas[1])
+    terceira = Faixa(
+        id="3",
+        titulo="Faixa 3",
+        artista="Art",
+        album="Disco",
+        album_id="a1",
+        numero=3,
+        total_faixas=3,
+        total_faixas_album=3,
+    )
+    faixas = [*faixas, terceira]
     plano = dl.planejar_album(settings, None, faixas)
-    assert plano.pasta != marcada
+    # Final legada provada é o destino; marcada só reaproveita.
+    assert plano.pasta == legada_final
     destinos = dl.reservar_destinos(settings, plano)
     assert destinos[0] == caminho_final
+    assert destinos[1] == caminho_marcada
+    assert destinos[2].startswith(legada_final + os.sep)
+    assert not os.path.exists(final)
 
 
 def test_hires_entregue_na_final_ocupada_nao_move(tmp_path):
