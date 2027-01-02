@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 from deezer_dl import cli
 from deezer_dl.api.cliente import faixa_de, resultado_de, resultado_de_gw
@@ -237,7 +238,8 @@ def test_devin108_template_com_version_nao_duplica(tmp_path):
     assert nome_arquivo(settings, _faixa(versao="(Remix)", explicita=True)) == "01. Um (Remix) 🅴"
     # Grafia equivalente no título do catálogo não duplica.
     faixa = _faixa(titulo="Um - Remix", versao="(Remix)", explicita=True)
-    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Um - Remix 🅴"
+    # Padrão com {version}: versão do catálogo depois do título, sem duplicar.
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Um (Remix) 🅴"
     assert titulo_com_versao("Um - Remix", "(Remix)") == "Um - Remix"
 
 
@@ -422,3 +424,25 @@ def test_devin108_organize_title_version_travessao_e_barra(tmp_path):
         )
         assert not erros
         assert pares and pares[0][1].endswith(esperado), (titulo, pares)
+
+
+def test_config_padrao_com_version_e_custom_preservado(tmp_path):
+    from deezer_dl.configuracao import settings as cfg
+
+    # Padrão/example com {version} explícito depois do título.
+    assert "{track_title_base} {version}" in cfg.Settings().track_format
+    assert "{track_title_base} {version}" in cfg.Settings().multiple_disc_track_format
+    exemplo = (Path(__file__).parents[2] / "docs" / "config.example.ini").read_text()
+    assert "track_format = {track_number}. {track_title_base} {version} {explicit}" in exemplo
+    faixa = _faixa(versao="(Remix)", explicita=True)
+    assert nome_arquivo(Settings(directory=str(tmp_path)), faixa) == "01. Um (Remix) 🅴"
+
+    # Custom existente: carregar e salvar não sobrescreve.
+    pasta = tmp_path / "cfg"
+    pasta.mkdir()
+    caminho = pasta / cfg.NOME_CONFIG
+    caminho.write_text("[deezer-dl-ultra]\ntrack_format = {track_number}. {artist}\n", encoding="utf-8")
+    carregado = cfg.carregar(str(pasta))
+    assert carregado.track_format == "{track_number}. {artist}"
+    cfg.salvar(carregado, str(pasta))
+    assert "track_format = {track_number}. {artist}" in caminho.read_text(encoding="utf-8")

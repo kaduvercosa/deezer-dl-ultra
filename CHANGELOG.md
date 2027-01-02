@@ -12,7 +12,9 @@
   se perdia) vai sempre depois do título no filename
   (`01. Um (Remix) 🅴`), diferenciando versões em álbum,
   multi-disco, playlist, organize e template customizado, com o
-  🅴 como último token; `{version}`/`{versao}` novos no template.
+  🅴 como último token; `{version}`/`{versao}` novos e no
+  `track_format`/`multiple_disc_track_format` padrão e no
+  example/docs, sem sobrescrever customizado existente.
   Resumo do álbum/faixa e do Atalho com o artista principal (sem
   feat.), igual à pasta. Painel com exatamente um branco
   antes/depois e linha viva única na mesma linha conferidos em

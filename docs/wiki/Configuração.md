@@ -129,7 +129,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `multi_value_tags` — uma tag por valor (artista/gênero) em vez de valores juntos por vírgula
 - `multiple_disc_one_dir` — vários discos numa pasta só (sem subpasta por disco)
 - `multiple_disc_prefix` — prefixo da subpasta de disco (ex.: CD {disc_number:02d})
-- `multiple_disc_track_format` — formato da faixa em vários discos
+- `multiple_disc_track_format` — formato da faixa em vários discos (padrão com {version} depois do título, sem duplicar; customizado existente preservado)
 - `musicbrainz` — gravar IDs do MusicBrainz quando título/versão/álbum/artista conferem
 - `no_album_artist_tag` — não gravar a tag (no_album_artist_tag)
 - `no_album_title_tag` — não gravar a tag (no_album_title_tag)
@@ -187,7 +187,7 @@ comentário no config gerado e em `docs/config.example.ini`):
 - `subsonic_url` — URL do servidor Navidrome/Subsonic
 - `subsonic_user` — usuário do Navidrome/Subsonic
 - `synced_lyrics` — letra sincronizada, sem exceção (false legado sem efeito)
-- `track_format` — template do nome da faixa ({track_number}, {track_title_base} com a versão depois do título, {version}...; 🅴 sempre último token, {explicit} não posiciona)
+- `track_format` — template do nome da faixa ({track_number}, {track_title_base}, {version} depois do título no padrão, sem duplicar; 🅴 depois da versão, último token, {explicit} não posiciona; customizado existente preservado)
 - `trash_auto_clean` — limpar a lixeira do a-Shell/iOS automaticamente (só no iOS)
 - `trash_max_size_mb` — teto da lixeira do iOS em MB (0 = sem teto; graça de 1 hora)
 - `trash_retention_days` — dias na lixeira do iOS antes de apagar (0 = sem espera)

@@ -33,7 +33,12 @@ except Exception:  # núcleo antigo sem os templates: literais iguais
     _PLAYLIST_NUCLEO = "Playlist"
 
 DEFAULT_FOLDER_FORMAT = _PASTA_NUCLEO
-DEFAULT_TRACK_FORMAT = _FAIXA_NUCLEO
+# Padrão do deezer inclui {version} explícito depois do título
+# (sem duplicar: título entra sem a versão quando {version} está
+# no template; 🅴 depois da versão, último token). Quem já tem
+# track_format gravado no config.ini mantém o seu.
+DEFAULT_TRACK_FORMAT = "{track_number}. {track_title_base} {version} {explicit}"
+DEFAULT_MULTIPLE_DISC_TRACK_FORMAT = "{disc_number}.{track_number} - {track_title_base} {version} {explicit}"
 DEFAULT_PLAYLIST_FOLDER_FORMAT = _PLAYLIST_NUCLEO + "/{playlist_name}"
 # Layout anterior (pré-paridade), só p/ localizar existente.
 LEGACY_FOLDER_FORMAT = "{album_artist} - {album} ({year}) [{quality_tag}]"
