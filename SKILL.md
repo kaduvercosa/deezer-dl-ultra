@@ -693,8 +693,10 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   Versão (`VERSION`/`title_version`) guardada em `Faixa.versao`/
   `ResultadoBusca.versao`, título sempre com ela depois do título
   (`titulo_com_versao` sobre `titulo_sem_versao` do núcleo) e
-  filename idem em todo template (`{version}`/`{versao}` novos;
-  template customizado preservado como o usuário escreveu, 🅴 depois da versão como último token).
+  filename idem; padrão `track_format`/`multiple_disc_track_format`
+  e example/docs incluem `{version}` depois do título, sem duplicar;
+  template customizado existente preservado, sem sobrescrever no
+  config, 🅴 depois da versão como último token.
   Resumo álbum/faixa e Atalho: artista principal sem feat.
   Painel 1 branco antes/depois e viva única mesma linha em teste
   (`test_destino_qualidade_versao.py`). Aparelho pendente: Pull.
