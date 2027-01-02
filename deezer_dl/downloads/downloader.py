@@ -4369,13 +4369,7 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
     }
     if not os.path.isfile(caminho):
         return dados
-    try:
-        fh = open(caminho, encoding="utf-8", errors="replace")
-    except OSError:
-        # Sentinela ilegível não pode abortar quem já moveu áudio
-        # (renomeio restrito): sem prova, ela simplesmente não anda.
-        return dados
-    with fh:
+    with open(caminho, encoding="utf-8", errors="replace") as fh:
         for linha in fh:
             linha = linha.strip()
             if linha.startswith("#contexto:"):
@@ -5308,7 +5302,14 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                     # Sentinela de playlist/outro álbum na pasta
                     # compartilhada não acompanha: só a deste álbum,
                     # provada por contexto ou IDs do plano.
-                    dados_sentinela = _ler_sentinela(estado)
+                    try:
+                        dados_sentinela = _ler_sentinela(estado)
+                    except OSError:
+                        # Ilegível aqui só não anda (áudio já moveu e
+                        # precisa remapear); fora daqui a leitura segue
+                        # levantando p/ a sincronização não apagar
+                        # pendências que não conseguiu ler.
+                        continue
                     ids_plano = {faixa.id for faixa in plano.faixas if faixa.id}
                     if not (
                         (plano.contexto and dados_sentinela["contexto"] == plano.contexto)
