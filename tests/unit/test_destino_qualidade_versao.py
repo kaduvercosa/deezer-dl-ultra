@@ -372,3 +372,9 @@ def test_devin108_versao_remasterizada_composta():
 
     assert versao_do_titulo("Tema - Versão Remasterizada - Ao Vivo") == "- Versão Remasterizada - Ao Vivo"
     assert versao_do_titulo("Medley - Radioactive - Live") == "- Live"
+
+
+def test_devin108_title_version_mantem_composta(tmp_path):
+    settings = Settings(directory=str(tmp_path), track_format="{title} {version}")
+    faixa = _faixa(titulo="Tema - Versão Remasterizada - Ao Vivo", versao="(Ao Vivo)", explicita=False)
+    assert nome_arquivo(settings, faixa) == "Tema - Versão Remasterizada (Ao Vivo)"

@@ -1058,15 +1058,9 @@ def organizar(
             valores_faixa = {**valores, "explicit": ""}
             if versao_org and track_format and ("{version}" in track_format or "{versao}" in track_format):
                 # Template posiciona a versão: título sem ela, sem duplicar.
-                try:
-                    from ultra_core.biblioteca.nomes import titulo_sem_versao
+                from deezer_dl.api.models import titulo_sem_versao_explicita
 
-                    base_org = titulo_sem_versao(titulo, versao_org)
-                except Exception:
-                    base_org = titulo
-                if base_org.casefold() == titulo.casefold() and versao_do_titulo(titulo):
-                    sufixo_org = versao_do_titulo(titulo)
-                    base_org = titulo[: -len(sufixo_org)].rstrip(" -–—")
+                base_org = titulo_sem_versao_explicita(titulo, versao_org)
                 for chave_org in ("title", "track_title", "track_title_base"):
                     valores_faixa[chave_org] = base_org
             nome = (

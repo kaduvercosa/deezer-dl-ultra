@@ -309,20 +309,9 @@ def nome_arquivo(settings: Settings, faixa: Faixa) -> str:
     if faixa.versao and ("{version}" in formato or "{versao}" in formato):
         # Template posiciona a versão: título entra sem ela, senão
         # ``{track_title_base} {version}`` duplicava (Devin #108).
-        try:
-            from ultra_core.biblioteca.nomes import titulo_sem_versao
+        from deezer_dl.api.models import titulo_sem_versao_explicita
 
-            base = titulo_sem_versao(titulo_versao, faixa.versao)
-        except Exception:
-            base = titulo_versao
-        if base.casefold() == titulo_versao.casefold():
-            # Grafia equivalente (``Um - Remix`` + ``(Remix)``): corta
-            # o sufixo reconhecível p/ a versão entrar uma vez só.
-            from deezer_dl.api.models import versao_do_titulo
-
-            sufixo = versao_do_titulo(titulo_versao)
-            if sufixo:
-                base = titulo_versao[: -len(sufixo)].rstrip(" -–—")
+        base = titulo_sem_versao_explicita(titulo_versao, faixa.versao)
         for chave in ("title", "track_title", "track_title_base"):
             valores[chave] = base
     try:

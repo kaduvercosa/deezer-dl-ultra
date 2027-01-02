@@ -386,3 +386,36 @@ class ResultadoBusca:
             "tracks_count": self.total_faixas or "",
             "quality": "",
         }
+
+
+def titulo_sem_versao_explicita(titulo: object, versao: object = "") -> str:
+    """Base p/ template com ``{title} {version}``: corta só o fim.
+
+    Remove apenas o trecho final equivalente à versão explícita
+    (``Tema - Versão Remasterizada - Ao Vivo`` + ``(Ao Vivo)`` ->
+    ``Tema - Versão Remasterizada``), nunca a versão composta
+    inteira que o catálogo não informou (Devin #108).
+    """
+    import re
+
+    texto = " ".join(str(titulo or "").split()).strip()
+    ver = " ".join(str(versao or "").split()).strip()
+    if not texto or not ver:
+        return texto
+    try:
+        from ultra_core.biblioteca.nomes import titulo_sem_versao
+
+        base = titulo_sem_versao(texto, ver)
+        if base.casefold() != texto.casefold():
+            return base
+    except Exception:
+        pass
+    nucleo = ver.strip("()[]").strip()
+    casamento = re.search(
+        rf"(?:\s[-–—]\s|\s*[(\[]){re.escape(nucleo)}[)\]]?$",
+        texto,
+        re.IGNORECASE,
+    )
+    if casamento:
+        return texto[: casamento.start()].rstrip(" -–—")
+    return texto
