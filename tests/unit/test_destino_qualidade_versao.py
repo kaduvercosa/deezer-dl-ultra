@@ -302,3 +302,10 @@ def test_devin108_versao_com_ano_entre_parenteses():
     assert versao_do_titulo("Um - Live (2024)") == "- Live (2024)"
     assert versao_do_titulo("Re-Entry (Live)") == "(Live)"
     assert versao_do_titulo("Um (2024)") == ""
+
+
+def test_devin108_versao_ultimo_travessao():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Medley - Parte 2 - Live") == "- Live"
+    assert versao_do_titulo("Um - Live (2024)") == "- Live (2024)"

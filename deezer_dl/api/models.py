@@ -99,9 +99,10 @@ def versao_do_titulo(titulo: object) -> str:
     parenteses = re.search(r"(\([^()]*\)|\[[^\[\]]*\])$", texto)
     if parenteses:
         candidatos.append(parenteses.group(1).strip())
-    travessao = re.search(r"(\s[-–—]\s.+)$", texto)
-    if travessao:
-        candidatos.append(travessao.group(1).strip())
+    # Travessões da direita p/ a esquerda: ``Medley - Parte 2 -
+    # Live`` é ``- Live``, não ``- Parte 2 - Live`` (Devin #108).
+    for travessao in reversed(list(re.finditer(r"\s[-–—]\s", texto))):
+        candidatos.append(texto[travessao.start() :].strip())
     for sufixo in candidatos:
         # Parêntese que não é versão (ano) não esconde o sufixo
         # completo: ``Um - Live (2024)`` -> ``- Live (2024)``.
