@@ -395,6 +395,31 @@ def test_legada_final_ocupada_reserva_reaproveita(tmp_path):
     assert not os.path.exists(final)
 
 
+def test_legada_etiquetada_dividida_e_prioridade_da_final(tmp_path):
+    settings = _settings(tmp_path)
+    faixas = _faixas()
+    for faixa in faixas:
+        faixa.ano = 0
+        faixa.data = ""
+    final = dl.pasta_album(settings, faixas[0])
+    legada_final = os.path.join(os.path.dirname(final), os.path.basename(final) + " () [FLAC 16／44.1]")
+    marcada = os.path.join(
+        os.path.dirname(final),
+        "[INCOMPLETE] " + os.path.basename(final) + " () [FLAC 16／44.1]",
+    )
+    os.makedirs(legada_final)
+    os.makedirs(marcada)
+    caminho_final = _gravar_existente(settings, legada_final, faixas[0])
+    caminho_marcada = _gravar_existente(settings, marcada, faixas[1])
+    # Mesma faixa nas duas: a cópia da final vence a marcada.
+    _gravar_existente(settings, marcada, faixas[0])
+    plano = dl.planejar_album(settings, None, faixas)
+    assert plano.pasta == legada_final
+    destinos = dl.reservar_destinos(settings, plano)
+    assert destinos[0] == caminho_final
+    assert destinos[1] == caminho_marcada
+
+
 def test_hires_entregue_na_final_ocupada_nao_move(tmp_path):
     from tests.unit.test_preparo_antes_do_audio import _flac_minimo
 

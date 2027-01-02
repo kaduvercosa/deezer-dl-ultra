@@ -1434,11 +1434,16 @@ def _pastas_legadas_ano_vazio(
     raiz_legada = os.path.dirname(pai)
     if raiz_legada and raiz_legada != pai:
         pais.append(raiz_legada)  # layout antigo: álbum direto na raiz
-    candidatas: list[str] = []
+    # Pasta do plano primeiro: cópia provada nela (final legada
+    # etiquetada adotada) vence a irmã marcada na reserva.
+    candidatas: list[str] = [pasta_base]
     exata = legado("")
     if exata:
-        if exata != base:
-            candidatas += [os.path.join(p, exata) for p in pais]
+        # Final legada primeiro (mesmo sendo a pasta do plano):
+        # cópia reutilizável nela vence a irmã marcada; marcada
+        # só entra quando a final não tem arquivo adequado
+        # (devin PR #102).
+        candidatas += [os.path.join(p, exata) for p in pais]
         # Legada ``()`` marcada [INCOMPLETE] também é a entrega,
         # inclusive quando o plano já mora na legada final
         # (álbum dividido final/marcada: reaproveitar por ID).
@@ -1455,7 +1460,10 @@ def _pastas_legadas_ano_vazio(
                 entradas = []
             for entrada in entradas:
                 limpa = nome_sem_marcador_estado(entrada)
-                if limpa in (base, exata) or not limpa.startswith(prefixo):
+                # Exclui pelo nome real, não pelo sem marcador:
+                # irmã marcada etiquetada tem o mesmo nome limpo
+                # da final e continua candidata (devin PR #102).
+                if entrada in (base, exata) or not limpa.startswith(prefixo):
                     continue
                 if sufixo and not limpa.endswith(sufixo):
                     continue
