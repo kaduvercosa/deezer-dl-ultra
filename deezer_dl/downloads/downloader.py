@@ -1436,9 +1436,12 @@ def _pastas_legadas_ano_vazio(
         pais.append(raiz_legada)  # layout antigo: álbum direto na raiz
     candidatas: list[str] = []
     exata = legado("")
-    if exata and exata != base:
-        candidatas += [os.path.join(p, exata) for p in pais]
-        # Legada ``()`` marcada [INCOMPLETE] também é a entrega.
+    if exata:
+        if exata != base:
+            candidatas += [os.path.join(p, exata) for p in pais]
+        # Legada ``()`` marcada [INCOMPLETE] também é a entrega,
+        # inclusive quando o plano já mora na legada final
+        # (álbum dividido final/marcada: reaproveitar por ID).
         for p in pais:
             candidatas += _variantes_marcadas_exatas(os.path.join(p, exata))
     marcador = "ZZETIQUETAZZ"
