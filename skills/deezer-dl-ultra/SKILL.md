@@ -189,6 +189,18 @@ conhece.
   offline/organize reconciliam. Helper
   `deezer_dl/nucleo/explicito.py`; testes
   `test_explicit_marcador_unico.py`.
+- **Retomada `[INCOMPLETE]`** (2027-01-01, sem publicar): baixar de
+  novo o mesmo álbum adota a pasta `[INCOMPLETE]`/`[IN PROGRESS]`
+  (nome exato; variante etiquetada/legada `()` e playlist só com
+  identidade por DEEZER_ID/sentinela/associação), completa
+  letras/tags/capa sem rebaixar áudio nem duplicar, marcador sai
+  uma vez só ao fechar (falha/parcial/avulsa mantêm, destino final
+  com conteúdo nunca mescla); retry fecha pela sentinela, force
+  sobrescreve no mesmo lugar, retag enxerga a marcada. Helpers em
+  `downloads/downloader.py` espelham o contrato do núcleo (o
+  publicado 0.10.8 ainda não os tem; núcleo novo é usado quando
+  presente). Capa após painel: um branco exato. Hooks de letra sem
+  override legado. Testes `test_retomada_incomplete.py`.
 - **Force sem rebaixar** (PR #91, 2026-12-31): `tags --force` refaz
   tags/COMMENT e completa capa ausente/Deezer, mas não implica
   `--force-covers` -- troca de capa sem melhoria só explícita, com

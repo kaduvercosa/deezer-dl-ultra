@@ -2,6 +2,23 @@
 
 ## Em desenvolvimento
 
+- Retomada `[INCOMPLETE]` do mesmo álbum (sem publicar): baixar
+  de novo reconhece a pasta `[INCOMPLETE]`/`[IN PROGRESS]` (nome
+  exato, variante etiquetada `[FLAC ...]` ou legada `()` com
+  identidade por DEEZER_ID/sentinela; playlist marcada só com
+  prova) como o mesmo álbum incompleto -- completa
+  letras/tags/capa sem rebaixar o áudio já entregue nem duplicar
+  pasta/faixa, e o marcador sai uma vez só quando o álbum fecha
+  (falha/parcial e faixa avulsa mantêm; destino final com
+  conteúdo nunca é mesclado nem sobrescrito). `retry` só refaz
+  falha/parcial e fecha pela sentinela; `--force` sobrescreve o
+  existente no mesmo lugar. Retag (`localizar_arquivos_existentes`)
+  enxerga a pasta marcada. Capa após o painel com exatamente um
+  branco (núcleo novo e publicado) e hooks de letra conferidos
+  na assinatura atual do núcleo, sem override legado. Testes em
+  `tests/unit/test_retomada_incomplete.py`; validação no
+  aparelho pendente.
+
 - Layout da tradução nas tags (sem publicar):
   `lyrics_translation_layout = juntas` é o padrão de fato dos
   players (original e tradução intercalados no `LYRICS`, mesmo

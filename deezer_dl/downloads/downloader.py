@@ -363,6 +363,250 @@ def pasta_playlist(settings: Settings, nome: str, *, formato: str = "") -> str:
     return os.path.join(settings.directory, _segmentos_pasta(pasta) or "Playlist")
 
 
+# Marcador de estado no nome da pasta (contrato do ultra-core,
+# ``biblioteca/nomes.py``): baixar de novo o mesmo álbum reconhece
+# ``[INCOMPLETE] X``/``[IN PROGRESS] X`` como o MESMO álbum
+# incompleto -- completa letra/tags/capa sem rebaixar o áudio já
+# entregue nem duplicar pasta/faixa, e o marcador sai uma vez só
+# quando o álbum fecha. O núcleo publicado (0.10.8) ainda não tem
+# os helpers, então a regra mora aqui também, idêntica.
+_MARCADOR_ESTADO_RE = re.compile(r"^\s*\[(IN PROGRESS|INCOMPLETE)\]\s*", re.IGNORECASE)
+
+
+def estado_marcador_pasta(nome: str) -> str:
+    """``"in_progress"`` | ``"incomplete"`` | ``"ok"`` pelo nome."""
+    achado = _MARCADOR_ESTADO_RE.match(str(nome or ""))
+    if not achado:
+        return "ok"
+    return "in_progress" if achado.group(1).upper() == "IN PROGRESS" else "incomplete"
+
+
+def nome_sem_marcador_estado(nome: str) -> str:
+    """Nome final da pasta, sem ``[INCOMPLETE]``/``[IN PROGRESS]``."""
+    return _MARCADOR_ESTADO_RE.sub("", str(nome or ""), count=1)
+
+
+def _pasta_marcada(pasta: str) -> bool:
+    return bool(pasta) and estado_marcador_pasta(os.path.basename(pasta)) != "ok"
+
+
+def _ids_na_pasta(pasta: str) -> set[str]:
+    """DEEZER_IDs dos áudios da pasta (e um nível de disco)."""
+    ids: set[str] = set()
+    if not os.path.isdir(pasta):
+        return ids
+    for raiz, subpastas, arquivos in os.walk(pasta):
+        if os.path.abspath(raiz) != os.path.abspath(pasta):
+            subpastas[:] = []
+        for nome in arquivos:
+            if nome.lower().endswith(_EXTENSOES_CONHECIDAS):
+                faixa_id = id_da_tag(os.path.join(raiz, nome))
+                if faixa_id:
+                    ids.add(faixa_id)
+    return ids
+
+
+def _identidade_pasta_marcada(pasta: str, faixas: list[Faixa], *, exigir_prova: bool) -> bool:
+    """A pasta marcada é mesmo deste álbum/coleção?
+
+    DEEZER_ID de alguma faixa prova; IDs presentes sem nenhum da
+    coleção recusam (homônimo de outro álbum). Sentinela com IDs
+    idem. Sem prova nenhuma, nome exato da pasta planejada vale
+    (``exigir_prova=False``: arquivo sem tag com o nome esperado é
+    a entrega anterior, como na pasta do plano); variante com
+    etiqueta/playlist exige prova.
+    """
+    ids_pedido = {f.id for f in faixas if f.id}
+    ids_pasta = _ids_na_pasta(pasta)
+    if ids_pasta & ids_pedido:
+        return True
+    if ids_pasta:
+        return False
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            ids_sentinela = {linha.strip() for linha in fh if linha.strip().isdecimal()}
+    except OSError:
+        ids_sentinela = set()
+    if ids_sentinela & ids_pedido:
+        return True
+    if ids_sentinela:
+        return False
+    return not exigir_prova
+
+
+def _variantes_marcadas_exatas(pasta: str) -> list[str]:
+    """Irmãs ``[INCOMPLETE] X``/``[IN PROGRESS] X`` da pasta ``X``.
+
+    Qualquer caixa e com/sem espaço após o marcador (contrato do
+    núcleo); incompleta antes de em-curso, como no núcleo.
+    """
+    pai, nome = os.path.dirname(pasta), os.path.basename(pasta)
+    if not pai or not nome or _pasta_marcada(pasta):
+        return []
+    try:
+        entradas = sorted(os.listdir(pai))
+    except OSError:
+        return []
+    achadas: list[tuple[int, str]] = []
+    for entrada in entradas:
+        estado = estado_marcador_pasta(entrada)
+        if estado == "ok":
+            continue
+        if nome_sem_marcador_estado(entrada).casefold() != nome.casefold():
+            continue
+        caminho = os.path.join(pai, entrada)
+        if os.path.isdir(caminho):
+            achadas.append((0 if estado == "incomplete" else 1, caminho))
+    return [caminho for _ordem, caminho in sorted(achadas)]
+
+
+def _pasta_final_ocupada(pasta: str) -> bool:
+    """Pasta final já existe com conteúdo (não mesclar com a marcada)."""
+    try:
+        return os.path.isdir(pasta) and bool(os.listdir(pasta))
+    except OSError:
+        return False
+
+
+def _adotar_pasta_marcada(
+    settings: Settings,
+    bases: list[str],
+    faixas: list[Faixa],
+    *,
+    exigir_prova: bool = False,
+    etiquetada: bool = False,
+) -> str:
+    """Pasta marcada do mesmo álbum/coleção, ou ``""``.
+
+    Pasta final com conteúdo vence e nada é mesclado: a marcada
+    ao lado fica intocada (duplicidade já existente não se resolve
+    apagando/misturando). Final vazia/inexistente: a marcada é o
+    destino do plano, p/ completar no lugar e perder o marcador
+    no fecho. Variante etiquetada marcada (``[INCOMPLETE] X
+    [FLAC 24／96]``) só com identidade provada e nunca p/ prévia
+    (prévia não mora na pasta da faixa completa).
+    """
+    if not faixas or any(_pasta_marcada(base) for base in bases):
+        return bases[0] if bases and _pasta_marcada(bases[0]) else ""
+    if any(_pasta_final_ocupada(base) for base in bases):
+        return ""
+    for base in bases:
+        for candidata in _variantes_marcadas_exatas(base):
+            if _identidade_pasta_marcada(candidata, faixas, exigir_prova=exigir_prova):
+                return candidata
+    if etiquetada and not settings.preview and bases:
+        variantes = [
+            variante
+            for variante in _pastas_variantes_etiqueta(settings, bases[0], faixas[0], excluir_preview=True)
+            if _pasta_marcada(variante) and _identidade_pasta_marcada(variante, faixas, exigir_prova=True)
+        ]
+        if variantes:
+            return min(
+                variantes,
+                key=lambda variante: (
+                    -sum(
+                        1
+                        for _raiz, _pastas, arquivos in os.walk(variante)
+                        for nome in arquivos
+                        if nome.lower().endswith(_EXTENSOES_CONHECIDAS)
+                    ),
+                    os.path.basename(variante),
+                    variante,
+                ),
+            )
+        # Legada ``()`` marcada também é o destino do plano:
+        # só descobrir na busca de existentes dividia o álbum
+        # (faltantes na pasta nova, review devin PR #102).
+        for legada in _pastas_legadas_ano_vazio(settings, bases[0], faixas[0], excluir_preview=True):
+            if not _pasta_marcada(legada):
+                continue
+            # Versão final da legada ocupada vence: adotar a
+            # marcada ignoraria faixas já entregues nela e
+            # rebaixaria (review devin PR #102).
+            final_legada = os.path.join(
+                os.path.dirname(legada), nome_sem_marcador_estado(os.path.basename(legada))
+            )
+            if _pasta_final_ocupada(final_legada):
+                # Final legada provada do álbum é o destino das
+                # faltantes (senão nasce uma terceira pasta sem
+                # ``()``); a marcada segue só como fonte de
+                # reaproveitamento por ID na reserva, sem mover
+                # nem duplicar (devin PR #102).
+                if _identidade_pasta_marcada(final_legada, faixas, exigir_prova=True):
+                    return final_legada
+                continue
+            if _identidade_pasta_marcada(legada, faixas, exigir_prova=True):
+                return legada
+    return ""
+
+
+def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) -> bool:
+    """Remove o marcador renomeando a pasta, uma vez só, sem duplicar.
+
+    Destino final vazio sai; destino com conteúdo NÃO é mesclado
+    nem sobrescrito -- a marcada fica e o retorno é ``False``
+    (retry/force nunca geram cópia nem apagam a pasta que já
+    estava lá). Caminhos do plano/resultados acompanham.
+    """
+    origem = plano.pasta
+    if not _pasta_marcada(origem) or not os.path.isdir(origem):
+        return False
+    destino = os.path.join(os.path.dirname(origem), nome_sem_marcador_estado(os.path.basename(origem)))
+    if os.path.abspath(destino) == os.path.abspath(origem):
+        return False
+    # Núcleo novo tem o mesmo contrato pronto; o publicado/fixado
+    # no CI, não -- getattr p/ o mypy do CI não reprovar o import
+    # de atributo que só existe no núcleo novo.
+    final = ""
+    try:
+        from ultra_core.biblioteca import nomes as _nomes_nucleo
+
+        _renomear_nucleo = getattr(_nomes_nucleo, "renomear_pasta_sem_marcador", None)
+        if callable(_renomear_nucleo):
+            final = str(_renomear_nucleo(origem) or "")
+    except Exception:
+        final = ""
+    if not final:
+        if os.path.exists(destino):
+            try:
+                if os.path.isdir(destino) and not os.listdir(destino):
+                    os.rmdir(destino)
+                else:
+                    return False
+            except OSError:
+                return False
+        try:
+            os.rename(origem, destino)
+            final = destino
+        except OSError:
+            return False
+    if not final or os.path.abspath(final) == os.path.abspath(origem):
+        return False
+
+    def _novo(caminho: str) -> str:
+        if not caminho:
+            return caminho
+        relativo = os.path.relpath(caminho, origem)
+        if relativo == ".." or relativo.startswith(".." + os.sep):
+            return caminho
+        return os.path.join(final, relativo)
+
+    plano.pasta = final
+    plano.booklet = _novo(plano.booklet)
+    plano.destinos = {indice: _novo(caminho) for indice, caminho in plano.destinos.items()}
+    for resultado in resultados:
+        resultado.caminho = _novo(resultado.caminho)
+    return True
+
+
+def _resultados_completos(resultados: list[ResultadoItem]) -> bool:
+    """Nenhuma falha nem existente incompleto/corrompido no lote."""
+    return bool(resultados) and all(
+        not r.erro and getattr(r, "estado", "") not in ("existente incompleto", "existente corrompido")
+        for r in resultados
+    )
+
+
 def _pasta_legada_existente(
     nova: str, legada: str, *, audio_direto_evidencia: bool = True, evidencia_colecao: bool = False
 ) -> str:
@@ -654,6 +898,7 @@ def planejar_album(
     *,
     completo: bool = True,
     faixas_catalogo: list[Faixa] | None = None,
+    _adotar_marcada: bool = True,
 ) -> PlanoLote:
     """Plano na pasta do álbum; ``completo=False`` é faixa avulsa.
 
@@ -672,6 +917,7 @@ def planejar_album(
             LEGACY_FOLDER_FORMAT,
         )
 
+        pasta_padrao = pasta
         # Legado só na transição do padrão: formato personalizado
         # do usuário nunca é anulado pela pasta antiga.
         if settings.folder_format == DEFAULT_FOLDER_FORMAT:
@@ -679,6 +925,15 @@ def planejar_album(
                 pasta,
                 pasta_album(settings, faixas[0], quality_tag=etiqueta, formato=LEGACY_FOLDER_FORMAT),
             )
+        if _adotar_marcada:
+            # Retomada: ``[INCOMPLETE]`` do mesmo álbum (nome exato
+            # ou variante etiquetada provada) é o destino -- sem
+            # isto, baixar de novo criava a pasta final ao lado e
+            # rebaixava/duplicava o áudio já entregue.
+            bases = list(dict.fromkeys([pasta, pasta_padrao]))
+            marcada = _adotar_pasta_marcada(settings, bases, faixas, etiquetada=True)
+            if marcada:
+                pasta = marcada
     return PlanoLote(
         faixas=faixas,
         pasta=pasta,
@@ -705,6 +960,26 @@ def _playlist_associada(pasta: str, playlist_id: str) -> bool:
         return False
 
 
+def _dono_playlist_pasta(pasta: str) -> str:
+    """ID de playlist registrado na pasta, ou ``""`` sem dono."""
+    try:
+        with open(os.path.join(pasta, ".deezer-playlist-id"), encoding="utf-8") as fh:
+            dono = fh.read().strip()
+            if dono:
+                return dono
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(pasta, ".missing.txt"), encoding="utf-8", errors="replace") as fh:
+            for linha in fh:
+                texto = linha.strip()
+                if texto.startswith("#contexto:playlist-id:"):
+                    return texto.removeprefix("#contexto:playlist-id:").split(":", 1)[0]
+    except OSError:
+        pass
+    return ""
+
+
 def planejar_playlist(
     settings: Settings,
     cliente: Any,
@@ -720,13 +995,14 @@ def planejar_playlist(
     lote é só o novo/faltante e a coleção completa (ordem da conta)
     é quem reconcilia M3U/sentinela.
     """
-    plano = planejar_album(settings, cliente, faixas)
+    plano = planejar_album(settings, cliente, faixas, _adotar_marcada=False)
     from deezer_dl.configuracao.constants import (
         DEFAULT_PLAYLIST_FOLDER_FORMAT,
         LEGACY_PLAYLIST_FOLDER_FORMAT,
     )
 
     plano.pasta = pasta_playlist(settings, nome)
+    pasta_padrao = plano.pasta
     if settings.playlist_folder_format == DEFAULT_PLAYLIST_FOLDER_FORMAT:
         # folder_format={release_type} grava álbuns direto em EP/:
         # áudio direto lá não prova playlist legada homônima.
@@ -738,6 +1014,45 @@ def planejar_playlist(
             audio_direto_evidencia=not agrupador_album,
             evidencia_colecao=_playlist_associada(legada, playlist_id),
         )
+    # Retomada da playlist marcada: só com prova (associação
+    # gravada, sentinela ou DEEZER_ID da coleção) -- nome igual
+    # sozinho pode ser playlist homônima de outra conta.
+    colecao = list(colecao_completa) if colecao_completa is not None else list(faixas)
+    bases = list(dict.fromkeys([plano.pasta, pasta_padrao]))
+    marcada = ""
+    if colecao:
+        for base in bases:
+            for candidata in _variantes_marcadas_exatas(base):
+                # Dono registrado divergente recusa mesmo com faixa
+                # em comum: homônima de outra playlist não adota
+                # nem sobrescreve associação/M3U da original
+                # (review devin PR #102). Faixa em comum só prova
+                # pasta sem dono registrado.
+                dono = _dono_playlist_pasta(candidata)
+                if dono and dono != str(playlist_id or ""):
+                    continue
+                ocupadas = [b for b in bases if _pasta_final_ocupada(b)]
+                if ocupadas and not (
+                    # Final ocupada pela homônima (dono divergente
+                    # comprovado) não esconde a marcada da original
+                    # com associação inequívoca (devin PR #102).
+                    playlist_id
+                    and dono == str(playlist_id)
+                    and all(
+                        _dono_playlist_pasta(b) and _dono_playlist_pasta(b) != str(playlist_id)
+                        for b in ocupadas
+                    )
+                ):
+                    continue
+                if _playlist_associada(candidata, playlist_id) or _identidade_pasta_marcada(
+                    candidata, colecao, exigir_prova=True
+                ):
+                    marcada = candidata
+                    break
+            if marcada:
+                break
+    if marcada:
+        plano.pasta = marcada
     plano.tipo_destino = "playlist"
     plano.ordem_completa = True
     plano.colecao_completa = list(colecao_completa) if colecao_completa is not None else list(faixas)
@@ -1054,12 +1369,16 @@ def _pastas_variantes_etiqueta(
         except OSError:
             continue
         for entrada in entradas:
-            if not entrada.startswith(prefixo):
+            # ``[INCOMPLETE] X [FLAC ...]`` é a mesma variante
+            # etiquetada, ainda incompleta: o marcador de estado
+            # sai da comparação, o caminho real fica.
+            limpa = nome_sem_marcador_estado(entrada)
+            if not limpa.startswith(prefixo):
                 continue
-            if sufixo and not entrada.endswith(sufixo):
+            if sufixo and not limpa.endswith(sufixo):
                 continue
-            meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
-            if meio in ("", "[]", "[ ]") or (excluir_preview and "MP3 prévia" in entrada):
+            meio = limpa[len(prefixo) : len(limpa) - len(sufixo) if sufixo else len(limpa)].strip()
+            if meio in ("", "[]", "[ ]") or (excluir_preview and "MP3 prévia" in limpa):
                 continue
             # Só etiqueta que o programa produz; agrupador (Playlist)
             # no lugar de {quality_tag} não é variante do álbum.
@@ -1109,16 +1428,27 @@ def _pastas_legadas_ano_vazio(
         return os.path.basename(_segmentos_pasta(nome))
 
     pai = os.path.dirname(pasta_base) or "."
-    base = os.path.basename(pasta_base)
+    base = nome_sem_marcador_estado(os.path.basename(pasta_base))
     nome_preview = legado("MP3 prévia")
     pais = [pai]
     raiz_legada = os.path.dirname(pai)
     if raiz_legada and raiz_legada != pai:
         pais.append(raiz_legada)  # layout antigo: álbum direto na raiz
-    candidatas: list[str] = []
+    # Pasta do plano primeiro: cópia provada nela (final legada
+    # etiquetada adotada) vence a irmã marcada na reserva.
+    candidatas: list[str] = [pasta_base]
     exata = legado("")
-    if exata and exata != base:
+    if exata:
+        # Final legada primeiro (mesmo sendo a pasta do plano):
+        # cópia reutilizável nela vence a irmã marcada; marcada
+        # só entra quando a final não tem arquivo adequado
+        # (devin PR #102).
         candidatas += [os.path.join(p, exata) for p in pais]
+        # Legada ``()`` marcada [INCOMPLETE] também é a entrega,
+        # inclusive quando o plano já mora na legada final
+        # (álbum dividido final/marcada: reaproveitar por ID).
+        for p in pais:
+            candidatas += _variantes_marcadas_exatas(os.path.join(p, exata))
     marcador = "ZZETIQUETAZZ"
     nome_marcador = legado(marcador)
     if marcador in nome_marcador:
@@ -1129,19 +1459,23 @@ def _pastas_legadas_ano_vazio(
             except OSError:
                 entradas = []
             for entrada in entradas:
-                if entrada in (base, exata) or not entrada.startswith(prefixo):
+                limpa = nome_sem_marcador_estado(entrada)
+                # Exclui pelo nome real, não pelo sem marcador:
+                # irmã marcada etiquetada tem o mesmo nome limpo
+                # da final e continua candidata (devin PR #102).
+                if entrada in (base, exata) or not limpa.startswith(prefixo):
                     continue
-                if sufixo and not entrada.endswith(sufixo):
+                if sufixo and not limpa.endswith(sufixo):
                     continue
-                meio = entrada[len(prefixo) : len(entrada) - len(sufixo) if sufixo else len(entrada)].strip()
+                meio = limpa[len(prefixo) : len(limpa) - len(sufixo) if sufixo else len(limpa)].strip()
                 if meio in ("", "[]", "[ ]"):
                     continue
                 candidatas.append(os.path.join(pai_candidato, entrada))
     saida = [c for c in dict.fromkeys(candidatas) if os.path.isdir(c)]
     if excluir_preview:
-        saida = [c for c in saida if os.path.basename(c) != nome_preview]
+        saida = [c for c in saida if nome_sem_marcador_estado(os.path.basename(c)) != nome_preview]
     else:
-        saida.sort(key=lambda c: os.path.basename(c) == nome_preview)
+        saida.sort(key=lambda c: nome_sem_marcador_estado(os.path.basename(c)) == nome_preview)
     return saida
 
 
@@ -1563,15 +1897,16 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 settings, plano.pasta, faixa, excluir_preview=not settings.preview
             )
             legadas_vistas.extend(x for x in legadas if x not in legadas_vistas)
-            if legadas:
+            # Por pasta, na ordem (final/plano primeiro): nome
+            # esperado e renomeado por ID nela antes da irmã
+            # marcada -- senão a cópia marcada com nome esperado
+            # vence a renomeada da final (devin PR #102).
+            for legada in legadas:
                 destino = _existente_etiquetado(
-                    settings, faixa, subpasta_disco, usados, legadas, reutilizavel
-                )
-            if not destino and legadas:
-                for legada in legadas:
-                    destino = achado_por_id(legada, faixa, usados)
-                    if destino:
-                        break
+                    settings, faixa, subpasta_disco, usados, [legada], reutilizavel
+                ) or achado_por_id(legada, faixa, usados)
+                if destino:
+                    break
         if not destino:
             destino = destino_na_pasta_do_plano(faixa, pasta_faixa, usados)
         plano.destinos[indice] = destino
@@ -1612,13 +1947,22 @@ def localizar_arquivos_existentes(
         variantes = _pastas_variantes_etiqueta(settings, plano.pasta, plano.faixas[0])
         nome_preview = _nome_pasta_preview(settings, plano.faixas[0])
         # Completa etiquetada vence a prévia quando as duas existem.
-        variantes.sort(key=lambda v: os.path.basename(v) == nome_preview)
+        variantes.sort(key=lambda v: nome_sem_marcador_estado(os.path.basename(v)) == nome_preview)
     legadas = (
         _pastas_legadas_ano_vazio(settings, plano.pasta, plano.faixas[0])
         if plano.tipo_destino == "album"
         else []
     )
-    pastas = [plano.pasta, *variantes, *[p for p in legadas if p not in variantes]]
+    # Retag também enxerga a pasta marcada do mesmo álbum (nome
+    # exato; identidade por DEEZER_ID como nas variantes, pois a
+    # raiz difere da pasta do plano).
+    marcadas = _variantes_marcadas_exatas(plano.pasta) if plano.tipo_destino == "album" else []
+    pastas = [
+        plano.pasta,
+        *[p for p in marcadas if p not in variantes],
+        *variantes,
+        *[p for p in legadas if p not in variantes and p not in marcadas],
+    ]
     ids_cache: dict[str, dict[str, str]] = {}
     for faixa in plano.faixas:
         subpasta_disco = ""
@@ -4093,6 +4437,7 @@ def gravar_capa_e_sentinela(
                 marcador.write(identidade + "\n")
         except OSError:
             pass
+    faltantes_final: list[str] | None = None
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
         try:
@@ -4238,8 +4583,27 @@ def gravar_capa_e_sentinela(
                     arquivo.write("\n".join(linhas) + "\n")
             elif os.path.isfile(caminho):
                 os.remove(caminho)
+            faltantes_final = faltantes
         except OSError:
             pass
+    # Retomada fechada: sem pendência na sentinela (retry só
+    # refaz falha/parcial; resolvida a última, o marcador sai) ou,
+    # sem sentinela, lote completo sem falha -- a pasta perde o
+    # [INCOMPLETE] uma vez só, sem mesclar destino com conteúdo.
+    # Faixa avulsa não fecha o álbum: marcador fica.
+    if _pasta_marcada(plano.pasta) and not (plano.tipo_destino == "album" and not plano.album_completo):
+        if faltantes_final is not None:
+            completo = (
+                not faltantes_final and _resultados_completos(resultados)
+                if resultados
+                else not faltantes_final
+            )
+        else:
+            completo = _resultados_completos(resultados) and (
+                plano.tipo_destino == "retry" or plano.album_completo or plano.ordem_completa
+            )
+        if completo:
+            _renomear_sem_marcador(plano, resultados)
 
 
 def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
@@ -4283,6 +4647,46 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         # mesmo pai, sem migrar p/ Album/ no meio do download.
         # Modelo personalizado com subpastas respeita o caminho.
         destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
+    if _pasta_marcada(origem) and not (plano.album_completo and _resultados_completos(resultados)):
+        # Retomada ainda incompleta (falha/parcial ou faixa
+        # avulsa): a etiqueta real entra, o marcador fica -- pasta
+        # final sem marcador só quando o álbum fecha inteiro.
+        destino_pasta = os.path.join(
+            os.path.dirname(destino_pasta),
+            "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
+        )
+    # Retomada marcada nunca mescla com destino ocupado (review
+    # devin PR #102): destino final com conteúdo desvia p/ a
+    # variante marcada etiquetada; se ela também está ocupada,
+    # nada renomeia/move -- a marcada fica como está.
+    _entregue_marcado = _pasta_marcada(origem) or any(
+        estado_marcador_pasta(os.path.basename(os.path.dirname(r.caminho))) != "ok"
+        or estado_marcador_pasta(os.path.basename(os.path.dirname(os.path.dirname(r.caminho)))) != "ok"
+        for r in entregues
+    )
+    if (
+        _entregue_marcado
+        and os.path.abspath(destino_pasta) != os.path.abspath(origem)
+        and _pasta_final_ocupada(destino_pasta)
+    ):
+        if any(
+            os.path.abspath(r.caminho).startswith(os.path.abspath(destino_pasta) + os.sep) for r in entregues
+        ):
+            # Álbum dividido marcada/final: desviar p/ outra
+            # marcada retiraria da final as faixas reaproveitadas
+            # dela (devin PR #102). Nada move; cada pasta fica.
+            return
+        if _pasta_marcada(destino_pasta):
+            return
+        destino_marcado = os.path.join(
+            os.path.dirname(destino_pasta),
+            "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
+        )
+        if os.path.abspath(destino_marcado) != os.path.abspath(origem) and _pasta_final_ocupada(
+            destino_marcado
+        ):
+            return
+        destino_pasta = destino_marcado
     origem_abs = os.path.abspath(origem)
     destino_abs = os.path.abspath(destino_pasta)
     variantes_abs = {
@@ -5297,6 +5701,19 @@ async def baixar_plano(
             # em série: fora do laço (cancelar aqui não interrompe
             # a movimentação no meio -- ela termina na thread).
             await rodar("disco", _pasta_qualidade_real, settings, plano, saida)
+            # Álbum/playlist inteiro fechado na retomada: marcador
+            # sai aqui também (quem chama baixar_plano direto não
+            # depende da sentinela p/ ver a pasta final). Retry
+            # fecha pela sentinela em gravar_capa_e_sentinela.
+            if (
+                _pasta_marcada(plano.pasta)
+                and plano.tipo_destino in ("album", "playlist")
+                and (plano.album_completo or plano.ordem_completa)
+                and _resultados_completos(saida)
+                and len(saida) == len(plano.faixas)
+                and len(plano.colecao_completa) <= len(plano.faixas)
+            ):
+                await rodar("disco", _renomear_sem_marcador, plano, saida)
         return saida
     finally:
         if manipulador_anterior is not None:

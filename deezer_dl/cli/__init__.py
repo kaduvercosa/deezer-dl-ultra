@@ -9460,6 +9460,21 @@ async def _sync_colecao(
             contexto=contexto,
             forcar_download=False,
         )
+        if plano.pasta != pasta:
+            # Fecho removeu o [INCOMPLETE]: órfãs/reconhecidas e o
+            # estado do sync acompanham a pasta final, senão a
+            # remoção usa o caminho antigo, não move nada e recria
+            # a marcada (review devin PR #102).
+            def _remap(caminho: str, _antes: str = pasta, _depois: str = plano.pasta) -> str:
+                relativo = os.path.relpath(caminho, _antes)
+                if relativo == ".." or relativo.startswith(".." + os.sep):
+                    return caminho
+                return os.path.join(_depois, relativo)
+
+            for orfa in orfas_a_mover:
+                orfa.caminho = _remap(orfa.caminho)
+            diff.reconhecidas = {faixa_id: _remap(caminho) for faixa_id, caminho in diff.reconhecidas.items()}
+            pasta = plano.pasta
     removidas = 0
     if orfas_bloqueadas and codigo == 0:
         if atalho:
@@ -9487,8 +9502,10 @@ async def _sync_colecao(
         await chamar(col.limpar_pastas_vazias_async, pasta)
     if not selecionadas or removidas:
         # M3U/sentinela reconciliam com a coleção final (órfã fora,
-        # reconhecida dentro), mesmo sem lote novo.
-        await em_fio(
+        # reconhecida dentro), mesmo sem lote novo. A reconciliação
+        # pode remover o [INCOMPLETE]: a pasta final volta p/ o
+        # estado do sync não apontar p/ a marcada que sumiu.
+        pasta = await em_fio(
             _reconciliar_colecao_sync,
             args,
             settings,
@@ -9544,14 +9561,15 @@ def _reconciliar_colecao_sync(
     contexto: str,
     reconhecidas: dict[str, str] | None = None,
     pasta: str = "",
-) -> None:
+) -> str:
     """Sync sem lote: M3U/sentinela ainda reconciliam com a coleção.
 
     Faixa que saiu da playlist/favoritos perde a pendência e sai do
     M3U mesmo quando nada novo foi baixado; dry-run não grava nada.
+    Devolve a pasta final (o fecho pode remover o [INCOMPLETE]).
     """
     if getattr(args, "dry_run", False):
-        return
+        return pasta
     _pid = contexto.split(":", 2)[1] if contexto.startswith("playlist-id:") else ""
     plano = planejar_playlist(settings, cliente, nome, [], colecao_completa=colecao, playlist_id=_pid)
     if pasta:
@@ -9573,6 +9591,7 @@ def _reconciliar_colecao_sync(
     )
     if not getattr(args, "no_m3u", False) and not settings.no_m3u:
         _gravar_m3u(plano, [], settings)
+    return plano.pasta
 
 
 @fronteira_comando
