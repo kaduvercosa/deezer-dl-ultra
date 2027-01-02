@@ -70,6 +70,7 @@ from deezer_dl.configuracao import paths as paths_mod
 from deezer_dl.configuracao import settings as settings_mod
 from deezer_dl.configuracao.constants import QUALITY_LABELS, QUALITY_NAMES
 from deezer_dl.downloads.downloader import (
+    ESTADOS_INCOMPLETOS,
     PlanoLote,
     ResultadoItem,
     baixar_plano,
@@ -3672,6 +3673,10 @@ def _emitir_fecho_faixa(
         try:
             if resultado.erro:
                 terminal.anotar_ramo("Erro", resultado.erro)
+            elif resultado.estado in ESTADOS_INCOMPLETOS:
+                terminal.anotar_ramo("Estado", _estado_curto(resultado))
+                if resultado.qualidade_real:
+                    terminal.anotar_ramo("Qualidade", _qualidade_ramo(resultado))
             else:
                 _alimentar_vista(
                     terminal,
@@ -3679,7 +3684,9 @@ def _emitir_fecho_faixa(
                     _ramos_resultado(terminal, settings, plano, resultado, dry_run=dry_run),
                     avisos_ramo=avisos_ramo,
                 )
-            terminal.finish_track_view(titulo, success=not resultado.erro)
+            terminal.finish_track_view(
+                titulo, success=not resultado.erro and resultado.estado not in ESTADOS_INCOMPLETOS
+            )
         finally:
             terminal.end_track_view(token_vista)
     finally:
@@ -3734,8 +3741,12 @@ def _resumo_lote(
         nome = _nome_item_resumo(resultado)
         if resultado.erro:
             status, detalhe = "falha", resultado.erro
-        elif resultado.estado in ("existente incompleto", "existente corrompido"):
-            status = "falha"
+        elif resultado.estado in ESTADOS_INCOMPLETOS:
+            # Núcleo novo reconhece parcial como atenção; antigo
+            # mostraria desconhecido como ok, então vai como falha.
+            from deezer_dl.ui.apresentacao import renderer as _renderer_ui
+
+            status = "parcial" if _renderer_ui() is not None else "falha"
             detalhe = _estado_curto(resultado)
         elif resultado.pulada:
             status = "existente"
@@ -3768,28 +3779,55 @@ def _resumo_lote(
         itens.append((nome, status, indice_item, detalhe))
     kind, nome_resumo = _kind_resumo(titulo, subtitulo, resultados)
     total_bytes = sum(r.tamanho_bytes for r in baixadas) or None
+    # Motivo repetido (ex.: fallback FLAC_24) agrega uma vez no
+    # diagnóstico, sem repetir verboso em cada faixa do resumo.
+    from collections import Counter
+
+    avisos = [aviso_curto(r.aviso, r.qualidade_real) for r in resultados if r.aviso and not r.erro]
+    repetidos = {aviso for aviso, n in Counter(avisos).items() if aviso and n >= 2}
+    diagnostico = ""
+    if repetidos:
+        diagnostico = " · ".join(f"{aviso} ({Counter(avisos)[aviso]} faixas)" for aviso in sorted(repetidos))
+        itens = [
+            (
+                nome,
+                status,
+                indice_item,
+                " · ".join(
+                    parte
+                    for parte in detalhe.split(" · ")
+                    if not any(parte in aviso or aviso in parte for aviso in repetidos)
+                ),
+            )
+            for nome, status, indice_item, detalhe in itens
+        ]
     terminal = ap.terminal
     with _TRAVA_TERMINAL:
         branco_antes = _limpar_linha_transitoria()
-        terminal.summary_downloads(
-            kind,
-            nome_resumo,
-            len(baixadas),
-            len(resultados),
-            existing=len(puladas),
-            failed=len(falhas)
-            + sum(
-                1
-                for r in resultados
-                if r.estado in ("existente incompleto", "existente corrompido") and not r.erro
-            ),
-            elapsed=decorrido,
-            total_bytes=total_bytes,
-            itens=itens,
-            max_itens=5,
-            qualidade=qualidade,
-            lead=_lead_bloco(branco_antes),
-        )
+        kwargs_resumo: dict[str, Any] = {
+            "existing": len(puladas),
+            "failed": len(falhas)
+            + sum(1 for r in resultados if r.estado in ESTADOS_INCOMPLETOS and not r.erro),
+            "elapsed": decorrido,
+            "total_bytes": total_bytes,
+            "itens": itens,
+            "max_itens": 5,
+            "qualidade": qualidade,
+            "lead": _lead_bloco(branco_antes),
+        }
+        if diagnostico:
+            import inspect
+
+            if "diagnostico" in inspect.signature(terminal.summary_downloads).parameters:
+                kwargs_resumo["diagnostico"] = diagnostico
+        # Renderer único do núcleo novo; antigo usa a porta do terminal.
+        fabrica_renderer = getattr(terminal, "renderer", None)
+        if callable(fabrica_renderer):
+            fabrica_renderer().resumo_downloads(
+                kind, nome_resumo, len(baixadas), len(resultados), **kwargs_resumo
+            )
+        else:
+            terminal.summary_downloads(kind, nome_resumo, len(baixadas), len(resultados), **kwargs_resumo)
         _marcar_bloco_emitido(terminal)
 
 
@@ -4006,6 +4044,7 @@ async def _executar_plano(
 
     total = len(plano.faixas)
     concluidas = 0
+    json_concluidas = 0
     iniciou = False
     comecou = time.monotonic()
     # Sequencial = 1 worker efetivo: barra tqdm em linha própria
@@ -4142,7 +4181,7 @@ async def _executar_plano(
             if kind in ("finish_ok", "finish_erro"):
                 estado["vista"] = None
                 estado["aberto"] = False
-                _marcar_separador()  # bloco da faixa fechou
+                # Bloco de faixa fechou: nenhum branco entre faixas.
             else:
                 estado["aberto"] = True
 
@@ -4197,27 +4236,6 @@ async def _executar_plano(
     def progresso(resultado: ResultadoItem) -> None:
         nonlocal concluidas
         concluidas += 1
-        if settings.progress_json and not atalho:
-            print(
-                json.dumps(
-                    {
-                        "evento": "faixa_concluida",
-                        "indice": concluidas,
-                        "total": total,
-                        "id": resultado.faixa.id,
-                        "titulo": resultado.faixa.titulo,
-                        "estado": "falha"
-                        if resultado.erro
-                        else "existente"
-                        if resultado.pulada
-                        else "baixada",
-                        "qualidade_real": resultado.qualidade_real,
-                        "erro": resultado.erro,
-                    },
-                    ensure_ascii=False,
-                ),
-                flush=True,
-            )
         if atalho or not resultado.posicao_lote:
             return
         linha_viva.encerrar_etapa(resultado.posicao_lote, "Áudio")
@@ -4248,6 +4266,7 @@ async def _executar_plano(
 
     def concluido(resultado: ResultadoItem) -> None:
         """Fecha a faixa na ordem de conclusão real (pós-letra)."""
+        nonlocal json_concluidas
         posicao = resultado.posicao_lote or 0
         if posicao in _fechadas:
             return
@@ -4265,11 +4284,35 @@ async def _executar_plano(
                 f"{provedor} · {'sincronizada' if sincronizada else 'sem sincronização'}"
                 + (" · tradução" if traducao else "")
             )
-        if quiet and not (resultado.pulada or resultado.erro):
+        if settings.progress_json and not atalho:
+            # JSONL puro pós-letra/auditoria: parcial de letra sai
+            # como parcial, nunca como baixada (devin PR #104).
+            json_concluidas += 1
+            print(
+                json.dumps(
+                    {
+                        "evento": "faixa_concluida",
+                        "indice": json_concluidas,
+                        "posicao": posicao,
+                        "total": total,
+                        "id": resultado.faixa.id,
+                        "titulo": resultado.faixa.titulo,
+                        "estado": "falha"
+                        if resultado.erro
+                        else "parcial"
+                        if resultado.estado in ESTADOS_INCOMPLETOS
+                        else "existente"
+                        if resultado.pulada
+                        else "baixada",
+                        "qualidade_real": resultado.qualidade_real,
+                        "erro": resultado.erro,
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
             return
-        if settings.progress_json:
-            # JSONL puro: existente/falha já saíram como evento
-            # estruturado no progresso; texto aqui quebraria o leitor.
+        if quiet and not (resultado.pulada or resultado.erro):
             return
         titulo = _titulo_faixa(resultado.faixa)
         with _TRAVA_TERMINAL:
@@ -4291,8 +4334,7 @@ async def _executar_plano(
                     indice=indices_exibicao[posicao - 1] if 1 <= posicao <= total else "",
                     separada=branco_antes,
                 )
-                _marcar_separador()
-                _mostrar_viva()  # pronta acima, viva da próxima separada
+                _mostrar_viva()  # pronta acima, viva da próxima colada
                 return
             if resultado.erro:
                 terminal = ap.terminal
@@ -4305,8 +4347,6 @@ async def _executar_plano(
                     terminal.reset_track_index(token)
                 if _estado_arvore(posicao)["aberto"]:
                     _ramo_seq(posicao, "finish_erro", titulo)
-                else:
-                    _marcar_separador()
                 _mostrar_viva()
                 return
             # Estado/Qualidade do fecho vêm da mesma fonte única de
@@ -4314,7 +4354,11 @@ async def _executar_plano(
             for rotulo, texto in _ramos_resultado(ap.terminal, settings, plano, resultado):
                 if rotulo in ("Estado", "Qualidade"):
                     _ramo_seq(posicao, "anotar", f"{rotulo}\x00{texto}")
-            _ramo_seq(posicao, "finish_ok", titulo)
+            _ramo_seq(
+                posicao,
+                "finish_erro" if resultado.estado in ESTADOS_INCOMPLETOS else "finish_ok",
+                titulo,
+            )
             _mostrar_viva()
 
     # Atalho: plano registrado antes do pool fixa a ordem total;
@@ -4608,7 +4652,7 @@ async def _executar_plano(
             if booklet:
                 ap.terminal.step("Gerando Digital Booklet...")
                 ap.terminal.ok(f"└─ Concluído: {booklet} (Credits & Review)")
-            _marcar_separador()  # próximo Baixando/viva separado
+            # Capa/booklet colados no Baixando seguinte: sem branco.
 
     if atalho and total:
         primeira = plano.faixas[0]
@@ -4676,7 +4720,11 @@ async def _executar_plano(
             terminal = (
                 "Falha"
                 if resultado.erro
-                else ("Simulação" if dry_run else ("Já existia" if resultado.pulada else "Pronta ✓"))
+                else (
+                    "Incompleto"
+                    if resultado.estado in ESTADOS_INCOMPLETOS
+                    else ("Simulação" if dry_run else ("Já existia" if resultado.pulada else "Pronta ✓"))
+                )
             )
             atalho_mod.EMISSOR.etapa_item(
                 plano_atalho,
@@ -4722,7 +4770,7 @@ async def _executar_plano(
             pasta=plano.pasta,
             detalhe=(
                 f"{titulo}: "
-                f"{sum(1 for r in resultados if not r.erro and getattr(r, 'estado', '') not in ('existente incompleto', 'existente corrompido'))}"
+                f"{sum(1 for r in resultados if not r.erro and getattr(r, 'estado', '') not in ESTADOS_INCOMPLETOS)}"
                 f"/{len(resultados)} faixa(s)"
             ),
         )
@@ -4754,9 +4802,7 @@ async def _executar_plano(
         await chamar(_apos_download, args, settings, plano.pasta)
     # Incompleto/corrompido sem erro de transferência também não é
     # sucesso: código 1 mantém o item na fila p/ retry (devin).
-    incompletos = any(
-        getattr(r, "estado", "") in ("existente incompleto", "existente corrompido") for r in resultados
-    )
+    incompletos = any(getattr(r, "estado", "") in ESTADOS_INCOMPLETOS for r in resultados)
     return 1 if any(r.erro for r in resultados) or (incompletos and not dry_run) else 0
 
 
@@ -4930,7 +4976,7 @@ async def _eventos_e_hooks(
                 "pulada": resultado.pulada,
                 "estado": resultado.estado,
                 "detalhe_estado": resultado.detalhe_estado,
-                "completo": not resultado.erro,
+                "completo": not resultado.erro and resultado.estado not in ESTADOS_INCOMPLETOS,
             },
             ensure_ascii=False,
         )
@@ -4957,9 +5003,7 @@ async def _eventos_e_hooks(
         return
     sessao, cfg_lancamento = sessao_cfg
     falhas = sum(1 for r in resultados if r.erro)
-    incompletos = sum(
-        1 for r in resultados if getattr(r, "estado", "") in ("existente incompleto", "existente corrompido")
-    )
+    incompletos = sum(1 for r in resultados if getattr(r, "estado", "") in ESTADOS_INCOMPLETOS)
     novas = sum(1 for r in resultados if r.caminho and not r.pulada and not r.erro)
     puladas = sum(1 for r in resultados if r.pulada and not r.erro)
     concluidas = len(resultados) - falhas - incompletos
@@ -6631,6 +6675,7 @@ def _ler_grupos_retry(raiz: str) -> list[dict[str, object]]:
                 cover_priority = ""
                 ordem: list[tuple[str, str, str, str]] = []
                 ids: list[str] = []
+                incompletudes: list[str] = []
                 with open(os.path.join(pasta, nome), encoding="utf-8", errors="replace") as fh:
                     for linha in fh:
                         linha = linha.strip()
@@ -6640,6 +6685,8 @@ def _ler_grupos_retry(raiz: str) -> list[dict[str, object]]:
                             preview = linha[len("#preview:") :] == "1"
                         elif linha.startswith("#cover-priority:"):
                             cover_priority = linha[len("#cover-priority:") :]
+                        elif linha.startswith("#incompleto:"):
+                            incompletudes = [item for item in linha[len("#incompleto:") :].split(",") if item]
                         elif linha.startswith("#faixa:"):
                             partes = linha[len("#faixa:") :].split("|", 3)
                             if len(partes) == 3 and partes[0]:
@@ -6657,6 +6704,7 @@ def _ler_grupos_retry(raiz: str) -> list[dict[str, object]]:
                             "cover_priority": cover_priority,
                             "ordem": ordem,
                             "ids": ids,
+                            "incompletudes": incompletudes,
                         }
                     )
     return grupos
@@ -6749,6 +6797,10 @@ async def _cmd_retry(args: argparse.Namespace) -> int:
 
             m3u_ordem = await em_fio(_ler_m3u)
         eh_playlist = contexto.startswith(("playlist:", "playlist-id:")) or (not contexto and tem_m3u)
+        incompletudes_brutas = grupo.get("incompletudes")
+        incompletudes_retry = (
+            [str(item) for item in incompletudes_brutas] if isinstance(incompletudes_brutas, list) else []
+        )
         plano = PlanoLote(
             faixas=faixas,
             pasta=pasta,
@@ -6763,6 +6815,7 @@ async def _cmd_retry(args: argparse.Namespace) -> int:
             # com etiqueta, mesmo recuperando faixa com quality=3
             # (review devin PR #8).
             tipo_destino="retry",
+            incompletudes=incompletudes_retry,
         )
         if contexto.startswith("playlist-id:"):
             subtitulo = contexto.split(":", 2)[2] if contexto.count(":") >= 2 else pasta

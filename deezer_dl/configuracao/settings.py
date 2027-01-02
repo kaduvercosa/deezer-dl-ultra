@@ -1246,6 +1246,22 @@ def completar(pasta: str | None = None, *, dry_run: bool = False) -> list[str]:
             in ("true", "1", "yes", "on", "sim")
         )
         acrescentadas = cfg_core.completar(caminho, SECAO, extras=CHAVES_EXTRAS)
+        # Regra absoluta também no arquivo, com qualquer núcleo:
+        # false legado de only_synced/synced normaliza p/ true.
+        cfg_depois = cfg_core.ler_config(caminho)
+        secao_depois = cfg_core.secao_padrao(cfg_depois, SECAO)
+        for chave_sync in ("only_synced_lyrics", "synced_lyrics"):
+            if cfg_depois.has_option(secao_depois, chave_sync) and cfg_depois.get(
+                secao_depois, chave_sync
+            ).strip().lower() in ("false", "0", "no", "off", "não", "nao"):
+                cfg_core.definir(
+                    caminho,
+                    SECAO,
+                    chave_sync,
+                    "true",
+                    extras=CHAVES_EXTRAS,
+                    sensiveis=cfg_core.CHAVES_SENSIVEIS - {"app_id"},
+                )
         if legado_separado and "lyrics_translation_layout" in acrescentadas:
             cfg_core.definir(
                 caminho,

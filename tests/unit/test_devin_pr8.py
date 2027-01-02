@@ -527,8 +527,9 @@ def test_devin_retry_album_parcial_quality3_fica_na_etiquetada(tmp_path, monkeyp
     monkeypatch.setattr(cli, "_cliente", lambda args, settings: ClienteParcial({"1": (24, 192000)}))
     assert cli.main(["dl", "https://www.deezer.com/album/9", "--quality", "3"]) == 1
     etiquetada = destino / "Album" / "Artista - Álbum (2026) [FLAC 24／192]"
-    assert (etiquetada / "01. Um.flac").is_file()
-    sentinela = (etiquetada / ".missing.txt").read_text(encoding="utf-8")
+    marcada = destino / "Album" / "[INCOMPLETE] Artista - Álbum (2026) [FLAC 24／192]"
+    assert (marcada / "01. Um.flac").is_file()
+    sentinela = (marcada / ".missing.txt").read_text(encoding="utf-8")
     # Destino pendente remapeado p/ dentro da pasta etiquetada.
     assert "#faixa:2|2|2|02. Dois.flac" in sentinela
     assert ".." not in sentinela

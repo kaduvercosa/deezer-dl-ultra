@@ -125,6 +125,9 @@ class ResultadoItem:
     # de letra do pipeline de rebuscar o que o existente já tentou.
     estado: str = ""
     detalhe_estado: str = ""
+    # Erro operacional de letra/tags: parcial honesto, nunca
+    # "Concluído" completo (ausência de letra/capa não entra aqui).
+    incompletude: str = ""
     letra_tentada: bool = False
     # Métricas reais da transferência p/ o ramo Arquivo da árvore
     # (tamanho entregue, tempo e velocidade média); 0 = existente/
@@ -208,6 +211,10 @@ class PlanoLote:
     # atual (áudio/capa/letra/tags), sem prompt; original só é
     # substituído após download íntegro gravado no temporário.
     forcar: bool = False
+    # Faltas do álbum/coleção provadas na auditoria do fecho
+    # (booklet/cover.jpg): entram na sentinela p/ o retry refazer a
+    # complementação sem rebaixar áudio; vazio = nada provado faltando.
+    incompletudes: list[str] = field(default_factory=list)
 
 
 def _limpar_nome(nome: str) -> str:
@@ -582,29 +589,213 @@ def _renomear_sem_marcador(plano: PlanoLote, resultados: list[ResultadoItem]) ->
             return False
     if not final or os.path.abspath(final) == os.path.abspath(origem):
         return False
+    _atualizar_caminhos_pasta(plano, resultados, origem, final)
+    return True
 
+
+ESTADOS_INCOMPLETOS = ("existente incompleto", "existente corrompido", "parcial")
+
+
+def resultado_incompleto(resultado: ResultadoItem) -> bool:
+    """Falha ou parcial provado: nunca conta como concluído completo."""
+    return bool(resultado.erro) or getattr(resultado, "estado", "") in ESTADOS_INCOMPLETOS
+
+
+def _resultados_completos(resultados: list[ResultadoItem]) -> bool:
+    """Nenhuma falha nem parcial/incompleto/corrompido no lote."""
+    return bool(resultados) and all(not resultado_incompleto(r) for r in resultados)
+
+
+def _atualizar_caminhos_pasta(
+    plano: PlanoLote, resultados: list[ResultadoItem], origem: str, destino: str
+) -> None:
     def _novo(caminho: str) -> str:
         if not caminho:
             return caminho
         relativo = os.path.relpath(caminho, origem)
         if relativo == ".." or relativo.startswith(".." + os.sep):
             return caminho
-        return os.path.join(final, relativo)
+        return os.path.join(destino, relativo)
 
-    plano.pasta = final
+    plano.pasta = destino
     plano.booklet = _novo(plano.booklet)
     plano.destinos = {indice: _novo(caminho) for indice, caminho in plano.destinos.items()}
     for resultado in resultados:
         resultado.caminho = _novo(resultado.caminho)
+
+
+def _renomear_com_marcador(
+    plano: PlanoLote, resultados: list[ResultadoItem], settings: Settings | None = None
+) -> bool:
+    """Marca ``[INCOMPLETE]`` ao falhar, sem mesclar nem duplicar.
+
+    Pasta já marcada fica; destino marcado ocupado por outra
+    entrega não é mesclado nem sobrescrito (a pasta atual fica e o
+    parcial continua dito no resumo/sentinela). Caminhos do
+    plano/resultados acompanham o rename.
+    """
+    origem = plano.pasta
+    if not origem or _pasta_marcada(origem) or not os.path.isdir(origem):
+        return False
+    if settings is not None and os.path.abspath(origem) == os.path.abspath(settings.directory):
+        return False  # raiz de downloads nunca renomeia
+    destino = os.path.join(
+        os.path.dirname(origem), "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(origem))
+    )
+    if os.path.abspath(destino) == os.path.abspath(origem):
+        return False
+    if os.path.exists(destino):
+        try:
+            if os.path.isdir(destino) and not os.listdir(destino):
+                os.rmdir(destino)
+            else:
+                return False
+        except OSError:
+            return False
+    try:
+        os.rename(origem, destino)
+    except OSError:
+        return False
+    _atualizar_caminhos_pasta(plano, resultados, origem, destino)
     return True
 
 
-def _resultados_completos(resultados: list[ResultadoItem]) -> bool:
-    """Nenhuma falha nem existente incompleto/corrompido no lote."""
-    return bool(resultados) and all(
-        not r.erro and getattr(r, "estado", "") not in ("existente incompleto", "existente corrompido")
-        for r in resultados
-    )
+def _colecao_inteira(plano: PlanoLote) -> bool:
+    """O plano representa a coleção inteira (marca/desmarca a pasta)?
+
+    Faixa avulsa não fecha nem marca o álbum inteiro; retry mora na
+    pasta da sentinela e fecha/marca pela pendência dela.
+    """
+    if plano.tipo_destino == "retry":
+        return True
+    if len(plano.colecao_completa) > len(plano.faixas):
+        return False  # sync/subconjunto: pendência fora do lote
+    if plano.tipo_destino == "album":
+        if not plano.album_completo or plano.faixa_avulsa:
+            return False
+        total = max((f.total_faixas or 0) for f in plano.faixas) if plano.faixas else 0
+        return not total or len(plano.faixas) >= total
+    return bool(plano.ordem_completa)
+
+
+def _pode_marcar(plano: PlanoLote) -> bool:
+    """Marcador é da pasta do álbum; playlist fica na sentinela/M3U."""
+    if plano.tipo_destino == "album":
+        return _colecao_inteira(plano)
+    if plano.tipo_destino == "retry":
+        return plano.contexto.startswith("album:") or _pasta_marcada(plano.pasta)
+    return False
+
+
+def auditar_completude(
+    settings: Settings,
+    plano: PlanoLote,
+    resultados: list[ResultadoItem],
+    *,
+    album: bool = True,
+) -> list[str]:
+    """Auditoria completa do fecho; devolve faltas do álbum/coleção.
+
+    Marcador só sai com prova completa: letra sincronizada (se
+    ligada), capa embutida válida (se pedida), tags/COMMENT/
+    ordenação sem faltante, ``cover.jpg`` e booklet conforme a
+    configuração. Erro operacional de letra/tags e tags faltantes
+    viram parcial honesto (erro de letra nunca fecha como
+    ``Concluído`` completo); ausência de letra/capa em pasta limpa
+    não é falha nem marca pasta (instrumental/sem capa nos
+    provedores), mas em pasta já marcada mantém marcador/sentinela
+    até provar. Prévia não entra na auditoria. Capa válida presente
+    nunca é falta por origem (Apple é prioridade na busca, não
+    motivo p/ rebaixar a embutida).
+    """
+    if settings.preview or plano.preview:
+        plano.incompletudes = []
+        return []
+    from deezer_dl.downloads.existente import auditar_capa, auditar_letra
+
+    faltas_album: list[str] = []
+    marcada = _pasta_marcada(plano.pasta)
+    for resultado in resultados:
+        if resultado.erro or not resultado.caminho or not os.path.isfile(resultado.caminho):
+            continue
+        faltas: list[str] = []  # ausência letra/capa
+        faltas_tags: list[str] = []
+        if settings.lyrics:
+            try:
+                letra = auditar_letra(settings, resultado.caminho)
+                if letra.estado != "sincronizada":
+                    faltas.append("letra sincronizada")
+            except Exception:
+                faltas.append("letra sincronizada")
+        if settings.embed_art:
+            try:
+                if not auditar_capa(settings, resultado.caminho).presente:
+                    faltas.append("capa embutida")
+            except Exception:
+                faltas.append("capa embutida")
+        try:
+            faltantes = tags_escrita.tags_faltantes(
+                resultado.caminho,
+                resultado.faixa,
+                multi=settings.multi_value_tags,
+                qualidade_real=resultado.qualidade_real,
+                capa_origem=resultado.capa_origem,
+                letra_origem=resultado.letra_origem,
+                omitir=tags_escrita.toggles_ligados(settings),
+            )
+            if "COMMENT" in faltantes and tags_escrita.comentario_tecnico_presente(resultado.caminho):
+                faltantes = {chave: valores for chave, valores in faltantes.items() if chave != "COMMENT"}
+            if faltantes:
+                rotulos = [tags_escrita.ROTULOS_TAGS.get(chave, chave.lower()) for chave in sorted(faltantes)]
+                faltas_tags.append("tags: " + "/".join(rotulos))
+        except Exception:
+            faltas_tags.append("tags/COMMENT")
+        todas = faltas + faltas_tags
+        if not todas and not resultado.incompletude:
+            continue
+        if not (faltas_tags or resultado.incompletude or marcada):
+            continue  # ausência em pasta limpa: não é falha
+        if resultado.estado not in ESTADOS_INCOMPLETOS:
+            resultado.estado = "existente incompleto" if resultado.pulada else "parcial"
+        if todas and not resultado.incompletude:
+            resultado.incompletude = "falta " + ", ".join(todas)
+        detalhe = "incompleto: " + resultado.incompletude + "; ação: retry"
+        if detalhe not in resultado.detalhe_estado:
+            resultado.detalhe_estado = "; ".join(
+                parte for parte in (resultado.detalhe_estado, detalhe) if parte
+            )
+    if (
+        album
+        and _colecao_inteira(plano)
+        and resultados
+        and any(not r.erro and r.caminho for r in resultados)
+        and (marcada or any(resultado_incompleto(r) for r in resultados))
+    ):
+        if settings.save_cover_file and plano.tipo_destino in ("album", "playlist", "retry"):
+            if not os.path.isfile(os.path.join(plano.pasta, "cover.jpg")):
+                faltas_album.append("cover.jpg")
+        if (
+            (
+                (plano.tipo_destino == "album" and plano.album_completo and not plano.faixa_avulsa)
+                or (plano.tipo_destino == "retry" and plano.contexto.startswith("album:"))
+            )
+            and not getattr(settings, "no_credits", False)
+            and plano.faixas
+        ):
+            titulo = plano.faixas[0].album or plano.faixas[0].titulo
+            caminho_booklet = plano.booklet or _caminho_booklet(plano.pasta, titulo)
+            booklet_ok = False
+            if caminho_booklet and os.path.isfile(caminho_booklet):
+                try:
+                    with open(caminho_booklet, encoding="utf-8") as fh:
+                        booklet_ok = _booklet_cobre_plano(plano, fh.read())
+                except OSError:
+                    booklet_ok = False
+            if not booklet_ok:
+                faltas_album.append("booklet")
+    if album:
+        plano.incompletudes = faltas_album
+    return faltas_album
 
 
 def _pasta_legada_existente(
@@ -2062,6 +2253,13 @@ def _formatar_qualidade_real(caminho: str, fallback: str) -> str:
     return rotulo
 
 
+def _normalizar_entrega_letra(valor: Any) -> tuple[str, str]:
+    """``(origem, erro)``; dublê/clone antigo devolve só a origem."""
+    if isinstance(valor, tuple):
+        return str(valor[0] or ""), str(valor[1] or "") if len(valor) > 1 else ""
+    return str(valor or ""), ""
+
+
 def _completar_letra(
     settings: Settings,
     cliente: Any,
@@ -2078,14 +2276,15 @@ def _completar_letra(
     engine: Any = None,
     prefetch: dict[str, Any] | None = None,
     cancelar: threading.Event | asyncio.Event | None = None,
-) -> str:
+) -> tuple[str, str]:
     """Letra completa na matriz formato x local, nova ou existente.
 
-    Devolve a origem (``provedor · sincronizada · formato/local``)
-    p/ árvore/resumo; já completa devolve a origem gravada na tag.
+    Devolve ``(origem, erro_operacional)``: origem p/ árvore/resumo
+    e erro só quando a entrega falhou de verdade (ausência de letra
+    nos provedores não é erro nem parcial).
     """
     if not settings.lyrics:
-        return ""
+        return "", ""
 
     final_emitida = False
 
@@ -2110,6 +2309,7 @@ def _completar_letra(
     if prefetch is None:
         _etapa("letra:inicio")
     origem = ""
+    erro_operacional = ""
     try:
         from deezer_dl.letras.servico import completar_letra, origem_letra
 
@@ -2125,6 +2325,24 @@ def _completar_letra(
             cancelar=cancelar,
         )
         origem = resultado.get("origem_mesclada") or origem_letra(resultado)
+        _erro = str(resultado.get("error") or "")
+        if (
+            _erro
+            and not resultado.get("alterada")
+            and not resultado.get("ja_completa")
+            and not any(
+                marca in _erro
+                for marca in (
+                    "sem sincronia",
+                    "duração divergente",
+                    "existente melhor",
+                    "descartada",
+                    "sem bilíngue",
+                    "preservada",
+                )
+            )
+        ):
+            erro_operacional = f"letra não completou ({_erro})"
         if not origem and resultado.get("ja_completa"):
             origem = tags_escrita.origem_do_comentario(destino, "letra")
             if origem:
@@ -2152,7 +2370,8 @@ def _completar_letra(
                 _etapa(f"letra: {partes[0]}|{sincronia}{traducao}")
         if not origem:
             _etapa("letra:sem-sync")
-    except Exception:
+    except Exception as exc:
+        erro_operacional = f"letra não completou ({type(exc).__name__})"
         # Letra gravada antes da falha não vira "sem letra": origem
         # registrada no COMMENT prova o que ficou no arquivo.
         origem = tags_escrita.origem_do_comentario(destino, "letra")
@@ -2184,8 +2403,13 @@ def _completar_letra(
             )
         except Exception as exc:
             _etapa(f"tags:erro:{type(exc).__name__}")
+            erro_operacional = erro_operacional or f"tags não completaram ({type(exc).__name__})"
     _etapa("tags")
-    return origem
+    # Letra sincronizada provada no arquivo apaga erro de busca
+    # anterior (ex.: candidata descartada depois de gravar).
+    if origem and "sincronizada" in origem and erro_operacional.startswith("letra"):
+        erro_operacional = ""
+    return origem, erro_operacional
 
 
 # Categorias estruturadas que cortam o adaptativo (AIMD): 429
@@ -2655,6 +2879,11 @@ def _completar_existente(
     ]
     if rotulos_faltantes:
         faltava.append("tags: " + "/".join(rotulos_faltantes))
+    comment_faltava = "COMMENT" in faltantes_antes and not tags_escrita.comentario_tecnico_presente(destino)
+    if comment_faltava and not comment_duplicado:
+        # COMMENT técnico ausente/só nota do dono é falta provada:
+        # completa do modelo + qualidade real, nota 08 preservada.
+        faltava.append("COMMENT")
     try:
         # Origem nova de capa/letra substitui o slot antigo no
         # COMMENT (completar só faltantes não trocaria).
@@ -2685,6 +2914,8 @@ def _completar_existente(
             completado.append("tags: " + "/".join(rotulos_alteradas))
         if "COMMENT" in alteradas and comment_duplicado:
             completado.append("COMMENT deduplicado (notas 08 mantidas)")
+        elif "COMMENT" in alteradas and comment_faltava:
+            completado.append("COMMENT")
     faltantes_depois = tags_escrita.tags_faltantes(
         destino,
         faixa,
@@ -2699,7 +2930,7 @@ def _completar_existente(
     rotulos_restantes = [
         tags_escrita.ROTULOS_TAGS.get(chave, chave.lower())
         for chave in faltantes_depois
-        if chave != "COMMENT"
+        if chave != "COMMENT" or not tags_escrita.comentario_tecnico_presente(destino)
     ]
     if rotulos_restantes and not any("tags não completaram" in item for item in restante):
         restante.append("tags ainda faltando: " + "/".join(rotulos_restantes) + "; ação: tags --force")
@@ -2992,25 +3223,27 @@ def baixar_faixa(
         except Exception:
             return None
 
-    def _letra(destino_letra: str, qualidade_letra: str) -> str:
+    def _letra(destino_letra: str, qualidade_letra: str) -> tuple[str, str]:
         if letra_no_worker or motivo_rebaixar or forcar:
-            return _completar_letra(
-                settings,
-                cliente,
-                faixa,
-                destino_letra,
-                qualidade_letra,
-                capa,
-                capa_origem,
-                apple_faixa,
-                apple_album,
-                etapa,
-                force=forcar,
-                engine=motor_letra,
-                prefetch=_prefetch(),
-                cancelar=cancelar,
+            return _normalizar_entrega_letra(
+                _completar_letra(
+                    settings,
+                    cliente,
+                    faixa,
+                    destino_letra,
+                    qualidade_letra,
+                    capa,
+                    capa_origem,
+                    apple_faixa,
+                    apple_album,
+                    etapa,
+                    force=forcar,
+                    engine=motor_letra,
+                    prefetch=_prefetch(),
+                    cancelar=cancelar,
+                )
             )
-        return ""
+        return "", ""
 
     def _existente(destino_existente: str) -> ResultadoItem | None:
         """Completa o existente ou marca rebaixar (None)."""
@@ -3375,7 +3608,7 @@ def baixar_faixa(
             os.remove(substituir_antigo)
         except OSError:
             pass
-    letra_origem = _letra(destino, qualidade_real)
+    letra_origem, letra_erro = _letra(destino, qualidade_real)
     if letra_sync_antiga:
         # Sincronizada antiga volta por saída se a nova rebaixou;
         # sem-sincronia antiga volta se a rebusca não gravou nada
@@ -3426,6 +3659,11 @@ def baixar_faixa(
         detalhe_estado = f"{origem_motivo}; completado " + ", ".join(completado)
         if restante:
             detalhe_estado += "; restante " + "; ".join(restante)
+    if letra_erro:
+        estado = "parcial"
+        detalhe_estado = "; ".join(
+            parte for parte in (detalhe_estado, f"incompleto: {letra_erro}; ação: retry") if parte
+        )
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,
@@ -3437,6 +3675,7 @@ def baixar_faixa(
         letra_origem=letra_origem,
         estado=estado,
         detalhe_estado=detalhe_estado,
+        incompletude=letra_erro,
         letra_tentada=bool(motivo_rebaixar or forcar),
         tamanho_bytes=len(conteudo),
         tempo_download_s=max(0.0, time.monotonic() - inicio_transferencia),
@@ -3575,27 +3814,29 @@ async def baixar_faixa_async(
         captura = caixa.get("captura")
         return captura if isinstance(captura, dict) and captura else None
 
-    async def _letra(destino_letra: str, qualidade_letra: str) -> str:
+    async def _letra(destino_letra: str, qualidade_letra: str) -> tuple[str, str]:
         if letra_no_worker or motivo_rebaixar or forcar:
-            return await rodar(
-                "letras",
-                _completar_letra,
-                settings,
-                cliente,
-                faixa,
-                destino_letra,
-                qualidade_letra,
-                capa,
-                capa_origem,
-                apple_faixa,
-                apple_album,
-                etapa,
-                force=forcar,
-                engine=motor_letra,
-                prefetch=await _prefetch_async(),
-                cancelar=cancelar,
+            return _normalizar_entrega_letra(
+                await rodar(
+                    "letras",
+                    _completar_letra,
+                    settings,
+                    cliente,
+                    faixa,
+                    destino_letra,
+                    qualidade_letra,
+                    capa,
+                    capa_origem,
+                    apple_faixa,
+                    apple_album,
+                    etapa,
+                    force=forcar,
+                    engine=motor_letra,
+                    prefetch=await _prefetch_async(),
+                    cancelar=cancelar,
+                )
             )
-        return ""
+        return "", ""
 
     def _existente(destino_existente: str) -> ResultadoItem | None:
         """Completa o existente ou marca rebaixar (None)."""
@@ -3977,7 +4218,7 @@ async def baixar_faixa_async(
             await rodar("escrita", os.remove, substituir_antigo)
         except OSError:
             pass
-    letra_origem = await _letra(destino, qualidade_real)
+    letra_origem, letra_erro = await _letra(destino, qualidade_real)
     if letra_sync_antiga:
         # Idem sync: restauração por saída, fora do laço.
         letra_restaurada, letra_origem = await rodar(
@@ -4029,6 +4270,11 @@ async def baixar_faixa_async(
         detalhe_estado = f"{origem_motivo}; completado " + ", ".join(completado)
         if restante:
             detalhe_estado += "; restante " + "; ".join(restante)
+    if letra_erro:
+        estado = "parcial"
+        detalhe_estado = "; ".join(
+            parte for parte in (detalhe_estado, f"incompleto: {letra_erro}; ação: retry") if parte
+        )
     return ResultadoItem(
         faixa=faixa,
         caminho=destino,
@@ -4040,6 +4286,7 @@ async def baixar_faixa_async(
         letra_origem=letra_origem,
         estado=estado,
         detalhe_estado=detalhe_estado,
+        incompletude=letra_erro,
         letra_tentada=bool(motivo_rebaixar or forcar),
         tamanho_bytes=len(conteudo),
         tempo_download_s=max(0.0, time.monotonic() - inicio_transferencia),
@@ -4047,7 +4294,14 @@ async def baixar_faixa_async(
 
 
 def _ler_sentinela(caminho: str) -> dict[str, Any]:
-    dados: dict[str, Any] = {"contexto": "", "preview": None, "cover_priority": "", "ordem": [], "ids": []}
+    dados: dict[str, Any] = {
+        "contexto": "",
+        "preview": None,
+        "cover_priority": "",
+        "ordem": [],
+        "ids": [],
+        "incompletudes": [],
+    }
     if not os.path.isfile(caminho):
         return dados
     with open(caminho, encoding="utf-8", errors="replace") as fh:
@@ -4059,6 +4313,8 @@ def _ler_sentinela(caminho: str) -> dict[str, Any]:
                 dados["preview"] = linha[len("#preview:") :] == "1"
             elif linha.startswith("#cover-priority:"):
                 dados["cover_priority"] = linha[len("#cover-priority:") :]
+            elif linha.startswith("#incompleto:"):
+                dados["incompletudes"] = [item for item in linha[len("#incompleto:") :].split(",") if item]
             elif linha.startswith("#faixa:"):
                 partes = linha[len("#faixa:") :].split("|", 3)
                 if len(partes) == 3 and partes[0]:
@@ -4337,7 +4593,15 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
     faixa baixada/existente de verdade e nunca sobrescreve o que já
     existe. Extra: falha aqui não muda o resultado do download.
     """
-    if getattr(settings, "no_credits", False) or plano.tipo_destino != "album" or plano.faixa_avulsa:
+    if getattr(settings, "no_credits", False) or plano.faixa_avulsa:
+        return ""
+    if plano.tipo_destino == "retry":
+        if not plano.contexto.startswith("album:") or "booklet" not in plano.incompletudes:
+            return ""
+        total_album = max((f.total_faixas or 0) for f in plano.faixas) if plano.faixas else 0
+        if total_album and len(plano.faixas) < total_album:
+            return ""  # booklet parcial bloquearia a conclusão
+    elif plano.tipo_destino != "album":
         return ""
     prontas = [r for r in resultados if not r.erro and r.caminho]
     if not prontas or not plano.faixas:
@@ -4388,6 +4652,20 @@ def _gerar_booklet(settings: Settings, plano: PlanoLote, resultados: list[Result
                 do_programa = False
             if not do_programa:
                 return gerado
+            if plano.tipo_destino == "retry":
+                try:
+                    with open(legado, encoding="utf-8") as fh:
+                        cobre = _booklet_cobre_plano(plano, fh.read())
+                except OSError:
+                    cobre = False
+                if not cobre:
+                    # Provisório parcial do programa: regenera inteiro.
+                    try:
+                        os.remove(legado)
+                    except OSError:
+                        return gerado
+                    gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
+                    legado = gerado or legado
         else:
             gerado = _tracklist.gerar_tracklist(plano.pasta, album) or ""
             legado = gerado
@@ -4437,6 +4715,9 @@ def gravar_capa_e_sentinela(
                 marcador.write(identidade + "\n")
         except OSError:
             pass
+    # Auditoria completa antes da sentinela/marcador: falta provada
+    # (letra/tags/COMMENT/capa/booklet/cover) é pendência honesta.
+    auditar_completude(settings, plano, resultados)
     faltantes_final: list[str] | None = None
     if sentinela and settings.write_sentinel:
         caminho = os.path.join(plano.pasta, ".missing.txt")
@@ -4446,10 +4727,7 @@ def gravar_capa_e_sentinela(
             # Incompleto/corrompido sem erro também é pendência:
             # entra na sentinela p/ o retry local retomar.
             def pendente(r: ResultadoItem) -> bool:
-                return bool(r.erro) or getattr(r, "estado", "") in (
-                    "existente incompleto",
-                    "existente corrompido",
-                )
+                return resultado_incompleto(r)
 
             resolvidos = {r.faixa.id for r in resultados if not pendente(r)}
             faltantes = [a for a in anterior["ids"] if a not in resolvidos]
@@ -4569,6 +4847,13 @@ def gravar_capa_e_sentinela(
                 # falha nova de prévia não herda modo completo se a
                 # pendência completa saiu da coleção.
                 preview_final = False
+            if plano.incompletudes:
+                # Booklet/cover faltando: retry refaz a complementação
+                # das faixas da ordem (existente auditado, sem áudio
+                # novo) e o fecho regenera booklet/cover.
+                for entrada in ordem:
+                    if entrada[0] not in faltantes:
+                        faltantes.append(entrada[0])
             if faltantes:
                 os.makedirs(plano.pasta, exist_ok=True)
                 linhas = []
@@ -4577,6 +4862,8 @@ def gravar_capa_e_sentinela(
                 linhas.append(f"#preview:{1 if preview_final else 0}")
                 if cover_final:
                     linhas.append(f"#cover-priority:{cover_final}")
+                if plano.incompletudes:
+                    linhas.append("#incompleto:" + ",".join(plano.incompletudes))
                 linhas += [f"#faixa:{p[0]}|{p[1]}|{p[2]}|{p[3]}" for p in ordem]
                 linhas += faltantes
                 with open(caminho, "w", encoding="utf-8") as arquivo:
@@ -4586,24 +4873,30 @@ def gravar_capa_e_sentinela(
             faltantes_final = faltantes
         except OSError:
             pass
-    # Retomada fechada: sem pendência na sentinela (retry só
-    # refaz falha/parcial; resolvida a última, o marcador sai) ou,
-    # sem sentinela, lote completo sem falha -- a pasta perde o
-    # [INCOMPLETE] uma vez só, sem mesclar destino com conteúdo.
-    # Faixa avulsa não fecha o álbum: marcador fica.
-    if _pasta_marcada(plano.pasta) and not (plano.tipo_destino == "album" and not plano.album_completo):
+    # Marcador honesto: [INCOMPLETE] marca ao falhar/faltar e só
+    # sai com auditoria completa provada (sem pendência na
+    # sentinela, sem falta do álbum, resultados completos), uma
+    # vez só e sem mesclar destino com conteúdo. Faixa avulsa não
+    # fecha nem marca o álbum inteiro; prévia não marca.
+    if _colecao_inteira(plano):
         if faltantes_final is not None:
             completo = (
-                not faltantes_final and _resultados_completos(resultados)
-                if resultados
-                else not faltantes_final
+                not faltantes_final
+                and not plano.incompletudes
+                and (_resultados_completos(resultados) if resultados else True)
             )
         else:
-            completo = _resultados_completos(resultados) and (
-                plano.tipo_destino == "retry" or plano.album_completo or plano.ordem_completa
-            )
-        if completo:
-            _renomear_sem_marcador(plano, resultados)
+            completo = _resultados_completos(resultados) and not plano.incompletudes
+        entregues_dentro = all(
+            not r.caminho or os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep)
+            for r in resultados
+            if not r.erro
+        )
+        if completo and entregues_dentro and (not (settings.preview or plano.preview) or plano.preview):
+            if _pasta_marcada(plano.pasta):
+                _renomear_sem_marcador(plano, resultados)
+        elif not completo and resultados and _pode_marcar(plano) and not (settings.preview or plano.preview):
+            _renomear_com_marcador(plano, resultados, settings)
 
 
 def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
@@ -4635,6 +4928,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     entregues = [r for r in resultados if not r.erro and r.caminho and os.path.isfile(r.caminho)]
     if not entregues:
         return
+    if _pasta_marcada(plano.pasta) and any(
+        not os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep) for r in entregues
+    ):
+        return  # álbum dividido marcada/final: nada move aqui
     etiqueta = etiqueta_pasta(sondar_qualidade(r.caminho) for r in entregues)
     if not etiqueta:
         return
@@ -4647,10 +4944,9 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         # mesmo pai, sem migrar p/ Album/ no meio do download.
         # Modelo personalizado com subpastas respeita o caminho.
         destino_pasta = os.path.join(os.path.dirname(origem), os.path.basename(destino_pasta))
-    if _pasta_marcada(origem) and not (plano.album_completo and _resultados_completos(resultados)):
-        # Retomada ainda incompleta (falha/parcial ou faixa
-        # avulsa): a etiqueta real entra, o marcador fica -- pasta
-        # final sem marcador só quando o álbum fecha inteiro.
+    if _pasta_marcada(origem):
+        # A etiqueta real entra e o marcador fica: só o fecho final,
+        # com cover/booklet auditados, desmarca a pasta.
         destino_pasta = os.path.join(
             os.path.dirname(destino_pasta),
             "[INCOMPLETE] " + nome_sem_marcador_estado(os.path.basename(destino_pasta)),
@@ -4847,7 +5143,7 @@ def _completar_letra_com_qualidade(
     engine: Any = None,
     prefetch: dict[str, Any] | None = None,
     cancelar: threading.Event | asyncio.Event | None = None,
-) -> str:
+) -> tuple[str, str]:
     """Entrega da letra inteira fora do laço, qualidade da tag inclusa.
 
     A qualidade do COMMENT era lida (mutagen/disco) como argumento
@@ -4860,20 +5156,22 @@ def _completar_letra_com_qualidade(
         if resultado.pulada
         else resultado.qualidade_real or qualidade_da_tag(resultado.caminho)
     )
-    return _completar_letra(
-        settings,
-        cliente,
-        faixa,
-        resultado.caminho,
-        qualidade,
-        capa_faixa,
-        origem_capa,
-        apple_faixa,
-        apple_album,
-        etapa,
-        engine=engine,
-        prefetch=prefetch,
-        cancelar=cancelar,
+    return _normalizar_entrega_letra(
+        _completar_letra(
+            settings,
+            cliente,
+            faixa,
+            resultado.caminho,
+            qualidade,
+            capa_faixa,
+            origem_capa,
+            apple_faixa,
+            apple_album,
+            etapa,
+            engine=engine,
+            prefetch=prefetch,
+            cancelar=cancelar,
+        )
     )
 
 
@@ -5316,6 +5614,13 @@ async def baixar_plano(
         return _esperar
 
     def _avisar_concluido(resultado: ResultadoItem) -> None:
+        # Auditoria da faixa antes do fecho na tela: erro/falta de
+        # letra/tags/capa vira parcial, nunca "Concluído" completo.
+        if not dry_run:
+            try:
+                auditar_completude(settings, plano, [resultado], album=False)
+            except Exception:
+                pass
         # Fecha a faixa na superfície (árvore do terminal): uma vez
         # só, na ordem de conclusão real, e nunca derruba o lote.
         if concluido is not None and not evento_cancelar.is_set():
@@ -5366,7 +5671,7 @@ async def baixar_plano(
     ) -> None:
         faixa = resultado.faixa
         async with semaforo_entrega:
-            resultado.letra_origem = await rodar(
+            _entrega_letra = await rodar(
                 "letras",
                 _completar_letra_com_qualidade,
                 settings,
@@ -5382,6 +5687,8 @@ async def baixar_plano(
                 prefetch=captura,
                 cancelar=evento_cancelar,
             )
+            # Dublê/clone desencontrado pode devolver só a origem.
+            resultado.letra_origem, resultado.incompletude = _normalizar_entrega_letra(_entrega_letra)
 
     async def worker(indice: int, faixa: Faixa) -> ResultadoItem:
         _marco_debug("faixa-worker-inicio", f"posicao={indice + 1}/{len(plano.faixas)}")
@@ -5709,19 +6016,23 @@ async def baixar_plano(
             # em série: fora do laço (cancelar aqui não interrompe
             # a movimentação no meio -- ela termina na thread).
             await rodar("disco", _pasta_qualidade_real, settings, plano, saida)
-            # Álbum/playlist inteiro fechado na retomada: marcador
-            # sai aqui também (quem chama baixar_plano direto não
-            # depende da sentinela p/ ver a pasta final). Retry
-            # fecha pela sentinela em gravar_capa_e_sentinela.
-            if (
-                _pasta_marcada(plano.pasta)
-                and plano.tipo_destino in ("album", "playlist")
-                and (plano.album_completo or plano.ordem_completa)
-                and _resultados_completos(saida)
-                and len(saida) == len(plano.faixas)
-                and len(plano.colecao_completa) <= len(plano.faixas)
-            ):
-                await rodar("disco", _renomear_sem_marcador, plano, saida)
+            # Auditoria completa + marcador honesto aqui também
+            # (quem chama baixar_plano direto não depende da
+            # sentinela): falta/falha marca [INCOMPLETE], marcador
+            # só sai com tudo provado. Retry fecha pela sentinela
+            # em gravar_capa_e_sentinela (pendência anterior conta).
+            if plano.tipo_destino in ("album", "playlist") and _colecao_inteira(plano):
+                await rodar("disco", lambda: auditar_completude(settings, plano, saida, album=False))
+                completo = (
+                    _resultados_completos(saida)
+                    and not plano.incompletudes
+                    and len(saida) == len(plano.faixas)
+                    and len(plano.colecao_completa) <= len(plano.faixas)
+                )
+                # Desmarcar só no fecho final (gravar_capa_e_sentinela),
+                # com cover/booklet auditados; aqui só marca.
+                if not completo and saida and _pode_marcar(plano) and not (settings.preview or plano.preview):
+                    await rodar("disco", _renomear_com_marcador, plano, saida, settings)
         return saida
     finally:
         if manipulador_anterior is not None:

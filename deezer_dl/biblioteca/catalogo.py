@@ -400,7 +400,8 @@ async def gravar_relatorios_download_async(
                 )
             completo = bool(getattr(plano, "album_completo", True) or tipo == "playlist") and all(
                 not r.erro
-                and getattr(r, "estado", "") not in ("existente incompleto", "existente corrompido")
+                and getattr(r, "estado", "")
+                not in ("existente incompleto", "existente corrompido", "parcial")
                 for r in resultados
             )
             await _rel.finalize_report(plano.pasta, completo=completo)

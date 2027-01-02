@@ -301,6 +301,21 @@ def ler_comentario(caminho: str) -> str:
     return comentarios[0] if comentarios else ""
 
 
+def comentario_tecnico_presente(caminho: str) -> bool:
+    """Há COMMENT técnico (slots), não só nota do dono (08)?
+
+    Diff de slot (ex.: formato da qualidade) não é falta: completar
+    atualiza sem declarar incompleto. Ausente ou só nota é falta
+    provada do COMMENT das 8 categorias.
+    """
+    comentario = ler_comentario(caminho)
+    return bool(
+        valor_do_slot_comentario(comentario, "fonte")
+        or valor_do_slot_comentario(comentario, "qualidade")
+        or valor_do_slot_comentario(comentario, "trk_id")
+    )
+
+
 def origem_do_comentario(caminho: str, slot: str) -> str:
     """Valor de um slot do COMMENT (ex.: ``letra``/``capa``), ou ``""``.
 

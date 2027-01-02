@@ -20,6 +20,7 @@ um teste/comando nunca vaza para o próximo).
 
 from __future__ import annotations
 
+import importlib
 import os
 import re
 import shutil
@@ -29,11 +30,34 @@ import textwrap
 from typing import Any
 
 from ultra_core.ui import TerminalUI
-from ultra_core.ui.apresentacao import Apresentacao, colorir_rotulo, juntar_blocos, parece_rotulo
+from ultra_core.ui.apresentacao import Apresentacao, colorir_rotulo, parece_rotulo
+from ultra_core.ui.apresentacao import juntar_blocos as _juntar_blocos_legado
 from ultra_core.ui.cor import Accent, detectar_cor
 
 from deezer_dl.configuracao import paths as paths_mod
 from deezer_dl.configuracao.accent import resolver_accent
+
+# Renderer único do núcleo novo: espaçamento igual nos três.
+# Núcleo publicado antigo sem o módulo: mesmo contrato pela
+# Apresentação, sem quebrar clone desencontrado.
+try:
+    _renderer_nucleo: Any = importlib.import_module("ultra_core.ui.renderer")
+except ImportError:
+    _renderer_nucleo = None
+
+Bloco: Any = getattr(_renderer_nucleo, "Bloco", None)
+Renderer: Any = getattr(_renderer_nucleo, "Renderer", None)
+TipoBloco: Any = getattr(_renderer_nucleo, "TipoBloco", None)
+if _renderer_nucleo is not None:
+    juntar_blocos = _renderer_nucleo.juntar_blocos
+    respiro_entre = _renderer_nucleo.respiro_entre
+else:
+    juntar_blocos = _juntar_blocos_legado
+
+    def respiro_entre(anterior: Any, seguinte: Any) -> bool:
+        return str(getattr(anterior, "value", anterior)) == "painel" or str(
+            getattr(seguinte, "value", seguinte)
+        ) in ("painel", "secao")
 
 
 def _detectar_cor_execucao() -> bool:
@@ -192,6 +216,22 @@ def apresentacao(
     """A vista única ligada ao terminal único (mesma instância)."""
     configure(accent_color, ui_density=ui_density, layout=layout, largura=largura)
     return _VISTA
+
+
+def renderer() -> Any:
+    """Renderer único do núcleo ligado ao terminal único, ou None.
+
+    Núcleo antigo sem ``ultra_core.ui.renderer``: quem chama usa a
+    porta antiga do terminal (mesmo respiro, sem quebrar clone
+    desencontrado).
+    """
+    fabrica = getattr(padrao, "renderer", None)
+    if callable(fabrica):
+        try:
+            return fabrica()
+        except Exception:
+            return None
+    return None
 
 
 def definir_quiet(quiet: bool) -> None:

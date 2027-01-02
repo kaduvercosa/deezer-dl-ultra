@@ -2,6 +2,34 @@
 
 ## Em desenvolvimento
 
+- Incompleto honesto, espaçamento e PT (sem publicar): álbum
+  inteiro que falha ou fecha parcial (erro operacional de
+  letra/tags, tags/COMMENT faltantes) agora **marca**
+  `[INCOMPLETE]` na pasta (sem mesclar destino ocupado; playlist
+  continua na sentinela/M3U, faixa avulsa e subconjunto de sync
+  não marcam o álbum/coleção). Marcador só sai com auditoria
+  completa provada no fecho -- letra sincronizada se ligada,
+  capa embutida válida se pedida, tags/COMMENT/ordenação,
+  `cover.jpg` e booklet conforme a configuração; faltando,
+  mantém/restaura marcador e sentinela (`#incompleto:cover.jpg`
+  etc.) p/ o `retry` complementar sem rebaixar áudio. Ausência
+  de letra/capa em pasta limpa não é falha; erro de letra nunca
+  fecha como `Concluído` completo -- parcial honesto em resumo,
+  fila, Atalho, eventos e código de saída. COMMENT ausente/só
+  com nota completa preservando a nota. Sem branco entre blocos
+  `Baixando`/`Concluído` nem entre faixas (respiro só do painel,
+  1 antes/depois) pelo renderer único do ultra-core novo
+  (fallback p/ núcleo publicado antigo); motivo repetido de
+  fallback `FLAC_24` resumido e agregado uma vez no
+  resumo/Atalho (aviso completo segue no JSON/eventos, setinha
+  `24b -> 16b` preservada). PT preferencial conferido
+  (`pt-BR` padrão ausente, explícito/vazio preservados),
+  `only_synced_lyrics=false` legado normalizado p/ `true` no
+  arquivo e letra sincronizada aposenta plano `UNSYNCEDLYRICS`
+  ao lado dela. CI contra ultra-core fixado no SHA do merge do
+  core PR #136 (`91cbc0f`), modelos coláveis iguais. Testes em
+  `tests/unit/test_incompleto_honesto_espacamento_pt.py`;
+  validação no aparelho pendente.
 - mypy completo no rigor do qobuz (sem publicar): mesma
   configuração estrita da referência (`check_untyped_defs`,
   `disallow_untyped_defs`/`disallow_incomplete_defs` em todo

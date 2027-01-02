@@ -185,6 +185,8 @@ def test_retomada_completa_sem_rebaixar_e_remove_marcador(tmp_path, monkeypatch)
     resultados = asyncio.run(dl.baixar_plano(settings, cliente, plano, capa=CAPA_APPLE))
     assert cliente.streams == 0
     assert [r.erro for r in resultados] == ["", ""]
+    # Desmarcar só no fecho final, com cover/booklet auditados.
+    dl.gravar_capa_e_sentinela(settings, plano, resultados, CAPA_APPLE)
     assert plano.pasta == final and os.path.isdir(final) and not os.path.exists(marcada)
     entregues = sorted(os.path.basename(r.caminho) for r in resultados)
     assert entregues == ["01. Faixa 1.mp3", "02. Faixa 2.mp3"]
@@ -259,14 +261,25 @@ def test_force_sobrescreve_no_mesmo_lugar_e_remove_marcador(tmp_path):
     settings = _settings(tmp_path)
     faixas = _faixas()
     final, marcada = _pasta_marcada(settings, faixas)
-    existentes = [_gravar_existente(settings, marcada, faixa) for faixa in faixas]
+    existentes = [
+        _gravar_existente(
+            settings,
+            marcada,
+            faixa,
+            capa=CAPA_APPLE,
+            capa_origem="Apple HQ 3000×3000",
+            letra=LETRA_SYNC,
+            letra_origem="LRCLIB · sincronizada · lrc/embutida",
+        )
+        for faixa in faixas
+    ]
     plano = dl.planejar_album(settings, None, faixas)
     plano.forcar = True
     destinos = dl.reservar_destinos(settings, plano)
     # Force mira o existente na pasta marcada: sem cópia ao lado.
     assert [destinos[i] for i in (0, 1)] == existentes
     resultados = [dl.ResultadoItem(faixa=faixa, caminho=destinos[i]) for i, faixa in enumerate(faixas)]
-    dl.gravar_capa_e_sentinela(settings, plano, resultados, None)
+    dl.gravar_capa_e_sentinela(settings, plano, resultados, CAPA_APPLE)
     assert plano.pasta == final and not os.path.exists(marcada)
     assert [r.caminho for r in resultados] == [
         os.path.join(final, os.path.basename(caminho)) for caminho in existentes

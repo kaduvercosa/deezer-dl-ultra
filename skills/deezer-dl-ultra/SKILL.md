@@ -211,8 +211,18 @@ conhece.
   de fonte sem rank conhecido não grava; KuGou/Megalobiz são fontes
   conhecidas. Atalho direto abre `Deezer · Preparando` antes de
   autenticação/link, heartbeat na thread principal. CI testa contra
-  ultra-core editável fixado por SHA (merge do core PR #112), não
+  ultra-core editável fixado por SHA (merge do core PR #136 (`91cbc0f`)), não
   PyPI; modelos `docs/ci-colavel/` byte a byte.
+
+- **Incompleto honesto/espaçamento/PT** (2027-01-02, sem
+  publicar): álbum inteiro marca `[INCOMPLETE]` ao falhar/parcial
+  (erro operacional de letra/tags; playlist na sentinela, avulsa/
+  sync subconjunto não marcam) e só desmarca com auditoria
+  completa provada; `#incompleto:` na sentinela; parcial em
+  resumo/fila/Atalho/eventos; sem branco entre blocos via
+  renderer do núcleo (fallback antigo); motivo FLAC_24 agregado;
+  PT padrão e só-sincronizada normalizado. CI pin core #136.
+  Testes `test_incompleto_honesto_espacamento_pt.py`.
 
 ## Validar
 

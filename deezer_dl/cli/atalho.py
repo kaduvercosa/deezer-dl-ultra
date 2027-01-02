@@ -1084,6 +1084,7 @@ def _registrar_item(
         "existente preservado": "existentes",
         "existente incompleto": "incompletos",
         "existente corrompido": "incompletos",
+        "parcial": "incompletos",
         "falha": "falhas",
     }[estado]
     _CONTAGEM[chave] += 1
@@ -1115,6 +1116,7 @@ def registrar(resultados: list) -> None:
             "existente preservado",
             "existente incompleto",
             "existente corrompido",
+            "parcial",
         ):
             estado = estado_existente
         elif resultado.pulada:
@@ -1128,6 +1130,7 @@ def registrar(resultados: list) -> None:
             "existente preservado",
             "existente incompleto",
             "existente corrompido",
+            "parcial",
             "falha",
         ):
             estado = "existente" if resultado.pulada else "baixada"
@@ -1189,6 +1192,7 @@ def registrar_externo(programa: str, itens: list[dict[str, str]]) -> None:
         "preservado": "existente preservado",
         "existente incompleto": "existente incompleto",
         "incompleto": "existente incompleto",
+        "parcial": "parcial",
         "existente corrompido": "existente corrompido",
         "corrompido": "existente corrompido",
         "falha": "falha",
@@ -1239,6 +1243,7 @@ def resumo_texto() -> str:
         "existente preservado": "Preservado",
         "existente incompleto": "Incompleto",
         "existente corrompido": "Corrompido",
+        "parcial": "Incompleto",
     }
     for item in _ITENS:
         nome = item["nome"]
@@ -1264,10 +1269,30 @@ def resumo_texto() -> str:
         else:
             detalhe = f" ({item['qualidade_real']})" if item.get("qualidade_real") else ""
             linhas.append(f"Baixada: {nome}{detalhe}")
-        if item.get("aviso") and item["estado"] not in ("falha", "aviso"):
-            from deezer_dl.downloads.qualidade import aviso_curto
+    # Motivo repetido agrega uma vez, nomes na ordem (núcleo #135).
+    from collections import Counter
 
-            linhas.append(f"Aviso: {nome} — {aviso_curto(item['aviso'], item.get('qualidade_real') or '')}")
+    from deezer_dl.downloads.qualidade import aviso_curto
+
+    avisos_por_item = [
+        (item, aviso_curto(item["aviso"], item.get("qualidade_real") or ""))
+        for item in _ITENS
+        if item.get("aviso") and item["estado"] not in ("falha", "aviso")
+    ]
+    contagem_avisos = Counter(aviso for _item, aviso in avisos_por_item)
+    emitidos: set[str] = set()
+    for item, aviso in avisos_por_item:
+        nome = item["nome"]
+        if rotulo == "Fila" and item.get("programa"):
+            nome = f"{nome} ({item['programa']})"
+        if contagem_avisos[aviso] >= 2:
+            if aviso in emitidos:
+                continue
+            emitidos.add(aviso)
+            nomes = ", ".join(outro["nome"] for outro, outro_aviso in avisos_por_item if outro_aviso == aviso)
+            linhas.append(f"Aviso: {nomes} — {aviso}")
+        else:
+            linhas.append(f"Aviso: {nome} — {aviso}")
     return "\n".join(linhas)
 
 

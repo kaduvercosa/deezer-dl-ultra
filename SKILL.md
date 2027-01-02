@@ -670,3 +670,15 @@ Camada curta para acelerar atualizações: [`skills/`](skills/README.md)
   limpeza; CI (Ubuntu/Windows) contra ultra-core editável fixado no
   SHA do merge do core PR #112 (`e7b3ef7`), modelos coláveis iguais.
   Aparelho pendente: Pull e conferir Atalho/tags no a-Shell.
+- 2027-01-02: incompleto honesto/espaçamento/PT (sem publicar):
+  álbum inteiro marca `[INCOMPLETE]` ao falhar/fechar parcial e
+  só desmarca com auditoria completa provada (letra/capa/tags/
+  COMMENT/cover/booklet); sentinela `#incompleto:` p/ retry
+  complementar sem rebaixar; erro de letra = parcial em
+  resumo/fila/Atalho/eventos, ausência em pasta limpa não é
+  falha; sem branco entre blocos pelo renderer único do núcleo
+  (fallback antigo), motivo FLAC_24 agregado/conciso; PT
+  `pt-BR` padrão, legado só-sincronizada normalizado, plano
+  aposentado ao lado da sincronizada; CI pin core #136
+  (`91cbc0f`). Testes `test_incompleto_honesto_espacamento_pt.py`.
+  Aparelho pendente: Pull no Working Copy e conferir no a-Shell.
