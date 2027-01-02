@@ -410,6 +410,10 @@ def test_legada_etiquetada_dividida_e_prioridade_da_final(tmp_path):
     os.makedirs(legada_final)
     os.makedirs(marcada)
     caminho_final = _gravar_existente(settings, legada_final, faixas[0])
+    # Renomeada à mão na final: ID prova, e ela vence a marcada.
+    renomeada = os.path.join(legada_final, "Minha primeira faixa.mp3")
+    os.rename(caminho_final, renomeada)
+    caminho_final = renomeada
     caminho_marcada = _gravar_existente(settings, marcada, faixas[1])
     # Mesma faixa nas duas: a cópia da final vence a marcada.
     _gravar_existente(settings, marcada, faixas[0])

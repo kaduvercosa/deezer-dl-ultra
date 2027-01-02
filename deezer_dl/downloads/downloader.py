@@ -1897,15 +1897,16 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
                 settings, plano.pasta, faixa, excluir_preview=not settings.preview
             )
             legadas_vistas.extend(x for x in legadas if x not in legadas_vistas)
-            if legadas:
+            # Por pasta, na ordem (final/plano primeiro): nome
+            # esperado e renomeado por ID nela antes da irmã
+            # marcada -- senão a cópia marcada com nome esperado
+            # vence a renomeada da final (devin PR #102).
+            for legada in legadas:
                 destino = _existente_etiquetado(
-                    settings, faixa, subpasta_disco, usados, legadas, reutilizavel
-                )
-            if not destino and legadas:
-                for legada in legadas:
-                    destino = achado_por_id(legada, faixa, usados)
-                    if destino:
-                        break
+                    settings, faixa, subpasta_disco, usados, [legada], reutilizavel
+                ) or achado_por_id(legada, faixa, usados)
+                if destino:
+                    break
         if not destino:
             destino = destino_na_pasta_do_plano(faixa, pasta_faixa, usados)
         plano.destinos[indice] = destino
