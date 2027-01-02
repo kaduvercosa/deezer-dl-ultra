@@ -11,8 +11,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from typing import Any
 
 from ultra_core.qualidade import QualidadeReal, agregar_qualidades
+
+_agregar_de_arquivos_nucleo: Any = None
+_valores_agregado_nucleo: Any = None
+try:  # núcleo #137: cálculo de pasta centralizado p/ os três
+    from ultra_core.qualidade import agregar_qualidades_de_arquivos as _agregar_arquivos_importado
+    from ultra_core.qualidade import valores_template_agregado as _valores_agregado_importado
+
+    _agregar_de_arquivos_nucleo = _agregar_arquivos_importado
+    _valores_agregado_nucleo = _valores_agregado_importado
+except ImportError:  # núcleo publicado antigo: mesmo agregado local
+    pass
 
 QUALIDADE_HIRES = 3
 BITS_TETO_HIRES = 24
@@ -269,15 +281,45 @@ def aviso_curto(aviso: str, qualidade_real: str = "") -> str:
 
 
 def etiqueta_pasta(qualidades: Iterable[QualidadeReal | None]) -> str:
-    """Etiqueta real da pasta (``FLAC 24/192``), vazia se desconhecida.
+    """Etiqueta real da pasta (``FLAC 16/44.1``), vazia se desconhecida.
 
-    Qualidade desconhecida em qualquer faixa bloqueia a etiqueta:
-    pasta não promete pelas outras o que uma não provou.
+    Cálculo centralizado do ultra-core (#137,
+    ``valores_template_agregado``): uniforme ``FLAC 16/44.1``/
+    ``FLAC 24/48``/``MP3 320``, misto lista as distintas reais
+    (``FLAC 24/96 · 16/44.1``) sem prometer o teto configurado nem
+    a maior faixa pelas outras. Qualidade desconhecida em qualquer
+    faixa bloqueia a etiqueta: pasta não promete pelas outras o
+    que uma não provou. Núcleo antigo sem o cálculo: o agregado
+    local devolve a mesma etiqueta.
     """
     agregado = agregar_qualidades(qualidades)
     if agregado.tem_desconhecida:
         return ""
+    if _valores_agregado_nucleo is not None:
+        return str(_valores_agregado_nucleo(agregado)["quality_tag"] or "")
     return agregado.quality_tag
+
+
+def etiqueta_pasta_de_arquivos(caminhos: Iterable[str]) -> str:
+    """Etiqueta da pasta sondando os arquivos reais (download/organize).
+
+    ``agregar_qualidades_de_arquivos`` do núcleo (#137): cada
+    arquivo é sondado (FLAC 16/44.1, Hi-Res real, MP3 pelo bitrate),
+    o misto lista as qualidades reais sem dividir o álbum nem
+    prometer o teto, ilegível conta como desconhecida e bloqueia
+    a etiqueta. Núcleo antigo: sonda um a um pelo mesmo probe.
+    """
+    lista = list(caminhos)
+    if _agregar_de_arquivos_nucleo is not None:
+        agregado = _agregar_de_arquivos_nucleo(lista)
+        if agregado.tem_desconhecida:
+            return ""
+        if _valores_agregado_nucleo is not None:
+            return str(_valores_agregado_nucleo(agregado)["quality_tag"] or "")
+        return agregado.quality_tag
+    from ultra_core.qualidade import sondar_qualidade
+
+    return etiqueta_pasta(sondar_qualidade(caminho) for caminho in lista)
 
 
 def etiqueta_pasta_de_rotulo(rotulo: str, codec: str = "") -> str:

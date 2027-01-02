@@ -187,6 +187,9 @@ def test_retomada_completa_sem_rebaixar_e_remove_marcador(tmp_path, monkeypatch)
     assert [r.erro for r in resultados] == ["", ""]
     # Desmarcar só no fecho final, com cover/booklet auditados.
     dl.gravar_capa_e_sentinela(settings, plano, resultados, CAPA_APPLE)
+    # Pasta final com a qualidade real sondada ([MP3 128] em
+    # qualquer qualidade), marcador removido uma vez só.
+    final = final + " [MP3 128]"
     assert plano.pasta == final and os.path.isdir(final) and not os.path.exists(marcada)
     entregues = sorted(os.path.basename(r.caminho) for r in resultados)
     assert entregues == ["01. Faixa 1.mp3", "02. Faixa 2.mp3"]
@@ -201,10 +204,12 @@ def test_retomada_completa_sem_rebaixar_e_remove_marcador(tmp_path, monkeypatch)
         # Áudio entregue continua o mesmo arquivo (tags à parte,
         # o stream não foi rebaixado: streams == 0 acima).
         assert len(open(resultado.caminho, "rb").read()) >= len(antes) - 4096
-    # De novo, já completo: pasta final, nada duplica.
+    # De novo, já completo: o plano nasce sem etiqueta (qualidade
+    # só se prova sondando) e adota a variante etiquetada completa
+    # sem duplicar.
     plano2 = dl.planejar_album(settings, None, faixas)
-    assert plano2.pasta == final
     resultados2 = asyncio.run(dl.baixar_plano(settings, cliente, plano2, capa=CAPA_APPLE))
+    assert plano2.pasta == final
     assert cliente.streams == 0
     assert all(r.estado == "existente completo" for r in resultados2), [
         (r.estado, r.detalhe_estado) for r in resultados2
@@ -230,6 +235,9 @@ def test_falha_parcial_mantem_marcador_e_retry_fecha(tmp_path, monkeypatch):
     cliente = _Cliente(erro_stream="sem rede")
     resultados = asyncio.run(dl.baixar_plano(settings, cliente, plano, capa=CAPA_APPLE))
     assert resultados[1].erro
+    # Marcada ganha a etiqueta real sondada e mantém o marcador.
+    marcada = marcada + " [MP3 128]"
+    final = final + " [MP3 128]"
     assert plano.pasta == marcada and os.path.isdir(marcada) and not os.path.exists(final)
     dl.gravar_capa_e_sentinela(settings, plano, resultados, CAPA_APPLE)
     assert os.path.isfile(os.path.join(marcada, ".missing.txt"))

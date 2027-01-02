@@ -108,7 +108,9 @@ def test_organize_preserva_playlist(tmp_path):
     )
     assert not erros
     assert (tmp_path / "Playlist" / "Mix" / "01. Um.mp3").is_file()
-    assert (tmp_path / "Album" / "Artista - Álbum" / "01. Um.mp3").is_file()
+    # Pasta padrão com formato+qualidade real sondada do arquivo
+    # (cálculo do núcleo #137): MP3 de 128 kbps vira [MP3 128].
+    assert (tmp_path / "Album" / "Artista - Álbum [MP3 128]" / "01. Um.mp3").is_file()
     assert len(movidos) == 1
     movidos2, _erros2 = organizar(
         str(tmp_path),

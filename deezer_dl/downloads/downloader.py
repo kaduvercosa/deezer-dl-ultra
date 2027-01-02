@@ -61,7 +61,7 @@ from deezer_dl.downloads.qualidade import (
     assinatura_audio,
     aviso_fallback,
     detectar_drm,
-    etiqueta_pasta,
+    etiqueta_pasta_de_arquivos,
     formato_entregue_confere,
     posto_qualidade,
 )
@@ -1504,12 +1504,16 @@ def _destino_livre(
 
 
 def _elegivel_etiqueta_real(settings: Settings, plano: PlanoLote) -> bool:
-    """Pasta pode ganhar/reconhecer a etiqueta de qualidade real?"""
+    """Pasta pode ganhar/reconhecer a etiqueta de qualidade real?
+
+    Em qualquer qualidade pedida (igual ao qobuz): a pasta padrão
+    leva formato+qualidade real sondada -- ``[FLAC 16/44.1]`` no
+    FLAC comum, Hi-Res real no teto, ``[MP3 320]`` no MP3, misto
+    listando as reais sem prometer o teto. Prévia tem pasta própria
+    (``[MP3 prévia]``) e playlist/retry não são renomeados.
+    """
     return (
-        settings.quality == QUALIDADE_HIRES
-        and not settings.preview
-        and plano.tipo_destino == "album"
-        and "{quality_tag}" in settings.folder_format
+        not settings.preview and plano.tipo_destino == "album" and "{quality_tag}" in settings.folder_format
     )
 
 
@@ -1719,18 +1723,20 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     ext = _extensao_padrao(settings)
     # Reconhecer entrega etiquetada não exige pedido Hi-Res:
     # avulsa em qualidade 2 com FLAC já na pasta [FLAC ...]
-    # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear
-    # pasta pela etiqueta real segue só Hi-Res.
+    # duplicava p/ pasta sem etiqueta (devin PR #8). Renomear a
+    # pasta pela etiqueta real vale em qualquer qualidade.
     elegivel = (
         not settings.preview
         and plano.tipo_destino == "album"
         and "{quality_tag}" in settings.folder_format
         # Álbum inteiro fora do Hi-Res não consolida variante
         # parcial faixa a faixa: reaproveitar 1 faixa etiquetada
-        # dividia o álbum entre pastas (devin PR #41). Variante com
-        # o álbum inteiro é adotada no pré-passe abaixo, em
-        # qualquer qualidade; avulsa e Hi-Res seguem por faixa.
-        and (_elegivel_etiqueta_real(settings, plano) or not plano.album_completo)
+        # dividia o álbum entre pastas se o resto falhasse (devin
+        # PR #41). Variante com o álbum inteiro é adotada no
+        # pré-passe abaixo, em qualquer qualidade; avulsa e Hi-Res
+        # seguem por faixa. Renomear a pasta pela etiqueta real no
+        # fecho vale em qualquer qualidade (_pasta_qualidade_real).
+        and (settings.quality == QUALIDADE_HIRES or not plano.album_completo)
     )
 
     def reutilizavel(caminho: str) -> bool:
@@ -1959,10 +1965,11 @@ def reservar_destinos(settings: Settings, plano: PlanoLote) -> dict[int, str]:
     # Destinos e pasta do plano vão p/ a variante (espelho da
     # legada ()): capa/booklet/sentinela/preparo moram junto dos
     # áudios, inclusive multidisco. Renomear a etiqueta pela
-    # qualidade real segue só Hi-Res (_pasta_qualidade_real).
-    # Base (ou legada ()) já completa mantém o fluxo atual: fora
-    # do Hi-Res a base vence a variante, no Hi-Res a consolidação
-    # faixa a faixa de sempre decide. Destino já posto (retry)
+    # qualidade real vale em qualquer qualidade
+    # (_pasta_qualidade_real). Base (ou legada ()) já completa
+    # mantém o fluxo atual: fora do Hi-Res a base vence a variante,
+    # no Hi-Res a consolidação faixa a faixa de sempre decide.
+    # Destino já posto (retry)
     # nunca é desviado p/ variante.
     if (
         plano.album_completo
@@ -4900,15 +4907,17 @@ def gravar_capa_e_sentinela(
 
 
 def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list[ResultadoItem]) -> None:
-    """Pasta do álbum/faixa com a qualidade **real** no teto Hi-Res.
+    """Pasta do álbum/faixa com a qualidade **real** sondada.
 
-    Só com ``quality=3`` (os outros tiers mantêm o nome atual) e só
-    destino ``album`` (álbum inteiro ou faixa avulsa): playlist e
-    retry nunca são renomeados -- a pasta da playlist/sentinela fica
-    onde está (review devin PR #8; ``ordem_completa`` não é o tipo).
-    Sonda cada arquivo entregue/existente e renomeia para
-    ``... [FLAC 24/192]`` (uniforme) ou a etiqueta mista do núcleo
-    (``[FLAC 24/192 · 16/44.1]``). Desconhecida em qualquer faixa,
+    Em qualquer qualidade pedida e só destino ``album`` (álbum
+    inteiro ou faixa avulsa): playlist e retry nunca são
+    renomeados -- a pasta da playlist/sentinela fica onde está
+    (review devin PR #8; ``ordem_completa`` não é o tipo). Sonda
+    cada arquivo entregue/existente pelo cálculo centralizado do
+    núcleo (#137) e renomeia para ``... [FLAC 16/44.1]``/
+    ``[FLAC 24/192]``/``[MP3 320]`` (uniforme) ou a etiqueta mista
+    (``[FLAC 24/192 · 16/44.1]``), sem prometer o teto configurado.
+    Desconhecida em qualquer faixa,
     prévia ou template sem ``{quality_tag}``: não renomeia -- pasta
     nunca promete o teto. Destino já existente recebe os arquivos
     sem sobrescrever homônimo (conflito fica na origem e o resultado
@@ -4932,7 +4941,7 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         not os.path.abspath(r.caminho).startswith(os.path.abspath(plano.pasta) + os.sep) for r in entregues
     ):
         return  # álbum dividido marcada/final: nada move aqui
-    etiqueta = etiqueta_pasta(sondar_qualidade(r.caminho) for r in entregues)
+    etiqueta = etiqueta_pasta_de_arquivos(r.caminho for r in entregues)
     if not etiqueta:
         return
     destino_pasta = pasta_album(settings, plano.faixas[0], quality_tag=etiqueta)

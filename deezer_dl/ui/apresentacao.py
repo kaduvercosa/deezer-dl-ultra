@@ -20,13 +20,16 @@ um teste/comando nunca vaza para o próximo).
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import inspect
 import os
 import re
 import shutil
 import stat
 import sys
 import textwrap
+from collections.abc import Iterator
 from typing import Any
 
 from ultra_core.ui import TerminalUI
@@ -102,6 +105,33 @@ _QUIET = False
 _ACCENT_ATUAL = ""
 
 
+# Estado de tela do renderer único (ultra-core #137): respiro de
+# seção pendente, última linha e relógio da viva de faixa. O
+# ``configure`` do núcleo zera esse estado (nasceu p/ o boot); aqui
+# ele é chamado no meio do comando (accent/quiet/cor), então o
+# estado é preservado -- reconfigurar não pode apagar o branco
+# entre o ``Concluído`` do Booklet e o primeiro ``Baixando`` nem
+# reiniciar a espera nomeada.
+_ESTADO_TELA = (
+    "_pending_status",
+    "_ultima_linha_vazia",
+    "_teve_saida",
+    "_respiro_secao_pendente",
+    "_ultima_parcial",
+    "_ultima_permanente_em",
+)
+
+
+@contextlib.contextmanager
+def _preservar_estado_tela() -> Iterator[None]:
+    salvo = {nome: getattr(padrao, nome) for nome in _ESTADO_TELA if hasattr(padrao, nome)}
+    try:
+        yield
+    finally:
+        for nome, valor in salvo.items():
+            setattr(padrao, nome, valor)
+
+
 def _atualizar_cor() -> None:
     """Cor segue o ambiente/argv da execução (``NO_COLOR``/``FORCE_COLOR``).
 
@@ -109,8 +139,13 @@ def _atualizar_cor() -> None:
     ``--no-color``/ajuda ligam ``NO_COLOR`` no meio do processo e a
     próxima linha já sai sem ANSI. Accent/densidade/layout/quiet não
     são tocados aqui -- esses persistem até o próximo ``configure``.
+    Sem mudança de cor, nada é reconfigurado (o estado de tela do
+    renderer fica intacto).
     """
-    padrao.configure(cor=_detectar_cor_execucao())
+    cor = _detectar_cor_execucao()
+    if getattr(padrao, "_cor_forcada", None) is not cor:
+        with _preservar_estado_tela():
+            padrao.configure(cor=cor)
 
 
 def configure(
@@ -135,32 +170,35 @@ def configure(
     volta ao teto do terminal.
     """
     global _ACCENT_ATUAL, _QUIET
-    if accent_color is not None:
-        resolvido = resolver_accent(accent_color)
-        _ACCENT_ATUAL = resolvido
-        padrao.configure(accent=Accent.de_texto(resolvido, cor=_detectar_cor_execucao()))
-    if cor is not None:
-        padrao.configure(cor=cor)
-    else:
-        _atualizar_cor()
-    if ui_density is not None or layout is not None:
-        padrao.configure(
-            ui_mode=None if ui_density is None else (None if ui_density == "auto" else ui_density),
-            layout_interativo=(
-                None
-                if layout is None
-                else (layout if layout in ("auto", "cartao", "compacto", "tabela") else "auto")
-            ),
-        )
-        # configure(ui_mode=None) do núcleo mantém o atual: densidade
-        # ``auto`` explícita precisa voltar ao automático de verdade.
-        if ui_density == "auto":
-            padrao.ui_mode = None
-    if quiet is not None:
-        _QUIET = bool(quiet)
-        padrao.configure(quiet=_QUIET)
-    if verbose is not None:
-        padrao.configure(verbose=verbose)
+    # Reconfigurar no meio do comando não apaga o estado de tela
+    # do renderer (respiro do Booklet, viva, última linha).
+    with _preservar_estado_tela():
+        if accent_color is not None:
+            resolvido = resolver_accent(accent_color)
+            _ACCENT_ATUAL = resolvido
+            padrao.configure(accent=Accent.de_texto(resolvido, cor=_detectar_cor_execucao()))
+        if cor is not None:
+            padrao.configure(cor=cor)
+        else:
+            _atualizar_cor()
+        if ui_density is not None or layout is not None:
+            padrao.configure(
+                ui_mode=None if ui_density is None else (None if ui_density == "auto" else ui_density),
+                layout_interativo=(
+                    None
+                    if layout is None
+                    else (layout if layout in ("auto", "cartao", "compacto", "tabela") else "auto")
+                ),
+            )
+            # configure(ui_mode=None) do núcleo mantém o atual: densidade
+            # ``auto`` explícita precisa voltar ao automático de verdade.
+            if ui_density == "auto":
+                padrao.ui_mode = None
+        if quiet is not None:
+            _QUIET = bool(quiet)
+            padrao.configure(quiet=_QUIET)
+        if verbose is not None:
+            padrao.configure(verbose=verbose)
     if largura is not _SEM_VALOR:
         _VISTA._largura = largura
     elif ui_density is not None:
@@ -187,6 +225,21 @@ def reset_terminal() -> TerminalUI:
     padrao.ui_mode = None
     padrao._pending_status = False
     padrao._ultima_linha_vazia = False
+    # Renderer #137: nenhuma faixa/respiro/viva do comando anterior.
+    for nome, valor in (
+        ("_teve_saida", False),
+        ("_respiro_secao_pendente", False),
+        ("_ultima_parcial", False),
+        ("_viva_faixa_ativa", False),
+    ):
+        if hasattr(padrao, nome):
+            setattr(padrao, nome, valor)
+    abertas = getattr(padrao, "_faixas_abertas", None)
+    if isinstance(abertas, dict):
+        abertas.clear()
+    relogio = getattr(padrao, "relogio", None)
+    if callable(relogio) and hasattr(padrao, "_ultima_permanente_em"):
+        padrao._ultima_permanente_em = relogio()
     padrao._indice.set("")
     padrao._vista.set(None)
     _VISTA._largura = None
@@ -232,6 +285,96 @@ def renderer() -> Any:
         except Exception:
             return None
     return None
+
+
+def abrir_vista_faixa(*, paralelo: bool, titulo: str = "", indice: str = "", terminal_ui: Any = None) -> Any:
+    """Abre a vista da faixa no renderer único e devolve a vista.
+
+    A MESMA vista acompanha a faixa da largada (``Baixando``) ao
+    fecho (``Concluído``/``Pulando``/erro), mesmo no paralelo com
+    callbacks vindos de fios/tarefas diferentes: é ela que garante
+    a coerência da faixa no núcleo #137 (``Baixando`` nunca depois
+    do ``Concluído``, sem largada duplicada no fecho) e nomeia a
+    espera na linha viva após 5 s. Entre faixas nada é ordenado nem
+    segurado -- cada uma imprime à medida que acontece. Quem chama
+    usa :func:`com_vista_faixa` em cada callback e
+    :func:`fechar_vista_faixa` uma vez, no fecho. Núcleo antigo sem
+    ``titulo=`` (clone desencontrado) abre igual, sem o nome.
+    """
+    term = terminal_ui if terminal_ui is not None else padrao
+    token_indice = term.set_track_index(indice.strip("[]")) if indice else None
+    try:
+        abrir = term.begin_track_view
+        try:
+            aceita_titulo = "titulo" in inspect.signature(abrir).parameters
+        except (TypeError, ValueError):
+            aceita_titulo = False
+        token_vista = abrir(parallel=paralelo, titulo=titulo) if aceita_titulo else abrir(parallel=paralelo)
+        vista = term._vista.get()
+        # Sai do contexto sem encerrar a vista: ela continua
+        # registrada no núcleo (viva de espera) até o fecho.
+        term._vista.reset(token_vista)
+        return vista
+    finally:
+        if token_indice is not None:
+            term.reset_track_index(token_indice)
+
+
+@contextlib.contextmanager
+def com_vista_faixa(vista: Any, indice: str = "", terminal_ui: Any = None) -> Iterator[None]:
+    """Repõe vista+índice da faixa neste callback (fio/tarefa atual)."""
+    term = terminal_ui if terminal_ui is not None else padrao
+    token_indice = term.set_track_index(indice.strip("[]")) if indice else None
+    token_vista = term._vista.set(vista) if vista is not None else None
+    try:
+        yield
+    finally:
+        if token_vista is not None:
+            term._vista.reset(token_vista)
+        if token_indice is not None:
+            term.reset_track_index(token_indice)
+
+
+def fechar_vista_faixa(vista: Any, terminal_ui: Any = None) -> None:
+    """Encerra a vista no fecho: sai do registro da viva do núcleo."""
+    if vista is None:
+        return
+    term = terminal_ui if terminal_ui is not None else padrao
+    token_vista = term._vista.set(vista)
+    try:
+        term.end_track_view(token_vista)
+    except Exception:
+        with contextlib.suppress(Exception):
+            term._vista.reset(token_vista)
+
+
+def sincronizar_respiro(*, branco_impresso: bool, terminal_ui: Any = None) -> None:
+    """Respiro manual já na tela: o renderer não soma outro branco.
+
+    O branco entre blocos que a CLI imprime por fora do terminal
+    (``_respiro``/viva separada) é o mesmo respiro seção ->
+    ``Baixando`` do núcleo #137: sem sincronizar, o primeiro
+    ``Baixando`` após o Booklet ganhava dois brancos.
+    """
+    term = terminal_ui if terminal_ui is not None else padrao
+    if hasattr(term, "_respiro_secao_pendente"):
+        term._respiro_secao_pendente = False
+    if branco_impresso:
+        term._ultima_linha_vazia = True
+        term._teve_saida = True
+
+
+def adiar_viva_faixa() -> None:
+    """A viva de etapas do deezer já nomeia a espera: uma só na tela.
+
+    Enquanto ela desenha (etapa/provedor/tempo), a vigia de faixa
+    aberta do núcleo #137 não disputa a linha; se a viva local
+    parar (timeout/fio morto), a do núcleo assume após 5 s e o
+    display nunca congela sem motivo.
+    """
+    relogio = getattr(padrao, "relogio", None)
+    if callable(relogio) and hasattr(padrao, "_ultima_permanente_em"):
+        padrao._ultima_permanente_em = relogio()
 
 
 def definir_quiet(quiet: bool) -> None:

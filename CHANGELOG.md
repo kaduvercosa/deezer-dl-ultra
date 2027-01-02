@@ -2,6 +2,25 @@
 
 ## Em desenvolvimento
 
+- Renderer único do ultra-core #137 e pasta real em qualquer
+  qualidade (sem publicar): exatamente um branco entre o
+  `Concluído` do Digital Booklet e o primeiro `Baixando`, nenhum
+  branco entre blocos de faixa e painel com um branco antes/
+  depois; download paralelo sem ordenação nem fila de exibição
+  (`Baixando`/`Concluído` com flush à medida que acontecem, mesma
+  vista da largada ao fecho -- sem `Baixando` duplicado nem depois
+  do `Concluído` da mesma faixa; `tags` continua ordenado por
+  álbum); linha viva única após 5 s nomeando a espera (a viva de
+  etapas local cede/assume sem disputar, timeout de vigia não
+  congela o display). Pasta padrão pelo cálculo centralizado do
+  núcleo em qualquer qualidade pedida: `[FLAC 16/44.1]` no FLAC
+  comum, Hi-Res real sondado no teto, `[MP3 320]` no MP3 e misto
+  listando as qualidades reais sem prometer o teto; `organize`
+  sonda os arquivos de cada álbum e não divide álbum misto por
+  qualidade. CI contra ultra-core fixado no SHA do merge do core
+  PR #137 (`4428d8b`), modelos coláveis iguais. Testes em
+  `tests/unit/test_renderer_137_pasta_real.py`; validação no
+  aparelho pendente.
 - Incompleto honesto, espaçamento e PT (sem publicar): álbum
   inteiro que falha ou fecha parcial (erro operacional de
   letra/tags, tags/COMMENT faltantes) agora **marca**

@@ -152,9 +152,10 @@ def test_devin_organize_etiqueta_pasta_igual_download(tmp_path):
         folder_format="{album_artist} - {album} ({year}) [{quality_tag}]",
         track_format="{track_number}. {title}",
     )
-    # Completo: sem [] nem () de ano vazio (download procura essa
-    # pasta); prévia: etiqueta fica.
-    assert (raiz / "Artista - Álbum" / "01. Um.mp3").is_file()
+    # Completo: etiqueta real sondada do arquivo ([MP3 128], igual
+    # ao download em qualquer qualidade) e sem () de ano vazio;
+    # prévia: etiqueta fica.
+    assert (raiz / "Artista - Álbum [MP3 128]" / "01. Um.mp3").is_file()
     assert (raiz / "Artista - Prévia [MP3 prévia]" / "01. Dois.mp3").is_file()
 
 
