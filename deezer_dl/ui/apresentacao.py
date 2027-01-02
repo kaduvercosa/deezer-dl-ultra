@@ -239,7 +239,8 @@ def reset_terminal() -> TerminalUI:
         abertas.clear()
     relogio = getattr(padrao, "relogio", None)
     if callable(relogio) and hasattr(padrao, "_ultima_permanente_em"):
-        padrao._ultima_permanente_em = relogio()
+        padrao_any: Any = padrao
+        padrao_any._ultima_permanente_em = relogio()
     padrao._indice.set("")
     padrao._vista.set(None)
     _VISTA._largura = None
@@ -301,7 +302,7 @@ def abrir_vista_faixa(*, paralelo: bool, titulo: str = "", indice: str = "", ter
     :func:`fechar_vista_faixa` uma vez, no fecho. Núcleo antigo sem
     ``titulo=`` (clone desencontrado) abre igual, sem o nome.
     """
-    term = terminal_ui if terminal_ui is not None else padrao
+    term: Any = terminal_ui if terminal_ui is not None else padrao
     token_indice = term.set_track_index(indice.strip("[]")) if indice else None
     try:
         abrir = term.begin_track_view
@@ -323,7 +324,7 @@ def abrir_vista_faixa(*, paralelo: bool, titulo: str = "", indice: str = "", ter
 @contextlib.contextmanager
 def com_vista_faixa(vista: Any, indice: str = "", terminal_ui: Any = None) -> Iterator[None]:
     """Repõe vista+índice da faixa neste callback (fio/tarefa atual)."""
-    term = terminal_ui if terminal_ui is not None else padrao
+    term: Any = terminal_ui if terminal_ui is not None else padrao
     token_indice = term.set_track_index(indice.strip("[]")) if indice else None
     token_vista = term._vista.set(vista) if vista is not None else None
     try:
@@ -339,7 +340,7 @@ def fechar_vista_faixa(vista: Any, terminal_ui: Any = None) -> None:
     """Encerra a vista no fecho: sai do registro da viva do núcleo."""
     if vista is None:
         return
-    term = terminal_ui if terminal_ui is not None else padrao
+    term: Any = terminal_ui if terminal_ui is not None else padrao
     token_vista = term._vista.set(vista)
     try:
         term.end_track_view(token_vista)
@@ -356,7 +357,7 @@ def sincronizar_respiro(*, branco_impresso: bool, terminal_ui: Any = None) -> No
     ``Baixando`` do núcleo #137: sem sincronizar, o primeiro
     ``Baixando`` após o Booklet ganhava dois brancos.
     """
-    term = terminal_ui if terminal_ui is not None else padrao
+    term: Any = terminal_ui if terminal_ui is not None else padrao
     if hasattr(term, "_respiro_secao_pendente"):
         term._respiro_secao_pendente = False
     if branco_impresso:

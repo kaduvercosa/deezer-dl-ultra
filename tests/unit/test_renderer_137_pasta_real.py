@@ -225,14 +225,27 @@ def test_organize_sonda_e_nao_divide_album_misto(tmp_path):
         audio["date"] = "2026"
         audio.save()
 
-    flac(tmp_path / "solta1.flac", 1, 24, 96000)
-    flac(tmp_path / "solta2.flac", 2, 16, 44100)
+    origem = tmp_path / "bagunca"
+    flac(origem / "solta1.flac", 1, 24, 96000)
+    flac(origem / "solta2.flac", 2, 16, 44100)
+    # Capa/booklet do álbum: moram com as faixas, na pasta única.
+    (origem / "cover.jpg").write_bytes(b"capa")
+    (origem / "booklet.pdf").write_bytes(b"booklet")
+    (origem / "Disco - Tracklist.txt").write_text("creditos", encoding="utf-8")
     movidos, erros = organizar(
         str(tmp_path),
         folder_format=Settings().folder_format,
         track_format=Settings().track_format,
     )
-    assert not erros and len(movidos) == 2
+    assert not erros
+    # Uma pasta só: dividir por qualidade quebraria o álbum em
+    # pastas parciais e separaria capa/booklet das faixas; a
+    # etiqueta lista as qualidades reais mistas sondadas, sem
+    # prometer o teto, e a ordem das faixas se preserva.
     destino = tmp_path / "Album" / "Artista - Disco (2026) [FLAC 24／96 · 16／44.1]"
     assert (destino / "01. Faixa 1.flac").is_file()
     assert (destino / "02. Faixa 2.flac").is_file()
+    assert (destino / "cover.jpg").is_file()
+    assert (destino / "booklet.pdf").is_file()
+    assert (destino / "Disco - Tracklist.txt").is_file()
+    assert len(movidos) == 5

@@ -717,6 +717,11 @@ def _mover(origem: str, destino: str) -> None:
 
 RELACIONADOS_FAIXA = (".lrc", ".ttml")
 RELACIONADOS_ALBUM = (
+    # Capa/booklet do álbum acompanham as faixas p/ a pasta única
+    # (igual ao qobuz): dividir o álbum por qualidade os separaria
+    # das faixas ou os deixaria presos na origem.
+    "booklet.pdf",
+    "digital booklet.txt",
     "cover.jpg",
     "cover.png",
     "folder.jpg",

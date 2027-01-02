@@ -13,18 +13,14 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+# Cálculo de pasta centralizado do núcleo #137, detectado sem
+# quebrar clone desencontrado (núcleo publicado antigo não tem os
+# nomes; import direto derrubaria até o mypy do CI contra o PyPI).
+import ultra_core.qualidade as _qualidade_nucleo
 from ultra_core.qualidade import QualidadeReal, agregar_qualidades
 
-_agregar_de_arquivos_nucleo: Any = None
-_valores_agregado_nucleo: Any = None
-try:  # núcleo #137: cálculo de pasta centralizado p/ os três
-    from ultra_core.qualidade import agregar_qualidades_de_arquivos as _agregar_arquivos_importado
-    from ultra_core.qualidade import valores_template_agregado as _valores_agregado_importado
-
-    _agregar_de_arquivos_nucleo = _agregar_arquivos_importado
-    _valores_agregado_nucleo = _valores_agregado_importado
-except ImportError:  # núcleo publicado antigo: mesmo agregado local
-    pass
+_agregar_de_arquivos_nucleo: Any = getattr(_qualidade_nucleo, "agregar_qualidades_de_arquivos", None)
+_valores_agregado_nucleo: Any = getattr(_qualidade_nucleo, "valores_template_agregado", None)
 
 QUALIDADE_HIRES = 3
 BITS_TETO_HIRES = 24
