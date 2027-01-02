@@ -4997,6 +4997,9 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     variantes_abs = {
         os.path.abspath(v) for v in _pastas_variantes_etiqueta(settings, origem, plano.faixas[0])
     }
+    # Modelo sem identidade do álbum (ex.: {release_type}/[{quality_tag}]):
+    # a pasta é agrupador compartilhado por vários álbuns/edições.
+    _exclusiva_album = "{album}" in settings.folder_format or "{album_title}" in settings.folder_format
     if not plano.album_completo:
         # Raiz (origem/destino/variante) de cada entregue; subpasta
         # de disco fica um nível abaixo da raiz do álbum.
@@ -5048,10 +5051,21 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                     _primeira_tag(tags_arq, "albumartist", "artist"),
                     getattr(settings, "artists_with_comma", ""),
                 ).casefold()
+                # Outra edição do mesmo título/artista não é este
+                # álbum: ID de edição gravado, quando há dos dois
+                # lados, tem de coincidir (review devin PR #105).
+                album_id_arq = _primeira_tag(tags_arq, "deezer_album_id").strip()
+                if album_id_arq and faixa_ref.album_id and album_id_arq != str(faixa_ref.album_id):
+                    return False
                 return bool(album_arq) and album_arq == album_ref and artista_arq == artista_ref
 
+            # Pasta compartilhada (modelo sem identidade) nunca é
+            # renomeada inteira no parcial: deslocaria outra
+            # edição/álbum que mora nela (review devin PR #105).
             etiqueta_toda = (
-                etiqueta_pasta_de_arquivos(audios_raiz) if all(_mesmo_album(c) for c in outros) else ""
+                etiqueta_pasta_de_arquivos(audios_raiz)
+                if _exclusiva_album and all(_mesmo_album(c) for c in outros)
+                else ""
             )
             destino_todo = (
                 pasta_album(settings, faixa_ref, quality_tag=etiqueta_toda) if etiqueta_toda else ""
@@ -5118,7 +5132,6 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     # álbuns -- renomear/mesclar a pasta inteira moveria álbuns
     # alheios (review devin PR #105). Só as entregues deste plano
     # (e o booklet dele) mudam de pasta; o resto fica onde está.
-    _exclusiva_album = "{album}" in settings.folder_format or "{album_title}" in settings.folder_format
     movidos: dict[str, str] = {}
     renomeou_inteira = False
     try:
@@ -5128,12 +5141,37 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
                 caminho_abs = os.path.abspath(resultado.caminho)
                 if not caminho_abs.startswith(origem_abs + os.sep):
                     continue
+                # Já mora no destino ou numa variante etiquetada
+                # filha da origem: relativo à origem duplicaria a
+                # etiqueta; a consolidação por variante abaixo
+                # calcula da raiz dela (review devin PR #105).
+                if caminho_abs.startswith(destino_abs + os.sep) or any(
+                    caminho_abs.startswith(variante + os.sep) for variante in variantes_abs
+                ):
+                    continue
                 para = os.path.join(destino_pasta, os.path.relpath(caminho_abs, origem_abs))
                 if os.path.abspath(para) == caminho_abs or os.path.exists(para):
                     continue  # nunca sobrescreve homônimo
                 os.makedirs(os.path.dirname(para), exist_ok=True)
                 shutil.move(resultado.caminho, para)
                 movidos[caminho_abs] = para
+                # Letra externa (.lrc/.ttml, qualquer caixa) mora ao
+                # lado do áudio pelo mesmo nome-base: acompanha, ou
+                # a auditoria a registra ausente (devin PR #105).
+                tronco = os.path.splitext(caminho_abs)[0]
+                for nome_lado in os.listdir(os.path.dirname(caminho_abs)):
+                    lado = os.path.join(os.path.dirname(caminho_abs), nome_lado)
+                    tronco_lado, ext_lado = os.path.splitext(lado)
+                    if tronco_lado.casefold() != tronco.casefold() or ext_lado.casefold() not in (
+                        ".lrc",
+                        ".ttml",
+                    ):
+                        continue
+                    para_lado = os.path.splitext(para)[0] + ext_lado
+                    if os.path.exists(para_lado):
+                        continue
+                    shutil.move(lado, para_lado)
+                    movidos[os.path.abspath(lado)] = para_lado
             if plano.booklet and os.path.isfile(plano.booklet):
                 booklet_abs = os.path.abspath(plano.booklet)
                 if booklet_abs.startswith(origem_abs + os.sep):

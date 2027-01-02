@@ -368,3 +368,50 @@ def test_avulsa_atualiza_etiqueta_mista_da_variante(tmp_path):
     assert os.path.basename(plano.pasta).endswith("[FLAC 16／44.1 · MP3 128]"), plano.pasta
     assert os.path.isfile(resultado.caminho)
     assert os.path.isfile(os.path.join(plano.pasta, "01. Faixa Um.mp3"))
+
+
+def test_modelo_compartilhado_leva_letra_externa_e_nao_duplica_etiqueta(tmp_path):
+    """Devin #105: .lrc acompanha; variante filha não ganha etiqueta dupla."""
+    from deezer_dl.downloads.downloader import _pasta_qualidade_real, pasta_album
+
+    settings = Settings(directory=str(tmp_path), folder_format="{release_type}/Biblioteca/[{quality_tag}]")
+    faixas = _faixas(2)
+    plano = PlanoLote(faixas=faixas, pasta=pasta_album(settings, faixas[0]), album_completo=True)
+    variante = pasta_album(settings, faixas[0], quality_tag="FLAC 16/44.1")
+    os.makedirs(variante)
+    reaproveitada = os.path.join(variante, "01. Faixa Um.flac")
+    with open(reaproveitada, "wb") as fh:
+        fh.write(_flac(16, 44100))
+    os.makedirs(plano.pasta, exist_ok=True)
+    nova = os.path.join(plano.pasta, "02. Faixa Dois.flac")
+    with open(nova, "wb") as fh:
+        fh.write(_flac(16, 44100))
+    with open(os.path.splitext(nova)[0] + ".lrc", "w", encoding="utf-8") as fh:
+        fh.write("[00:01.00]oi")
+    resultados = [
+        ResultadoItem(faixa=faixas[0], caminho=reaproveitada, posicao_lote=1),
+        ResultadoItem(faixa=faixas[1], caminho=nova, posicao_lote=2),
+    ]
+    _pasta_qualidade_real(settings, plano, resultados)
+    assert resultados[0].caminho == reaproveitada  # sem etiqueta dupla
+    assert os.path.dirname(resultados[1].caminho) == variante
+    assert os.path.isfile(os.path.splitext(resultados[1].caminho)[0] + ".lrc")
+
+
+def test_avulsa_modelo_compartilhado_nao_desloca_outra_edicao(tmp_path):
+    """Devin #105: pasta compartilhada não renomeia inteira no parcial."""
+    from deezer_dl.downloads.downloader import _pasta_qualidade_real, pasta_album
+
+    settings = Settings(directory=str(tmp_path), folder_format="{release_type} [{quality_tag}]")
+    faixas = _faixas(2)
+    variante = pasta_album(settings, faixas[0], quality_tag="FLAC 16/44.1")
+    os.makedirs(variante)
+    outra_edicao = os.path.join(variante, "01. Faixa Um.flac")
+    _flac_tags(outra_edicao, 1, 16, 44100)
+    nova = os.path.join(variante, "02. Faixa Dois.flac")
+    _flac_tags(nova, 2, 24, 96000)
+    plano = PlanoLote(faixas=[faixas[1]], pasta=variante, album_completo=False)
+    resultado = ResultadoItem(faixa=faixas[1], caminho=nova, posicao_lote=1)
+    _pasta_qualidade_real(settings, plano, [resultado])
+    assert plano.pasta == variante
+    assert os.path.isfile(outra_edicao) and os.path.isfile(nova)
