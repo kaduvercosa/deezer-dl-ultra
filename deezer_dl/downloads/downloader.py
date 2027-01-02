@@ -5211,6 +5211,10 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         # também é subpasta do álbum, não conteúdo alheio.
         _prefixo_disco = re.escape(str(getattr(settings, "multiple_disc_prefix", "") or ""))
         _prefixo_disco = re.sub(r"\\\{disc_number[^}]*\\\}", r"\\d+", _prefixo_disco)
+        # Prefixo só é disco em álbum multidisco: em disco único,
+        # "Volume 01" é outra edição e não pode ir junto (Devin #107).
+        if not any((faixa.total_discos or 1) > 1 or (faixa.disco or 1) > 1 for faixa in plano.faixas):
+            _prefixo_disco = ""
         try:
             _alheias = [
                 nome
@@ -5294,6 +5298,18 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             for nome_estado in ("cover.jpg", ".missing.txt"):
                 estado = os.path.join(origem_abs, nome_estado)
                 para_estado = os.path.join(destino_pasta, nome_estado)
+                if nome_estado == ".missing.txt" and os.path.isfile(estado):
+                    # Sentinela de playlist/outro álbum na pasta
+                    # compartilhada não acompanha: só a deste álbum,
+                    # provada por contexto ou IDs do plano.
+                    dados_sentinela = _ler_sentinela(estado)
+                    ids_plano = {faixa.id for faixa in plano.faixas if faixa.id}
+                    if not (
+                        (plano.contexto and dados_sentinela["contexto"] == plano.contexto)
+                        or ids_plano & set(dados_sentinela["ids"])
+                        or ids_plano & {parte[0] for parte in dados_sentinela["ordem"]}
+                    ):
+                        continue
                 if os.path.isfile(estado) and not os.path.exists(para_estado):
                     os.makedirs(destino_pasta, exist_ok=True)
                     shutil.move(estado, para_estado)

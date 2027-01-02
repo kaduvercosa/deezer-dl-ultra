@@ -131,9 +131,10 @@ def test_restrito_leva_capa_e_sentinela(tmp_path):
     plano, resultados = _plano_com_entregue(settings, faixa)
     alheia = os.path.join(plano.pasta, "OutraEdicao")
     os.makedirs(alheia)
-    for nome in ("cover.jpg", ".missing.txt"):
-        with open(os.path.join(plano.pasta, nome), "wb") as fh:
-            fh.write(b"x")
+    with open(os.path.join(plano.pasta, "cover.jpg"), "wb") as fh:
+        fh.write(b"x")
+    with open(os.path.join(plano.pasta, ".missing.txt"), "w", encoding="utf-8") as fh:
+        fh.write(faixa.id + "\n")
     _pasta_qualidade_real(settings, plano, resultados)
     assert os.path.isfile(os.path.join(plano.pasta, "cover.jpg"))
     assert os.path.isfile(os.path.join(plano.pasta, ".missing.txt"))
