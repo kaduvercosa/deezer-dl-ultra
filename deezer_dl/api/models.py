@@ -97,7 +97,7 @@ def versao_do_titulo(titulo: object) -> str:
     texto = " ".join(str(titulo or "").split()).strip()
 
     def _eh_versao(sufixo: str) -> bool:
-        if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring|with)\b", sufixo):
+        if re.match(r"(?i)[(\[]?\s*(feat\.?|featuring)\b", sufixo):
             return False
         return any(
             re.search(rf"(?<!\w){re.escape(palavra)}", sufixo, re.IGNORECASE) for palavra in _PALAVRAS_VERSAO
@@ -121,7 +121,16 @@ def versao_do_titulo(titulo: object) -> str:
         # Estende p/ a esquerda por segmentos qualificadores contíguos.
         while indice > 0:
             anterior = texto[separadores[indice - 1].end() : separadores[indice].start()].strip()
-            if not _eh_versao(anterior):
+            # Extensão estrita: segmento quase todo qualificador
+            # (``Live``), não nome de música com palavra da lista
+            # (``Radio Ga Ga`` -- Devin #108).
+            palavras = re.findall(r"[^\W_]+", anterior.casefold())
+            qualificadores = set()
+            for palavra_versao in _PALAVRAS_VERSAO:
+                qualificadores.update(palavra_versao.split())
+            if not palavras or not all(
+                palavra in qualificadores or palavra.isdecimal() for palavra in palavras
+            ):
                 break
             indice -= 1
             inicio = separadores[indice].start()

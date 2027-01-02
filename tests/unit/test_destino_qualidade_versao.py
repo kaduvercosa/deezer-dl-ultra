@@ -316,3 +316,11 @@ def test_devin108_versao_composta():
 
     assert versao_do_titulo("Canção - Live - 2011 Remaster") == "- Live - 2011 Remaster"
     assert versao_do_titulo("Medley - Parte 2 - Live") == "- Live"
+
+
+def test_devin108_medley_e_karaoke_with_vocals():
+    from deezer_dl.api.models import versao_do_titulo
+
+    assert versao_do_titulo("Medley - Radio Ga Ga - Live") == "- Live"
+    assert versao_do_titulo("Tema - With Vocals Karaoke Version") == "- With Vocals Karaoke Version"
+    assert versao_do_titulo("Canção - Live - 2011 Remaster") == "- Live - 2011 Remaster"
