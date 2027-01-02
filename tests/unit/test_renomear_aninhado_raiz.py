@@ -99,6 +99,32 @@ def test_legado_na_raiz_continua_no_mesmo_pai(tmp_path):
     assert os.path.isfile(resultados[0].caminho)
 
 
+def test_variante_marcada_qualidade_antes_do_titulo(tmp_path):
+    from deezer_dl.downloads.downloader import _pastas_variantes_etiqueta
+
+    settings = Settings(directory=str(tmp_path), folder_format="[{quality_tag}]/{album_title}", quality=2)
+    faixa = _faixa()
+    parcial = tmp_path / "[FLAC 16／44.1]" / "[INCOMPLETE] Disco"
+    parcial.mkdir(parents=True)
+    variantes = _pastas_variantes_etiqueta(settings, pasta_album(settings, faixa), faixa)
+    assert str(parcial) in variantes
+
+
+def test_destino_outro_ramo_nao_desloca_alheio(tmp_path):
+    settings = Settings(directory=str(tmp_path), folder_format="[{quality_tag}]/{album_title}", quality=2)
+    faixa = _faixa()
+    plano, resultados = _plano_com_entregue(settings, faixa)
+    alheia = os.path.join(plano.pasta, "OutraEdicao")
+    os.makedirs(alheia)
+    with open(os.path.join(alheia, "alheia.flac"), "wb") as fh:
+        fh.write(_flac(16, 44100))
+    _pasta_qualidade_real(settings, plano, resultados)
+    assert plano.pasta.endswith(os.path.join("[FLAC 16／44.1]", "Disco"))
+    assert os.path.isfile(resultados[0].caminho)
+    assert os.path.isfile(os.path.join(alheia, "alheia.flac"))
+    assert not os.path.exists(os.path.join(plano.pasta, "OutraEdicao"))
+
+
 def test_sem_marcador_raiz_nunca_renomeia(tmp_path):
     raiz = tmp_path / "[INCOMPLETE] Biblioteca"
     raiz.mkdir()

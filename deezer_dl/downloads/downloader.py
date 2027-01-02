@@ -1628,10 +1628,20 @@ def _pastas_variantes_etiqueta(
             if not any(formato in meio.upper() for formato in ("FLAC", "MP3", "AAC", "OGG", "OPUS")):
                 continue
             caminho = os.path.join(pai, entrada, cauda) if cauda else os.path.join(pai, entrada)
-            if os.path.abspath(caminho) == os.path.abspath(pasta_base):
-                continue
-            if os.path.isdir(caminho) and caminho not in variantes:
-                variantes.append(caminho)
+            # Qualidade antes do título ([{quality_tag}]/{album_title}):
+            # a entrega parcial mora em [FLAC...]/[INCOMPLETE] Disco --
+            # marcador na folha da cauda também é a mesma variante,
+            # senão repetir o download duplica as faixas entregues.
+            caminhos = [caminho]
+            if cauda:
+                pai_cauda, folha_cauda = os.path.split(cauda)
+                for marcador_estado in ("[INCOMPLETE] ", "[IN PROGRESS] "):
+                    caminhos.append(os.path.join(pai, entrada, pai_cauda, marcador_estado + folha_cauda))
+            for caminho in caminhos:
+                if os.path.abspath(caminho) == os.path.abspath(pasta_base):
+                    continue
+                if os.path.isdir(caminho) and caminho not in variantes:
+                    variantes.append(caminho)
     return variantes
 
 
@@ -5192,6 +5202,21 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
     # conteúdo alheio p/ dentro do destino.
     _aninhado = destino_abs.startswith(origem_abs + os.sep) or origem_abs.startswith(destino_abs + os.sep)
     _aninhado_recusado = False
+    # Subpasta alheia na origem (outra edição morando na pasta
+    # provisória, ex.: [{quality_tag}]/{album_title} com destino em
+    # outro ramo): renomear/mesclar a pasta inteira a deslocaria
+    # junto -- só as entregues mudam, pelo caminho restrito.
+    if _exclusiva_album and not _aninhado and os.path.isdir(origem):
+        try:
+            _alheias = [
+                nome
+                for nome in os.listdir(origem_abs)
+                if os.path.isdir(os.path.join(origem_abs, nome))
+                and not re.fullmatch(r"(?i)(?:cd|dis[ck]o?|dvd)[\s._-]*\d+", nome)
+            ]
+        except OSError:
+            _alheias = []
+        _aninhado_recusado = bool(_alheias)
     try:
         if _exclusiva_album and _aninhado and origem_abs != destino_abs and os.path.isdir(origem):
             _final = _renomear_seguro_nucleo(origem, destino_pasta, settings.directory)
@@ -5313,6 +5338,22 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
             os.makedirs(os.path.dirname(para), exist_ok=True)
             shutil.move(resultado.caminho, para)
             movidos[caminho_abs] = para
+            # Letra externa de mesmo nome-base acompanha a faixa da
+            # variante, senão fica separada na pasta antiga.
+            tronco = os.path.splitext(caminho_abs)[0]
+            for nome_lado in os.listdir(os.path.dirname(caminho_abs)):
+                lado = os.path.join(os.path.dirname(caminho_abs), nome_lado)
+                tronco_lado, ext_lado = os.path.splitext(lado)
+                if tronco_lado.casefold() != tronco.casefold() or ext_lado.casefold() not in (
+                    ".lrc",
+                    ".ttml",
+                ):
+                    continue
+                para_lado = os.path.splitext(para)[0] + ext_lado
+                if os.path.exists(para_lado):
+                    continue
+                shutil.move(lado, para_lado)
+                movidos[os.path.abspath(lado)] = para_lado
     except OSError:
         return  # renomear é organização: falha não perde download
 
