@@ -107,7 +107,7 @@ def versao_do_titulo(titulo: object) -> str:
         # do convidado não conta (``with the London Acoustic
         # Orchestra`` é crédito -- Devin #108).
         if re.match(r"(?i)[(\[]?\s*with\b", sufixo) and not re.match(
-            r"(?i)[(\[]?\s*with\s+(the\s+)?(spoken|vocals|original|karaoke|instrumental|intro|outro)\b",
+            r"(?i)[(\[]?\s*with\s+(the\s+)?(spoken|vocals|original|karaoke|instrumental|intro|outro|acoustic guitar|acústic[oa] guitar|live drums|live band)\b",
             sufixo,
         ):
             return False
@@ -140,21 +140,15 @@ def versao_do_titulo(titulo: object) -> str:
             qualificadores = set()
             for palavra_versao in _PALAVRAS_VERSAO:
                 qualificadores.update(palavra_versao.split())
-            # Número sozinho não é qualificador (``Medley - 1999 -
-            # Live``); complemento de local só após qualificador de
-            # gravação (``Live at Wembley``, ``Acústico``), nunca
-            # nome de música (``Radio Ga Ga``).
+            # Variantes explícitas, palavra inteira: prefixo solto
+            # fazia ``Radioactive`` passar por ``radio`` (Devin #108).
+            qualificadores.update(
+                {"acústico", "acústica", "acustico", "acustica", "remastered", "remasterizado"}
+            )
             todo_qualificador = (
                 bool(palavras)
-                and all(
-                    palavra.isdecimal()
-                    or any(palavra.startswith(qualificador) for qualificador in qualificadores)
-                    for palavra in palavras
-                )
-                and any(
-                    any(palavra.startswith(qualificador) for qualificador in qualificadores)
-                    for palavra in palavras
-                )
+                and all(palavra in qualificadores or palavra.isdecimal() for palavra in palavras)
+                and any(palavra in qualificadores for palavra in palavras)
             )
             # Complemento explícito: ``Live at Wembley`` sim,
             # ``Live and Let Die`` (nome de música) não.
