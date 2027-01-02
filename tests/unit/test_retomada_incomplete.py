@@ -339,6 +339,72 @@ def test_hires_nao_mescla_com_final_ocupada(tmp_path):
     assert resultado.caminho.startswith(plano.pasta + os.sep)
 
 
+def test_playlist_dono_so_na_sentinela_e_homonima_na_final(tmp_path):
+    settings = _settings(tmp_path)
+    faixas = _faixas()
+    final = dl.pasta_playlist(settings, "Viagem")
+    marcada = os.path.join(os.path.dirname(final), "[INCOMPLETE] " + os.path.basename(final))
+    os.makedirs(marcada)
+    _gravar_existente(settings, marcada, faixas[0])
+    with open(os.path.join(marcada, ".missing.txt"), "w", encoding="utf-8") as fh:
+        fh.write("#contexto:playlist-id:123:Viagem\n2\n")
+    # Só a sentinela registra o dono: a própria playlist retoma.
+    plano = dl.planejar_playlist(settings, None, "Viagem", faixas, playlist_id="123")
+    assert plano.pasta == marcada
+    # Homônima sincronizada na final não esconde a marcada original.
+    os.makedirs(final)
+    with open(os.path.join(final, ".deezer-playlist-id"), "w", encoding="utf-8") as fh:
+        fh.write("456\n")
+    plano2 = dl.planejar_playlist(settings, None, "Viagem", faixas, playlist_id="123")
+    assert plano2.pasta == marcada
+    plano_homonima = dl.planejar_playlist(settings, None, "Viagem", faixas, playlist_id="456")
+    assert plano_homonima.pasta == final
+
+
+def test_legada_final_ocupada_reserva_reaproveita(tmp_path):
+    settings = _settings(tmp_path)
+    faixas = _faixas()
+    for faixa in faixas:
+        faixa.ano = 0
+        faixa.data = ""
+    final = dl.pasta_album(settings, faixas[0])
+    legada_final = os.path.join(os.path.dirname(final), os.path.basename(final) + " ()")
+    marcada = os.path.join(os.path.dirname(final), "[INCOMPLETE] " + os.path.basename(final) + " ()")
+    os.makedirs(legada_final)
+    os.makedirs(marcada)
+    caminho_final = _gravar_existente(settings, legada_final, faixas[0])
+    _gravar_existente(settings, marcada, faixas[1])
+    plano = dl.planejar_album(settings, None, faixas)
+    assert plano.pasta != marcada
+    destinos = dl.reservar_destinos(settings, plano)
+    assert destinos[0] == caminho_final
+
+
+def test_hires_entregue_na_final_ocupada_nao_move(tmp_path):
+    from tests.unit.test_preparo_antes_do_audio import _flac_minimo
+
+    settings = _settings(tmp_path, quality=3)
+    faixas = _faixas()
+    final, marcada = _pasta_marcada(settings, faixas)
+    destino_final = final + " [FLAC 16／44.1]"
+    os.makedirs(destino_final)
+    caminhos = []
+    for pasta, faixa in ((marcada, faixas[0]), (destino_final, faixas[1])):
+        caminho = os.path.join(pasta, dl.nome_arquivo(settings, faixa) + ".flac")
+        with open(caminho, "wb") as fh:
+            fh.write(_flac_minimo(16, 44100))
+        caminhos.append(caminho)
+    plano = dl.PlanoLote(faixas=faixas, pasta=marcada)
+    resultados = [
+        dl.ResultadoItem(faixa=faixa, caminho=caminho)
+        for faixa, caminho in zip(faixas, caminhos, strict=True)
+    ]
+    dl._pasta_qualidade_real(settings, plano, resultados)
+    assert plano.pasta == marcada
+    assert all(os.path.isfile(caminho) for caminho in caminhos)
+    assert [r.caminho for r in resultados] == caminhos
+
+
 def test_localizar_existentes_enxerga_marcada(tmp_path):
     settings = _settings(tmp_path)
     faixas = _faixas()

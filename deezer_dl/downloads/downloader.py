@@ -518,7 +518,17 @@ def _adotar_pasta_marcada(
         # só descobrir na busca de existentes dividia o álbum
         # (faltantes na pasta nova, review devin PR #102).
         for legada in _pastas_legadas_ano_vazio(settings, bases[0], faixas[0], excluir_preview=True):
-            if _pasta_marcada(legada) and _identidade_pasta_marcada(legada, faixas, exigir_prova=True):
+            if not _pasta_marcada(legada):
+                continue
+            # Versão final da legada ocupada vence: adotar a
+            # marcada ignoraria faixas já entregues nela e
+            # rebaixaria (review devin PR #102).
+            final_legada = os.path.join(
+                os.path.dirname(legada), nome_sem_marcador_estado(os.path.basename(legada))
+            )
+            if _pasta_final_ocupada(final_legada):
+                continue
+            if _identidade_pasta_marcada(legada, faixas, exigir_prova=True):
                 return legada
     return ""
 
@@ -957,7 +967,7 @@ def _dono_playlist_pasta(pasta: str) -> str:
             for linha in fh:
                 texto = linha.strip()
                 if texto.startswith("#contexto:playlist-id:"):
-                    return texto.split(":", 2)[1]
+                    return texto.removeprefix("#contexto:playlist-id:").split(":", 1)[0]
     except OSError:
         pass
     return ""
@@ -1003,7 +1013,7 @@ def planejar_playlist(
     colecao = list(colecao_completa) if colecao_completa is not None else list(faixas)
     bases = list(dict.fromkeys([plano.pasta, pasta_padrao]))
     marcada = ""
-    if colecao and not any(_pasta_final_ocupada(base) for base in bases):
+    if colecao:
         for base in bases:
             for candidata in _variantes_marcadas_exatas(base):
                 # Dono registrado divergente recusa mesmo com faixa
@@ -1013,6 +1023,19 @@ def planejar_playlist(
                 # pasta sem dono registrado.
                 dono = _dono_playlist_pasta(candidata)
                 if dono and dono != str(playlist_id or ""):
+                    continue
+                ocupadas = [b for b in bases if _pasta_final_ocupada(b)]
+                if ocupadas and not (
+                    # Final ocupada pela homônima (dono divergente
+                    # comprovado) não esconde a marcada da original
+                    # com associação inequívoca (devin PR #102).
+                    playlist_id
+                    and dono == str(playlist_id)
+                    and all(
+                        _dono_playlist_pasta(b) and _dono_playlist_pasta(b) != str(playlist_id)
+                        for b in ocupadas
+                    )
+                ):
                     continue
                 if _playlist_associada(candidata, playlist_id) or _identidade_pasta_marcada(
                     candidata, colecao, exigir_prova=True
@@ -4627,6 +4650,13 @@ def _pasta_qualidade_real(settings: Settings, plano: PlanoLote, resultados: list
         and os.path.abspath(destino_pasta) != os.path.abspath(origem)
         and _pasta_final_ocupada(destino_pasta)
     ):
+        if any(
+            os.path.abspath(r.caminho).startswith(os.path.abspath(destino_pasta) + os.sep) for r in entregues
+        ):
+            # Álbum dividido marcada/final: desviar p/ outra
+            # marcada retiraria da final as faixas reaproveitadas
+            # dela (devin PR #102). Nada move; cada pasta fica.
+            return
         if _pasta_marcada(destino_pasta):
             return
         destino_marcado = os.path.join(
